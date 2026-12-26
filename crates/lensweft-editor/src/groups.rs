@@ -200,8 +200,12 @@ impl EditorSession {
                     inputs, outputs, ..
                 } = node
                 {
-                    copied.extend(node.used().into_iter().chain(node.written().cloned()));
-                    copied.extend(inputs.keys().chain(outputs.keys()).cloned());
+                    copied
+                        .callers
+                        .extend(node.used().into_iter().chain(node.written().cloned()));
+                    copied
+                        .ports
+                        .extend(inputs.keys().chain(outputs.keys()).cloned());
                 }
             }
         }

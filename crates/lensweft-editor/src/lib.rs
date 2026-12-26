@@ -952,6 +952,12 @@ pub(crate) enum EditOrigin {
     Redo,
 }
 
+#[derive(Default)]
+struct CopiedCallVariables {
+    callers: HashSet<Id>,
+    ports: HashSet<Id>,
+}
+
 pub struct EditorSession {
     document: WorkflowDocument,
     orientation: Orientation,
@@ -962,7 +968,7 @@ pub struct EditorSession {
     removed_declarations: HashSet<Id>,
     // Copies can outlive a binding edit. Track caller and port IDs without changing
     // the document or history, including when Undo runs on a detached draft.
-    copied_call_variables: Arc<Mutex<HashSet<Id>>>,
+    copied_call_variables: Arc<Mutex<CopiedCallVariables>>,
     undo: Vec<(HistoryStateId, UndoEntry)>,
 }
 
@@ -1089,9 +1095,24 @@ impl EditorSession {
             .map_or(HistoryStateId::ROOT, |(state, _)| *state)
     }
 
+    // Every path that drops a copied Call's argument or result (including
+    // deleting a containing loop) retires its ID. Undo and Redo restore the
+    // reservation along with the presence or absence of the declaration.
+    fn reconcile_copied_callers(&mut self) {
+        let copied = self.copied_call_variables.lock().unwrap();
+        for id in &copied.callers {
+            if self.document.variables.by_id.contains_key(id) {
+                self.removed_declarations.remove(id);
+            } else {
+                self.removed_declarations.insert(id.clone());
+            }
+        }
+    }
+
     fn record_edit(&mut self, revision: u64, state: HistoryStateId, entry: UndoEntry) {
         self.document.revision = revision;
         self.last_issued = state;
+        self.reconcile_copied_callers();
         self.undo.push((state, entry));
     }
 
@@ -1949,14 +1970,6 @@ impl EditorSession {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
-        if self
-            .copied_call_variables
-            .lock()
-            .unwrap()
-            .contains(&variable.id)
-        {
-            self.removed_declarations.insert(variable.id);
-        }
         Ok(())
     }
 
@@ -2229,7 +2242,7 @@ impl EditorSession {
                     || (origin != EditOrigin::Redo
                         && matches!(variable.scope, Scope::Input | Scope::Output)
                         && previous.is_some_and(|old| old != variable.scope)
-                        && copied.contains(&variable.id))
+                        && copied.ports.contains(&variable.id))
                 {
                     return Err(EditError::InvalidId);
                 }
@@ -2248,7 +2261,7 @@ impl EditorSession {
             for port in subflow.document.variables() {
                 if scope(next, &port.id).is_none()
                     && (matches!(port.scope, Scope::Input | Scope::Output)
-                        || copied.contains(&port.id))
+                        || copied.ports.contains(&port.id))
                 {
                     self.removed_declarations.insert(port.id.clone());
                 }
@@ -2452,18 +2465,12 @@ impl EditorSession {
                         self.removed_declarations.remove(&variable.id);
                     }
                 }
-                let copied = self.copied_call_variables.lock().unwrap();
-                let caller = self
+                for variable in self
                     .document
-                    .variables()
+                    .subflows()
                     .iter()
-                    .filter(|variable| copied.contains(&variable.id));
-                for variable in caller.chain(
-                    self.document
-                        .subflows()
-                        .iter()
-                        .flat_map(|subflow| subflow.document.variables().iter()),
-                ) {
+                    .flat_map(|subflow| subflow.document.variables())
+                {
                     if !before_ids.contains(&variable.id) {
                         self.removed_declarations.insert(variable.id.clone());
                     }
@@ -2531,6 +2538,7 @@ impl EditorSession {
             }
         }
         self.document.revision = revision;
+        self.reconcile_copied_callers();
         self.undo.pop();
         Ok(())
     }
