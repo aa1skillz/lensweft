@@ -541,13 +541,19 @@ impl EditorSession {
             .signature(subflow)
             .ok_or(EditError::InvalidBinding)?;
         let available = self.available_at(Cursor::Before(id))?;
+        let mut input_types = Vec::new();
+        for port in signature.inputs() {
+            if !input_types.contains(&port.ty) {
+                input_types.push(port.ty);
+            }
+        }
         let destinations: HashSet<_> = outputs.values().collect();
         Ok(document
             .variables()
             .iter()
             .filter(|variable| {
                 !matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession)
-                    && signature.inputs().iter().any(|port| port.ty == variable.ty)
+                    && input_types.contains(&variable.ty)
                     && !destinations.contains(&variable.id)
                     && (variable.scope == Scope::Input || available.contains(&variable.id))
             })
