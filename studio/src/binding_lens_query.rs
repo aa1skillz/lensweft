@@ -716,7 +716,8 @@ fn collect_with_find(
                 }
                 let reads = inputs
                     .values()
-                    .any(|one| matches!(one, Input::Variable(id) if *id == variable.id));
+                    .flat_map(Input::call_sources)
+                    .any(|id| *id == variable.id);
                 let writes = outputs.values().any(|id| *id == variable.id);
                 if reads || writes {
                     calls += 1;
@@ -924,19 +925,23 @@ mod tests {
             .collect();
         body.push(
             json!({"kind":"call","version":1,"id":"call","subflow":"sub",
-            "inputs":{"given":flag,"again":flag},"outputs":{"made":"result"}}),
+            "inputs":{"given":flag,"again":flag,"note":{"kind":"text_parts","parts":[
+                {"kind":"text","id":"team"},{"kind":"literal","value":"{other}"},
+                {"kind":"text","id":"team"}]}},"outputs":{"made":"result"}}),
         );
         let wire = json!({
             "schema_version":1,"workflow_id":"main","name":"Main","revision":0,
             "variables":[
                 {"id":"flag","name":"Flag","type":"Boolean","scope":"input"},
                 {"id":"other","name":"Flag","type":"Boolean","scope":"input"},
+                {"id":"team","name":"Team","type":"Text","scope":"input"},
                 {"id":"result","name":"Result","type":"Text","scope":"output"}],
             "resources":[],"layout":{"positions":{}},"body":body,
             "subflows":[{"id":"sub","name":"Sub","layout":{"positions":{}},
                 "variables":[
                     {"id":"given","name":"Given","type":"Boolean","scope":"input"},
                     {"id":"again","name":"Again","type":"Boolean","scope":"input"},
+                    {"id":"note","name":"Note","type":"Text","scope":"input"},
                     {"id":"made","name":"Made","type":"Text","scope":"output"}],
                 "body":[{"kind":"action","id":"inside","action":"text.trim","version":1,
                     "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" x "}}},
@@ -946,7 +951,16 @@ mod tests {
         else {
             panic!("editable subflow fixture");
         };
+        let document = flow.editor().document();
+        let used = super::super::data_page::uses(document);
+        assert_eq!(used[&id("team")].readers.len(), 1);
+        assert_eq!(used[&id("team")].readers[0].id(), &id("call"));
+        assert!(!used.contains_key(&id("other")));
+        let references = super::super::in_memory_run::referenced(document.body());
+        assert_eq!(references, [id("flag"), id("team")].into());
         let draft = Draft::new(flow);
+        let team = inspect_declaration(&draft, &id("team")).unwrap();
+        assert_eq!((team.total, team.calls), (1, 1));
         let first = inspect_declaration(&draft, &id("flag")).unwrap();
         assert_eq!((first.typed_if_conditions, first.calls), (64, 1));
         assert_eq!((first.total, first.shown_range()), (65, (1, 64)));

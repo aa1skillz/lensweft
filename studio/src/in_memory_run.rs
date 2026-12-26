@@ -412,13 +412,11 @@ pub(super) fn reads(node: &Node) -> Vec<Id> {
         }
         Node::IfV2 { condition, .. } => condition.variables().into_iter().cloned().collect(),
         Node::ForEach { items, .. } => vec![items.clone()],
-        Node::Call { inputs, .. } => {
-            let read = inputs.values().filter_map(|value| match value {
-                lensweft_editor::Input::Variable(id) => Some(id.clone()),
-                _ => None,
-            });
-            read.collect()
-        }
+        Node::Call { inputs, .. } => inputs
+            .values()
+            .flat_map(lensweft_editor::Input::call_sources)
+            .cloned()
+            .collect(),
         Node::Control { .. } | Node::Action { .. } | Node::If { .. } | Node::Try { .. } => {
             Vec::new()
         }
