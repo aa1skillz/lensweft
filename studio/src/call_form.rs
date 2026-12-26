@@ -44,7 +44,7 @@ struct Port {
     boolean: bool,
     boolean_focus: [FocusHandle; 2],
     field: Option<Entity<TextInput>>,
-    choices: Vec<Choice>,
+    choices: Rc<[Choice]>,
     variable_open: bool,
     variable_scroll: ScrollHandle,
 }
@@ -164,6 +164,7 @@ impl CallForm {
             .map_err(|_| Msg::BindingUnavailable)?;
         let names = file_form::name_counts(document.variables());
         let mut ports = Vec::new();
+        let mut choices_by_type: HashMap<&str, Rc<[Choice]>> = HashMap::new();
         for port in signature.inputs() {
             let original = inputs.get(&port.id).cloned();
             let source = match &original {
@@ -197,15 +198,20 @@ impl CallForm {
                 })
             });
             let mut focus = || cx.focus_handle().tab_stop(true);
-            let choices = sources
-                .iter()
-                .filter(|candidate| candidate.ty == port.ty)
-                .map(|candidate| Choice {
-                    id: candidate.id.clone(),
-                    label: file_form::variable_label(candidate, &names),
-                    focus: focus(),
+            let choices = choices_by_type
+                .entry(variables::type_label(port.ty))
+                .or_insert_with(|| {
+                    sources
+                        .iter()
+                        .filter(|candidate| candidate.ty == port.ty)
+                        .map(|candidate| Choice {
+                            id: candidate.id.clone(),
+                            label: file_form::variable_label(candidate, &names),
+                            focus: focus(),
+                        })
+                        .collect()
                 })
-                .collect();
+                .clone();
             ports.push(Port {
                 id: port.id.clone(),
                 name: port.name.clone(),
@@ -514,11 +520,7 @@ impl Studio {
         let label = format!("{} · {words}", port.name);
         let control = Parts::new(theme, Density::Compact)
             .action(selector.clone(), Button::Secondary, label)
-            .aria_toggled(if selected {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
+            .aria_toggled(toggled(selected))
             .when(selected, |button| {
                 button
                     .bg(rgb(theme.ink))
@@ -537,16 +539,23 @@ impl Studio {
             let Phase::Call(form) = &mut picker.phase else {
                 return;
             };
-            let Some(port) = form.ports.iter_mut().find(|port| port.id == port_id) else {
+            let Some(index) = form.ports.iter().position(|port| port.id == port_id) else {
                 return;
             };
-            if !focus.is_rendered(window) || !port.controls(cx).contains(&focus) {
+            if !focus.is_rendered(window)
+                || !form.ports[index].controls(cx).contains(&focus)
+                || form.is_composing(cx)
+            {
                 return;
             }
+            let expanded = form.ports[index].variable_open;
+            for port in &mut form.ports {
+                port.variable_open = false;
+            }
+            let port = &mut form.ports[index];
             let next = match &edit {
                 Edit::Source(source) => {
                     port.source = source.clone();
-                    port.variable_open = false;
                     match source {
                         Source::Variable(_) => port.choose.clone(),
                         Source::Fixed => port.field.as_ref().map_or_else(
@@ -557,7 +566,7 @@ impl Studio {
                     }
                 }
                 Edit::ChooseVariable => {
-                    port.variable_open = !port.variable_open;
+                    port.variable_open = !expanded;
                     focus.clone()
                 }
                 Edit::Boolean(value) => {
