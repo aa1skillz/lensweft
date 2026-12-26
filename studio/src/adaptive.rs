@@ -1176,11 +1176,14 @@ mod tests {
                     .into_iter()
                     .find(|e| (e.id, e.version) == (id, version))
                     .unwrap();
-                let name = format!(
-                    "{}. {}",
-                    locale.label(entry.title),
-                    s.library_place(s.document.editable().unwrap())
-                );
+                let place = match id {
+                    "control.break" | "control.continue" => {
+                        assert!(s.library_goes.is_none());
+                        locale.label(crate::catalog::CHOOSE_LOOP).to_owned()
+                    }
+                    _ => s.library_place(s.document.editable().unwrap()),
+                };
+                let name = format!("{}. {place}", locale.label(entry.title));
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 assert!(
@@ -1321,6 +1324,20 @@ mod tests {
         ] {
             cx.simulate_keystrokes("up");
             check(cx, id, selector);
+            if matches!(id, "control.break" | "control.continue") {
+                let add = if id == "control.break" {
+                    "library-add-control.break"
+                } else {
+                    "library-add-control.continue"
+                };
+                assert!(cx.debug_bounds(add).is_none());
+                cx.simulate_keystrokes("enter");
+                check(cx, id, selector);
+                studio.read_with(cx, |s, _| {
+                    assert!(s.picker.is_none());
+                    assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+                });
+            }
         }
         cx.simulate_keystrokes("up");
         check_versioned(

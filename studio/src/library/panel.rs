@@ -148,7 +148,10 @@ impl Studio {
             place
         };
         let help = locale.label(if outside {
-            Msg::Source("Drag to a + inside a loop.", "Kéo đến dấu + bên trong vòng lặp.")
+            Msg::Source(
+                "Open a + inside a loop or drag this step there. Ctrl+Up returns to Search.",
+                "Mở dấu + trong vòng lặp hoặc kéo bước này đến đó. Ctrl+Mũi tên lên để quay lại ô tìm kiếm.",
+            )
         } else if fields {
             Msg::Source(
                 "Enter adds it. F1 or Ctrl+Enter: inspect fields; Ctrl+Up: return to Search",
@@ -256,7 +259,7 @@ impl Studio {
                     .id(("library-name", entry.version as usize))
                     .tooltip(super::super::commands::tip(theme, meaning.unwrap_or(title))),
             )
-            .child(plus)
+            .when(!outside, |row| row.child(plus))
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| add(this, w, cx)))
             // Without this GPUI turns the press of a screen reader into one
             // click of the pointer, which only chooses the row. A press of the
