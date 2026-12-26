@@ -6,6 +6,7 @@ use super::{
 };
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// More than this at once is refused, and nothing changes.
 pub const MAX_STEPS_AT_ONCE: usize = 1000;
@@ -18,6 +19,9 @@ pub(crate) type Labels = Vec<(Id, Map<String, Value>)>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopiedSteps {
     workflow: Id,
+    // Undo can restore another port under the same ID even when the
+    // replacement happened before Copy. Check only the mapped ports.
+    ports: HashMap<(Id, Id), Arc<()>>,
     nodes: Vec<Node>,
     /// What the steps declare or write, as it was.
     variables: Vec<Variable>,
@@ -193,19 +197,31 @@ impl EditorSession {
         let document = self.document();
         let body = super::if_structure::sequence_at(document.body(), scope)?;
         let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
+        let mut ports = HashMap::new();
         {
             let mut copied = self.copied_call_variables.lock().unwrap();
             for node in all_nodes(&nodes) {
                 if let Node::Call {
-                    inputs, outputs, ..
+                    subflow,
+                    inputs,
+                    outputs,
+                    ..
                 } = node
                 {
                     copied
                         .callers
                         .extend(node.used().into_iter().chain(node.written().cloned()));
-                    copied
-                        .ports
-                        .extend(inputs.keys().chain(outputs.keys()).cloned());
+                    let signature = document
+                        .signature(subflow)
+                        .ok_or(EditError::InvalidBinding)?;
+                    for id in inputs.keys().chain(outputs.keys()) {
+                        let token = signature
+                            .port_tokens
+                            .get(id)
+                            .ok_or(EditError::InvalidBinding)?;
+                        ports.insert((subflow.clone(), id.clone()), token.clone());
+                        copied.ports.insert(id.clone());
+                    }
                 }
             }
         }
@@ -216,6 +232,7 @@ impl EditorSession {
         let variables = variables.filter(|one| known.contains(&one.id)).cloned();
         Ok(CopiedSteps {
             workflow: document.id().clone(),
+            ports,
             variables: variables.collect(),
             nodes,
             labels,
@@ -291,6 +308,15 @@ impl EditorSession {
         self.check_target(&slot.workflow, slot.revision)?;
         if steps.workflow != self.document.id {
             return Err(EditError::WrongWorkflow);
+        }
+        for ((subflow, id), original) in &steps.ports {
+            let current = self
+                .document
+                .signature(subflow)
+                .and_then(|s| s.port_tokens.get(id));
+            if !current.is_some_and(|token| Arc::ptr_eq(original, token)) {
+                return Err(EditError::InvalidBinding);
+            }
         }
         let fresh_ids: HashMap<_, _> = ids.iter().map(|(old, new)| (old, new)).collect();
         let fresh_locals: HashMap<_, _> = locals.iter().map(|(old, one)| (old, &one.id)).collect();

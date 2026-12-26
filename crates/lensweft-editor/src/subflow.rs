@@ -61,6 +61,7 @@ fn calls(body: &[Node]) -> impl Iterator<Item = (&Id, &Id)> {
 /// What a call has to know of a subflow.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signature {
+    pub(crate) port_tokens: HashMap<Id, std::sync::Arc<()>>,
     pub(crate) returns: bool,
     id: Id,
     inputs: Vec<Variable>,
@@ -94,6 +95,12 @@ impl Signature {
         Ok(Self {
             id: document.id().clone(),
             returns: document.falls_through(document.body()),
+            port_tokens: document
+                .variables()
+                .iter()
+                .filter(|v| matches!(v.scope, Scope::Input | Scope::Output))
+                .map(|v| (v.id.clone(), document.variables.port_tokens[&v.id].clone()))
+                .collect(),
             inputs: of(Scope::Input).collect(),
             outputs: of(Scope::Output)
                 .map(|variable| SubflowOutput {
