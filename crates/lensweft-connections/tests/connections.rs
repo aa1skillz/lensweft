@@ -290,3 +290,18 @@ fn a_secret_that_comes_back_is_hidden() {
     assert_eq!(hide(Method::BasicKey, "x", "eDo="), "***");
     assert_eq!(hide(bearer(), r"\u005c", r"\u005c"), "***");
 }
+
+#[test]
+fn a_long_echo_scan_can_be_stopped_without_returning_partial_text() {
+    let connection = connection("api.example.com", Method::Bearer);
+    let mut polls = 0;
+    let result = connection.hide_checked(&secret("aaaaab"), vec![b'a'; 8192], || {
+        polls += 1;
+        if polls == 2 {
+            Err("stop")
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(result, Err("stop"));
+}

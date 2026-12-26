@@ -182,7 +182,9 @@ impl WebHost for ConfirmedWeb<'_> {
                     return Err(WebError::TooLarge.into());
                 }
                 let text = decode(&answer).ok_or(WebProblem::NotText)?;
-                answer.bytes = connection.hide(secret, text.into_bytes());
+                answer.bytes = connection.hide_checked(secret, text.into_bytes(), || {
+                    remaining(end, stopped).map(drop)
+                })?;
                 if answer.bytes.len() > limits.bytes {
                     return Err(WebError::TooLarge.into());
                 }

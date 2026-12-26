@@ -161,6 +161,18 @@ impl Connection {
     /// and JSON-escaped text, standard Base64 of the secret and Basic payload.
     /// Other transformations by a server (such as URL encoding) can survive.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
+        self.hide_checked(secret, answer, || Ok::<_, std::convert::Infallible>(()))
+            .unwrap()
+    }
+
+    /// Poll Stop and the caller's deadline during long scans, including
+    /// responses with many near matches. Never return a partial result.
+    pub fn hide_checked<E>(
+        &self,
+        secret: &Secret,
+        answer: Vec<u8>,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<u8>, E> {
         let secret = secret.reveal();
         let coded = match &self.method {
             Method::Basic { user } => Some(joined(&[user, ":", secret])),
@@ -186,21 +198,29 @@ impl Connection {
                     .or_else(|| rest.starts_with(form.as_bytes()).then_some(form.len()))
             })
         };
-        let Some(first) = (0..answer.len()).find(|at| found(&answer[*at..]).is_some()) else {
-            return answer;
-        };
-        let mut hidden = answer[..first].to_vec();
-        let mut at = first;
-        while let Some(byte) = answer.get(at) {
+        let mut hidden = Vec::new();
+        let mut copied = 0;
+        let mut at = 0;
+        let mut next_check = 0;
+        while at < answer.len() {
+            if at >= next_check {
+                check()?;
+                next_check = at + 256;
+            }
             if let Some(length) = found(&answer[at..]) {
+                hidden.extend_from_slice(&answer[copied..at]);
                 hidden.extend_from_slice(b"***");
                 at += length;
+                copied = at;
             } else {
-                hidden.push(*byte);
                 at += 1;
             }
         }
-        hidden
+        if copied == 0 {
+            return Ok(answer);
+        }
+        hidden.extend_from_slice(&answer[copied..]);
+        Ok(hidden)
     }
 }
 
