@@ -827,7 +827,7 @@ impl Studio {
             .flex_none()
             .justify_center()
             .bg(rgb(theme.selection))
-            .child(Icon::Close.glyph(theme.ink))
+            .child(Icon::Reduce.glyph(theme.ink))
             .when(named, |d| {
                 d.px(px(10.)).gap(px(6.)).child(
                     div()

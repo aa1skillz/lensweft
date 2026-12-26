@@ -17,7 +17,7 @@ const LINE_LETTERS: usize = 80;
 const WHOLE_LETTERS: usize = 24;
 
 const NEXT: Msg = Msg::Source("Next step", "Bước tiếp");
-const GO_ON: Msg = Msg::Source("Go on", "Chạy tiếp");
+const GO_ON: Msg = Msg::Source("Run the rest", "Chạy phần còn lại");
 
 /// The start of a value. Workflow data, intentionally without Debug.
 #[derive(Clone, PartialEq)]
