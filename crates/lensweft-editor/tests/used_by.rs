@@ -629,6 +629,20 @@ fn paste_call(
     parent: &mut WorkflowDraft,
     steps: lensweft_editor::CopiedSteps,
 ) -> Result<(), EditError> {
+    let locals = steps
+        .declares(parent.editor().document())
+        .into_iter()
+        .map(|old| {
+            (
+                old.id.clone(),
+                Variable {
+                    id: id("copy_dest"),
+                    name: "Copy result".into(),
+                    ..old.clone()
+                },
+            )
+        })
+        .collect();
     let command = Command::InsertSteps {
         slot: lensweft_editor::InsertionSlot {
             workflow: id("flow"),
@@ -644,15 +658,7 @@ fn paste_call(
         },
         steps: Box::new(steps),
         nodes: vec![(id("call"), id("copy"))],
-        locals: vec![(
-            id("dest"),
-            Variable {
-                id: id("copy_dest"),
-                name: "Copy result".into(),
-                ty: Scalar::Text,
-                scope: Scope::Local,
-            },
-        )],
+        locals,
     };
     let bytes = parent.to_bytes().unwrap();
     let undo_depth = parent.editor().undo_depth();
