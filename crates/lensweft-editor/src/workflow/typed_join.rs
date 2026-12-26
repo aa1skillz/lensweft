@@ -430,6 +430,7 @@ impl TypedJoin {
                 ]
                 .into(),
             },
+            text_parts: None,
             sort_columns: None,
         })))
     }

@@ -174,7 +174,11 @@ impl Run<'_> {
     }
 
     pub fn watched(&self, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-        let key = run_key(self.wire);
+        self.watched_with_key(run_key(self.wire), deliver)
+    }
+
+    /// The host captures the new revision after an editor command.
+    pub fn watched_with_key(&self, key: RunKey, deliver: &dyn Fn(StepUpdate)) -> RunReport {
         run_with(
             Request {
                 workflow: self.wire,

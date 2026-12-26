@@ -10,9 +10,9 @@ use crate::{
     },
     all_nodes,
     subflow::Look,
-    Action, Bindings, Callees, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input, Node,
-    Orientation, Retry, RowCell, SavedValue, Scalar, Scope, Signature, Subflow, Variable,
-    WorkflowDocument,
+    Action, Bindings, Callees, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input,
+    MessagePart, Node, Orientation, Retry, RowCell, SavedValue, Scalar, Scope, Signature, Subflow,
+    Variable, WorkflowDocument,
 };
 
 use super::blocks::BlockEdit;
@@ -481,6 +481,28 @@ fn project_node(
                     "tabular successor requires an active authoring route",
                 ));
             }
+            if (action, version) == ("system.log", 1)
+                && inputs
+                    .get("message")
+                    .and_then(|message| message.get("kind"))
+                    == Some(&json!("text_parts"))
+            {
+                only(inputs, &["message"])?;
+                only(outputs, &[])?;
+                let message = object(&inputs["message"])?;
+                only(message, &["kind", "parts"])?;
+                let parts = required(message, "parts")?
+                    .as_array()
+                    .filter(|parts| parts.len() <= crate::MAX_MESSAGE_PARTS)
+                    .ok_or(ProjectionError::Unsupported("message parts"))?;
+                let parts = parts.iter().map(message_part).collect::<Projection<_>>()?;
+                let log = crate::CatalogAction::log_parts(parts)
+                    .map_err(|_| ProjectionError::Unsupported("message bounds"))?;
+                return Ok(Node::Action {
+                    id,
+                    action: Action::Catalog(log),
+                });
+            }
             let pdf_pages_insert = PdfPagesInsert::for_action(action, version);
             let file_collection = FileCollectionInsert::for_action(action, version);
             let request_input_v2 = is_request_input_v2_profile(action, version);
@@ -810,6 +832,39 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
         ty,
         scope,
     })
+}
+
+fn message_part(value: &Value) -> Projection<MessagePart> {
+    let part = object(value)?;
+    let kind = text(required(part, "kind")?)?;
+    if kind == "literal" {
+        only(part, &["kind", "value"])?;
+        return Ok(MessagePart::Literal(
+            text(required(part, "value")?)?.to_owned(),
+        ));
+    }
+    only(part, &["kind", "id"])?;
+    let source = id(required(part, "id")?)?;
+    Ok(match kind {
+        "text" => MessagePart::Text(source),
+        "integer" => MessagePart::Integer(source),
+        "boolean" => MessagePart::Boolean(source),
+        "date" => MessagePart::Date(source),
+        "row_count" => MessagePart::RowCount(source),
+        _ => return Err(ProjectionError::Unsupported("message part")),
+    })
+}
+
+fn encode_message_part(part: &MessagePart) -> Value {
+    let (kind, id) = match part {
+        MessagePart::Literal(value) => return json!({"kind":"literal","value":value}),
+        MessagePart::Text(id) => ("text", id),
+        MessagePart::Integer(id) => ("integer", id),
+        MessagePart::Boolean(id) => ("boolean", id),
+        MessagePart::Date(id) => ("date", id),
+        MessagePart::RowCount(id) => ("row_count", id),
+    };
+    json!({"kind":kind,"id":id.as_str()})
 }
 
 fn project_action_input(
@@ -1149,6 +1204,15 @@ fn encode_body(
                         levels = levels.max(extra);
                         bytes += len;
                     }
+                    if let Some(parts) = node.message_parts() {
+                        levels = levels.max(5);
+                        for part in parts {
+                            bytes += match part {
+                                MessagePart::Literal(value) => value.len(),
+                                _ => part.reference().unwrap().0.as_str().len(),
+                            };
+                        }
+                    }
                     if let Some(columns) = &node.sort_columns {
                         levels = levels.max(2 + columns.depth);
                         bytes += columns.bytes;
@@ -1349,6 +1413,13 @@ pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
     match action {
         Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
         Action::Catalog(node) => {
+            if let Some(parts) = node.message_parts() {
+                let parts = parts.iter().map(encode_message_part).collect::<Vec<_>>();
+                return (
+                    json!({"message":{"kind":"text_parts","parts":parts}}),
+                    json!({}),
+                );
+            }
             let mut inputs: Object = node
                 .bindings
                 .inputs
