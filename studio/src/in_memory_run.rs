@@ -602,11 +602,7 @@ impl Studio {
         theme: Theme,
         c: &Context<Self>,
     ) -> Div {
-        if self.run_on_page() || self.results_sheet().is_some() {
-            return self.workbench_body(shell.clone(), window, theme, c);
-        }
-        let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        body.child(self.editor_body_above(shell, theme, reserve, window, c))
+        self.workbench_body(shell.clone(), reserve, window, theme, c)
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
@@ -1159,6 +1155,11 @@ impl Studio {
             disconnected: false,
             started: c.background_executor().now(),
         });
+        // A step needs the flowchart, even when Results filled the window.
+        // Keep the report and enlargement preference. show_ended_run reopens it.
+        if reach == Reach::StepByStep {
+            self.sheet.results = false;
+        }
         // The last results stay to be read until the new ones are there.
         if let Some(results) = &mut self.results {
             results.older = true;

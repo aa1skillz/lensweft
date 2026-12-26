@@ -74,6 +74,14 @@ mod log_and_wait {
                 log("after", "never")
             ]);
             let (studio, cx) = mount(app, body, locale, extent);
+            studio.update_in(cx, |s, w, c| {
+                s.document.editable_mut().unwrap().view = View::Flowchart;
+                if locale == Locale::En {
+                    s.toggle_focus(w, c);
+                }
+                c.notify();
+            });
+            loop_draw(cx);
             open_run_setup(&studio, cx);
             loop_draw(cx);
             // Holding the first event puts the worker on its own thread.
@@ -114,6 +122,22 @@ mod log_and_wait {
             let tree = loop_tree(cx);
             assert!(tree.contains(waiting) && tree.contains(&shown), "{shown}");
 
+            // Focus Mode and an undocked Properties panel both put progress
+            // above the footer. The camera gets a second row at narrow widths.
+            for (width, height) in [extent, (520., 430.), (520., 360.)] {
+                cx.simulate_resize(size(px(width), px(height)));
+                loop_draw(cx);
+                loop_draw(cx);
+                let progress = cx.debug_bounds("run-progress").unwrap();
+                let footer = cx.debug_bounds("lower-bar").unwrap();
+                let camera = cx.debug_bounds("designer-camera-strip").unwrap();
+                let tabs = cx.debug_bounds("lower-data").unwrap();
+                assert!(progress.bottom() <= footer.top(), "{progress:?} {footer:?}");
+                assert!(footer.bottom() <= px(height));
+                assert!(!tabs.intersects(&camera));
+                assert!(camera.right() <= px(width) && camera.bottom() <= px(height));
+                studio.read_with(cx, |s, _| assert!(s.clear_view().bottom() <= progress.top()));
+            }
             stop_stays_beside_our_own_window_buttons(&studio, cx, extent);
 
             studio.update_in(cx, |s, w, c| s.stop_in_memory(w, c));

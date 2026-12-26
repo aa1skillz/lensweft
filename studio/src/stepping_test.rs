@@ -195,6 +195,34 @@ fn ran(s: &Studio) -> Vec<String> {
 }
 
 #[gpui::test]
+fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.), quiet());
+    press(cx, "f10");
+    waits_for(&studio, cx, "first");
+    click(cx, "run-go-on");
+    assert_eq!(ends(&studio, cx), Terminal::Succeeded);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    click(cx, "lower-enlarge");
+    assert!(studio.read_with(cx, |s, _| s.results_full()));
+    for step in ["first", "split"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+        studio.update_in(cx, |s, w, _| {
+            let controls = s.canvas_controls.borrow();
+            let node = &controls[&format!("node-{step}")];
+            assert!(node.drawn && node.focus.is_rendered(w));
+            assert!(node.bounds.get().intersects(&s.clear_view()));
+            assert!(s.running_mark(&Id::new(step).unwrap()) == Some(RunningMark::Next));
+        });
+    }
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+    assert!(studio.read_with(cx, |s, _| s.results_full()));
+    click(cx, "lower-enlarge");
+    assert!(cx.debug_bounds("designer-camera-strip").is_some());
+}
+
+#[gpui::test]
 fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.), quiet());
     let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();

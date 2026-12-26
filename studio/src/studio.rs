@@ -2512,17 +2512,22 @@ impl Studio {
         }
     }
 
+    fn footer_height(&self, shell: &Shell) -> f32 {
+        shell.canvas_bar() * if self.stacked_footer(shell) { 2. } else { 1. }
+    }
+
     /// The footer stays at the bottom of the middle column. Opening the
     /// sheet borrows height from the workflow only, including when enlarged.
     fn workbench_body(
         &self,
         mut shell: Shell,
+        progress: f32,
         window: &Window,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
         let split = self.lower_split();
-        let height = split.map_or(0., |_| self.lower_height(window));
+        let height = split.map_or(progress, |_| self.lower_height(window));
         let stacked = self.stacked_footer(&shell);
         let reserve = height + if stacked { shell.canvas_bar() } else { 0. };
         shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
@@ -2573,8 +2578,7 @@ impl Studio {
                             let width = layout.canvas.w as f32;
                             let full = self.page_open();
                             let bar = shell.canvas_bar();
-                            let stack = self.stacked_footer(shell);
-                            let bottom = if stack { bar * 2. } else { bar };
+                            let bottom = self.footer_height(shell);
                             let height = (reserve + bar - bottom).max(0.);
                             let open = self.lower_tab().filter(|_| full || layout.drawer.is_none());
                             let mut column = div()
@@ -5896,7 +5900,7 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.workbench_body(shell.clone(), window, theme, cx))
+                            .child(self.workbench_body(shell.clone(), 0., window, theme, cx))
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
