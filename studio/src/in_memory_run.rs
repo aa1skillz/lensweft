@@ -2470,6 +2470,13 @@ mod tests {
                 if low {
                     let tab = test.debug_bounds("lower-results").unwrap();
                     assert!(tab.right() <= px(width));
+                    // Shrinking an open sheet promotes it to a page. The
+                    // active tab toggles it closed and opens it again.
+                    if test.debug_bounds("results-page").is_some() {
+                        test.simulate_click(tab.center(), Modifiers::default());
+                        draw(test);
+                        assert!(test.debug_bounds("results-page").is_none());
+                    }
                     test.simulate_click(tab.center(), Modifiers::default());
                     draw(test);
                     let page = test.debug_bounds("results-page").expect("the view");

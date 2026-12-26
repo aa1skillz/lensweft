@@ -945,11 +945,42 @@ impl Studio {
                 .children(self.check_badge(theme)),
             )
             .when(running, |tools| {
-                tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
+                // Keep Search and Check's measured space so a tick never
+                // moves the view tabs or Stop. These commands are locked.
+                let clock = self.toolbar_run_time().filter(|_| detail > Detail::Tiny);
+                tools.child(cover("runtime-v1-toolbar-authoring-scrim").when_some(
+                    clock,
+                    |cover, time| {
+                        let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
+                        let status = self
+                            .in_memory
+                            .as_ref()
+                            .and_then(|p| p.execution_status(self));
+                        cover
+                            .debug_selector(|| "toolbar-run-time".into())
+                            .role(Role::Label)
+                            .aria_label(format!("{label} {time}"))
+                            .bg(rgb(theme.titlebar))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(6.))
+                            .pr_1()
+                            .text_size(px(shell.caption))
+                            .text_color(rgb(theme.muted))
+                            .when_some(status.filter(|_| full), |d, status| {
+                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.ink))
+                                    .child(time),
+                            )
+                    },
+                ))
             });
-        // The same clock as the run panel. While the workflow is locked
-        // it takes the place of the unavailable authoring commands.
-        let clock = self.toolbar_run_time().filter(|_| detail > Detail::Tiny);
         let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()
             .id("studio-document-titlebar")
@@ -1009,26 +1040,7 @@ impl Studio {
                             .when(shell.layout.focus, |right| {
                                 right.child(self.bar_exit_focus(shell, theme, cx))
                             })
-                            .map(|right| match clock {
-                                Some(time) => {
-                                    let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
-                                    right.child(
-                                        div()
-                                            .id("toolbar-run-time")
-                                            .debug_selector(|| "toolbar-run-time".into())
-                                            .role(Role::Label)
-                                            .aria_label(format!("{label} {time}"))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .px_1()
-                                            .text_color(rgb(theme.muted))
-                                            .child(Icon::Clock.glyph(theme.muted))
-                                            .child(time),
-                                    )
-                                }
-                                None => right.child(tools),
-                            })
+                            .child(tools)
                             // One slot: Run, or Stop while a run is going on.
                             .when(
                                 self.document.editable().is_some() && stop.is_none(),
