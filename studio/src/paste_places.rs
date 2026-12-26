@@ -721,9 +721,11 @@ pub(super) fn offered(
         .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
         .when(!offer.aimed, |place| place.border_dashed())
         .when(offer.aimed, |place| {
+            // The slot already owns its hover style. Keep the active fill
+            // above that background and below the clipboard and label.
             place
                 .font_weight(FontWeight::SEMIBOLD)
-                .hover(move |style| style.bg(rgb(ground)).text_color(rgb(ink)))
+                .child(div().absolute().inset_0().rounded_full().bg(rgb(ground)))
         })
         .whitespace_nowrap()
         .child(
