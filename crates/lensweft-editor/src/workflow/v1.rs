@@ -666,6 +666,18 @@ fn project_node(
                 outputs: outputs.collect::<Projection<_>>()?,
             })
         }
+        kind @ ("stop" | "break" | "continue") => {
+            only(node, &["kind", "id", "label", "disabled", "version"])?;
+            if unsigned_integer(required(node, "version")?)?.as_str() != "1" {
+                return Err(ProjectionError::Unsupported("control version"));
+            }
+            let kind = match kind {
+                "stop" => crate::Control::Stop,
+                "break" => crate::Control::Break,
+                _ => crate::Control::Continue,
+            };
+            Ok(Node::Control { id, kind })
+        }
         "try" => {
             only(
                 node,
@@ -1154,6 +1166,7 @@ fn encode_body(
                     let levels = if cells.is_empty() { 1 } else { 4 };
                     (levels, bytes + cells_len.sum::<usize>())
                 }
+                Node::Control { .. } => (0, 0),
                 Node::Try { .. } => (1, 16),
                 Node::Call {
                     subflow,
@@ -1207,6 +1220,10 @@ fn encode_body(
             let mut wire = metadata.get(node.id()).cloned().unwrap_or_default();
             wire.insert("id".into(), json!(node.id().as_str()));
             match node {
+                Node::Control { kind, .. } => {
+                    wire.insert("kind".into(), json!(kind.wire()));
+                    wire.insert("version".into(), json!(1));
+                }
                 Node::Action { action, .. } => {
                     let (inputs, outputs) = encode_bindings(action);
                     wire.insert("kind".into(), json!("action"));
