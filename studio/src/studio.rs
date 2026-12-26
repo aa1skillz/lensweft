@@ -98,13 +98,14 @@ use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
 
+#[path = "call_form.rs"]
+mod call_form;
 // Final release reopens and reads the resource. Keep this entire command out
 // of interactive builds until delivery can validate without blocking the UI.
-#[path = "file_form.rs"]
-mod call_form;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "csv_step.rs"]
 pub(crate) mod csv_step;
+#[path = "file_form.rs"]
 mod file_form;
 #[path = "file_info_properties.rs"]
 mod file_info_properties;
