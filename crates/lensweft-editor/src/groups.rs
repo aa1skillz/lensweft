@@ -22,6 +22,7 @@ pub struct CopiedSteps {
     // Undo can restore another port under the same ID even when the
     // replacement happened before Copy. Check only the mapped ports.
     ports: HashMap<(Id, Id), Arc<()>>,
+    callers: HashMap<Id, Arc<()>>,
     nodes: Vec<Node>,
     /// What the steps declare or write, as it was.
     variables: Vec<Variable>,
@@ -198,6 +199,7 @@ impl EditorSession {
         let body = super::if_structure::sequence_at(document.body(), scope)?;
         let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
         let mut ports = HashMap::new();
+        let mut callers = HashMap::new();
         {
             let mut copied = self.copied_call_variables.lock().unwrap();
             for node in all_nodes(&nodes) {
@@ -208,9 +210,15 @@ impl EditorSession {
                     ..
                 } = node
                 {
-                    copied
-                        .callers
-                        .extend(node.used().into_iter().chain(node.written().cloned()));
+                    for id in node.used().into_iter().chain(node.written().cloned()) {
+                        let token = document
+                            .variables
+                            .declaration_tokens
+                            .get(&id)
+                            .ok_or(EditError::InvalidBinding)?;
+                        callers.insert(id.clone(), token.clone());
+                        copied.callers.insert(id);
+                    }
                     let signature = document
                         .signature(subflow)
                         .ok_or(EditError::InvalidBinding)?;
@@ -233,6 +241,7 @@ impl EditorSession {
         Ok(CopiedSteps {
             workflow: document.id().clone(),
             ports,
+            callers,
             variables: variables.collect(),
             nodes,
             labels,
@@ -332,6 +341,20 @@ impl EditorSession {
             })
         {
             return Err(EditError::InvalidBinding);
+        }
+        // A result or loop item created by the copy has a fresh declaration.
+        // Every binding left external must still name the original one.
+        for (id, original) in &steps.callers {
+            if !fresh_locals.contains_key(id)
+                && !self
+                    .document
+                    .variables
+                    .declaration_tokens
+                    .get(id)
+                    .is_some_and(|current| Arc::ptr_eq(original, current))
+            {
+                return Err(EditError::InvalidBinding);
+            }
         }
         let mut copies = steps.nodes.clone();
         for copy in &mut copies {

@@ -777,9 +777,9 @@ impl EditError {
 
 #[derive(Clone, Debug, Eq)]
 struct Variables {
-    // A clone (including a retained child draft) keeps each port's identity.
+    // A clone (including a retained child draft) keeps each declaration's identity.
     // An independent declaration gets a new token even with identical fields.
-    port_tokens: HashMap<Id, Arc<()>>,
+    declaration_tokens: HashMap<Id, Arc<()>>,
     ordered: Vec<Variable>,
     by_id: HashMap<Id, usize>,
     /// What the file keeps for its inputs.
@@ -859,9 +859,8 @@ impl WorkflowDocument {
             return Err(EditError::InvalidScope);
         }
         let variables = Box::new(Variables {
-            port_tokens: variables
+            declaration_tokens: variables
                 .iter()
-                .filter(|v| matches!(v.scope, Scope::Input | Scope::Output))
                 .map(|v| (v.id.clone(), Arc::new(())))
                 .collect(),
             ordered: variables,
@@ -1046,7 +1045,7 @@ enum UndoEntry {
         scope: Vec<BranchStep>,
         index: usize,
         node: Node,
-        locals: Vec<(usize, Variable)>,
+        locals: Vec<(usize, Variable, Arc<()>)>,
     },
     Move {
         scope: Vec<BranchStep>,
@@ -1976,6 +1975,9 @@ impl EditorSession {
     fn push_local(&mut self, variable: Variable) {
         let variables = &mut self.document.variables;
         variables
+            .declaration_tokens
+            .insert(variable.id.clone(), Arc::new(()));
+        variables
             .by_id
             .insert(variable.id.clone(), variables.ordered.len());
         variables.ordered.push(variable);
@@ -1985,7 +1987,7 @@ impl EditorSession {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
-        variables.port_tokens.remove(&variable.id);
+        variables.declaration_tokens.remove(&variable.id);
         Ok(())
     }
 
@@ -2247,6 +2249,21 @@ impl EditorSession {
                 .get(id)
                 .map(|at| variables.ordered[*at].scope)
         };
+        // Port IDs are unique across the workflow. Live and copied Calls
+        // both depend on the declaration behind each mapped key.
+        let mut mapped = HashSet::new();
+        for body in std::iter::once(self.document.body())
+            .chain(self.document.subflows().iter().map(|s| s.document.body()))
+        {
+            for node in all_nodes(body) {
+                if let Node::Call {
+                    inputs, outputs, ..
+                } = node
+                {
+                    mapped.extend(inputs.keys().chain(outputs.keys()));
+                }
+            }
+        }
         let copied = self.copied_call_variables.lock().unwrap();
         for subflow in &subflows {
             let current = self.document.subflow(subflow.document.id());
@@ -2258,13 +2275,14 @@ impl EditorSession {
                 if (previous.is_none() && self.removed_declarations.contains(&variable.id))
                     || (origin != EditOrigin::Redo
                         && matches!(variable.scope, Scope::Input | Scope::Output)
-                        && copied.ports.contains(&variable.id)
+                        && (mapped.contains(&variable.id) || copied.ports.contains(&variable.id))
                         && current.is_some_and(|old| {
                             previous.is_some()
                                 && (previous != Some(variable.scope)
                                     || !Arc::ptr_eq(
-                                        &old.document.variables.port_tokens[&variable.id],
-                                        &subflow.document.variables.port_tokens[&variable.id],
+                                        &old.document.variables.declaration_tokens[&variable.id],
+                                        &subflow.document.variables.declaration_tokens
+                                            [&variable.id],
                                     ))
                         }))
                 {
@@ -2591,14 +2609,7 @@ impl EditorSession {
         self.validate_declaration(&variable.id, &variable.name)?;
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
-        let variables = &mut self.document.variables;
-        variables
-            .port_tokens
-            .insert(variable.id.clone(), Arc::new(()));
-        variables
-            .by_id
-            .insert(variable.id.clone(), variables.ordered.len());
-        variables.ordered.push(variable);
+        self.push_local(variable);
         self.record_edit(revision, state, UndoEntry::VariableAdded);
         Ok(())
     }

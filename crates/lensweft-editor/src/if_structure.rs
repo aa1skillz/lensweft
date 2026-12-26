@@ -74,7 +74,7 @@ impl EditorSession {
 // A deleted container may be, or may own, loops. Retire their declarations with the
 // subtree and restore the exact declaration order on Undo.
 impl Variables {
-    fn take_loop_locals(&mut self, root: &Node) -> Vec<(usize, Variable)> {
+    fn take_loop_locals(&mut self, root: &Node) -> Vec<(usize, Variable, std::sync::Arc<()>)> {
         let items: std::collections::HashSet<_> = all_nodes(std::slice::from_ref(root))
             .flat_map(Node::loop_locals)
             .collect();
@@ -82,7 +82,11 @@ impl Variables {
         if !items.is_empty() {
             for (index, var) in std::mem::take(&mut self.ordered).into_iter().enumerate() {
                 if items.contains(&var.id) {
-                    removed.push((index, var));
+                    let token = self
+                        .declaration_tokens
+                        .remove(&var.id)
+                        .expect("loop declaration");
+                    removed.push((index, var, token));
                 } else {
                     self.ordered.push(var);
                 }
@@ -92,9 +96,14 @@ impl Variables {
         removed
     }
 
-    pub(super) fn restore_loop_locals(&mut self, removed: &[(usize, Variable)]) {
+    pub(super) fn restore_loop_locals(
+        &mut self,
+        removed: &[(usize, Variable, std::sync::Arc<()>)],
+    ) {
         let mut rest = std::mem::take(&mut self.ordered).into_iter();
-        for (index, var) in removed {
+        for (index, var, token) in removed {
+            self.declaration_tokens
+                .insert(var.id.clone(), token.clone());
             self.ordered
                 .extend(rest.by_ref().take(*index - self.ordered.len()));
             self.ordered.push(var.clone());
@@ -106,6 +115,7 @@ impl Variables {
     pub(super) fn remove(&mut self, ids: &std::collections::HashSet<&Id>) {
         if !ids.is_empty() {
             self.ordered.retain(|var| !ids.contains(&var.id));
+            self.declaration_tokens.retain(|id, _| !ids.contains(id));
             self.reindex();
         }
     }

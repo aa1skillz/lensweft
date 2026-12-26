@@ -99,7 +99,12 @@ impl Signature {
                 .variables()
                 .iter()
                 .filter(|v| matches!(v.scope, Scope::Input | Scope::Output))
-                .map(|v| (v.id.clone(), document.variables.port_tokens[&v.id].clone()))
+                .map(|v| {
+                    (
+                        v.id.clone(),
+                        document.variables.declaration_tokens[&v.id].clone(),
+                    )
+                })
                 .collect(),
             inputs: of(Scope::Input).collect(),
             outputs: of(Scope::Output)
@@ -226,8 +231,8 @@ impl WorkflowDocument {
         .with_saved_values(self.variables.saved.clone())?;
         rebuilt
             .variables
-            .port_tokens
-            .clone_from(&self.variables.port_tokens);
+            .declaration_tokens
+            .clone_from(&self.variables.declaration_tokens);
         Ok(rebuilt)
     }
 

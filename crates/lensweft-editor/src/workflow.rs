@@ -301,7 +301,7 @@ struct RedoEdit {
     command: Command,
     // Only this replay can reclaim IDs retired by its own Undo.
     reservations: Vec<Id>,
-    port: Option<(Id, std::sync::Arc<()>)>,
+    declarations: std::collections::HashMap<Id, std::sync::Arc<()>>,
 }
 
 pub struct WorkflowDraft {
@@ -450,7 +450,7 @@ impl WorkflowDraft {
                     crate::UndoEntry::Deletion { node, locals, .. } => {
                         crate::all_nodes(std::slice::from_ref(node))
                             .any(|node| fresh.contains(node.id()))
-                            || locals.iter().any(|(_, var)| fresh.contains(&var.id))
+                            || locals.iter().any(|(_, var, _)| fresh.contains(&var.id))
                     }
                     _ => false,
                 });
@@ -532,18 +532,14 @@ impl WorkflowDraft {
             return Ok(());
         }
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
-        // Capture the exact port being undone before VariableAdded pops it.
-        let port = undo.and_then(|state| {
-            let (edited, command) = self.history.applied_edits.last()?;
-            let (Command::DeclareWorkflowInput { variable, .. }
-            | Command::DeclareWorkflowOutput { variable, .. }) = command
-            else {
-                return None;
-            };
-            let tokens = &self.editor.document.variables.port_tokens;
-            (*edited == state).then(|| (variable.id.clone(), tokens[&variable.id].clone()))
+        // Keep only the declarations this Undo takes out of the workflow.
+        // This includes implicit locals created by structural edits.
+        let reserved_before = undo.map(|_| {
+            (
+                self.editor.removed_declarations.clone(),
+                self.editor.document.variables.declaration_tokens.clone(),
+            )
         });
-        let reserved_before = undo.map(|_| self.editor.removed_declarations.clone());
         let metadata = projected_metadata
             .as_ref()
             .or(copied_metadata.as_ref())
@@ -617,7 +613,7 @@ impl WorkflowDraft {
         if let Some(projected) = copied_metadata.take() {
             self.metadata.adopt_node_fields(projected);
         }
-        if let (Some(state), Some(reserved_before)) = (undo, reserved_before) {
+        if let (Some(state), Some((reserved_before, mut declarations))) = (undo, reserved_before) {
             if self
                 .history
                 .applied_edits
@@ -639,10 +635,11 @@ impl WorkflowDraft {
                     .difference(&reserved_before)
                     .cloned()
                     .collect();
+                declarations.retain(|id, _| !self.editor.document.variables.by_id.contains_key(id));
                 self.history.redo_edits.push(RedoEdit {
                     command,
                     reservations,
-                    port,
+                    declarations,
                 });
                 self.history.redo_base = Some(after);
             } else {
@@ -698,20 +695,25 @@ impl WorkflowDraft {
         let edit = pending.pop().expect("available redo");
         let mut command = edit.command.clone();
         command.retarget(self.editor.document().revision());
-        for id in &edit.reservations {
-            self.editor.removed_declarations.remove(id);
+        // Copy after Undo can reserve another ID while replaying an
+        // earlier deletion. Reclaim it only for its recorded declaration.
+        let mut released = Vec::new();
+        for id in edit.reservations.iter().chain(edit.declarations.keys()) {
+            if self.editor.removed_declarations.remove(id) {
+                released.push(id.clone());
+            }
         }
         if let Err(error) = self.dispatch_edit(command, true, EditOrigin::Redo) {
-            self.editor
-                .removed_declarations
-                .extend(edit.reservations.iter().cloned());
+            self.editor.removed_declarations.extend(released);
             pending.push(edit);
             self.history.redo_edits = pending;
             return Err(error);
         }
-        if let Some((id, token)) = edit.port {
-            self.editor.document.variables.port_tokens.insert(id, token);
-        }
+        self.editor
+            .document
+            .variables
+            .declaration_tokens
+            .extend(edit.declarations);
         self.history.redo_base = Some(self.editor.history_state());
         self.history.redo_edits = pending;
         Ok(())
