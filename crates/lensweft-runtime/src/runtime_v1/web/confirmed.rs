@@ -43,7 +43,7 @@ fn read_secret(
 ) -> Result<Secret, WebProblem> {
     remaining(end, stopped)?;
     READERS
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < 8).then_some(n + 1)
         })
         .map_err(|_| UNAVAILABLE)?;
