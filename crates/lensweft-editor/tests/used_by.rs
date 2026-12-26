@@ -439,32 +439,51 @@ fn copied_call_cannot_bind_a_replacement_input_after_reopening_the_subflow() {
             scope: Scope::Input,
         },
     });
-    if replacement == Err(EditError::InvalidId) {
-        return;
-    }
-    replacement.unwrap();
-    apply(&mut parent, &reopened);
-    let before = content(&parent);
-    let paste = parent.dispatch(Command::InsertSteps {
-        slot: lensweft_editor::InsertionSlot {
-            workflow: id("flow"),
-            revision: parent.editor().document().revision(),
-            scope: vec![],
-            left: Some(id("call")),
-            right: None,
-        },
-        steps: Box::new(steps),
-        nodes: vec![(id("call"), id("copy"))],
-        locals: vec![(
-            id("dest"),
-            Variable {
-                id: id("copy_dest"),
-                name: "Copy result".into(),
-                ty: Scalar::Text,
-                scope: Scope::Local,
+    assert_eq!(replacement, Err(EditError::InvalidId));
+    parent.dispatch(Command::Undo).unwrap();
+    parent.redo().unwrap();
+    assert!(!parent
+        .open_subflow(&id("tidy"))
+        .unwrap()
+        .editor()
+        .can_allocate_declaration_id(&id("second")));
+
+    // Undo restores the original identity. Renaming it keeps the copy valid.
+    parent.dispatch(Command::Undo).unwrap();
+    let mut restored = parent.open_subflow(&id("tidy")).unwrap();
+    restored
+        .dispatch(Command::RenameVariable {
+            workflow: id("tidy"),
+            revision: restored.editor().document().revision(),
+            variable: id("second"),
+            name: "Renamed".into(),
+        })
+        .unwrap();
+    apply(&mut parent, &restored);
+    parent
+        .dispatch(Command::InsertSteps {
+            slot: lensweft_editor::InsertionSlot {
+                workflow: id("flow"),
+                revision: parent.editor().document().revision(),
+                scope: vec![],
+                left: Some(id("call")),
+                right: None,
             },
-        )],
-    });
-    assert_eq!(content(&parent), before);
-    assert!(paste.is_err());
+            steps: Box::new(steps),
+            nodes: vec![(id("call"), id("copy"))],
+            locals: vec![(
+                id("dest"),
+                Variable {
+                    id: id("copy_dest"),
+                    name: "Copy result".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Local,
+                },
+            )],
+        })
+        .unwrap();
+    assert_eq!(
+        content(&parent)["body"][1]["inputs"]["second"],
+        json!({"kind":"variable","id":"source"})
+    );
 }
