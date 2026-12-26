@@ -518,14 +518,16 @@ impl Studio {
         let selector = format!("call-{group}-{}-{suffix}", port.id.as_str());
         let focus = focus.clone();
         let label = format!("{} · {words}", port.name);
+        let kind = if selected {
+            Button::Primary
+        } else {
+            Button::Secondary
+        };
         let control = Parts::new(theme, Density::Compact)
-            .action(selector.clone(), Button::Secondary, label)
+            .action(selector.clone(), kind, label)
             .aria_toggled(toggled(selected))
             .when(selected, |button| {
-                button
-                    .bg(rgb(theme.ink))
-                    .text_color(rgb(theme.accent_on))
-                    .focus_visible(move |style| theme.primary_focus_ring(style))
+                button.focus_visible(move |style| theme.primary_focus_ring(style))
             })
             .flex_none()
             .max_w_full()
