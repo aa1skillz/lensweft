@@ -1320,7 +1320,12 @@ mod tests {
             cx.simulate_keystrokes("up");
             check(cx, id, selector);
             if matches!(id, "control.break" | "control.continue") {
-                assert!(cx.debug_bounds(&format!("library-add-{id}")).is_none());
+                let add = if id == "control.break" {
+                    "library-add-control.break"
+                } else {
+                    "library-add-control.continue"
+                };
+                assert!(cx.debug_bounds(add).is_none());
                 cx.simulate_keystrokes("enter");
                 check(cx, id, selector);
                 studio.read_with(cx, |s, _| {
