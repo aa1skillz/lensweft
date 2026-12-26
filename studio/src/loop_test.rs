@@ -878,10 +878,12 @@ fn control_leaf_captions_in_steps_and_flowchart(app: &mut TestAppContext) {
     let raw = wire(
         json!([list("parts", "Parts"), text("part", "Part")]),
         json!([
-            each("each", "parts", "part", json!([
-                {"kind":"continue","version":1,"id":"skip"},
-                {"kind":"break","version":1,"id":"leave"}
-            ])),
+            split("split", "parts", "a,b"),
+            each("each", "parts", "part", json!([{
+                "kind":"try","version":1,"id":"attempt","attempts":1,"wait_seconds":0,
+                "body":[{"kind":"continue","version":1,"id":"skip"}],
+                "catch":[{"kind":"break","version":1,"id":"leave"}]
+            }])),
             {"kind":"stop","version":1,"id":"finish"}
         ]),
     );
