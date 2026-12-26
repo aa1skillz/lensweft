@@ -238,6 +238,7 @@ fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext
     studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
     settle(cx);
     assert!(cx.debug_bounds("run-results-old").is_some());
+    assert!(says(cx, "From before your last change"));
     cx.simulate_keystrokes("ctrl-z");
     settle(cx);
     studio.read_with(cx, |s, _| {
