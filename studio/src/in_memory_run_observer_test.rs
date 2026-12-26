@@ -197,7 +197,7 @@ fn a_round_of_a_loop_begins_with_none_of_its_steps_done(app: &mut TestAppContext
         panic!("the workflow opens");
     };
     let draft = Draft::new(document);
-    let mut progress = app.update(|c| Progress::new(&draft, Locale::En, c));
+    let mut progress = app.update(|c| Progress::new(&draft, None, Locale::En, c));
     let mut ordinal = 0;
     let mut say = |progress: &mut Progress, node: &str, phase| {
         progress.observe(StepUpdate {
@@ -239,7 +239,7 @@ fn a_round_of_a_loop_begins_with_none_of_its_steps_done(app: &mut TestAppContext
     assert_eq!(stages(&progress)[0], Done);
 
     // A list without items: nothing in the loop is waited for.
-    let mut progress = app.update(|c| Progress::new(&draft, Locale::En, c));
+    let mut progress = app.update(|c| Progress::new(&draft, None, Locale::En, c));
     say(&mut progress, "each", Phase::Started);
     assert!(!progress.ended());
     say(&mut progress, "each", Phase::Completed);
@@ -256,7 +256,7 @@ fn a_try_shows_what_failed_and_what_took_its_place(app: &mut TestAppContext) {
     use progress::{Progress, Stage};
     let id = |id: &str| Id::new(id).unwrap();
     let draft = try_run_draft("a");
-    let mut progress = app.update(|c| Progress::new(&draft, Locale::En, c));
+    let mut progress = app.update(|c| Progress::new(&draft, None, Locale::En, c));
     let mut ordinal = 0;
     let mut say = |progress: &mut Progress, node: &str, phase| {
         progress.observe(runtime_v1::StepUpdate {
@@ -380,7 +380,7 @@ fn a_lost_run_can_be_closed_and_nothing_else(app: &mut TestAppContext) {
         studio.update_in(test, |s, w, c| {
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
             let (receipt, run) = (active.receipt.clone(), active.identity.run);
-            assert!(!s.apply_in_memory_observation(&receipt, run, vec![], (None, true), w, c));
+            assert!(!s.apply_in_memory_observation(&receipt, run, (vec![], 0), (None, true), w, c));
         });
         test.run_until_parked();
         assert!(test.debug_bounds("run-progress").is_some());

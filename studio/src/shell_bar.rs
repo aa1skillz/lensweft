@@ -672,7 +672,57 @@ impl Studio {
             })
     }
 
-    fn bar_run(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    /// Run, and beside it an arrow with the other ways to run.
+    fn bar_run(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+        let run = self.bar_run_all(shell, theme, cx);
+        let split = div().relative().flex().flex_none().gap(px(1.));
+        // Where the bar has no room for it, the keys and the search have them.
+        if shell.detail == Detail::Tiny {
+            return split.child(run);
+        }
+        let label = self.locale.label(RUN_MENU);
+        let open = self.menu == Some(Menu::Run);
+        let ready = self.can_open_in_memory(cx);
+        let arrow = button_base(theme, "run-menu-trigger")
+            .debug_selector(|| "run-menu-trigger".into())
+            .key_context("RunMenuTrigger")
+            .track_focus(&self.run_menu_trigger)
+            .h(px(shell.control()))
+            .w(px(in_memory_run::RUN_ARROW))
+            .flex_none()
+            .justify_center()
+            .rounded_l_none()
+            .aria_label(label)
+            .aria_expanded(open)
+            .bg(rgb(if open { theme.run_pressed() } else { theme.run }))
+            .child(Icon::Expanded.glyph(theme.on_run).size(px(ARROW)));
+        let arrow = if ready || open {
+            let arrow = arrow
+                .tooltip(tip(theme, label))
+                .hover(move |d| d.bg(rgb(theme.run_hover)))
+                .active(move |d| d.bg(rgb(theme.run_pressed())))
+                .on_click(cx.listener(|s, _, w, c| {
+                    if s.can_open_in_memory(c) && !s.stop_was_just_here(c) {
+                        s.open_menu(Menu::Run, w, c);
+                    }
+                }));
+            self.follow_inline_press(arrow, |s, w, c| s.open_menu(Menu::Run, w, c), cx)
+        } else {
+            arrow
+                .tab_stop(false)
+                .cursor_default()
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .when(self.in_memory.is_some(), |arrow| arrow.opacity(0.55))
+        };
+        split
+            .child(run.rounded_r_none())
+            .child(arrow)
+            .when(open, |d| {
+                d.child(self.choice_menu(Menu::Run, shell, theme, cx))
+            })
+    }
+
+    fn bar_run_all(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let label = self
             .locale
             .label(Msg::Source("Run in memory", "Chạy trong bộ nhớ"));
@@ -704,7 +754,7 @@ impl Studio {
             .w(px(if shell.detail == Detail::Tiny {
                 in_memory_run::TINY_SLOT_WIDTH
             } else {
-                in_memory_run::EXECUTION_SLOT_WIDTH
+                in_memory_run::EXECUTION_SLOT_WIDTH - in_memory_run::RUN_ARROW - 1.
             }))
             .flex_none()
             .justify_center()
@@ -969,4 +1019,5 @@ pub(super) const DATA_HINT: Msg = Msg::Source(
 );
 pub(super) const CHECK: Msg = Msg::Source("Check", "Kiểm tra");
 pub(super) const SAVE: Msg = Msg::Source("Save", "Lưu");
+pub(super) const RUN_MENU: Msg = Msg::Source("More ways to run", "Cách chạy khác");
 pub(super) const WORKFLOW_MENU: Msg = Msg::Source("Workflow menu", "Trình đơn quy trình");

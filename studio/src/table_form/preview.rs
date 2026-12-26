@@ -273,6 +273,7 @@ impl Job {
                 person: None,
                 web: None,
                 script: crate::script::runner(),
+                stepper: None,
             };
             let run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
             let here = run.report.rejected_node.as_ref() == Some(&self.step);

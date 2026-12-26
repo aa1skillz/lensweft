@@ -113,7 +113,7 @@ fn kind_words(value: &Value, locale: Locale) -> String {
     locale.label(Msg::Source(en, vi)).to_owned()
 }
 
-fn value_icon(value: &Value) -> Icon {
+pub(in crate::studio) fn value_icon(value: &Value) -> Icon {
     match value {
         Value::Table(_) => Icon::Table,
         Value::Text(_) => Icon::FormatText,
@@ -124,6 +124,40 @@ fn value_icon(value: &Value) -> Icon {
         Value::Date(_) => Icon::Calendar,
         Value::Json(_) => Icon::Json,
         Value::ListText(_) | Value::Record(_) => Icon::List,
+    }
+}
+
+impl super::Until {
+    /// Under the ending: results of a part must not look like those of all.
+    fn words(&self, status: ExecutionStatus, locale: Locale) -> String {
+        let title = &self.title;
+        let rounds: usize = self.rounds.iter().product();
+        // Without the step it went another way only when it came to its own end.
+        // One that failed or was stopped can have begun the step.
+        if !self.reached && status != ExecutionStatus::Succeeded {
+            return match locale {
+                Locale::En => format!("This run was only up to {title}"),
+                Locale::Vi => format!("Lần chạy này chỉ đến {title}"),
+            };
+        }
+        match (locale, self.reached) {
+            (Locale::En, false) => {
+                format!("{title} was not reached: the workflow went another way")
+            }
+            (Locale::Vi, false) => {
+                format!("Chưa tới {title}: quy trình đã đi đường khác")
+            }
+            (Locale::En, true) if rounds > 1 => {
+                let rounds = locale.quantity(rounds);
+                format!("Only up to {title}, in the first of {rounds} rounds")
+            }
+            (Locale::Vi, true) if rounds > 1 => {
+                let rounds = locale.quantity(rounds);
+                format!("Chỉ đến {title}, ở vòng đầu trong {rounds} vòng")
+            }
+            (Locale::En, true) => format!("Only up to {title}"),
+            (Locale::Vi, true) => format!("Chỉ đến {title}"),
+        }
     }
 }
 
@@ -158,14 +192,14 @@ impl Results {
                 let old = self.previous.as_ref().expect("its items are listed");
                 let (id, value) = &old.report.outputs[at];
                 let name = old.names.get(id).cloned();
+                let run = match old.part {
+                    true => say("Previous run, only a part", "Lần chạy trước, chỉ một phần"),
+                    false => say(PREVIOUS.0, PREVIOUS.1),
+                };
                 (
                     value_icon(value),
                     name.unwrap_or_else(|| id.as_str().to_owned()),
-                    format!(
-                        "{}, {}",
-                        say(PREVIOUS.0, PREVIOUS.1),
-                        kind_words(value, locale)
-                    ),
+                    format!("{run}, {}", kind_words(value, locale)),
                 )
             }
             Item::Rows(at) => {
@@ -260,7 +294,15 @@ impl Studio {
                 ))
             })
         };
-        let spoken = match old {
+        let part = results
+            .until
+            .as_ref()
+            .map(|until| until.words(status, locale));
+        let old = match (part, old) {
+            (Some(part), Some(old)) => Some(format!("{part} · {old}")),
+            (part, old) => part.or(old.map(str::to_owned)),
+        };
+        let spoken = match &old {
             Some(old) => format!("{heading}. {old}"),
             None => heading.clone(),
         };

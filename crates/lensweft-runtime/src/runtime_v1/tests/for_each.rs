@@ -264,6 +264,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             person: None,
             web: None,
             script: None,
+            stepper: None,
             calls: Vec::new(),
         };
         let mut events = Vec::new();

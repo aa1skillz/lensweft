@@ -4,7 +4,7 @@
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 use crate::workbench::{Mode, Side};
-use lensweft_editor::Branch;
+use lensweft_editor::{Branch, WorkflowDocument};
 
 /// A run that ends sooner shows only what it gave, so nothing blinks.
 const SHOWN_AFTER: Duration = Duration::from_millis(300);
@@ -74,19 +74,24 @@ pub(super) struct Progress {
     follows: bool,
 }
 
-fn lines(draft: &Draft, locale: Locale) -> (Vec<Line>, usize) {
+/// `part`: only these steps can run. The others keep their numbers.
+fn lines(draft: &Draft, part: Option<&WorkflowDocument>, locale: Locale) -> (Vec<Line>, usize) {
     struct Walk<'a> {
         draft: &'a Draft,
         locale: Locale,
+        part: Option<&'a WorkflowDocument>,
         lines: Vec<Line>,
         count: usize,
+        kept: usize,
     }
     impl Walk<'_> {
         fn nodes(&mut self, nodes: &[Node], loops: &[Id], arms: &[(Id, Branch, usize)]) {
             for node in nodes {
                 self.count += 1;
                 let is_loop = matches!(node, Node::ForEach { .. });
-                if self.lines.len() < MAX_LINES {
+                let runs = self.part.is_none_or(|part| part.has_step(node.id()));
+                self.kept += usize::from(runs);
+                if runs && self.lines.len() < MAX_LINES {
                     self.lines.push(Line {
                         id: node.id().clone(),
                         title: self.draft.localized_title(node, self.locale).to_owned(),
@@ -113,17 +118,24 @@ fn lines(draft: &Draft, locale: Locale) -> (Vec<Line>, usize) {
     let mut walk = Walk {
         draft,
         locale,
+        part,
         lines: Vec::new(),
         count: 0,
+        kept: 0,
     };
     walk.nodes(draft.document().body(), &[], &[]);
-    let more = walk.count - walk.lines.len();
+    let more = walk.kept - walk.lines.len();
     (walk.lines, more)
 }
 
 impl Progress {
-    pub(super) fn new(draft: &Draft, locale: Locale, c: &App) -> Self {
-        let (lines, more) = lines(draft, locale);
+    pub(super) fn new(
+        draft: &Draft,
+        part: Option<&WorkflowDocument>,
+        locale: Locale,
+        c: &App,
+    ) -> Self {
+        let (lines, more) = lines(draft, part, locale);
         Self {
             lines,
             more,
@@ -353,7 +365,10 @@ impl Studio {
             self.toolbar_stop_available()
                 .then(|| self.runtime_run_trigger.clone()),
         );
-        stops.extend([active.progress.list.clone(), panel.back.clone()]);
+        match active.stepping.as_ref().filter(|_| self.stepping_shows()) {
+            Some(stepping) => stops.extend(stepping.stops()),
+            None => stops.extend([active.progress.list.clone(), panel.back.clone()]),
+        }
         let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
             w.prevent_default();
             c.stop_propagation();
@@ -424,6 +439,7 @@ impl Studio {
                     self.stop_in_memory(w, c);
                 }
             }
+            "f10" if plain => self.step_key_in_run(w, c),
             // A press on Stop that lasts must not close what comes in its place.
             "enter" | "space" if event.is_held => {}
             "escape" if plain => {
@@ -475,6 +491,10 @@ impl Studio {
         theme: Theme,
         c: &Context<Self>,
     ) -> Stateful<Div> {
+        let shape = (room == Room::Line, room == Room::Beside);
+        if let Some(view) = self.stepping_view(active, shape, theme, c) {
+            return view;
+        }
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
@@ -781,6 +801,11 @@ impl Studio {
         progress.follows = false;
         progress.scroll.scroll_to_item(at);
         c.notify();
+        self.show_running_node(&node, w);
+    }
+
+    /// The same without a mark in the list.
+    pub(super) fn show_running_node(&self, node: &Id, w: &mut Window) {
         let controls = self.canvas_controls.borrow();
         let control = controls.get(&format!("node-{}", node.as_str()));
         let control = control.filter(|control| control.drawn && control.focus.is_rendered(w));

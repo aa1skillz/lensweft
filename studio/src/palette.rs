@@ -1,4 +1,5 @@
 // Workspace command search is distinct from the slot-bound action picker.
+use super::in_memory_run::Reach;
 use super::{DraftPin, Studio};
 use crate::catalog::Msg;
 use crate::{
@@ -114,6 +115,9 @@ pub(super) enum Command {
     About,
     Operations,
     LiveExecution,
+    RunAll,
+    RunUpTo,
+    StepByStep,
     Test,
     Debugger,
     Data,
@@ -369,6 +373,24 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "observe runtime operation status theo dõi thực thi",
     ),
     (
+        RunAll,
+        "run.all",
+        Msg::Source("Run", "Chạy"),
+        "start execute play bắt đầu thực thi chạy ctrl+f5",
+    ),
+    (
+        RunUpTo,
+        "run.up_to",
+        Msg::Source("Run up to the chosen step", "Chạy đến bước đã chọn"),
+        "until here part stop after chạy đến đây một phần ctrl+f10",
+    ),
+    (
+        StepByStep,
+        "run.step_by_step",
+        Msg::Source("Step by step", "Từng bước một"),
+        "debug debugger pause next gỡ lỗi dừng bước kế f10",
+    ),
+    (
         Test,
         "draft.test",
         super::check::TITLE,
@@ -538,6 +560,9 @@ impl Command {
     pub(super) fn shortcut(self) -> &'static str {
         match self {
             Test => "F5",
+            RunAll => "Ctrl+F5",
+            RunUpTo => "Ctrl+F10",
+            StepByStep => "F10",
             Focus => "Ctrl+Alt+F",
             Actions => "Ctrl+B",
             Inspector => "Ctrl+Alt+B",
@@ -789,7 +814,10 @@ impl Studio {
                 EditStep => self.can_edit_step(),
                 RenameStep => self.can_rename(),
                 MakeBlock | TakeApart => self.block_reason(*command).is_none(),
+                // Step by step took its place. Its code goes away on its own.
+                Debugger => cfg!(test),
                 ShowData => self.step_with_data().is_some(),
+                RunUpTo => self.run_target().is_some(),
                 SelectAll => draft.is_some_and(|d| !d.root().nodes.is_empty()),
                 Fold | Unfold | FoldOthers | UnfoldAll => {
                     draft.is_some_and(|d| d.fold_commands().any(|useful| useful == *command))
@@ -979,6 +1007,8 @@ impl Studio {
                 | Open
                 | Home
                 | Test
+                | RunAll
+                | RunUpTo
                 | Data
                 | Appearance
                 | ExecutionSettings
@@ -987,6 +1017,15 @@ impl Studio {
         }
         match command {
             Debugger => self.open_debugger(window, cx),
+            RunAll => self.run_as(Reach::All, None, window, cx),
+            StepByStep => self.run_as(Reach::StepByStep, None, window, cx),
+            RunUpTo => match (self.run_target(), self.reason(RunUpTo)) {
+                (Some(step), None) => self.run_as(Reach::UpTo(step), None, window, cx),
+                _ => {
+                    self.set_notice(super::commands::CHOOSE_ONE, false);
+                    cx.notify();
+                }
+            },
             Data => self.toggle_data(window, cx),
             Variables => self.open_variables(window, cx),
             Test => {

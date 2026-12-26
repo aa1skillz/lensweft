@@ -112,6 +112,7 @@ impl Studio {
             Cmd::EditStep,
             Cmd::RenameStep,
             Cmd::ShowData,
+            Cmd::RunUpTo,
             Cmd::CopySteps,
             Cmd::CutSteps,
             Cmd::PasteSteps,

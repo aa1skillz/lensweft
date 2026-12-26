@@ -27,6 +27,9 @@ impl RunMark {
     pub(super) fn view(self, step: &str, scale: f32, theme: Theme) -> Stateful<Div> {
         let selector = format!("r4-run-{}-mark-{step}", self.kind);
         let (icon, tone) = self.glyph;
+        // The run waits here for the user, so this one is seen from afar.
+        let waits = matches!(icon, Icon::Pause);
+        let ink = if waits { theme.workspace } else { tone };
         div()
             .id(selector.clone())
             .debug_selector(move || selector)
@@ -39,8 +42,8 @@ impl RunMark {
             .justify_center()
             .rounded_full()
             .size(px(MARK * scale))
-            .bg(gpui::rgba((tone << 8) | 0x18))
-            .child(icon.glyph(tone).size(px(12. * scale)))
+            .bg(gpui::rgba((tone << 8) | if waits { 0xff } else { 0x18 }))
+            .child(icon.glyph(ink).size(px(12. * scale)))
             .child(self.word(step, theme))
     }
 

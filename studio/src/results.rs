@@ -16,7 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use view::{ITEM, first_rows_words, row_words, shown_text, took_words, with_dots};
+pub(super) use view::{
+    ITEM, first_rows_words, row_words, shown_text, took_words, value_icon, with_dots,
+};
 #[path = "results_view.rs"]
 mod view;
 
@@ -63,6 +65,8 @@ pub(super) enum Item {
 /// What the last run that ended well gave.
 struct Previous {
     report: Arc<RunReport>,
+    /// It ended after a step that the user chose.
+    part: bool,
     names: HashMap<Id, String>,
 }
 
@@ -75,6 +79,17 @@ pub(super) struct Ended {
     pub(super) stopped: bool,
     pub(super) sent_inputs: Vec<SentInput>,
     pub(super) took: Duration,
+    pub(super) until: Option<Until>,
+}
+
+/// A run that ended after a step that the user chose.
+pub(super) struct Until {
+    pub(super) step: Id,
+    pub(super) title: String,
+    /// The run came to the step.
+    pub(super) reached: bool,
+    /// How many rounds each loop around the step has. Only the first one ran.
+    pub(super) rounds: Vec<usize>,
 }
 
 /// The first rows of the step that is chosen in the page Steps.
@@ -90,6 +105,7 @@ pub(super) struct Results {
     stopped: bool,
     sent_inputs: Vec<SentInput>,
     took: Duration,
+    until: Option<Until>,
     ended: Instant,
     summary: Summary,
     /// What a loop made last, so that the run kept its last round only.
@@ -125,6 +141,18 @@ struct ResultsFocus {
     copy: FocusHandle,
 }
 
+/// What a step writes. A loop writes the item of the round.
+pub(super) fn made_by(node: &Node) -> Vec<&Id> {
+    match node {
+        Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } => action.bindings().outputs.values().collect(),
+        Node::Call { outputs, .. } => outputs.values().collect(),
+        _ => node.loop_locals().collect(),
+    }
+}
+
 /// The variables whose value at the end of the run is from a step in a loop. The
 /// workflow can change after the run, so this is known only while it ends.
 fn last_round(draft: &Draft, report: &RunReport) -> HashSet<Id> {
@@ -133,14 +161,7 @@ fn last_round(draft: &Draft, report: &RunReport) -> HashSet<Id> {
         .map(|node| (node, false))
         .collect();
     while let Some((node, repeated)) = pending.pop() {
-        let made: Vec<&Id> = match node {
-            Node::Action {
-                action: Action::Catalog(action),
-                ..
-            } => action.bindings().outputs.values().collect(),
-            Node::Call { outputs, .. } => outputs.values().collect(),
-            _ => node.loop_locals().collect(),
-        };
+        let made = made_by(node);
         let repeated = repeated || matches!(node, Node::ForEach { .. });
         steps.insert(node.id(), (repeated, made));
         let arms = node.arms().flat_map(|(_, nodes)| nodes);
@@ -179,6 +200,7 @@ impl Results {
             stopped,
             sent_inputs,
             took,
+            until,
         } = ended;
         // A stopped run gives nothing, not even by its steps. The log stays.
         if stopped || report.terminal == Terminal::Stopped {
@@ -220,6 +242,13 @@ impl Results {
             Some((step, std::cmp::Reverse(*at)))
         };
         let tables = || items.iter().filter(table);
+        // The user asked for this step.
+        let chosen = until.as_ref().and_then(|until| {
+            let at = { report.tables.iter() }.rposition(|table| table.node == until.step)?;
+            let chosen = item_at(&report, at)?;
+            items.iter().find(|item| **item == chosen)
+        });
+        let item = item.or(chosen);
         let item = item.or_else(|| tables().filter(made).max_by_key(step));
         let item = item.or_else(|| tables().max_by_key(step));
         let item = item.or_else(|| items.iter().rev().find(output));
@@ -229,6 +258,7 @@ impl Results {
         Self {
             pin,
             identity,
+            until,
             names: names(draft),
             summary,
             last_round: last_round(draft, &report),
@@ -279,6 +309,7 @@ impl Results {
         }
         Some(Previous {
             report: self.report,
+            part: self.until.is_some(),
             names: self.names,
         })
     }
@@ -518,7 +549,7 @@ pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
 
 /// Names can repeat. Only then the place that a name has in the workflow says
 /// which one it is.
-fn names(draft: &Draft) -> HashMap<Id, String> {
+pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
     let variables = draft.document().variables();
     let counts = file_form::name_counts(variables);
     let named = variables.iter().map(|variable| {
@@ -884,6 +915,7 @@ impl Studio {
             stopped: false,
             sent_inputs: std::mem::take(&mut old.sent_inputs),
             took: old.took,
+            until: None,
         };
         self.show_ended_run(ended, window, cx);
     }

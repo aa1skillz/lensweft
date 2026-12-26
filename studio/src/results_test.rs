@@ -282,6 +282,8 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
         let parts = [place, "result-rows", "search-commands"];
         let before = parts.map(|part| cx.debug_bounds(part).expect(part));
         let run = cx.debug_bounds("runtime-v1-run").unwrap();
+        // Stop has the place of Run and of the arrow beside it.
+        let run = run.union(&cx.debug_bounds("run-menu-trigger").unwrap());
         cx.executor().advance_clock(RUN_AFTER_STOP);
         studio.update_in(cx, |s, w, c| s.run_and_hold(w, c));
         settle(cx);
@@ -313,6 +315,41 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
     assert!(cx.debug_bounds("run-export-save").is_none());
+}
+
+/// Results of a part never look like those of all, not even after the next run.
+#[gpui::test]
+fn a_part_stays_a_part_and_tells_no_wrong_reason(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let part = |cx: &mut VisualTestContext, reached: bool| {
+        studio.update(cx, |s, c| {
+            s.results.as_mut().unwrap().until = Some(Until {
+                step: id("trim"),
+                title: "Trim text".into(),
+                reached,
+                rounds: Vec::new(),
+            });
+            c.notify();
+        });
+        settle(cx);
+    };
+    end(&studio, cx, None, vec![("first", table(3, 2))]);
+    part(cx, true);
+    assert!(says(cx, "Only up to Trim text"));
+    let failed = Terminal::Failed(lensweft_runtime::runtime_v1::Failure::Limit);
+    end(&studio, cx, Some(failed), vec![]);
+    assert!(says(cx, "Previous run, only a part, 3 rows"));
+
+    // The step itself can be what failed: the workflow went no other way.
+    part(cx, false);
+    assert!(says(cx, "This run was only up to Trim text"));
+    assert!(!says(cx, "went another way"));
+    end(&studio, cx, Some(Terminal::Stopped), vec![]);
+    part(cx, false);
+    assert!(!says(cx, "went another way"));
+    end(&studio, cx, Some(Terminal::Succeeded), vec![]);
+    part(cx, false);
+    assert!(says(cx, "went another way"));
 }
 
 /// Two presses, one after the other, are one run: its results stay.

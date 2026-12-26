@@ -11,7 +11,7 @@ use std::{
 };
 
 /// An answer is seen at most this much later. Stop is seen at once.
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
+pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// What a step asks. The text comes from the workflow and its data: show it as
 /// plain text, and never as part of the application itself.
