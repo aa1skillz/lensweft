@@ -197,18 +197,19 @@ fn ran(s: &Studio) -> Vec<String> {
 #[std::prelude::v1::test]
 fn list_preview_distinguishes_whitespace_literals_and_controls() {
     let items = vec![
-        " x\r\n\t ".to_owned(),
+        " x x\r\n\t ".to_owned(),
         r#"\n\u{a}""#.to_owned(),
-        "↵␍⇥…\0\u{202e}\u{2028}\u{206a}".to_owned(),
+        "·↵␍⇥…\0\u{202e}\u{2028}\u{206a}".to_owned(),
         String::new(),
     ];
     let preview = list_preview(&items, LIST_LETTERS);
     assert_eq!(
         preview,
-        r#"[" x␍↵⇥ ", "\\n\\u{a}\"", "\u{21b5}\u{240d}\u{21e5}\u{2026}\u{0}\u{202e}\u{2028}\u{206a}", ""]"#
+        r#"["·x x␍↵⇥·", "\\n\\u{a}\"", "\u{b7}\u{21b5}\u{240d}\u{21e5}\u{2026}\u{0}\u{202e}\u{2028}\u{206a}", ""]"#
     );
     assert!(!preview.chars().any(crate::value_preview::unsafe_format));
     assert_eq!(list_preview(&[], LINE_LETTERS), "[]");
+    assert_eq!(list_preview(&["  ".to_owned()], LINE_LETTERS), r#"["··"]"#);
 }
 
 #[std::prelude::v1::test]

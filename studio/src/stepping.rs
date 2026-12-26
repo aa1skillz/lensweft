@@ -62,19 +62,30 @@ fn list_preview(parts: &[String], limit: usize) -> String {
                 push(", ")?;
             }
             push("\"")?;
-            for ch in part.chars() {
+            // Mark spaces at the edges of the previewed prefix, inspecting
+            // only as far into the item as could fit in the preview.
+            let trailing = part
+                .char_indices()
+                .take(limit + 1)
+                .filter(|(_, ch)| *ch != ' ')
+                .last()
+                .map_or(0, |(offset, ch)| offset + ch.len_utf8());
+            let mut leading = true;
+            for (offset, ch) in part.char_indices() {
                 match ch {
+                    ' ' if leading || offset >= trailing => push("·")?,
                     '\n' => push("↵")?,
                     '\r' => push("␍")?,
                     '\t' => push("⇥")?,
                     '\\' => push("\\\\")?,
                     '"' => push("\\\"")?,
-                    '↵' | '␍' | '⇥' | '…' => push(&ch.escape_unicode().to_string())?,
+                    '·' | '↵' | '␍' | '⇥' | '…' => push(&ch.escape_unicode().to_string())?,
                     ch if crate::value_preview::unsafe_format(ch) => {
                         push(&ch.escape_unicode().to_string())?;
                     }
                     ch => push(ch.encode_utf8(&mut [0; 4]))?,
                 }
+                leading &= ch == ' ';
             }
             push("\"")?;
         }
