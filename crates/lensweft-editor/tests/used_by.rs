@@ -668,13 +668,9 @@ fn paste_call(
     assert_eq!(parent.can_redo(), can_redo, "preview changed Redo");
 
     // These small fixtures are within the file-size limit, which only dispatch checks.
-    let applied = parent.dispatch(command);
-    assert_eq!(
-        preview.is_ok(),
-        applied.is_ok(),
-        "paste preview {preview:?} disagrees with dispatch {applied:?}",
-    );
-    applied
+    let applied = parent.dispatch_step_edit(command);
+    assert_eq!(preview, applied, "paste preview disagrees with Studio paste");
+    applied.map_err(Into::into)
 }
 
 #[test]

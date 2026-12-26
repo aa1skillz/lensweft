@@ -401,6 +401,14 @@ impl WorkflowDraft {
     /// Whether the steps would take this edit, tried on a copy. Nothing changes,
     /// and only the edit itself can tell that the file would get too large.
     pub fn would_take(&self, command: Command) -> Result<(), DraftEditError> {
+        // Paste must also survive reopening with the current subflow ports
+        // and copied metadata. Other edits can still shape an incomplete draft.
+        if matches!(command, Command::InsertSteps { .. }) {
+            return match self.detached().dispatch_step_edit(command) {
+                Err(DraftEditError::WireTooLarge) => Ok(()),
+                result => result,
+            };
+        }
         self.editor
             .detached()
             .dispatch_with_authoring_wire(command, EditOrigin::Draft, true, |_| Ok(()))
