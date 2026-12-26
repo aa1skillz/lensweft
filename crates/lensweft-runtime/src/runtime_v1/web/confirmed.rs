@@ -91,8 +91,7 @@ pub struct ConfirmedWeb<'a> {
     pub confirmed: &'a [WebNeed],
     pub connections: &'a [Connection],
     pub store: Store,
-    /// Check the same run's Stop and deadline while grants has no Budget.
-    /// The grants interface can report cancellation only as a refusal.
+    /// Additional host cancellation independent of the runtime's run control.
     pub preflight_stopped: &'a dyn Fn() -> bool,
     pub send: WebGet,
 }
@@ -140,10 +139,15 @@ impl WebHost for ConfirmedWeb<'_> {
             return Err(WebRefusal::NotConfirmed);
         }
         // Reject missing secrets even in untaken branches. Keep none in the plan.
-        let end = Instant::now() + Duration::from_secs(5);
-        self.credentials(need, end, self.preflight_stopped)
-            .map(drop)
-            .map_err(|_| WebRefusal::NoConnection)
+        let end = claim
+            .deadline
+            .expires_at()
+            .min(Instant::now() + Duration::from_secs(5));
+        self.credentials(need, end, &|| {
+            (claim.stopped)() || (self.preflight_stopped)()
+        })
+        .map(drop)
+        .map_err(|_| WebRefusal::NoConnection)
     }
 
     fn get(

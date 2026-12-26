@@ -641,6 +641,8 @@ mod invoices {
             let start = Instant::now();
             if case == "preflight" {
                 let claim = WebClaim {
+                    deadline: Deadline::after(Duration::from_secs(20)).unwrap(),
+                    stopped: &|| false,
                     calls: &need.calls,
                     node: &need.node,
                     server: &need.server,
