@@ -19846,6 +19846,28 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
         assert_eq!(snapshot(&studio, cx), before);
     };
     let hit = "binding-destination-match-table_target";
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                window.simulate_next_frame(app);
+                window.refresh();
+                window.draw(app).clear(app);
+            });
+        }
+    };
+    let assert_target_visible = |cx: &mut VisualTestContext| {
+        let center = cx.debug_bounds(hit).expect("Excel Table result").center();
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            let outer = form.scroll.bounds();
+            let inner = form.destination_filter.as_ref().unwrap().scroll.bounds();
+            assert!(
+                outer.contains(&center) && inner.contains(&center),
+                "target {center:?} outside form {outer:?} or filter {inner:?}"
+            );
+        });
+    };
     search(cx, "du lieu");
     for id in [
         "binding-destination-match-table_current",
@@ -19867,6 +19889,11 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
     });
     assert!(a11y.contains("Dữ liệu · table_target"));
     assert!(a11y.contains(Locale::Vi.label(Msg::BindingOutput)));
+    // The third match can extend below the form viewport into the footer.
+    cx.simulate_keystrokes("tab tab tab");
+    draw(cx);
+    selected(cx, "table_current");
+    assert_target_visible(cx);
     click(cx, hit);
     selected(cx, "table_target");
     assert_eq!(snapshot(&studio, cx), before);
@@ -19885,18 +19912,9 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
             .clone()
     });
     cx.simulate_keystrokes("tab");
-    let draw = |cx: &mut VisualTestContext| {
-        for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update(|window, app| {
-                window.simulate_next_frame(app);
-                window.refresh();
-                window.draw(app).clear(app);
-            });
-        }
-    };
     draw(cx);
     let pos = cx.debug_bounds(hit).expect("exact stable result").center();
+    assert_target_visible(cx);
     assert!(
         cx.debug_bounds("binding-destination-match-table_other")
             .is_none()
@@ -19933,6 +19951,7 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
     selected(cx, "table_current");
     assert_eq!(snapshot(&studio, cx), before);
 
+    assert_target_visible(cx);
     click(cx, hit);
     selected(cx, "table_target");
     assert_eq!(snapshot(&studio, cx), before);
