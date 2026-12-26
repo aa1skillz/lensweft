@@ -26,11 +26,10 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: rusqlite
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-  - package-ecosystem: cargo
-    directory: /studio
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    groups:
-      cargo-studio:
-        patterns: ["*"]
+      # sha2 0.11 has no `compress` feature, which the queue's resumable hash (format5/obs.rs) uses.
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  # No entry for /studio: its manifest patches in .gpui-kit/, which kit/prepare.py makes and the
+  # repository does not hold, so Dependabot cannot resolve it and every run failed. Update those
+  # dependencies by hand. The studio lock also holds the root crates' exact pins, so a cargo-root
+  # proposal that moves a pin needs studio/Cargo.lock brought up to date before its checks can pass.
