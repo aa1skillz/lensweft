@@ -604,6 +604,45 @@ fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_workflow_stop_hides_this_runs_rows_but_keeps_the_log_and_previous_table(
+    app: &mut TestAppContext,
+) {
+    use serde_json::json;
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    let log = json!({"kind":"action","id":"say","action":"system.log","version":1,
+        "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"Read"}}},"outputs":{}});
+    let stop = json!({"kind":"stop","id":"finish","version":1});
+    let mut report = result_export::tests::read_report(b"Item\nTea\nInk\n", vec![log, stop]);
+    let (reader, output) = (id("reader"), id("table"));
+    assert_eq!(report.terminal, Terminal::WorkflowStopped);
+    assert_eq!(
+        report.first_rows.get(&reader, &output).unwrap().rows[1][0].text,
+        "Ink"
+    );
+    assert_eq!(report.tables[0].rows, 2);
+    studio.update_in(cx, |s, w, c| {
+        let old = s.last_report().unwrap();
+        report.workflow_id = old.workflow_id.clone();
+        report.revision = old.revision;
+        report.generation = old.generation;
+        s.replace_report(report, w, c);
+        let results = s.results.as_ref().unwrap();
+        assert_eq!(results.status(), ExecutionStatus::WorkflowStopped);
+        assert_eq!(results.report.events.last().unwrap().node, id("finish"));
+        assert_eq!(results.report.log.entries.len(), 1);
+        assert!(results.report.outputs.is_empty() && results.report.tables.is_empty());
+        assert!(results.report.first_rows.get(&reader, &output).is_none());
+        assert!(!s.run_has_rows_of(&reader) && s.kept_table(&output).is_none());
+        let items: Vec<_> = results.items.iter().map(|(item, _)| *item).collect();
+        assert_eq!(items, [Item::Log, Item::Previous(0)]);
+    });
+    settle(cx);
+    click(cx, "result-previous-first");
+    assert!(says(cx, "Previous run, 3 rows"));
+}
+
+#[gpui::test]
 fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
     use lensweft_runtime::runtime_v1::StepTable;
     let (studio, cx) = ran(app, (1440., 900.));

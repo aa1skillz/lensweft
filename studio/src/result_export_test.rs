@@ -31,17 +31,24 @@ impl FileHost for Memory<'_> {
 }
 
 /// Read through the shipped Runtime V1 CSV entry point, with synthetic bytes as the file.
-pub(in crate::studio) fn read_table(bytes: &[u8]) -> DataTable {
+pub(in crate::studio) fn read_report(
+    bytes: &[u8],
+    after: Vec<serde_json::Value>,
+) -> lensweft_runtime::runtime_v1::RunReport {
+    let mut body = vec![
+        json!({"id":"reader","kind":"action","action":"csv.read","version":1,
+        "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}}},
+        "outputs":{"table":"table"}}),
+    ];
+    body.extend(after);
     let wire = serde_json::to_vec(&json!({
         "schema_version":1,"workflow_id":"export","name":"Export","revision":1,
         "resources":[],"subflows":[],"layout":{"positions":{}},
         "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"}],
-        "body":[{"id":"reader","kind":"action","action":"csv.read","version":1,
-            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}}},
-            "outputs":{"table":"table"}}]
+        "body":body
     }))
     .unwrap();
-    let mut report = run_with(
+    run_with(
         Request {
             workflow: &wire,
             workflow_id: &Id::new("export").unwrap(),
@@ -57,7 +64,11 @@ pub(in crate::studio) fn read_table(bytes: &[u8]) -> DataTable {
             ..Host::default()
         },
         &|_| {},
-    );
+    )
+}
+
+pub(in crate::studio) fn read_table(bytes: &[u8]) -> DataTable {
+    let mut report = read_report(bytes, vec![]);
     assert_eq!(report.terminal, Terminal::Succeeded);
     let (_, Value::Table(table)) = report.outputs.pop().unwrap() else {
         panic!("table output")
