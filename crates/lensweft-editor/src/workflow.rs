@@ -37,7 +37,7 @@ use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
-use crate::{Command, EditError, EditorSession, Id, Orientation, Subflow};
+use crate::{Command, EditError, EditOrigin, EditorSession, Id, Orientation, Subflow};
 
 pub use blocks::StepBlock;
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
@@ -390,12 +390,12 @@ impl WorkflowDraft {
     }
 
     pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
-        self.dispatch_edit(command, false)
+        self.dispatch_edit(command, false, EditOrigin::Draft)
     }
 
     /// Preserve the unavailable binding's exact variable and consumer IDs.
     pub fn dispatch_step_edit(&mut self, command: Command) -> Result<(), DraftEditError> {
-        self.dispatch_edit(command, true)
+        self.dispatch_edit(command, true, EditOrigin::Draft)
     }
 
     /// Whether the steps would take this edit, tried on a copy. Nothing changes,
@@ -403,7 +403,7 @@ impl WorkflowDraft {
     pub fn would_take(&self, command: Command) -> Result<(), DraftEditError> {
         self.editor
             .detached()
-            .dispatch_with_authoring_wire(command, true, true, |_| Ok(()))
+            .dispatch_with_authoring_wire(command, EditOrigin::Draft, true, |_| Ok(()))
             .map_err(DraftEditError::Edit)
     }
 
@@ -411,6 +411,7 @@ impl WorkflowDraft {
         &mut self,
         command: Command,
         binding_detail: bool,
+        origin: EditOrigin,
     ) -> Result<(), DraftEditError> {
         let before = self.editor.history_state();
         // Every dispatched edit can be redone, so undoing a plain step or a
@@ -540,7 +541,7 @@ impl WorkflowDraft {
         );
         let mut wire_too_large = false;
         self.editor
-            .dispatch_with_authoring_wire(command, true, binding_detail, |candidate| {
+            .dispatch_with_authoring_wire(command, origin, binding_detail, |candidate| {
                 let regrouped = blocks.as_ref().map(|edit| {
                     let mut metadata = metadata.without_nodes(&[]);
                     edit.apply(&mut metadata, candidate.document().body());
@@ -679,7 +680,7 @@ impl WorkflowDraft {
         for id in &edit.reservations {
             self.editor.removed_declarations.remove(id);
         }
-        if let Err(error) = self.dispatch_step_edit(command) {
+        if let Err(error) = self.dispatch_edit(command, true, EditOrigin::Redo) {
             self.editor
                 .removed_declarations
                 .extend(edit.reservations.iter().cloned());

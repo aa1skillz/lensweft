@@ -945,6 +945,13 @@ impl HistoryStateId {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditOrigin {
+    Session,
+    Draft,
+    Redo,
+}
+
 pub struct EditorSession {
     document: WorkflowDocument,
     orientation: Orientation,
@@ -1089,16 +1096,22 @@ impl EditorSession {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
-        self.dispatch_with_authoring_wire(command, false, false, workflow::validate_extract_wire)
+        self.dispatch_with_authoring_wire(
+            command,
+            EditOrigin::Session,
+            false,
+            workflow::validate_extract_wire,
+        )
     }
 
     pub(crate) fn dispatch_with_authoring_wire(
         &mut self,
         command: Command,
-        persisted_draft: bool,
+        origin: EditOrigin,
         binding_detail: bool,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
+        let persisted_draft = origin != EditOrigin::Session;
         // Multi-step authoring requires the full persisted workflow encoder,
         // not EditorSession's narrower extract-wire entry point.
         if (command.is_of_steps()
@@ -1424,11 +1437,11 @@ impl EditorSession {
                         }
                 ));
         if !guarded_excel && !guarded_word && !check_wire && !guarded_text && !guarded_if {
-            return self.dispatch_command(command);
+            return self.dispatch_command(command, origin);
         }
 
         let result = self.preflight_authoring_edit_inner(
-            |candidate| candidate.dispatch_command(command),
+            |candidate| candidate.dispatch_command(command, origin),
             |candidate| {
                 if guarded_excel {
                     workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
@@ -1496,7 +1509,7 @@ impl EditorSession {
         Ok(())
     }
 
-    fn dispatch_command(&mut self, command: Command) -> Result<(), EditError> {
+    fn dispatch_command(&mut self, command: Command, origin: EditOrigin) -> Result<(), EditError> {
         match command {
             Command::AddVariable {
                 workflow,
@@ -1780,7 +1793,7 @@ impl EditorSession {
                 subflows,
             } => {
                 self.check_target(&workflow, revision)?;
-                self.set_subflows(subflows)
+                self.set_subflows(subflows, origin)
             }
             Command::DeleteTry {
                 workflow,
@@ -2191,17 +2204,32 @@ impl EditorSession {
         Ok(())
     }
 
-    fn set_subflows(&mut self, subflows: Vec<Subflow>) -> Result<(), EditError> {
+    fn set_subflows(
+        &mut self,
+        subflows: Vec<Subflow>,
+        origin: EditOrigin,
+    ) -> Result<(), EditError> {
         // A retained or externally supplied draft may predate the reservation.
         // Redo releases only the IDs reserved by Undo of that exact edit.
-        let declared = |flow: Option<&Subflow>, id: &Id| {
-            flow.is_some_and(|one| one.document.variables.by_id.contains_key(id))
+        let scope = |flow: Option<&Subflow>, id: &Id| {
+            let variables = &flow?.document.variables;
+            variables
+                .by_id
+                .get(id)
+                .map(|at| variables.ordered[*at].scope)
         };
+        let copied = self.copied_call_variables.lock().unwrap();
         for subflow in &subflows {
             let current = self.document.subflow(subflow.document.id());
             for variable in subflow.document.variables() {
-                if self.removed_declarations.contains(&variable.id)
-                    && !declared(current, &variable.id)
+                // Undo may have restored a Local under a copied port's ID.
+                // Only the original edit can replay that scope transition.
+                let previous = scope(current, &variable.id);
+                if (previous.is_none() && self.removed_declarations.contains(&variable.id))
+                    || (origin != EditOrigin::Redo
+                        && matches!(variable.scope, Scope::Input | Scope::Output)
+                        && previous.is_some_and(|old| old != variable.scope)
+                        && copied.contains(&variable.id))
                 {
                     return Err(EditError::InvalidId);
                 }
@@ -2215,11 +2243,10 @@ impl EditorSession {
         let state = self.last_issued.next()?;
         // Undo can restore an older Local with the same ID as a copied port.
         // Retire it again on removal, but allow reuse of unrelated locals.
-        let copied = self.copied_call_variables.lock().unwrap();
         for subflow in self.document.subflows() {
             let next = changed.subflow(subflow.document.id());
             for port in subflow.document.variables() {
-                if !declared(next, &port.id)
+                if scope(next, &port.id).is_none()
                     && (matches!(port.scope, Scope::Input | Scope::Output)
                         || copied.contains(&port.id))
                 {
