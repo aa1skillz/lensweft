@@ -2218,9 +2218,7 @@ impl EditorSession {
         for subflow in self.document.subflows() {
             let next = changed.subflow(subflow.document.id());
             for port in subflow.document.variables() {
-                if matches!(port.scope, Scope::Input | Scope::Output)
-                    && !declared(next, &port.id)
-                {
+                if matches!(port.scope, Scope::Input | Scope::Output) && !declared(next, &port.id) {
                     self.removed_declarations.insert(port.id.clone());
                 }
             }
