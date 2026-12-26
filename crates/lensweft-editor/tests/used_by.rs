@@ -1,6 +1,7 @@
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow},
-    Action, CatalogAction, Id, MessagePart, Node, Scalar, Scope, Variable, WorkflowDocument,
+    workflow::{decode, OpenedWorkflow, WorkflowDraft},
+    Action, CatalogAction, Command, EditError, Id, MessagePart, Node, Scalar, Scope, Variable,
+    WorkflowDocument,
 };
 use serde_json::json;
 
@@ -52,13 +53,14 @@ fn reads_by_id_once_per_step_in_document_order_without_mutation() {
     assert_eq!(document, before);
 }
 
-#[test]
-fn call_reads_arguments_once_and_keeps_callee_declarations_separate() {
+fn call_draft() -> WorkflowDraft {
     let flow = json!({
         "schema_version": 1, "workflow_id": "flow", "name": "Flow", "revision": 1,
         "layout": {"positions": {}}, "resources": [],
         "variables": [
             {"id":"source","name":"Source","type":"Text","scope":"input"},
+            {"id":"unused","name":"Unused","type":"Integer","scope":"input",
+             "default":{"type":"Integer","value":42}},
             {"id":"dest","name":"Result","type":"Text","scope":"local"}
         ],
         "body": [{"kind":"call","version":1,"id":"call","subflow":"tidy",
@@ -79,6 +81,12 @@ fn call_reads_arguments_once_and_keeps_callee_declarations_separate() {
     else {
         panic!("editable workflow")
     };
+    draft
+}
+
+#[test]
+fn call_reads_arguments_once_and_keeps_callee_declarations_separate() {
+    let draft = call_draft();
     let document = draft.editor().document();
     assert_eq!(
         document.input_used_by(&id("source")).unwrap(),
@@ -88,4 +96,75 @@ fn call_reads_arguments_once_and_keeps_callee_declarations_separate() {
     assert_eq!(document.input_used_by(&id("first")), None);
     let callee = &document.subflow(&id("tidy")).unwrap().document;
     assert_eq!(callee.input_used_by(&id("first")).unwrap(), [&id("trim")]);
+}
+
+fn remove(workflow: &str, revision: u64, variable: &str) -> Command {
+    Command::RemoveWorkflowInput {
+        workflow: id(workflow),
+        revision,
+        variable: id(variable),
+    }
+}
+
+#[test]
+fn removing_an_unused_input_round_trips_and_restores_its_position_and_default() {
+    let mut draft = call_draft();
+    let before = draft.editor().document().clone();
+    draft.dispatch(remove("flow", 1, "unused")).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 1);
+    let after = draft.editor().document();
+    assert_eq!(after.revision(), 2);
+    assert_eq!(after.saved_value(&id("unused")), None);
+    assert_eq!(after.input_used_by(&id("unused")), None);
+    assert_eq!(after.input_used_by(&id("dest")), None);
+    let mut remaining = before.variables().to_vec();
+    remaining.remove(1);
+    assert_eq!(after.variables(), remaining);
+    let bytes = draft.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(back) = decode(&bytes).unwrap() else {
+        panic!("editable workflow")
+    };
+    assert_eq!(back.editor().document(), after);
+
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 0);
+    let restored = draft.editor().document();
+    assert_eq!(restored.variables(), before.variables());
+    assert_eq!(restored.input_used_by(&id("unused")), Some(vec![]));
+    let key = id("unused");
+    assert!(before.saved_value(&key).is_some());
+    assert_eq!(restored.saved_value(&key), before.saved_value(&key));
+    draft.redo().unwrap();
+    assert!(!draft.can_redo());
+    assert_eq!(draft.editor().undo_depth(), 1);
+    assert_eq!(draft.editor().document().variables(), remaining);
+    assert_eq!(draft.editor().document().saved_value(&key), None);
+}
+
+#[test]
+fn refused_input_removals_preserve_bytes_and_redo() {
+    let mut draft = call_draft();
+    draft.dispatch(remove("flow", 1, "unused")).unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    let before = draft.to_bytes().unwrap();
+    let revision = draft.editor().document().revision();
+    for (command, error) in [
+        (remove("other", revision, "unused"), EditError::WrongWorkflow),
+        (
+            remove("flow", 1, "unused"),
+            EditError::StaleRevision {
+                expected: 1,
+                actual: revision,
+            },
+        ),
+        (remove("flow", revision, "source"), EditError::InvalidBinding),
+        (remove("flow", revision, "dest"), EditError::InvalidScope),
+        (remove("flow", revision, "missing"), EditError::InvalidScope),
+    ] {
+        assert_eq!(draft.dispatch(command), Err(error));
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(draft.can_redo());
+    }
+    draft.redo().unwrap();
 }
