@@ -13,6 +13,8 @@ const SLOW: Duration = Duration::from_millis(300);
 const ROWS_HEIGHT: f32 = 196.;
 /// More characters of a value than one line of the list ever shows.
 const LINE_LETTERS: usize = 80;
+/// The expanded list preview has the same limit as other text excerpts.
+const LIST_LETTERS: usize = 160;
 /// A name and a value with no more characters than this are both whole in the line.
 const WHOLE_LETTERS: usize = 24;
 
@@ -31,6 +33,8 @@ enum Seen {
     Text {
         icon: Icon,
         text: String,
+        /// Lists are clipped between whole display tokens at both widths.
+        list_line: Option<String>,
         /// Where a file is on this computer. A screen reader's tree is kept
         /// free of it, as on the card.
         path: bool,
@@ -39,6 +43,47 @@ enum Seen {
 
 fn cut(text: &ShortText) -> String {
     format!("{}{}", text.text, if text.cut { "…" } else { "" })
+}
+
+/// Quote each item so empty text and item boundaries stay visible. Escape
+/// literal cue glyphs and backslashes so they cannot impersonate whitespace.
+fn list_preview(parts: &[String], limit: usize) -> String {
+    let mut shown = String::new();
+    let mut left = limit;
+    let mut push = |token: &str| -> Result<(), ()> {
+        left = left.checked_sub(token.chars().count()).ok_or(())?;
+        shown.push_str(token);
+        Ok(())
+    };
+    let complete = (|| {
+        push("[")?;
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                push(", ")?;
+            }
+            push("\"")?;
+            for ch in part.chars() {
+                match ch {
+                    '\n' => push("↵")?,
+                    '\r' => push("␍")?,
+                    '\t' => push("⇥")?,
+                    '\\' => push("\\\\")?,
+                    '"' => push("\\\"")?,
+                    '↵' | '␍' | '⇥' | '…' => push(&ch.escape_unicode().to_string())?,
+                    ch if crate::value_preview::unsafe_format(ch) => {
+                        push(&ch.escape_unicode().to_string())?;
+                    }
+                    ch => push(ch.encode_utf8(&mut [0; 4]))?,
+                }
+            }
+            push("\"")?;
+        }
+        push("]")
+    })();
+    if complete.is_err() {
+        shown.push('…');
+    }
+    shown
 }
 
 impl Seen {
@@ -69,11 +114,17 @@ impl Seen {
             Value::Text(text) => {
                 results::with_dots(&run_results::excerpt(text, false), run_results::readable)
             }
+            Value::ListText(parts) => list_preview(parts, LIST_LETTERS),
             value => run_results::excerpt(&results::shown_text(value, locale), false),
+        };
+        let list_line = match value {
+            Value::ListText(parts) => Some(list_preview(parts, LINE_LETTERS)),
+            _ => None,
         };
         Some(Self::Text {
             icon: results::value_icon(value),
             text,
+            list_line,
             path,
         })
     }
@@ -89,6 +140,10 @@ impl Seen {
     fn line(&self, locale: Locale) -> String {
         match self {
             Self::Table { rows, .. } => results::row_words(*rows, locale),
+            Self::Text {
+                list_line: Some(line),
+                ..
+            } => line.clone(),
             Self::Text { text, .. } => {
                 let mut line = text.lines();
                 let first: String = line

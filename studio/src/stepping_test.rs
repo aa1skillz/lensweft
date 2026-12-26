@@ -194,6 +194,73 @@ fn ran(s: &Studio) -> Vec<String> {
     nodes
 }
 
+#[test]
+fn list_preview_distinguishes_whitespace_literals_and_controls() {
+    let items = vec![
+        " x\r\n\t ".to_owned(),
+        r#"\n\u{a}""#.to_owned(),
+        "↵␍⇥…\0\u{202e}\u{2028}\u{206a}".to_owned(),
+        String::new(),
+    ];
+    let preview = list_preview(&items, LIST_LETTERS);
+    assert_eq!(
+        preview,
+        r#"[" x␍↵⇥ ", "\\n\\u{a}\"", "\u{21b5}\u{240d}\u{21e5}\u{2026}\u{0}\u{202e}\u{2028}\u{206a}", ""]"#
+    );
+    assert!(!preview.chars().any(crate::value_preview::unsafe_format));
+    assert_eq!(list_preview(&[], LINE_LETTERS), "[]");
+}
+
+#[test]
+fn list_preview_bounds_many_items_and_long_multibyte_text() {
+    for limit in [LINE_LETTERS, LIST_LETTERS] {
+        let long = ["ắ".repeat(limit * 2)];
+        assert_eq!(
+            list_preview(&long, limit),
+            format!("[\"{}…", "ắ".repeat(limit - 2))
+        );
+        let many = vec![String::new(); limit * 2];
+        let shown = list_preview(&many, limit);
+        assert!(shown.starts_with(r#"["", """#));
+        assert!(shown.ends_with('…'));
+        assert!(shown.chars().count() <= limit + 1);
+        let long_escape = [format!("{}\\", "a".repeat(limit - 3))];
+        assert_eq!(
+            list_preview(&long_escape, limit),
+            format!("[\"{}…", "a".repeat(limit - 3))
+        );
+    }
+}
+
+#[gpui::test]
+fn stepping_list_preview_is_compact_and_keeps_the_result_bytes(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    wire["variables"][3]["scope"] = json!("output");
+    let input = "x\n,y\t,\\n,";
+    wire["body"][1]["inputs"]["text"] = said("Text", json!(input));
+    let (studio, cx) = mount(app, (520., 430.), serde_json::to_vec(&wire).unwrap());
+    for step in ["first", "split", "every"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+    let expected = r#"["x↵", "y⇥", "\\n", ""]"#;
+    assert_eq!(
+        studio.read_with(cx, |s, _| fresh(s)),
+        vec![("Parts".to_owned(), expected.to_owned(), None)]
+    );
+    let label = serde_json::to_string(&format!("Parts. {expected}. New")).unwrap();
+    assert!(says(cx, &label));
+    click(cx, "run-go-on");
+    assert_eq!(ends(&studio, cx), Terminal::Succeeded);
+    studio.read_with(cx, |s, _| {
+        let outputs = &s.last_report().unwrap().outputs;
+        assert!(outputs.iter().any(|(id, value)| {
+            id.as_str() == "parts"
+                && matches!(value, Value::ListText(items) if items == &["x\n", "y\t", "\\n", ""])
+        }));
+    });
+}
+
 #[gpui::test]
 fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.), quiet());
