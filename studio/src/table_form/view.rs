@@ -82,6 +82,11 @@ impl Studio {
         let parts = Parts::new(theme, Density::Comfortable);
         let bounds = Self::table_form_bounds(window);
         let compact = Self::compact(window);
+        // Give code the wider column even at the minimum side-by-side width.
+        let settings_width = match form.kind {
+            Kind::Script(_) => 352.,
+            _ => WIDTH,
+        };
         let (title, place) = self.table_form_heading(picker, form);
         let sheet = div()
             .id("table-form")
@@ -111,9 +116,9 @@ impl Studio {
                     .min_h_0()
                     .when(!compact || !form.shows_rows, |body| {
                         let settings = self.table_form_settings(form, parts, cx);
-                        body.child(
-                            settings.when(!compact, |side| side.flex_none().w(px(WIDTH)).h_full()),
-                        )
+                        body.child(settings.when(!compact, |side| {
+                            side.flex_none().w(px(settings_width)).h_full()
+                        }))
                     })
                     .when(!compact || form.shows_rows, |body| {
                         body.child(self.rows_side(form, !compact, theme, cx))
