@@ -143,6 +143,7 @@ pub(super) enum ExecutionStatus {
     Rejected,
     BusinessException,
     Failed,
+    WorkflowStopped,
     Stopped,
     Cancelled,
     TimedOut,
@@ -158,7 +159,8 @@ impl ExecutionStatus {
                 Self::BusinessException
             }
             runtime_v1::Terminal::Failed(_) => Self::Failed,
-            runtime_v1::Terminal::WorkflowStopped | runtime_v1::Terminal::Stopped => Self::Stopped,
+            runtime_v1::Terminal::WorkflowStopped => Self::WorkflowStopped,
+            runtime_v1::Terminal::Stopped => Self::Stopped,
             runtime_v1::Terminal::Cancelled => Self::Cancelled,
             runtime_v1::Terminal::TimedOut => Self::TimedOut,
         }
@@ -180,6 +182,7 @@ impl ExecutionStatus {
                 ("Ended: business exception", "Kết thúc: ngoại lệ nghiệp vụ")
             }
             Self::Failed => ("Failed", "Thất bại"),
+            Self::WorkflowStopped => ("Stopped by workflow", "Quy trình tự dừng"),
             Self::Stopped => ("Stopped", "Đã dừng"),
             Self::Cancelled => ("Cancelled", "Đã hủy"),
             Self::TimedOut => ("Timed out", "Hết thời gian"),
@@ -195,7 +198,7 @@ impl ExecutionStatus {
             | Self::Disconnected
             | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
-            Self::Setup | Self::Stopped | Self::Cancelled => theme.muted,
+            Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
     pub(super) fn icon(self) -> Icon {
@@ -206,7 +209,7 @@ impl ExecutionStatus {
             | Self::Stopping
             | Self::Disconnected
             | Self::BusinessException => Icon::Warning,
-            Self::Stopped | Self::Cancelled => Icon::Stop,
+            Self::WorkflowStopped | Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => Icon::Clock,
         }
@@ -1331,6 +1334,15 @@ impl Studio {
             && finished.generation == generation.get()
             && active.visit.finish(self, receipt, generation)
         {
+            // Keep the exact Stop ID before inner events give way to their call.
+            let stop_id = finished
+                .events
+                .last()
+                .filter(|event| {
+                    finished.terminal == runtime_v1::Terminal::WorkflowStopped
+                        && event.phase == Phase::Completed
+                })
+                .map(|event| event.node.clone());
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
@@ -1338,6 +1350,7 @@ impl Studio {
             active.entry.finish(
                 self.document.editable(),
                 &finished,
+                stop_id,
                 active.requested_stop,
                 self.locale,
             );

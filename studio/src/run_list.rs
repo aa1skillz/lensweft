@@ -148,6 +148,7 @@ fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     let status = match run.end {
         End::Finished | End::FinishedAfterErrors => Status::Succeeded,
         End::Failed => Status::Failed,
+        End::WorkflowStopped => Status::WorkflowStopped,
         End::Stopped => Status::Stopped,
         End::BusinessReason => Status::BusinessException,
     };

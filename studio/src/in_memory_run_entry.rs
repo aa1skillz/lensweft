@@ -89,7 +89,8 @@ fn end(terminal: Terminal) -> (End, Option<Error>) {
         Terminal::Rejected(failure) | Terminal::Failed(failure) => {
             (End::Failed, Some(error(failure)))
         }
-        Terminal::WorkflowStopped | Terminal::Stopped | Terminal::Cancelled => (End::Stopped, None),
+        Terminal::WorkflowStopped => (End::WorkflowStopped, None),
+        Terminal::Stopped | Terminal::Cancelled => (End::Stopped, None),
         Terminal::TimedOut => (End::Failed, Some(Error::Time)),
     }
 }
@@ -199,6 +200,7 @@ impl Entry {
         &mut self,
         draft: Option<&Draft>,
         report: &RunReport,
+        stop_id: Option<Id>,
         stopped: bool,
         locale: Locale,
     ) {
@@ -217,6 +219,8 @@ impl Entry {
         };
         let step = match end {
             End::Finished | End::FinishedAfterErrors => None,
+            // A completed Stop or, for a subflow, its visible call.
+            End::WorkflowStopped => report.events.last().map(|event| &event.node),
             _ => report.rejected_node.as_ref().or_else(running),
         };
         let step = step.and_then(|node| step_of(draft?, node, locale));
@@ -224,12 +228,12 @@ impl Entry {
         let rows = draft
             .filter(|_| matches!(end, End::Finished | End::FinishedAfterErrors))
             .map(|draft| rows(draft, report));
-        self.record(end, error, step, rows.unwrap_or_default());
+        self.record(end, error, step, stop_id, rows.unwrap_or_default());
     }
 
     /// The run ended without a report.
     pub(super) fn lost(&mut self) {
-        self.record(End::Failed, Some(Error::Lost), None, (None, None));
+        self.record(End::Failed, Some(Error::Lost), None, None, (None, None));
     }
 
     fn record(
@@ -237,6 +241,7 @@ impl Entry {
         end: End,
         error: Option<Error>,
         step: Option<Step>,
+        stop_id: Option<Id>,
         (rows_read, rows_made): (Option<u64>, Option<u64>),
     ) {
         let Some(log) = self.log.take() else { return };
@@ -245,6 +250,7 @@ impl Entry {
             started: self.started,
             duration: self.clock.elapsed(),
             end,
+            stop_id,
             step,
             error,
             files: std::mem::take(&mut self.files),
@@ -256,6 +262,6 @@ impl Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        self.record(End::Stopped, None, None, (None, None));
+        self.record(End::Stopped, None, None, None, (None, None));
     }
 }
