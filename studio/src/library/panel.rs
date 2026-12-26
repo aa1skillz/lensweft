@@ -655,12 +655,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let locale = self.locale;
-        let blocked = self.property.is_some() || self.file_busy || self.in_memory.is_some();
+        let blocked = self.property.is_some() || self.file_busy;
         let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
         let entries = self.library_results(cx);
         // While text is being composed the rows stay as they are. Adding waits
         // by itself until the composition is done.
-        let insertable = draft.is_some() && !blocked;
+        let insertable = draft.is_some() && !blocked && self.in_memory.is_none();
         let fields = draft
             .filter(|_| insertable && !self.library_search.is_composing(cx))
             .and_then(|draft| self.library_query_fields_offer(draft, &entries, cx));
@@ -814,6 +814,22 @@ impl Studio {
                         .border_t_1()
                         .border_color(rgb(theme.border))
                         .child(all),
+                )
+            })
+            .when(self.in_memory.is_some() && !single, |panel| {
+                let reason = locale.label(Msg::Source(
+                    "Edit when the run ends.",
+                    "Có thể sửa khi chạy xong.",
+                ));
+                panel.child(
+                    div()
+                        .id("library-run-lock")
+                        .role(Role::Label)
+                        .aria_label(reason)
+                        .px_3()
+                        .py_2()
+                        .text_size(px(metrics::CAPTION))
+                        .child(reason),
                 )
             })
             .when(hint, |panel| {

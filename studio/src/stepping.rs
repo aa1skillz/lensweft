@@ -586,7 +586,7 @@ impl Studio {
         // Beside the flowchart there is a row for the buttons. Elsewhere the
         // height is short and the width is not.
         let (above, below) = match tall {
-            true => (None, Some(buttons.px_4().pb_3())),
+            true => (None, Some(buttons.px_3().pb_3())),
             false => (Some(buttons), None),
         };
         let head = div()
@@ -595,8 +595,8 @@ impl Studio {
             .items_center()
             .gap_2()
             .min_w_0()
-            .min_h(px(44.))
-            .px_4()
+            .min_h(px(adaptive::PANEL_HEAD))
+            .px_3()
             .py_1()
             .child(disc)
             .child(

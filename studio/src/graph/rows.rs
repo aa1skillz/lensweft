@@ -497,6 +497,71 @@ mod tests {
     }
 
     #[test]
+    fn loop_completion_bypasses_the_body_and_keeps_the_next_slot_outside() {
+        use lensweft_editor::{Retry, Scalar, Scope, Variable};
+        let id = |key: &str| Id::new(key).unwrap();
+        let body = vec![
+            Node::ForEach {
+                id: id("each"),
+                items: id("parts"),
+                item: id("part"),
+                cells: vec![],
+                body: vec![Node::Try {
+                    id: id("attempt"),
+                    retry: Retry::ONCE,
+                    body: vec![check("if", logs("yes", 3), logs("no", 2))],
+                    catch_body: logs("catch", 1),
+                }],
+            },
+            logs("after", 1).remove(0),
+        ];
+        let vars = [
+            ("parts", Scalar::List, Scope::Input),
+            ("part", Scalar::Text, Scope::Local),
+        ]
+        .into_iter()
+        .map(|(key, ty, scope)| Variable {
+            id: id(key),
+            name: key.into(),
+            ty,
+            scope,
+        })
+        .collect();
+        let doc = WorkflowDocument::with_variables(id("loop"), 0, body, vars).unwrap();
+        let draft = Draft::new(WorkflowDraft::new(
+            "Monthly report",
+            EditorSession::new(doc),
+        ));
+        let down = Graph::new(draft.root(), Orientation::Vertical);
+        for graph in [
+            Graph::new(draft.root(), Orientation::Horizontal),
+            Graph::rows(draft.root(), 640., Rc::default()),
+            Graph::rows(draft.root(), 1600., Rc::default()),
+            Graph::new(draft.root(), Orientation::Vertical),
+        ] {
+            assert_eq!(order(&graph), order(&down));
+            assert_clear("nested loop", &graph);
+            let caption = |name| {
+                graph
+                    .items
+                    .iter()
+                    .find(|i| matches!(i.kind, Kind::Branch(label) if label == name))
+                    .unwrap()
+            };
+            assert!(caption(LOOP_CAPTION).arm.is_some());
+            assert!(caption(LOOP_EXIT_CAPTION).arm.is_none());
+            assert_eq!(graph.returns.len() + graph.rises.len(), 1);
+            assert!(
+                graph
+                    .returns
+                    .iter()
+                    .chain(&graph.rises)
+                    .all(|tip| tip.arm.is_some())
+            );
+        }
+    }
+
+    #[test]
     fn rows_hold_every_step_and_place_without_covering_any() {
         let nested = check(
             "outer",
