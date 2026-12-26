@@ -988,9 +988,12 @@ impl Studio {
                         .pr_1()
                         .text_size(px(shell.caption))
                         .text_color(rgb(theme.muted))
-                        .when_some(status.filter(|_| full), |d, status| {
-                            d.child(div().min_w_0().truncate().child(status.label(locale)))
-                        })
+                        .when_some(
+                            status.filter(|_| full && self.run_on_page()),
+                            |d, status| {
+                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            },
+                        )
                         .child(
                             div()
                                 .flex_none()

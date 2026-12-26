@@ -328,9 +328,12 @@ impl Stepping {
         let gave = { stop.done.as_ref() }.filter(|_| done);
         let gave = gave.and_then(|id| draft.node(id)).map(results::made_by);
         let gave = gave.unwrap_or_default();
+        // Retain the snapshot for the next comparison, but never present
+        // pre-existing inputs as results before the first operation.
         let mut rows: Vec<_> = stop
             .values
             .iter()
+            .filter(|_| !matches!(self.behind, Behind::Nothing))
             .map(|(id, seen)| {
                 let old = before(id);
                 let new = gave.contains(&id) || old != Some(seen);
@@ -514,7 +517,7 @@ impl Studio {
         let locale = self.locale;
         let say = |words: Msg| locale.label(words);
         let parts = Parts::new(theme, Density::Compact);
-        let waits = !stepping.slow;
+        let waits = stepping.waits_before().is_some();
         let words = match (waits, locale) {
             (true, Locale::En) => format!("Waiting before {}", stepping.title),
             (true, Locale::Vi) => format!("Đang chờ trước {}", stepping.title),
@@ -670,6 +673,17 @@ impl Studio {
             }
             Behind::Into(_) | Behind::Failed(_) => None,
         };
+        let inputs = stepping
+            .waits_before()
+            .filter(|_| matches!(stepping.behind, Behind::Nothing))
+            .and_then(|id| self.document.editable()?.node(id))
+            .map(reads)
+            .unwrap_or_default();
+        let names = inputs
+            .iter()
+            .filter_map(|id| stepping.names.get(id).map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(", ");
         let heading = |words: String| {
             div()
                 .flex()
@@ -717,6 +731,9 @@ impl Studio {
                     c.stop_propagation();
                 }
             }))
+            .when(!names.is_empty(), |list| {
+                list.child(heading(format!("{}: {names}", say("Inputs", "Đầu vào"))))
+            })
             .children(behind.map(heading))
             .children(empty.map(|empty| {
                 parts
@@ -866,7 +883,7 @@ impl Studio {
 
 impl Active {
     /// The run waits, or it will again after this step.
-    fn shows_stop(&self) -> bool {
+    pub(super) fn shows_stop(&self) -> bool {
         !self.requested_stop
             && !self.disconnected
             && self.stepping.as_ref().is_some_and(Stepping::shows)

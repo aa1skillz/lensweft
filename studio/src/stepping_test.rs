@@ -436,10 +436,11 @@ fn the_buttons_are_in_sight_in_every_window(app: &mut TestAppContext) {
         (1024., 700.),
         (800., 600.),
         (640., 480.),
+        (520., 430.),
     ] {
         cx.simulate_resize(size(px(wide), px(high)));
         settle(cx);
-        for button in ["run-next-step", "run-go-on"] {
+        for button in ["toolbar-paused", "run-next-step", "run-go-on"] {
             let at = cx
                 .debug_bounds(button)
                 .unwrap_or_else(|| panic!("{button} {wide}"));

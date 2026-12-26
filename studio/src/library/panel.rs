@@ -335,6 +335,11 @@ impl Studio {
                 "Requires an editable workflow.",
                 "Cần quy trình có thể chỉnh sửa.",
             )
+        } else if self.in_memory.is_none() {
+            Msg::Source(
+                "Editing is temporarily unavailable.",
+                "Tạm thời không thể chỉnh sửa.",
+            )
         } else {
             Msg::Source(
                 "Editing is temporarily unavailable. It returns when the run ends.",
@@ -640,7 +645,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let locale = self.locale;
-        let blocked = self.property.is_some() || self.file_busy;
+        let blocked = self.property.is_some() || self.file_busy || self.in_memory.is_some();
         let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
         let entries = self.library_results(cx);
         // While text is being composed the rows stay as they are. Adding waits
