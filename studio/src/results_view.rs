@@ -1265,6 +1265,24 @@ impl Studio {
                             )
                         }),
                 )
+                // The report counts omissions across the run, even when this
+                // step has no retained messages. It does not say which step lost any.
+                .when(omitted, |detail| {
+                    let notice = locale.label(Msg::Source(
+                        "Some messages were omitted from the run log.",
+                        "Nhật ký lần chạy đã lược bớt một số thông báo.",
+                    ));
+                    detail.child(
+                        div()
+                            .id("run-step-log-omitted")
+                            .role(Role::Status)
+                            .aria_label(notice)
+                            .flex_none()
+                            .whitespace_normal()
+                            .text_color(rgb(theme.warning))
+                            .child(notice),
+                    )
+                })
                 .when(has_messages, |detail| {
                     let title = count(locale, messages.len(), ["message", "messages", "thông báo"]);
                     detail.child(
@@ -1272,15 +1290,7 @@ impl Studio {
                             .role(Role::List)
                             .aria_label(title.clone())
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .children(messages)
-                            .when(omitted, |list| {
-                                list.child(div().whitespace_normal().child(locale.label(
-                                    Msg::Source(
-                                        "Some messages were omitted from the run log.",
-                                        "Nhật ký lần chạy đã lược bớt một số thông báo.",
-                                    ),
-                                )))
-                            }),
+                            .children(messages),
                     )
                 })
                 .children(peek.tables.iter().map(|(name, rows)| {

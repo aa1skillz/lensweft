@@ -258,6 +258,47 @@ mod log_and_wait {
     }
 
     #[gpui::test]
+    fn step_log_reports_run_omissions_even_without_retained_messages(app: &mut TestAppContext) {
+        for (locale, notice) in [
+            (Locale::En, "Some messages were omitted from the run log."),
+            (Locale::Vi, "Nhật ký lần chạy đã lược bớt một số thông báo."),
+        ] {
+            let items = ["x"; 128].join(",");
+            let draft = review3_editable(&json!({
+                "schema_version":1,"workflow_id":"full_log","name":"Synthetic","revision":1,
+                "resources":[],"subflows":[],"layout":{"positions":{}},
+                "variables":[
+                    {"id":"files","name":"Files","type":"List","scope":"local"},
+                    {"id":"file","name":"File","type":"Text","scope":"local"}],
+                "body":[loop_split("split","files",&items),
+                    {"kind":"for_each","id":"each","items":"files","item":"file",
+                     "body":[log("fill","retained")]},log("last","omitted_payload")]
+            }));
+            let (studio, cx) = loop_mount(app, draft, locale, (1440., 900.));
+            cx.simulate_keystrokes("ctrl-f5");
+            loop_finish(cx);
+            studio.read_with(cx, |s, _| {
+                let log = &s.last_report().unwrap().log;
+                assert_eq!((log.entries.len(), log.omitted), (128, 1));
+            });
+            studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+            loop_draw(cx);
+            click_on(cx, "results-tab-steps");
+            loop_draw(cx);
+            click_on(cx, "run-summary-step-last");
+            loop_draw(cx);
+            let tree = loop_tree(cx);
+            assert!(tree.contains(notice));
+            assert!(!tree.contains("omitted_payload"));
+            assert!(cx.debug_bounds("result-reading").is_none());
+            click_on(cx, "run-summary-step-fill");
+            loop_draw(cx);
+            assert!(loop_tree(cx).contains(notice));
+            assert!(cx.debug_bounds("run-log-entry-1").is_some());
+        }
+    }
+
+    #[gpui::test]
     fn a_long_log_message_is_there_in_full_and_scrolls_with_the_keyboard(app: &mut TestAppContext) {
         let long = format!("L1_FIRST {}L1_LAST", "Đơn hàng số 2026 ".repeat(200));
         let raise = step(
