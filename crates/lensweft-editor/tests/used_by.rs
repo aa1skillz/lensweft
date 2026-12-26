@@ -594,13 +594,20 @@ fn copied_call_with_new_port() -> (WorkflowDraft, WorkflowDraft, lensweft_editor
             },
         })
         .unwrap();
-    parent
-        .dispatch(Command::SetSubflows {
-            workflow: id("flow"),
-            revision: parent.editor().document().revision(),
-            subflows: vec![child.as_subflow()],
-        })
-        .unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let steps = map_and_copy_call(&mut parent);
+    (parent, child, steps)
+}
+
+fn apply_subflow(parent: &mut WorkflowDraft, child: &WorkflowDraft) -> Result<(), EditError> {
+    parent.dispatch(Command::SetSubflows {
+        workflow: id("flow"),
+        revision: parent.editor().document().revision(),
+        subflows: vec![child.as_subflow()],
+    })
+}
+
+fn map_and_copy_call(parent: &mut WorkflowDraft) -> lensweft_editor::CopiedSteps {
     parent
         .dispatch(Command::SetCall {
             workflow: id("flow"),
@@ -615,8 +622,7 @@ fn copied_call_with_new_port() -> (WorkflowDraft, WorkflowDraft, lensweft_editor
             outputs: [(id("out"), id("dest"))].into(),
         })
         .unwrap();
-    let steps = parent.copy_steps(&[], &[id("call")]).unwrap();
-    (parent, child, steps)
+    parent.copy_steps(&[], &[id("call")]).unwrap()
 }
 
 fn paste_call(
@@ -707,13 +713,7 @@ fn subflow_local_survives_repeated_parent_undo_and_redo() {
     let mut parent = call_draft();
     let mut child = parent.open_subflow(&id("tidy")).unwrap();
     let apply = |parent: &mut WorkflowDraft, child: &WorkflowDraft| {
-        parent
-            .dispatch(Command::SetSubflows {
-                workflow: id("flow"),
-                revision: parent.editor().document().revision(),
-                subflows: vec![child.as_subflow()],
-            })
-            .unwrap();
+        apply_subflow(parent, child).unwrap();
         content(parent)
     };
     let initial = content(&parent);
@@ -757,6 +757,65 @@ fn subflow_local_survives_repeated_parent_undo_and_redo() {
         }
         assert!(!parent.can_redo());
     }
+}
+
+#[test]
+fn copied_call_rebinds_to_replacement_port_after_redo_of_local_removal() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child
+        .dispatch(Command::AddVariable {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: Variable {
+                id: id("x"),
+                name: "X".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            },
+        })
+        .unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let local = content(&parent);
+    child.dispatch(Command::Undo).unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let removed = content(&parent);
+
+    let input = |draft: &WorkflowDraft, name: &str| Command::DeclareWorkflowInput {
+        workflow: id("tidy"),
+        revision: draft.editor().document().revision(),
+        variable: Variable {
+            id: id("x"),
+            name: name.into(),
+            ty: Scalar::Text,
+            scope: Scope::Input,
+        },
+    };
+    child.dispatch(input(&child, "Original")).unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let steps = map_and_copy_call(&mut parent);
+
+    for _ in 0..3 {
+        parent.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(content(&parent), local);
+    parent.redo().unwrap();
+    assert_eq!(content(&parent), removed);
+
+    let mut replacement = parent.open_subflow(&id("tidy")).unwrap();
+    replacement
+        .dispatch(input(&replacement, "Replacement"))
+        .unwrap();
+    apply_subflow(&mut parent, &replacement).unwrap();
+    assert!(!parent.can_redo());
+
+    // Characterize the stale binding: the replacement was introduced by a
+    // new edit, but the pasted Call still maps the original port's ID.
+    paste_call(&mut parent, steps).unwrap();
+    assert_eq!(
+        content(&parent)["body"][1]["inputs"]["x"],
+        json!({"kind":"variable","id":"source"})
+    );
 }
 
 #[test]
