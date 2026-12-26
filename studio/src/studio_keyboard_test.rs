@@ -12,6 +12,56 @@ use gpui::{
 use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
+#[gpui::test]
+fn lower_corner_tabs_fit_beside_or_above_camera_controls(cx: &mut gpui::TestAppContext) {
+    use super::{Locale, lower_panel::Tab};
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    for (width, height, locale) in [
+        (1920., 1080., Locale::En),
+        (1024., 700., Locale::Vi),
+        (352., 430., Locale::Vi),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.focus(&s.sheet.tabs[0], c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        let tabs = cx.debug_bounds("lower-tabs").expect("closed tab group");
+        let camera = cx.debug_bounds("camera-footer").expect("camera controls");
+        let data = cx.debug_bounds("lower-data").expect("Data");
+        let results = cx.debug_bounds("lower-results").expect("Results");
+        assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
+        assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
+        assert!(data.right() < results.left());
+        assert!(tabs.right() <= camera.left() || tabs.bottom() <= camera.top());
+        for tab in [data, results] {
+            assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
+        }
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Data)));
+        let close = cx.debug_bounds("lower-close").expect("close Data");
+        cx.simulate_click(close.center(), Default::default());
+        cx.run_until_parked();
+        studio.update_in(cx, |s, w, c| w.focus(&s.sheet.tabs[1], c));
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Results)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), None));
+    }
+}
+
 #[test]
 fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
     let outcome = Rc::new(Cell::new(None));
