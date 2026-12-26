@@ -452,6 +452,7 @@ mod invoices {
     use lensweft_connections::{Connection, MemoryStore, Method, Secret, SecretStore};
     use lensweft_runtime::ReadError;
     use lensweft_web::Address;
+    use std::sync::Arc;
 
     const PATH: &str = "/api/index.php/invoices?status=unpaid&limit=2";
     const KEY: &str = "synthetic-only";
@@ -561,7 +562,7 @@ mod invoices {
     #[test]
     fn confirmed_get_and_csv_produce_comparable_invoice_references() {
         let (wire, needs, connection) = workflow();
-        let store = MemoryStore::default();
+        let store = Arc::new(MemoryStore::default());
         store
             .write(&connection, &Secret::new(KEY.to_owned().into()).unwrap())
             .unwrap();
@@ -569,7 +570,8 @@ mod invoices {
             run: &run_key(&wire),
             confirmed: &needs,
             connections: &[connection],
-            store: &store,
+            store: store.clone(),
+            preflight_stopped: &|| false,
             send: invoices,
         };
         let report = execute(&wire, &web);
@@ -589,16 +591,97 @@ mod invoices {
     }
 
     #[test]
+    fn a_blocked_store_cannot_hold_stop_or_send_a_late_request() {
+        use lensweft_connections::{ConnectionId, StoreError};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Mutex,
+        };
+
+        struct Blocked {
+            started: AtomicBool,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl SecretStore for Blocked {
+            fn read(&self, _: &Connection) -> Result<Secret, StoreError> {
+                self.started.store(true, Ordering::Release);
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3));
+                Ok(Secret::new(KEY.to_owned().into()).unwrap())
+            }
+            fn write(&self, _: &Connection, _: &Secret) -> Result<(), StoreError> {
+                unreachable!()
+            }
+            fn remove(&self, _: &ConnectionId) -> Result<(), StoreError> {
+                unreachable!()
+            }
+        }
+
+        let (wire, needs, connection) = workflow();
+        let need = &needs[0];
+        let address = Address::read(&format!("https://api.example.com{PATH}")).unwrap();
+        for case in ["preflight", "stop", "timeout"] {
+            let (release, receive) = mpsc::channel();
+            let store = Arc::new(Blocked {
+                started: AtomicBool::new(false),
+                release: Mutex::new(receive),
+            });
+            let stopped = || case != "timeout" && store.started.load(Ordering::Acquire);
+            let web = ConfirmedWeb {
+                run: &run_key(&wire),
+                confirmed: &needs,
+                connections: std::slice::from_ref(&connection),
+                store: store.clone(),
+                preflight_stopped: &stopped,
+                send: |_, _, _, _| panic!("no request allowed"),
+            };
+            let start = Instant::now();
+            if case == "preflight" {
+                let claim = WebClaim {
+                    calls: &need.calls,
+                    node: &need.node,
+                    server: &need.server,
+                    connection: need.connection.as_ref(),
+                    path: need.path.as_deref(),
+                };
+                assert_eq!(web.grants(web.run, claim), Err(WebRefusal::NoConnection));
+            } else {
+                let read = WebRead {
+                    calls: &need.calls,
+                    node: &need.node,
+                    address: &address,
+                    connection: need.connection.as_ref(),
+                };
+                let (time, error) = if case == "timeout" {
+                    (Duration::from_millis(50), WebError::TimedOut)
+                } else {
+                    (Duration::from_secs(5), WebError::Stopped)
+                };
+                assert_eq!(
+                    web.get(read, Limits { bytes: 100, time }, &stopped),
+                    Err(WebProblem::Failed(error))
+                );
+            }
+            assert!(start.elapsed() < Duration::from_secs(2));
+            release.send(()).unwrap();
+        }
+    }
+
+    #[test]
     fn stale_consent_changed_query_and_missing_secret_fail_before_any_step() {
         let (wire, mut needs, connection) = workflow();
         let mut key = run_key(&wire);
-        let store = MemoryStore::default();
+        let store = Arc::new(MemoryStore::default());
         let check = |run: &RunKey, confirmed: &[WebNeed], reason| {
             let web = ConfirmedWeb {
                 run,
                 confirmed,
                 connections: std::slice::from_ref(&connection),
-                store: &store,
+                store: store.clone(),
+                preflight_stopped: &|| false,
                 send: |_, _, _, _| panic!("no request allowed"),
             };
             rejected(
