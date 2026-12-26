@@ -1306,7 +1306,7 @@ impl Trace<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
     Next,
     Jump(Control),

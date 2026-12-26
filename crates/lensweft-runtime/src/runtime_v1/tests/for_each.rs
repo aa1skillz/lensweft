@@ -301,7 +301,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
         );
         assert!(!values.contains_key(&item));
         if count == MAX_LOOP_ITEMS {
-            assert_eq!(result, Ok(()));
+            assert_eq!(result, Ok(Flow::Next));
             assert_eq!(events.len(), count + 2);
         } else {
             assert_eq!(result, Err(Failure::LoopItemLimit));
@@ -396,4 +396,32 @@ fn authored_loop_with_if_saves_reopens_runs_and_undo_retires_its_item() {
     }
     assert_eq!(d.editor().document().variables().len(), 2);
     assert_eq!(d.editor().document().body().len(), 1);
+}
+
+#[test]
+fn continuing_still_spends_the_step_and_round_budgets() {
+    let skip = Node::Control {
+        id: id("skip"),
+        kind: Control::Continue,
+    };
+    let bytes = wire(
+        parts(&",".repeat(100)),
+        vec![each("inner", "inner_word", vec![skip])],
+    );
+    let report = run(request(
+        &bytes,
+        &id("labels"),
+        &StopSignal::default().control(),
+        &HashMap::new(),
+    ));
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::ExecutedStepLimit)
+    );
+    let charged = report
+        .events
+        .iter()
+        .filter(|e| matches!(e.phase, Phase::Started | Phase::Iteration { .. }))
+        .count();
+    assert_eq!(charged, MAX_EXECUTED_STEPS);
 }
