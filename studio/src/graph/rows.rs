@@ -34,7 +34,16 @@ enum Leave<'a> {
     },
 }
 
-type Lengths = HashMap<*const Node, f32>;
+type Measures = HashMap<*const Node, Measure>;
+
+#[derive(Clone, Copy)]
+struct Measure {
+    length: f32,
+    /// Clearance above the card for this step, including its upper lanes.
+    headroom: f32,
+    /// Clearance that this and later steps in its sequence can need.
+    row_headroom: f32,
+}
 
 const CARD: f32 = 216.;
 const HALF: f32 = 30.;
@@ -46,14 +55,13 @@ const LANES: f32 = 28.;
 /// Wide enough for the name of the first lane before its corner at any zoom.
 const FORK: f32 = 64.;
 const TAIL: f32 = 8.;
-/// The line back of a loop, under its lowest step.
+/// From the body of a loop to its return and completion lines.
 const BACK: f32 = 14.;
 /// From a loop to the line that leaves it downwards.
 const ASIDE: f32 = 20.;
-/// Nested loops use separate return and completion tracks. Keeping a track
-/// per loop depth prevents their horizontal wires and captions from sharing a
-/// row when the whole body fits on one line.
-const LOOP_TRACK: f32 = 24.;
+/// Above a completion wire: loop_caption places a 15 DIP line 6 DIP above
+/// its anchor at 75% zoom, the lowest zoom at which the caption is shown.
+const EXIT_HEADROOM: f32 = 32.;
 
 impl<'a> Graph<'a> {
     /// `width` is the canvas at 100 %. Zooming keeps every step in its row.
@@ -62,8 +70,8 @@ impl<'a> Graph<'a> {
             return Self::new(root, Orientation::Horizontal);
         }
         let mut graph = Self::empty(Orientation::Horizontal, folds);
-        let mut lengths = Lengths::new();
-        graph.natural(root.nodes, &mut lengths);
+        let mut measures = Measures::new();
+        let (_, headroom) = graph.natural(root.nodes, &mut measures);
         let (long, high) = graph.terminal_size();
         let left = Self::PAD;
         let right = width - Self::PAD;
@@ -72,17 +80,17 @@ impl<'a> Graph<'a> {
         let top = Self::PAD + high / 2.;
         graph.push(down - long / 2., top, long, high, Kind::Start);
         let start = Self::PAD + high;
-        let c = start + Self::GAP + HALF;
-        graph.line(down, start, down, start + Self::GAP);
+        let first = (start + Self::GAP).max(Self::PAD + headroom);
+        graph.line(down, start, down, first);
         graph.push(
             down - Self::PLACE / 2.,
-            start + Self::MIDDLE,
+            (start + first) / 2.,
             Self::PLACE,
             Self::PLACE,
             Kind::Slot(root.target(0)),
         );
-        graph.down(down, start + Self::GAP);
-        let mut end = graph.row_steps(&root, None, (left, right), c, &lengths);
+        graph.down(down, first);
+        let mut end = graph.row_steps(&root, None, (left, right), first + HALF, &measures, 0.);
         let slot = root.target(root.nodes.len());
         let words = Self::LAST_LEAD_ACROSS + Self::LAST_WORDS + 16.;
         if end.p + words + long > right {
@@ -114,13 +122,15 @@ impl<'a> Graph<'a> {
     /// Lays the steps from `left`. A branch comes in along a line from `from`;
     /// the first step of the workflow has its line from above.
     /// The place after the last step is left to the caller.
+    /// A caller's continuation can share the last row of a loop or top lane.
     fn row_steps(
         &mut self,
         steps: &Sequence<'a>,
         from: Option<f32>,
         (left, right): (f32, f32),
         c: f32,
-        lengths: &Lengths,
+        measures: &Measures,
+        continuation_headroom: f32,
     ) -> End<'a> {
         let mut at = End {
             p: from.unwrap_or(left),
@@ -134,19 +144,23 @@ impl<'a> Graph<'a> {
         while let Some(node) = steps.nodes.get(next) {
             let index = next;
             next += 1;
+            let measure = measures[&std::ptr::from_ref(node)];
             if let Some(block) = open.take_if(|block| block.until == index) {
                 self.end_block(block, &mut at);
             }
             if index > 0 || from.is_some() {
                 let first = index == 0;
-                let long = lengths.get(&std::ptr::from_ref(node)).copied();
-                let long = long.unwrap_or(CARD);
-                if !first && at.p + Self::GAP + long > right {
+                if !first && at.p + Self::GAP + measure.length > right {
                     // A frame does not go around the corner: it goes on below.
                     if let Some(block) = &mut open {
                         self.pause_block(*block, &mut at);
                     }
-                    self.turn(&mut at, left, steps.target(index));
+                    self.turn(
+                        &mut at,
+                        left,
+                        steps.target(index),
+                        measure.row_headroom.max(continuation_headroom),
+                    );
                     if let Some(block) = &mut open {
                         (block.mark, block.first) = (self.mark(), false);
                     }
@@ -178,6 +192,8 @@ impl<'a> Graph<'a> {
             at.p += CARD;
             at.leave = Leave::Card;
             self.source = Some(node);
+            let following =
+                continuation_headroom.max(Self::headroom(&steps.nodes[next..], measures));
             if let Some((id, first, second)) = self.lanes(node) {
                 let lanes = [
                     steps.branch(id, first.branch, first.nodes),
@@ -190,14 +206,14 @@ impl<'a> Graph<'a> {
                 let one_arm = self.enter(steps.branch(id, first.branch, first.nodes));
                 self.branch_label(fork, at.c, first.label);
                 let limit = right - Self::GAP - TAIL;
-                let one = self.lane(&lanes[0], fork, limit, at.c, lengths);
+                let one = self.lane(&lanes[0], fork, limit, at.c, measures, following);
                 let one_source = self.source.replace(node);
-                let low = one.bottom + LANES + HALF;
+                let low = one.bottom + LANES.max(Self::headroom(lanes[1].nodes, measures)) + HALF;
                 self.arm = outer;
                 self.enter(steps.branch(id, second.branch, second.nodes));
                 self.line(fork, at.c, fork, low);
                 self.branch_label(fork, low, second.label);
-                let two = self.lane(&lanes[1], fork, limit, low, lengths);
+                let two = self.lane(&lanes[1], fork, limit, low, measures, 0.);
                 let join = one.reach.max(two.reach) + TAIL;
                 self.line(two.p, two.c, join, two.c);
                 self.source = Some(node);
@@ -238,12 +254,11 @@ impl<'a> Graph<'a> {
                     start,
                     right - Self::GAP - TAIL - ASIDE,
                     at.c,
-                    lengths,
+                    measures,
+                    following,
                 );
                 let turn = inner.reach + TAIL;
-                let depth = self.loop_depth();
-                let track = depth as f32 * LOOP_TRACK;
-                let back = inner.bottom + BACK + track;
+                let back = inner.bottom + BACK;
                 self.line(inner.p, inner.c, turn, inner.c);
                 self.source = Some(node);
                 // Back under the body, and up into the card of the loop.
@@ -258,9 +273,9 @@ impl<'a> Graph<'a> {
                 });
                 self.arm = outer;
                 let under = self.frame(ground, Under::Inside(node));
-                // Above the body to leave, below it to repeat.
+                // Clear the body's first row, including any nested exits.
                 let exit = turn + ASIDE;
-                let above = at.c - HALF - BACK - track;
+                let above = at.c - HALF - (measure.headroom - EXIT_HEADROOM);
                 // The line from the preceding row enters the top centre.
                 let out = middle + CARD / 4.;
                 self.line(out, at.c - HALF, out, above);
@@ -304,20 +319,28 @@ impl<'a> Graph<'a> {
         from: f32,
         right: f32,
         c: f32,
-        lengths: &Lengths,
+        measures: &Measures,
+        continuation_headroom: f32,
     ) -> End<'a> {
         let left = from + Self::GAP;
-        let mut end = self.row_steps(steps, Some(from), (left, right), c, lengths);
+        let mut end = self.row_steps(
+            steps,
+            Some(from),
+            (left, right),
+            c,
+            measures,
+            continuation_headroom,
+        );
         end.p = self.gap(steps.target(steps.nodes.len()), end.p, end.c);
         end.reach = end.reach.max(end.p);
         end
     }
 
     /// Down from the end of a row and into the top of the first card under it.
-    fn turn(&mut self, at: &mut End<'a>, left: f32, slot: Target) {
+    fn turn(&mut self, at: &mut End<'a>, left: f32, slot: Target, headroom: f32) {
         let (x, start) = self.leave(at, left);
         let from = at.bottom + BETWEEN / 2.;
-        let top = at.bottom + BETWEEN;
+        let top = from + (BETWEEN / 2.).max(headroom);
         // On the way down, in the middle of it when that is all of the way.
         let straight = at.p - CARD / 2. == x && matches!(at.leave, Leave::Card);
         let (beside, place) = if straight {
@@ -349,23 +372,6 @@ impl<'a> Graph<'a> {
             Leave::Loop => at.p + ASIDE,
             Leave::Fork { .. } => at.p,
         }
-    }
-
-    fn loop_depth(&self) -> usize {
-        let mut depth = 0;
-        let mut arm = self.arm;
-        while let Some(at) = arm {
-            if self.arms[at]
-                .steps
-                .scope
-                .last()
-                .is_some_and(|step| step.branch == Branch::Body)
-            {
-                depth += 1;
-            }
-            arm = self.arms[at].outer;
-        }
-        depth
     }
 
     /// Down from the last step and across to the middle of the first card of
@@ -413,29 +419,48 @@ impl<'a> Graph<'a> {
         });
     }
 
-    /// How long each step is with everything in it on one row.
-    fn natural(&self, nodes: &[Node], lengths: &mut Lengths) -> f32 {
+    fn headroom(nodes: &[Node], measures: &Measures) -> f32 {
+        nodes
+            .first()
+            .map_or(0., |node| measures[&std::ptr::from_ref(node)].row_headroom)
+    }
+
+    /// Measure each step on one row and reserve space for the highest wire
+    /// that could follow a wrap in the sequence.
+    fn natural(&self, nodes: &[Node], measures: &mut Measures) -> (f32, f32) {
         let mut whole = Self::GAP;
-        for (node, closed, room) in self.shown(nodes) {
+        let mut row_headroom: f32 = 0.;
+        for (node, closed, room) in self.shown(nodes).into_iter().rev() {
             let name = self.folds.starts(node).filter(|(_, _, folded)| !folded);
             let name = name.map_or(0., |_| Self::name_length());
-            let long = CARD
-                + name
-                + room / 2.
-                + if closed {
-                    0.
-                } else if let Some((_, first, second)) = fork(node) {
-                    let first = self.natural(first.nodes, lengths);
-                    FORK + first.max(self.natural(second.nodes, lengths)) + TAIL
-                } else if let Node::ForEach { body, .. } = node {
-                    self.loop_lead() + self.natural(body, lengths) + TAIL + ASIDE
-                } else {
-                    0.
-                };
-            lengths.insert(std::ptr::from_ref(node), long);
-            whole += Self::GAP + long;
+            let (extra, headroom) = if closed {
+                (0., 0.)
+            } else if let Some((_, first, second)) = fork(node) {
+                let (first, upper) = self.natural(first.nodes, measures);
+                let (second, _) = self.natural(second.nodes, measures);
+                (FORK + first.max(second) + TAIL, upper + Self::ROOM)
+            } else if let Node::ForEach { body, .. } = node {
+                let (length, upper) = self.natural(body, measures);
+                (
+                    self.loop_lead() + length + TAIL + ASIDE,
+                    BACK.max(upper) + EXIT_HEADROOM,
+                )
+            } else {
+                (0., 0.)
+            };
+            let length = CARD + name + room / 2. + extra;
+            row_headroom = row_headroom.max(headroom + room / 2.);
+            measures.insert(
+                std::ptr::from_ref(node),
+                Measure {
+                    length,
+                    headroom,
+                    row_headroom,
+                },
+            );
+            whole += Self::GAP + length;
         }
-        whole
+        (whole, row_headroom)
     }
 }
 
@@ -443,7 +468,10 @@ impl<'a> Graph<'a> {
 mod tests {
     use super::*;
     use crate::model::Draft;
-    use lensweft_editor::{Action, EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+    use lensweft_editor::{
+        Action, Bindings, EditorSession, Id, Input, Retry, Scalar, Scope, Variable,
+        WorkflowDocument, workflow::WorkflowDraft,
+    };
 
     fn logs(name: &str, count: usize) -> Vec<Node> {
         (0..count)
@@ -462,6 +490,25 @@ mod tests {
             condition: true,
             then_body,
             else_body,
+        }
+    }
+
+    fn split() -> Node {
+        Node::Action {
+            id: Id::new("split").unwrap(),
+            action: Action::catalog(
+                "text.split",
+                1,
+                Bindings {
+                    inputs: [
+                        ("text".into(), Input::Text("a,b".into())),
+                        ("delimiter".into(), Input::Text(",".into())),
+                    ]
+                    .into(),
+                    outputs: [("parts".into(), Id::new("parts").unwrap())].into(),
+                },
+            )
+            .unwrap(),
         }
     }
 
@@ -523,25 +570,9 @@ mod tests {
 
     #[test]
     fn loop_completion_bypasses_the_body_and_keeps_the_next_slot_outside() {
-        use lensweft_editor::{Bindings, Input, Retry, Scalar, Scope, Variable};
         let id = |key: &str| Id::new(key).unwrap();
         let body = vec![
-            Node::Action {
-                id: id("split"),
-                action: Action::catalog(
-                    "text.split",
-                    1,
-                    Bindings {
-                        inputs: [
-                            ("text".into(), Input::Text("a,b".into())),
-                            ("delimiter".into(), Input::Text(",".into())),
-                        ]
-                        .into(),
-                        outputs: [("parts".into(), id("parts"))].into(),
-                    },
-                )
-                .unwrap(),
-            },
+            split(),
             Node::ForEach {
                 id: id("each"),
                 items: id("parts"),
@@ -680,72 +711,104 @@ mod tests {
     }
 
     #[test]
-    fn nested_loops_use_distinct_completion_tracks_on_one_row() {
+    fn nested_loop_exits_clear_each_other_and_row_turns() {
         let id = |key: &str| Id::new(key).unwrap();
-        let nested = Node::ForEach {
-            id: id("inner"),
-            items: id("items"),
-            item: id("item"),
-            cells: vec![],
-            body: logs("inner-step", 1),
-        };
-        let outer = Node::ForEach {
-            id: id("outer"),
-            items: id("items"),
-            item: id("item"),
-            cells: vec![],
-            body: vec![nested],
-        };
-        let draft = draft(vec![outer]);
-        for width in [640., 2000.] {
+        let mut vars = vec![Variable {
+            id: id("parts"),
+            name: "parts".into(),
+            ty: Scalar::List,
+            scope: Scope::Local,
+        }];
+        let mut body = logs("work", 2);
+        for depth in (0..5).rev() {
+            let name = format!("item-{depth}");
+            let item = id(&name);
+            vars.push(Variable {
+                id: item.clone(),
+                name,
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            });
+            body.insert(0, logs(&format!("before-{depth}"), 1).remove(0));
+            body = vec![Node::ForEach {
+                id: id(&format!("loop-{depth}")),
+                items: id("parts"),
+                item,
+                cells: vec![],
+                body,
+            }];
+        }
+        let body = [vec![split()], logs("lead", 1), body].concat();
+        let doc = WorkflowDocument::with_variables(id("nested"), 0, body, vars).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Nested loops", EditorSession::new(doc)));
+        for (width, wrapped) in [(640., true), (5000., false)] {
             let graph = Graph::rows(draft.root(), width, Rc::default());
+            assert_clear("nested loops", &graph);
+            let mut cards = graph
+                .items
+                .iter()
+                .rev()
+                .filter(|item| matches!(item.kind, Kind::Node(Node::ForEach { .. }, _)))
+                .peekable();
+            let deepest = cards.peek().unwrap().origin.1;
+
+            for (x, y) in graph.segments.iter().flat_map(|line| [line.from, line.to]) {
+                assert!((0. ..=graph.size.0).contains(&x), "width {width}: {x}");
+                assert!((0. ..=graph.size.1).contains(&y), "width {width}: {y}");
+            }
+
             let exits: Vec<_> = graph
                 .items
                 .iter()
                 .filter(|item| matches!(item.kind, Kind::Branch(LOOP_EXIT_CAPTION)))
                 .collect();
-            assert_eq!(exits.len(), 2, "width {width}");
-            assert_ne!(exits[0].origin.1, exits[1].origin.1, "width {width}");
-
-            for (index, first) in exits.iter().enumerate() {
-                for second in exits.iter().skip(index + 1) {
-                    let first_y = first.origin.1;
-                    let second_y = second.origin.1;
-                    assert_ne!(first_y, second_y, "width {width}");
-                    let first_lines: Vec<_> = graph
+            assert_eq!(exits.len(), 5);
+            // At 75%, the caption reaches (15 + 6) / 0.75 above the wire.
+            let caption_height = 28.;
+            for pair in exits.windows(2) {
+                assert!(pair[0].origin.1 - pair[1].origin.1 >= caption_height);
+            }
+            for exit in exits {
+                let (x, top) = cards.next().unwrap().origin;
+                let (right, y) = exit.origin;
+                assert!(y >= caption_height, "width {width}: clipped caption");
+                if wrapped {
+                    let entry = graph
                         .segments
                         .iter()
-                        .filter(|line| {
-                            (line.from.1 - line.to.1).abs() < f32::EPSILON
-                                && (line.from.1 - first_y).abs() < f32::EPSILON
-                        })
-                        .collect();
-                    let second_lines: Vec<_> = graph
-                        .segments
-                        .iter()
-                        .filter(|line| {
-                            (line.from.1 - line.to.1).abs() < f32::EPSILON
-                                && (line.from.1 - second_y).abs() < f32::EPSILON
-                        })
-                        .collect();
+                        .find(|line| line.to == (x + CARD / 2., top))
+                        .unwrap();
                     assert!(
-                        !first_lines.is_empty() && !second_lines.is_empty(),
-                        "width {width}"
+                        y - caption_height >= entry.from.1,
+                        "caption enters prior row"
                     );
-                    for lines in [first_lines, second_lines] {
-                        for (index, one) in lines.iter().enumerate() {
-                            let one_left = one.from.0.min(one.to.0);
-                            let one_right = one.from.0.max(one.to.0);
-                            for two in lines.iter().skip(index + 1) {
-                                let two_left = two.from.0.min(two.to.0);
-                                let two_right = two.from.0.max(two.to.0);
-                                assert!(
-                                    one_right <= two_left || two_right <= one_left,
-                                    "completion track has overlapping horizontal segments"
-                                );
-                            }
-                        }
-                    }
+                } else {
+                    assert_eq!(top, deepest, "wide graph should fit on a single row");
+                }
+                let wire = graph
+                    .segments
+                    .iter()
+                    .find(|line| line.to == exit.origin && line.from.1 == y)
+                    .unwrap();
+                let left = wire.from.0;
+                for line in graph
+                    .segments
+                    .iter()
+                    .filter(|line| !std::ptr::eq(*line, wire))
+                {
+                    let ((x, top), (end, bottom)) = (line.from, line.to);
+                    let crosses = x == end
+                        && left < x
+                        && x < right
+                        && (top.min(bottom)..=top.max(bottom)).contains(&y);
+                    let overlaps =
+                        top == y && bottom == y && x.min(end) < right && left < x.max(end);
+                    assert!(
+                        !crosses && !overlaps,
+                        "width {width}: wire at {y} meets {:?}–{:?}",
+                        line.from,
+                        line.to
+                    );
                 }
             }
         }
