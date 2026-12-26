@@ -766,10 +766,12 @@ mod tests {
                         && x < line.to.0
                 })
                 .unwrap();
-            let wire_top = (back.from.1 - y) * 0.4 - crate::flowchart_paint::WIRE_DIPS / 2.;
+            // The caption ends at 22 DIP. Allow 1 DIP for half the stroke
+            // and at least 1 DIP of clear space before the wire.
+            let wire_center = (back.from.1 - y) * 0.4;
             assert!(
-                wire_top > 7. + 15.,
-                "width {width}: wire starts at {wire_top} DIP"
+                wire_center >= 24.,
+                "width {width}: wire center at {wire_center} DIP"
             );
         }
     }
