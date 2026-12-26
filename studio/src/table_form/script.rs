@@ -1288,7 +1288,7 @@ impl Studio {
                 place: Open::Rule(key, Part::Value(0)),
                 id: format!("script-{key}-to").into(),
                 label: format!("{name}, {label}").into(),
-                button: say("Use a data item that is there", "Dùng mục dữ liệu đã có"),
+                button: say("Use existing data", "Dùng dữ liệu hiện có"),
                 gone: locale.label(GONE),
                 icon: Icon::Variable,
                 type_again: Some(say("Make a new data item", "Tạo mục dữ liệu mới")),

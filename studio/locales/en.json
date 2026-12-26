@@ -107,7 +107,7 @@
   ["DebuggerSet", "Set breakpoint"],
   ["DebuggerShow", "Show step"],
   ["DebuggerStale", "The draft changed. Close and reopen Debugger."],
-  ["DebuggerVariables", "Data & Data Lens"],
+  ["DebuggerVariables", "Data"],
   ["Delete", "Delete"],
   ["Density", "Row density"],
   ["DevelopmentBuild", "Development build"],

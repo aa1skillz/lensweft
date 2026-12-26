@@ -107,7 +107,7 @@
   ["DebuggerSet", "Đặt điểm dừng"],
   ["DebuggerShow", "Hiện bước"],
   ["DebuggerStale", "Bản nháp đã thay đổi. Đóng rồi mở lại trình gỡ lỗi."],
-  ["DebuggerVariables", "Dữ liệu và Data Lens"],
+  ["DebuggerVariables", "Dữ liệu"],
   ["Delete", "Xóa"],
   ["Density", "Mật độ hàng"],
   ["DevelopmentBuild", "Bản phát triển"],
