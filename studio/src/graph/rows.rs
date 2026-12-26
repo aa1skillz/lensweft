@@ -54,6 +54,9 @@ const BETWEEN: f32 = 72.;
 const LANES: f32 = 28.;
 /// Wide enough for the name of the first lane before its corner at any zoom.
 const FORK: f32 = 64.;
+/// At 40%, branch_caption's 15 DIP line and 4 DIP offset reach 17.5
+/// units above the card. Leave room for the fixed-width wire as well.
+const FORK_HEADROOM: f32 = 22.;
 const TAIL: f32 = 8.;
 /// From the body of a loop to its return and completion lines.
 const BACK: f32 = 14.;
@@ -438,7 +441,10 @@ impl<'a> Graph<'a> {
             } else if let Some((_, first, second)) = fork(node) {
                 let (first, upper) = self.natural(first.nodes, measures);
                 let (second, _) = self.natural(second.nodes, measures);
-                (FORK + first.max(second) + TAIL, upper + Self::ROOM)
+                (
+                    FORK + first.max(second) + TAIL,
+                    FORK_HEADROOM.max(upper + Self::ROOM),
+                )
             } else if let Node::ForEach { body, .. } = node {
                 let (length, upper) = self.natural(body, measures);
                 (
@@ -719,7 +725,7 @@ mod tests {
             ty: Scalar::List,
             scope: Scope::Local,
         }];
-        let mut body = logs("work", 2);
+        let mut body = vec![check("choice", logs("yes", 1), vec![])];
         for depth in (0..5).rev() {
             let name = format!("item-{depth}");
             let item = id(&name);
@@ -763,6 +769,14 @@ mod tests {
                 .filter(|item| matches!(item.kind, Kind::Branch(LOOP_EXIT_CAPTION)))
                 .collect();
             assert_eq!(exits.len(), 5);
+            if !wrapped {
+                let then_caption = graph
+                    .items
+                    .iter()
+                    .find(|item| matches!(item.kind, Kind::Branch(Msg::FlowThen)))
+                    .unwrap();
+                assert!((then_caption.origin.1 - exits[0].origin.1) * 0.4 >= 20.);
+            }
             // At 75%, the caption reaches (15 + 6) / 0.75 above the wire.
             let caption_height = 28.;
             for pair in exits.windows(2) {
