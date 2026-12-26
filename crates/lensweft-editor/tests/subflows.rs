@@ -519,6 +519,44 @@ fn set_call_keeps_explicit_literals_over_workflow_input_defaults() {
 }
 
 #[test]
+fn saved_call_sources_use_typed_ids_available_before_the_call() {
+    let mut document = good();
+    document["variables"] = json!([
+        var("input", "Text", "input"),
+        {"id": "prior", "name": "input", "type": "Text", "scope": "local"},
+        var("wrong-type", "Boolean", "input"),
+        var("branch-only", "Text", "local"),
+        var("own-result", "Text", "local"),
+        var("later", "Text", "local"),
+    ]);
+    document["body"] = json!([
+        trim("first", from("input"), "prior"),
+        {"id": "try", "kind": "try", "version": 1, "attempts": 1,
+            "wait_seconds": 0, "body": [trim("in-try", from("input"), "branch-only")],
+            "catch": []},
+        call("call", "tidy", json!({}), json!({"tidy-out": "own-result"})),
+        trim("after", from("input"), "later"),
+    ]);
+    let draft = open(&document).unwrap();
+    let sources = draft
+        .editor()
+        .saved_call_sources(&id("flow"), 1, &id("call"))
+        .unwrap();
+    assert_eq!(
+        sources.iter().map(|var| &var.id).collect::<Vec<_>>(),
+        [&id("input"), &id("prior")]
+    );
+    assert!(draft
+        .editor()
+        .saved_call_sources(&id("flow"), 0, &id("call"))
+        .is_err());
+    assert!(draft
+        .editor()
+        .saved_call_sources(&id("flow"), 1, &id("first"))
+        .is_err());
+}
+
+#[test]
 fn a_try_with_a_call_is_copied() {
     let mut document = good();
     let body = document["body"].take();

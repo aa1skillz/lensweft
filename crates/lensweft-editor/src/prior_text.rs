@@ -518,6 +518,42 @@ impl EditorSession {
         self.values_before(cursor)
     }
 
+    /// Declared values available immediately before this saved Call, in
+    /// declaration order, for whole-argument bindings of its input types.
+    pub fn saved_call_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Variable>, EditError> {
+        self.check_target(workflow, revision)?;
+        let document = self.document();
+        let Some(Node::Call {
+            id,
+            subflow,
+            outputs,
+            ..
+        }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        let signature = document
+            .signature(subflow)
+            .ok_or(EditError::InvalidBinding)?;
+        let available = self.available_at(Cursor::Before(id))?;
+        let destinations: HashSet<_> = outputs.values().collect();
+        Ok(document
+            .variables()
+            .iter()
+            .filter(|variable| {
+                !matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession)
+                    && signature.inputs().iter().any(|port| port.ty == variable.ty)
+                    && !destinations.contains(&variable.id)
+                    && (variable.scope == Scope::Input || available.contains(&variable.id))
+            })
+            .collect())
+    }
+
     /// The variables that a script or a formula, `step`, can get at this place:
     /// the inputs of the workflow, and what earlier steps certainly made. In the
     /// order of the declarations. Dispatch checks them again.
@@ -578,6 +614,22 @@ impl EditorSession {
         kind: Scalar,
         excluded: Option<&Id>,
     ) -> Result<Vec<&Id>, EditError> {
+        let available = self.available_at(cursor)?;
+        Ok(self
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| {
+                variable.ty == kind
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                    && excluded != Some(&variable.id)
+                    && available.contains(&variable.id)
+            })
+            .map(|variable| &variable.id)
+            .collect())
+    }
+
+    fn available_at(&self, cursor: Cursor<'_>) -> Result<HashSet<&Id>, EditError> {
         let document = self.document();
         let mut captured = None;
         validate_sequence(
@@ -592,18 +644,7 @@ impl EditorSession {
                 }
             },
         )?;
-        let available = captured.ok_or(EditError::InvalidScope)?;
-        Ok(document
-            .variables()
-            .iter()
-            .filter(|variable| {
-                variable.ty == kind
-                    && matches!(variable.scope, Scope::Local | Scope::Output)
-                    && excluded != Some(&variable.id)
-                    && available.contains(&variable.id)
-            })
-            .map(|variable| &variable.id)
-            .collect())
+        captured.ok_or(EditError::InvalidScope)
     }
 
     /// Explain the exact existing prior-Text source query. The original query
