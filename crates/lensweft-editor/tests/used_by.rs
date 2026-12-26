@@ -634,7 +634,12 @@ fn paste_call(
             workflow: id("flow"),
             revision: parent.editor().document().revision(),
             scope: vec![],
-            left: Some(id("call")),
+            left: parent
+                .editor()
+                .document()
+                .body()
+                .last()
+                .map(|n| n.id().clone()),
             right: None,
         },
         steps: Box::new(steps),
@@ -1027,4 +1032,88 @@ fn copied_output_can_replay_but_not_replace_a_restored_local() {
     }
     paste_call(&mut parent, steps).unwrap();
     assert_eq!(content(&parent)["body"][1]["outputs"]["out"], "copy_dest");
+}
+
+#[test]
+fn retained_child_cannot_replace_a_still_present_copied_port() {
+    let (mut parent, mut child, steps) = copied_call_with_new_port();
+    let mapped = content(&parent);
+    parent.dispatch(Command::Undo).unwrap();
+    child.dispatch(Command::Undo).unwrap();
+    child
+        .dispatch(declare_input_x(&child, "Replacement"))
+        .unwrap();
+    let before = parent.to_bytes().unwrap();
+    let command = Command::SetSubflows {
+        workflow: id("flow"),
+        revision: parent.editor().document().revision(),
+        subflows: vec![child.as_subflow()],
+    };
+    let preview = parent.would_take(command.clone());
+    let applied = parent.dispatch(command);
+    if applied.is_ok() {
+        assert!(
+            paste_call(&mut parent, steps.clone()).is_err(),
+            "copied Call bound to replacement Input x"
+        );
+    }
+    assert!(preview.is_err());
+    assert_eq!(applied, Err(EditError::InvalidId));
+    assert_eq!(parent.to_bytes().unwrap(), before);
+    parent.redo().unwrap();
+    assert_eq!(content(&parent), mapped);
+    paste_call(&mut parent, steps).unwrap();
+}
+
+#[test]
+fn deleted_loop_item_cannot_become_a_copied_calls_workflow_input() {
+    let mut flow = content(&call_draft());
+    flow["revision"] = json!(1);
+    let variables = flow["variables"].as_array_mut().unwrap();
+    variables.push(json!({"id":"parts","name":"Parts","type":"List","scope":"local"}));
+    variables.push(json!({"id":"input_2","name":"Item","type":"Text","scope":"local"}));
+    let mut call = flow["body"][0].take();
+    call["inputs"]["first"]["id"] = json!("input_2");
+    let text = |s: &str| json!({"kind":"literal","value":{"type":"Text","value":s}});
+    flow["body"] = json!([
+        {"kind":"action","id":"split","action":"text.split","version":1,
+         "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}},
+        {"kind":"for_each","id":"each","items":"parts","item":"input_2","body":[call]}
+    ]);
+    let OpenedWorkflow::Editable(mut draft) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+    else {
+        panic!("editable loop")
+    };
+    let steps = draft.copy_steps(&[], &[id("call")]).unwrap();
+    let original = content(&draft);
+    draft
+        .dispatch_step_edit(Command::DeleteSteps {
+            workflow: id("flow"),
+            revision: 1,
+            scope: vec![],
+            nodes: vec![id("each")],
+        })
+        .unwrap();
+    for _ in 0..2 {
+        let before = draft.to_bytes().unwrap();
+        let replacement = draft.dispatch(Command::DeclareWorkflowInput {
+            workflow: id("flow"),
+            revision: draft.editor().document().revision(),
+            variable: Variable {
+                id: id("input_2"),
+                name: "Replacement".into(),
+                ty: Scalar::Text,
+                scope: Scope::Input,
+            },
+        });
+        assert!(
+            paste_call(&mut draft, steps.clone()).is_err(),
+            "copied Call bound to replacement of deleted loop item"
+        );
+        assert_eq!(replacement, Err(EditError::InvalidId));
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(content(&draft), original);
+        draft.redo().unwrap();
+    }
 }
