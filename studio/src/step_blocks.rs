@@ -355,8 +355,13 @@ impl Studio {
         let running = if done == nodes.len() {
             Some(RunningMark::Done)
         } else {
-            let any = all.iter().any(|id| self.running_mark(id).is_some());
-            any.then_some(RunningMark::Now)
+            let marks = all.iter().filter_map(|id| self.running_mark(id));
+            let marks: Vec<_> = marks.collect();
+            let waits = marks.contains(&RunningMark::Next);
+            (!marks.is_empty()).then_some(match waits {
+                true => RunningMark::Next,
+                false => RunningMark::Now,
+            })
         };
         if let Some(mark) = running {
             return Some(flowchart_card::RunMark {

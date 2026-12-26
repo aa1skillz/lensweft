@@ -27,6 +27,9 @@ mod pause;
 #[path = "run_progress.rs"]
 mod progress;
 
+#[path = "stepping.rs"]
+mod stepping;
+
 #[path = "run_questions.rs"]
 mod questions;
 use questions::RunInput;
@@ -81,8 +84,25 @@ pub(super) fn answered(ty: Scalar, raw: &str) -> Result<Value, Msg> {
     }
 }
 
+/// How far a run goes, and whether it waits on its way.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Reach {
+    All,
+    /// Nothing after this step runs.
+    UpTo(Id),
+    /// It waits before every step.
+    StepByStep,
+}
+
+/// How a run of a part of the workflow ended.
+struct Part {
+    reached: bool,
+    rounds: Vec<(Id, usize)>,
+}
+
 pub(super) struct Panel {
     pin: DraftPin,
+    reach: Reach,
     origin: FocusHandle,
     launch: FocusHandle,
     back: FocusHandle,
@@ -283,6 +303,7 @@ struct Active {
     identity: RunIdentity,
     /// The steps, and what each of them has reported.
     progress: progress::Progress,
+    stepping: Option<stepping::Stepping>,
     pause: pause::Pause,
     /// The wait on screen and its whole seconds left.
     waiting: Option<(Id, u64)>,
@@ -299,6 +320,8 @@ struct Active {
 /// The mark of a step during a run: it runs now, or it is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunningMark {
+    /// The run waits before it, for the user.
+    Next,
     Now,
     Done,
     /// It failed inside a Try, which goes on another way.
@@ -308,6 +331,7 @@ pub(super) enum RunningMark {
 impl RunningMark {
     pub(super) fn label(self, locale: Locale) -> &'static str {
         locale.label(match self {
+            Self::Next => Msg::Source("Comes next", "Bước kế tiếp"),
             Self::Now => Msg::Source("Running", "Đang chạy"),
             Self::Done => Msg::Source("Completed", "Đã xong"),
             Self::Failed => progress::FAILED,
@@ -316,6 +340,7 @@ impl RunningMark {
 
     pub(super) fn glyph(self, theme: Theme) -> (Icon, u32) {
         match self {
+            Self::Next => (Icon::Pause, theme.accent),
             Self::Now => (Icon::Start, theme.accent),
             Self::Done => (Icon::Check, theme.success),
             Self::Failed => (Icon::Warning, theme.warning),
@@ -341,7 +366,9 @@ pub(super) struct RunPress {
     refused: bool,
 }
 
-pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
+pub(super) const EXECUTION_SLOT_WIDTH: f32 = 112.;
+/// The arrow with the other ways to run, a part of the slot beside Run.
+pub(super) const RUN_ARROW: f32 = 24.;
 pub(super) const TINY_SLOT_WIDTH: f32 = 40.;
 
 /// Every variable that a step in here reads.
@@ -545,7 +572,10 @@ impl Studio {
     /// The view Results stays open during a run that has something to replace.
     /// The way out of a run that does not end is beside the flowchart.
     pub(super) fn run_on_page(&self) -> bool {
-        let leaves = |active: &Active| active.disconnected || active.requested_stop;
+        // Step by step goes along the flowchart.
+        let leaves = |active: &Active| {
+            active.disconnected || active.requested_stop || active.stepping.is_some()
+        };
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
         self.results_full() && self.results.is_some() && !active.is_some_and(leaves)
     }
@@ -580,6 +610,9 @@ impl Studio {
     pub(super) fn running_mark(&self, node: &Id) -> Option<RunningMark> {
         let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
         let active = panel.active.as_ref().filter(|a| !a.disconnected)?;
+        if active.waits_before() == Some(node) {
+            return Some(RunningMark::Next);
+        }
         match active.progress.stage(node)? {
             progress::Stage::Now => Some(RunningMark::Now),
             progress::Stage::Done => Some(RunningMark::Done),
@@ -602,8 +635,19 @@ impl Studio {
             && self.smart_layout_preview.is_none()
     }
 
+    #[cfg(test)]
     pub(super) fn open_in_memory(
         &mut self,
+        view_pin: Option<&DraftPin>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.open_run(Reach::All, view_pin, w, c);
+    }
+
+    fn open_run(
+        &mut self,
+        reach: Reach,
         view_pin: Option<&DraftPin>,
         w: &mut Window,
         c: &mut Context<Self>,
@@ -614,8 +658,19 @@ impl Studio {
         {
             return;
         }
+        // The runtime cuts the workflow in the same way.
+        let part = match &reach {
+            Reach::UpTo(step) => {
+                let draft = self.document.editable();
+                let Some(part) = draft.and_then(|draft| draft.document().up_to(step)) else {
+                    return;
+                };
+                Some(part)
+            }
+            Reach::All | Reach::StepByStep => None,
+        };
         // What stops it is shown where it can be fixed.
-        if self.check_holds_run(w, c) {
+        if self.check_holds_run(part.as_ref(), w, c) {
             return;
         }
         // The run shows on the workflow, and its results come after it.
@@ -630,8 +685,9 @@ impl Studio {
         // Discover the actual referenced declarations, not every declared input.
         // This is a presentation hint only: the coordinator still exclusively
         // admits the operation, its bindings, limits and both syntactic arms.
-        let references = referenced(draft.document().body());
-        let files = files::Files::of(draft, draft.document(), self.locale, c);
+        let document = part.as_ref().unwrap_or(draft.document());
+        let references = referenced(document.body());
+        let files = files::Files::of(draft, document, self.locale, c);
         let referenced: Vec<_> = draft
             .document()
             .variables()
@@ -721,6 +777,7 @@ impl Studio {
             });
         self.in_memory = Some(Panel {
             pin,
+            reach,
             origin: w.focused(c).unwrap_or_else(|| self.focus.clone()),
             launch,
             back,
@@ -747,7 +804,7 @@ impl Studio {
 
     /// Ctrl+F5. While it is held down it comes again and again, and that is one
     /// run: from the first repeat, which can be a second away, to the last.
-    pub(super) fn run_key(&mut self, w: &mut Window, c: &mut Context<Self>) {
+    pub(super) fn run_key(&mut self, reach: Reach, w: &mut Window, c: &mut Context<Self>) {
         let now = c.background_executor().now();
         let repeats = self.run_key.is_some_and(|last| {
             let ran = last.refused || self.run_ended().is_some_and(|ended| ended >= last.at);
@@ -756,8 +813,43 @@ impl Studio {
         let refused = repeats || self.stop_was_just_here(c);
         self.run_key = Some(RunPress { at: now, refused });
         if !refused && self.leave_inline(w, c) {
-            self.run_in_memory(None, w, c);
+            self.run_as(reach, None, w, c);
         }
+    }
+
+    /// F10 starts step by step, and then goes on to the next step. A key that
+    /// is held down goes one step only.
+    pub(super) fn step_key(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if !self.stepping_shows() {
+            self.run_key(Reach::StepByStep, w, c);
+            return;
+        }
+        let now = c.background_executor().now();
+        let held = { self.run_key }.is_some_and(|last| now.duration_since(last.at) < KEY_REPEATS);
+        self.run_key = Some(RunPress {
+            at: now,
+            refused: held,
+        });
+        if !held {
+            self.step_on(false, w, c);
+        }
+    }
+
+    /// F10 while something runs: it goes on from a stop, and never starts a
+    /// run. The key that started it can still be down at the first stop.
+    pub(super) fn step_key_in_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.stepping_shows() {
+            self.step_key(w, c);
+        } else if let Some(last) = self.run_key.as_mut() {
+            last.at = c.background_executor().now();
+        }
+    }
+
+    /// The one step that a run can end after.
+    pub(super) fn run_target(&self) -> Option<Id> {
+        let draft = self.document.editable()?;
+        let step = draft.selected.clone().filter(|_| !self.has_step_group())?;
+        draft.node(&step).is_some().then_some(step)
     }
 
     pub(super) fn run_key_up(
@@ -766,7 +858,7 @@ impl Studio {
         _: &mut Window,
         _: &mut Context<Self>,
     ) {
-        if event.keystroke.key == "f5" {
+        if matches!(&*event.keystroke.key, "f5" | "f10") {
             self.run_key = None;
         }
     }
@@ -775,6 +867,16 @@ impl Studio {
     /// Input, file or finding keeps the setup open, so a grant is never implied.
     pub(super) fn run_in_memory(
         &mut self,
+        view_pin: Option<&DraftPin>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.run_as(Reach::All, view_pin, w, c);
+    }
+
+    pub(super) fn run_as(
+        &mut self,
+        reach: Reach,
         view_pin: Option<&DraftPin>,
         w: &mut Window,
         c: &mut Context<Self>,
@@ -794,7 +896,7 @@ impl Studio {
             return;
         }
         let same = view_pin.filter(|pin| pin.matches(self));
-        self.open_in_memory(same, w, c);
+        self.open_run(reach, same, w, c);
         if self.in_memory.as_ref().is_some_and(|panel| {
             panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
         }) {
@@ -998,6 +1100,19 @@ impl Studio {
             );
         }
         let columns = self.run_columns();
+        let reach = panel.reach.clone();
+        let draft = self.document.editable().expect("matching draft pin");
+        let stepping =
+            (reach == Reach::StepByStep).then(|| stepping::Stepping::new(results::names(draft), c));
+        let walker = { stepping.as_ref() }.map(|stepping| stepping.walker(draft, self.locale));
+        let part = match &reach {
+            Reach::UpTo(step) => draft.document().up_to(step),
+            Reach::All | Reach::StepByStep => None,
+        };
+        let gate = stepping.as_ref().map(stepping::Stepping::gate);
+        let mut progress = progress::Progress::new(draft, part.as_ref(), self.locale, c);
+        // It waits at once, so there is no short run that would blink.
+        progress.shown = stepping.is_some();
         let pause = pause::Pause::default();
         let waits = pause.watch(
             self.document
@@ -1020,15 +1135,13 @@ impl Studio {
                 attempt: NonZeroU64::MIN,
                 revision: hash,
             },
-            progress: progress::Progress::new(
-                self.document.editable().expect("matching draft pin"),
-                self.locale,
-                c,
-            ),
+            progress,
+            stepping,
             pause,
             waiting: None,
             sent_inputs,
-            entry: entry.listed(self.run_log.as_ref()),
+            // The history tells of whole runs, one after the other.
+            entry: entry.listed(self.run_log.as_ref().filter(|_| reach == Reach::All)),
             requested_stop: false,
             stopped_at: None,
             disconnected: false,
@@ -1058,48 +1171,60 @@ impl Studio {
         // A test may hold the worker between two events. It then needs a real
         // thread, because TestApp runs background tasks on the test's own.
         #[cfg(test)]
-        let threaded = hold.is_some();
+        let held = hold.is_some();
+        #[cfg(not(test))]
+        let held = false;
+        // A person can look at a stop for an hour. That must not take one of
+        // the threads that everything else in the background shares.
+        let threaded = held || walker.is_some();
         let worker = move || {
-            let result = runtime_v1::run_with_waits(
-                Request {
-                    workflow: &wire,
-                    workflow_id: &workflow,
-                    revision,
-                    revision_hash: hash,
-                    generation: next.get(),
-                    inputs: &inputs,
-                    control: &control,
-                    deadline,
-                },
-                Host {
-                    columns: &columns,
-                    files: &grants,
-                    today: crate::today::today(),
-                    person: None,
-                    web: None,
-                    script: crate::script::runner(),
-                },
-                &|update| {
-                    #[cfg(test)]
-                    let ordinal = update.ordinal;
-                    waits.observe(&update.event);
-                    let _ = events.send(update);
-                    #[cfg(test)]
-                    if let Some(hold) = &hold {
-                        hold.pass(ordinal);
-                    }
-                },
-            );
+            let request = Request {
+                workflow: &wire,
+                workflow_id: &workflow,
+                revision,
+                revision_hash: hash,
+                generation: next.get(),
+                inputs: &inputs,
+                control: &control,
+                deadline,
+            };
+            let host = Host {
+                columns: &columns,
+                files: &grants,
+                today: crate::today::today(),
+                person: None,
+                web: None,
+                script: crate::script::runner(),
+                stepper: { walker.as_ref() }.map(|walker| walker as &dyn runtime_v1::Stepper),
+            };
+            let deliver = |update: StepUpdate| {
+                #[cfg(test)]
+                let ordinal = update.ordinal;
+                waits.observe(&update.event);
+                let _ = events.send(update);
+                #[cfg(test)]
+                if let Some(hold) = &hold {
+                    hold.pass(ordinal);
+                }
+            };
+            let result = match &reach {
+                Reach::UpTo(step) => {
+                    let ran = runtime_v1::run_up_to(request, host, step, &deliver);
+                    let (reached, rounds) = (ran.reached, ran.rounds);
+                    (ran.report, Some(Part { reached, rounds }))
+                }
+                Reach::All | Reach::StepByStep => {
+                    (runtime_v1::run_with_waits(request, host, &deliver), None)
+                }
+            };
             let _ = terminal.try_send(result);
         };
-        #[cfg(test)]
         if threaded {
-            std::thread::spawn(worker);
+            // Without a thread the run is lost, and the screen says so.
+            let _ = std::thread::Builder::new().spawn(worker);
         } else {
             executor.spawn(async move { worker() }).detach();
         }
-        #[cfg(not(test))]
-        executor.spawn(async move { worker() }).detach();
         c.spawn_in(w, async move |this, cx| {
             loop {
                 let poll_terminal = || match report.try_recv() {
@@ -1123,12 +1248,15 @@ impl Studio {
                 let observation_limit = observation_batch_limit.get();
                 #[cfg(not(test))]
                 let observation_limit = usize::MAX;
+                // Looked up before the events are taken. The worker sends all events
+                // of a step before it stops, so those of this stop are among them.
+                let stop = gate.as_ref().map_or(0, stepping::Gate::number);
                 let updates: Vec<_> = observations.try_iter().take(observation_limit).collect();
                 let continuing = this.update_in(cx, |s, w, c| {
                     s.apply_in_memory_observation(
                         &receipt,
                         next,
-                        updates,
+                        (updates, stop),
                         (completed, disconnected),
                         w,
                         c,
@@ -1147,8 +1275,9 @@ impl Studio {
         &mut self,
         receipt: &in_memory_run_visit::Receipt,
         generation: NonZeroU64,
-        updates: Vec<StepUpdate>,
-        terminal: (Option<RunReport>, bool),
+        // And the last stop of which every event is in here or was before.
+        (updates, stop): (Vec<StepUpdate>, usize),
+        terminal: (Option<(RunReport, Option<Part>)>, bool),
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> bool {
@@ -1193,7 +1322,8 @@ impl Studio {
         let took = c.background_executor().now();
         let took = took.duration_since(active.started);
         changed |= active.progress.tick(took, active.requested_stop);
-        if let Some(finished) = completed
+        changed |= self.step_arrived(active, stop, w, c);
+        if let Some((finished, part)) = completed
             && finished.workflow_id == active.workflow
             && finished.revision == active.revision
             && finished.generation == generation.get()
@@ -1215,6 +1345,7 @@ impl Studio {
                 stopped: active.requested_stop,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
                 took,
+                until: part.and_then(|part| self.part_ran(&panel.reach, part)),
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
@@ -1235,6 +1366,21 @@ impl Studio {
             c.notify();
         }
         keep_polling
+    }
+
+    /// What Results say of a run that was not for the whole workflow.
+    fn part_ran(&self, reach: &Reach, part: Part) -> Option<results::Until> {
+        let Reach::UpTo(step) = reach else {
+            return None;
+        };
+        let draft = self.document.editable()?;
+        let title = draft.localized_title(draft.node(step)?, self.locale);
+        Some(results::Until {
+            step: step.clone(),
+            title: title.to_owned(),
+            reached: part.reached,
+            rounds: { part.rounds.iter() }.map(|(_, rounds)| *rounds).collect(),
+        })
     }
 
     /// The second of two quick presses on Run lands on Stop, which has taken its

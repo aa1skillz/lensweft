@@ -260,7 +260,7 @@ impl Theme {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
     Workflow,
     Workflows,
@@ -349,6 +349,9 @@ pub enum Icon {
     Branch,
     Start,
     Stop,
+    Pause,
+    StepOver,
+    RunTo,
     CannotRun,
     Plus,
     Close,
@@ -458,6 +461,9 @@ impl Icon {
             Self::Branch => "branch.svg",
             Self::Start => "play.svg",
             Self::Stop => "stop.svg",
+            Self::Pause => "pause.svg",
+            Self::StepOver => "step-over.svg",
+            Self::RunTo => "play-to.svg",
             Self::CannotRun => "play-off.svg",
             Self::Plus => "plus.svg",
             Self::Close => "close.svg",
@@ -606,6 +612,9 @@ assets!(
     "branch.svg",
     "play.svg",
     "stop.svg",
+    "pause.svg",
+    "step-over.svg",
+    "play-to.svg",
     "play-off.svg",
     "plus.svg",
     "close.svg",

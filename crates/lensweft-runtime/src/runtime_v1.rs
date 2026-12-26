@@ -16,6 +16,7 @@ mod regex_sample;
 mod script;
 mod set_scalar;
 mod set_text;
+mod stepwise;
 mod structured;
 pub use first_rows::{FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
 pub use formula::evaluate_formula;
@@ -60,6 +61,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
+pub use stepwise::{Halt, Held, Stepper};
 use structured::{MemoryStructured, StructuredOutput};
 pub use table::{
     column_summary, view_order, ColumnSummary, Columns, ViewOrder, ViewOrderError, SUMMARY_BARS,
@@ -189,6 +191,9 @@ pub struct Host<'a> {
     /// Runs the scripts of a workflow, which have no rights. A run that has one is
     /// refused before any step without it. A preview may run them.
     pub script: Option<&'a ScriptRunner>,
+    /// Looks at the run between its steps. Without one it never waits there, and a
+    /// preview never does.
+    pub stepper: Option<&'a dyn Stepper>,
 }
 
 impl Default for Host<'_> {
@@ -200,6 +205,7 @@ impl Default for Host<'_> {
             person: None,
             web: None,
             script: None,
+            stepper: None,
         }
     }
 }
@@ -615,6 +621,7 @@ struct Budget<'a> {
     person: Option<&'a dyn Person>,
     web: Option<&'a dyn WebHost>,
     script: Option<&'a ScriptRunner>,
+    stepper: Option<&'a dyn Stepper>,
     /// The calls around the step that runs, from the outside.
     calls: Vec<Id>,
 }
@@ -719,6 +726,18 @@ enum Step<'a> {
         own: Vec<&'a Variable>,
         body: Vec<Step<'a>>,
     },
+}
+
+impl<'a> Step<'a> {
+    fn id(&self) -> &'a Id {
+        match self {
+            Self::Action { id, .. }
+            | Self::ForEach { id, .. }
+            | Self::If { id, .. }
+            | Self::Try { id, .. }
+            | Self::Call { id, .. } => id,
+        }
+    }
 }
 
 fn called<'a>(subflows: &'a [Subflow], id: &Id) -> Option<&'a Subflow> {
@@ -1261,6 +1280,17 @@ fn execute(
     let active_loop = iteration.map(|(id, _)| id);
     for step in steps {
         budget.check()?;
+        if budget.stepper.is_some() {
+            let mut events = trace.events.iter().rev();
+            let halt = Halt {
+                node: step.id(),
+                done: events
+                    .find(|event| event.phase == Phase::Completed)
+                    .map(|event| &event.node),
+                values,
+            };
+            stepwise::hold(halt, budget)?;
+        }
         trace.step(active_loop)?;
         match step {
             Step::Action { id, operation } => {
@@ -1895,6 +1925,7 @@ pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<
         person: None,
         web: None,
         script: None,
+        stepper: None,
         calls: Vec::new(),
     };
     let inputs = document.variables().iter();
@@ -2230,6 +2261,7 @@ fn run_inner(
         Extent::Preview { .. } => Host {
             person: None,
             web: None,
+            stepper: None,
             ..host
         },
         _ => host,
@@ -2272,6 +2304,7 @@ fn run_inner(
             person: host.person,
             web: host.web,
             script: host.script,
+            stepper: host.stepper,
             calls: Vec::new(),
         };
         let draft = decode_pinned(&request, &budget)?;
@@ -2517,6 +2550,7 @@ mod tests {
             person: None,
             web: None,
             script: None,
+            stepper: None,
             calls: Vec::new(),
         };
         let mut planner = Planner {
@@ -2650,6 +2684,7 @@ mod tests {
             person: None,
             web: None,
             script: None,
+            stepper: None,
             calls: Vec::new(),
         };
         let mut planner = Planner {

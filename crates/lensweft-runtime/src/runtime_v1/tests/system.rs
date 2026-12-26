@@ -351,6 +351,7 @@ fn time_inside_a_wait_is_not_working_time_when_the_host_allows_waits() {
         person: None,
         web: None,
         script: None,
+        stepper: None,
         calls: Vec::new(),
     };
     budget.start_wait(Duration::from_millis(20));

@@ -132,7 +132,7 @@ impl WorkflowDocument {
     }
 
     /// Whether a step here or in a subflow has this ID.
-    pub(crate) fn has_step(&self, id: &Id) -> bool {
+    pub fn has_step(&self, id: &Id) -> bool {
         let inside = self.subflows.iter().map(|subflow| &subflow.document);
         std::iter::once(self)
             .chain(inside)

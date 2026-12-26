@@ -5,7 +5,7 @@ use super::*;
 use crate::catalog::Msg;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::workflow::{WorkflowError, column_identity::ColumnRef};
-use lensweft_editor::{Input, Scalar};
+use lensweft_editor::{Input, Scalar, WorkflowDocument};
 use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
 use lensweft_runtime::runtime_v1::{self, Failure};
 
@@ -589,9 +589,19 @@ impl Studio {
     }
 
     /// Run goes here first when it cannot begin. True when it did.
-    pub(super) fn check_holds_run(&mut self, w: &mut Window, c: &mut Context<Self>) -> bool {
+    /// `part`: only what can run is asked about.
+    pub(super) fn check_holds_run(
+        &mut self,
+        part: Option<&WorkflowDocument>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> bool {
         self.refresh_check(w, c);
-        let holds = self.check.found.iter().any(Finding::holds);
+        let runs = |one: &&Finding| match (&one.step, part) {
+            (Some(step), Some(part)) => part.has_step(step),
+            _ => true,
+        };
+        let holds = self.check.found.iter().filter(runs).any(Finding::holds);
         if holds {
             self.open_check(w, c);
         }

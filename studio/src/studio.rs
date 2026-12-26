@@ -270,6 +270,9 @@ actions!(
         CheckDraft,
         SimulateDraft,
         RunInMemory,
+        StepByStep,
+        RunUpToStep,
+        OpenRunMenu,
         Fit,
         ResetZoom,
         ZoomIn,
@@ -326,7 +329,7 @@ const DISCARD: Msg = Msg::Source("Discard changes", "Bỏ thay đổi");
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !StepMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !TypedConditionSearch && !StepName",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !StepMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !RunMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !TypedConditionSearch && !StepName",
     );
     // From a panel tab or collapse button these would edit a step out of context.
     // Navigation keys such as Alt+3 keep working there.
@@ -357,6 +360,8 @@ pub fn bind_keys(cx: &mut App) {
         #[cfg(test)]
         KeyBinding::new("ctrl-alt-f5", SimulateDraft, context),
         KeyBinding::new("ctrl-f5", RunInMemory, context),
+        KeyBinding::new("f10", StepByStep, context),
+        KeyBinding::new("ctrl-f10", RunUpToStep, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("ctrl-f", FindStep, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
@@ -398,6 +403,8 @@ pub fn bind_keys(cx: &mut App) {
         #[cfg(test)]
         KeyBinding::new("ctrl-alt-f5", SimulateDraft, Some("Results")),
         KeyBinding::new("ctrl-f5", RunInMemory, Some("Results")),
+        KeyBinding::new("f10", StepByStep, Some("Results")),
+        KeyBinding::new("ctrl-f10", RunUpToStep, Some("Results")),
         KeyBinding::new("ctrl-z", Undo, Some("Results")),
         KeyBinding::new("ctrl-shift-z", RedoIfEdit, Some("Results")),
         KeyBinding::new("ctrl-n", NewWorkflow, Some("Results")),
@@ -413,6 +420,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenFileMenu, Some("FileTrigger")),
         KeyBinding::new("space", OpenFileMenu, Some("FileTrigger")),
         KeyBinding::new("down", OpenFileMenu, Some("FileTrigger")),
+        KeyBinding::new("enter", OpenRunMenu, Some("RunMenuTrigger")),
+        KeyBinding::new("space", OpenRunMenu, Some("RunMenuTrigger")),
+        KeyBinding::new("down", OpenRunMenu, Some("RunMenuTrigger")),
         KeyBinding::new("enter", OpenLayout, Some("LayoutTrigger")),
         KeyBinding::new("space", OpenLayout, Some("LayoutTrigger")),
         KeyBinding::new("down", OpenLayout, Some("LayoutTrigger")),
@@ -604,6 +614,7 @@ pub struct Studio {
     debugger: Option<debugger::Panel>,
     test_trigger: FocusHandle,
     runtime_run_trigger: FocusHandle,
+    run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
     /// The last run that ended, until the next one starts.
     results: Option<results::Results>,
@@ -713,6 +724,8 @@ enum Menu {
     Step,
     /// The empty canvas, or the line between two steps.
     Place,
+    /// The other ways to run.
+    Run,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1054,6 +1067,7 @@ impl Studio {
             debugger: None,
             test_trigger: cx.focus_handle().tab_stop(true),
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
+            run_menu_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
             results: None,
             in_memory_generation: 0,
@@ -4828,6 +4842,7 @@ impl Studio {
             Menu::Layout => &self.layout_trigger,
             Menu::Zoom => self.zoom_trigger(cx),
             Menu::File => &self.file_trigger,
+            Menu::Run => &self.run_menu_trigger,
             Menu::Step => &self.properties_menu,
             Menu::Place => &self.place_menu_closed(),
         };
@@ -5580,7 +5595,16 @@ impl Studio {
                 }));
                 root
             })
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.run_key(w, c)))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
+                this.run_key(in_memory_run::Reach::All, w, c)
+            }))
+            .on_action(cx.listener(|this, _: &StepByStep, w, c| this.step_key(w, c)))
+            .on_action(
+                cx.listener(|this, _: &RunUpToStep, w, c| match this.run_target() {
+                    Some(step) => this.run_key(in_memory_run::Reach::UpTo(step), w, c),
+                    None => this.execute(Cmd::RunUpTo, w, c),
+                }),
+            )
             .capture_key_up(cx.listener(Self::run_key_up))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
@@ -5813,6 +5837,7 @@ impl Studio {
                 this.dismiss_layout(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenFileMenu, w, c| this.open_menu(Menu::File, w, c)))
+            .on_action(cx.listener(|this, _: &OpenRunMenu, w, c| this.open_menu(Menu::Run, w, c)))
             .on_action(cx.listener(|this, _: &OpenLayout, w, c| this.open_menu(Menu::Layout, w, c)))
             .on_action(cx.listener(|this, _: &ChooseMenu, w, c| {
                 if let Some(i) = this.menu_items.iter().position(|f| f.is_focused(w)) {

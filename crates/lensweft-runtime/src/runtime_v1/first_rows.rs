@@ -5,7 +5,7 @@ use crate::csv::DataTable;
 use lensweft_editor::Id;
 
 /// A screen of rows to look through, while the run has used little of its room.
-const ROWS: usize = 50;
+pub(super) const ROWS: usize = 50;
 /// After that only enough to know the table, so that every step still has some.
 const FEW_ROWS: usize = 5;
 const COLUMNS: usize = 20;
@@ -55,7 +55,7 @@ pub struct StepRows {
 }
 
 impl StepRows {
-    fn new(node: &Id, output: &Id, table: &DataTable, most: usize) -> Self {
+    pub(super) fn new(node: &Id, output: &Id, table: &DataTable, most: usize) -> Self {
         let short = |cells: &[String]| -> Vec<ShortText> {
             let cells = cells.iter().take(COLUMNS);
             cells.map(|cell| ShortText::new(cell)).collect()

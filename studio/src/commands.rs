@@ -18,6 +18,7 @@ impl Menu {
         use Cmd::*;
         match self {
             Self::Node => &[],
+            Self::Run => &[RunAll, RunUpTo, StepByStep],
             Self::File if editable => &[
                 Home,
                 New,
@@ -86,6 +87,29 @@ fn shape_picture(cmd: Cmd, active: bool, theme: Theme) -> gpui::Div {
         })
 }
 
+/// Why a run cannot end after a step now.
+pub(super) const CHOOSE_ONE: Msg =
+    Msg::Source("Choose one step first.", "Hãy chọn một bước trước.");
+
+const RUN_MENU_WIDTH: f32 = 312.;
+
+/// What each way to run does, in the menu beside Run.
+fn run_about(menu: Menu, cmd: Cmd) -> Option<(Icon, Msg)> {
+    (menu == Menu::Run).then_some(())?;
+    Some(match cmd {
+        Cmd::RunAll => (Icon::Start, Msg::Source("All steps", "Tất cả các bước")),
+        Cmd::RunUpTo => (
+            Icon::RunTo,
+            Msg::Source("Ends after this step", "Kết thúc sau bước này"),
+        ),
+        Cmd::StepByStep => (
+            Icon::StepOver,
+            Msg::Source("Waits before every step", "Dừng trước mỗi bước"),
+        ),
+        _ => return None,
+    })
+}
+
 fn is_fold(cmd: Cmd) -> bool {
     matches!(
         cmd,
@@ -125,6 +149,27 @@ impl Studio {
         }
         let entries = menu.entries(draft.is_some());
         entries.to_vec()
+    }
+
+    /// "Run up to" names the step that it means.
+    fn run_up_to_words(&self, menu: Menu, cmd: Cmd) -> Option<SharedString> {
+        let say = |en, vi| self.locale.label(Msg::Source(en, vi));
+        match (menu, cmd) {
+            (Menu::Node, Cmd::RunUpTo) => Some(say("Run up to here", "Chạy đến đây").into()),
+            (Menu::Run, Cmd::RunUpTo) => {
+                let step = self.run_target();
+                let draft = self.document.editable()?;
+                let node = step.as_ref().and_then(|step| draft.node(step));
+                Some(match node {
+                    Some(node) => {
+                        let title = draft.localized_title(node, self.locale);
+                        format!("{} {title}", say("Run up to", "Chạy đến")).into()
+                    }
+                    None => say("Run up to…", "Chạy đến…").into(),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Bring the chosen step into sight, clear of a message, and leave the keyboard where it is. The
@@ -401,7 +446,7 @@ impl Studio {
             Menu::Node => usize::from(
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
-            Menu::File | Menu::Zoom | Menu::Step | Menu::Place => 0,
+            Menu::File | Menu::Zoom | Menu::Step | Menu::Place | Menu::Run => 0,
             Menu::Layout => match self.flow_shape() {
                 Some(Cmd::Horizontal) => 1,
                 Some(Cmd::OneLine) => 2,
@@ -459,6 +504,9 @@ impl Studio {
         }
         if matches!(cmd, Cmd::MakeBlock | Cmd::TakeApart) {
             return self.block_reason(cmd);
+        }
+        if cmd == Cmd::RunUpTo && self.run_target().is_none() {
+            return Some(self.locale.label(CHOOSE_ONE));
         }
         let edits = match cmd {
             Cmd::EditStep => self.can_edit_step(),
@@ -601,6 +649,7 @@ impl Studio {
             Menu::Zoom => ("canvas-zoom-menu", "CanvasZoomMenu"),
             Menu::Step => ("step-menu", "StepMenu"),
             Menu::Place => ("place-menu", "PlaceMenu"),
+            Menu::Run => ("run-menu", "RunMenu"),
         };
         let entries = self.menu_entries(menu);
         let n = entries.len();
@@ -617,9 +666,15 @@ impl Studio {
                 Menu::Zoom => self.locale.label(super::camera::ZOOM),
                 Menu::Step => self.locale.label(Msg::Source("More for this step", "Thêm cho bước này")),
                 Menu::Place => self.locale.label(Msg::Source("This place", "Vị trí này")),
+                Menu::Run => self.locale.label(shell_bar::RUN_MENU),
             })
             .key_context(context)
-            .w(px(shell.menu_width).min(shell.menu_max_size.width))
+            .w(px(match menu {
+                // The name of the step and the key stand on one line.
+                Menu::Run => shell.menu_width.max(RUN_MENU_WIDTH),
+                _ => shell.menu_width,
+            })
+            .min(shell.menu_max_size.width))
             .max_h(if menu == Menu::File {
                 // It opens below its button and scrolls rather than cover the bar.
                 shell.menu_max_size.height - px(shell.layout.chrome.tabs as f32)
@@ -666,6 +721,8 @@ impl Studio {
             .map(|list| {
                 let mut entries: Vec<_> = entries.iter().enumerate().map(|(i, &cmd)| {
                 let place = self.place_menu_words(cmd).map(SharedString::from);
+                let place = place.or_else(|| self.run_up_to_words(menu, cmd));
+                let about = run_about(menu, cmd).map(|(icon, about)| (icon, self.locale.label(about)));
                 let label = place.or_else(|| self.step_menu_words(cmd)).unwrap_or_else(|| {
                     let name = menu_label(menu, cmd);
                     name.map_or_else(|| cmd.label(self.locale), |name| self.locale.label(name))
@@ -678,7 +735,7 @@ impl Studio {
                         matches!(cmd, Cmd::Save | Cmd::Actions | Cmd::ExecutionSettings)
                     }
                     Menu::Node => {
-                        matches!(cmd, Cmd::CopySteps | Cmd::Earlier | Cmd::Delete)
+                        matches!(cmd, Cmd::RunUpTo | Cmd::CopySteps | Cmd::Earlier | Cmd::Delete)
                             || i > 0 && is_fold(cmd) && !is_fold(entries[i - 1])
                     }
                     Menu::Place => cmd == Cmd::SelectAll,
@@ -738,7 +795,7 @@ impl Studio {
                     ElementId::from(("menu-command", i))
                 };
                 let item = button_base(theme, item_id)
-                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place) || cmd == Cmd::LayoutPreview, |d| {
+                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || cmd == Cmd::LayoutPreview, |d| {
                         d.debug_selector(move || cmd.id().into())
                     })
                     .when(menu == Menu::Step, |d| {
@@ -813,13 +870,25 @@ impl Studio {
                             .child(div().whitespace_nowrap().child(label.clone()))
                     })
                     .when(!shape, |d| {
+                        let ink = if reason.is_none() { theme.accent } else { theme.muted };
+                        let words = div().flex_1().min_w_0();
                         d.child(
                             div()
                                 .flex_none()
                                 .w(px(16.))
+                                .when_some(about, |d, (icon, _)| d.child(icon.glyph(ink)))
                                 .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
                         )
-                        .child(div().flex_1().min_w_0().line_clamp(2).child(label))
+                        .child(match about {
+                            None => words.line_clamp(2).child(label),
+                            // Why it cannot be chosen says more than what it does.
+                            Some((_, about)) => words.child(div().truncate().child(label)).child(
+                                div()
+                                    .text_size(px(shell.caption))
+                                    .text_color(rgb(theme.muted))
+                                    .child(reason.unwrap_or(about)),
+                            ),
+                        })
                     })
                     .when(!shape && !shortcut.is_empty(), |d| {
                         d.when(reason.is_none(), |d| {
@@ -882,6 +951,8 @@ impl Studio {
                     div().bottom(px(height + 6.)).right_0(),
                     gpui::Anchor::BottomRight,
                 )
+            } else if menu == Menu::Run {
+                (div().top(px(height + 3.)).right_0(), gpui::Anchor::TopRight)
             } else {
                 (div().top(px(height + 3.)).left_0(), gpui::Anchor::TopLeft)
             };

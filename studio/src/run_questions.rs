@@ -304,9 +304,20 @@ impl Studio {
         let room = (high - shell.layout.chrome.tabs as f32 - 2. * margin).max(0.);
         let name = self.document.title();
         let name = name.strip_suffix(".lwflow").unwrap_or(&name);
-        let title = match locale {
-            Locale::En => format!("Run {name}"),
-            Locale::Vi => format!("Chạy {name}"),
+        let step = match &panel.reach {
+            Reach::UpTo(step) => self.document.editable().and_then(|draft| {
+                let node = draft.node(step)?;
+                Some(draft.localized_title(node, locale).to_owned())
+            }),
+            Reach::All | Reach::StepByStep => None,
+        };
+        let title = match (locale, &panel.reach, step) {
+            (Locale::En, _, Some(step)) => format!("Run up to {step}"),
+            (Locale::Vi, _, Some(step)) => format!("Chạy đến {step}"),
+            (Locale::En, Reach::StepByStep, _) => format!("Run {name} step by step"),
+            (Locale::Vi, Reach::StepByStep, _) => format!("Chạy {name} từng bước"),
+            (Locale::En, ..) => format!("Run {name}"),
+            (Locale::Vi, ..) => format!("Chạy {name}"),
         };
         let (body, stops) = (self.questions(panel, theme, c), panel.stops(c));
         let close = say("Close", "Đóng");
