@@ -75,11 +75,15 @@ fn call_reads_arguments_once_and_keeps_callee_declarations_separate() {
                 "inputs":{"text":{"kind":"variable","id":"first"}},"outputs":{"text":"out"}}]
         }]
     });
-    let OpenedWorkflow::Editable(draft) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap() else {
+    let OpenedWorkflow::Editable(draft) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+    else {
         panic!("editable workflow")
     };
     let document = draft.editor().document();
-    assert_eq!(document.input_used_by(&id("source")).unwrap(), [&id("call")]);
+    assert_eq!(
+        document.input_used_by(&id("source")).unwrap(),
+        [&id("call")]
+    );
     assert_eq!(document.input_used_by(&id("dest")), None);
     assert_eq!(document.input_used_by(&id("first")), None);
     let callee = &document.subflow(&id("tidy")).unwrap().document;
