@@ -27,8 +27,8 @@ pub(super) struct Sheet {
     pub(super) full: bool,
     /// The window is too low for both.
     pub(super) low: bool,
-    /// It goes along with the step that is chosen.
-    pub(super) follow: bool,
+    /// Picking a value by hand pauses following on that tab only.
+    pub(super) follow: [bool; 2],
     drag: Option<Drag>,
     pub(super) panel: FocusHandle,
     pub(super) edge: FocusHandle,
@@ -47,7 +47,7 @@ impl Sheet {
             unread: false,
             full: false,
             low: false,
-            follow: true,
+            follow: [true; 2],
             drag: None,
             panel: cx.focus_handle(),
             edge: stop(),

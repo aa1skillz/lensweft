@@ -361,11 +361,9 @@ impl Studio {
             )
     }
 
-    /// What is under the tab Results. `pages`: their names have room, so another
-    /// one than the output can be open.
+    /// The same pages are available in both sheet sizes.
     pub(in crate::studio) fn results_body(
         &self,
-        pages: bool,
         width: f32,
         theme: Theme,
         cx: &Context<Self>,
@@ -409,10 +407,10 @@ impl Studio {
         let wide = width >= WIDE;
         let list = if wide { LIST } else { LIST_NARROW };
         let body = match results.page {
-            Page::Steps if pages => self.run_steps(results, wide, theme, cx).into_any_element(),
-            Page::Earlier if pages => self.run_list_view(width, theme, cx),
+            Page::Steps => self.run_steps(results, wide, theme, cx).into_any_element(),
+            Page::Earlier => self.run_list_view(width, theme, cx),
             // One result needs no list. The flowchart is there to look at the rest.
-            _ => self
+            Page::Results => self
                 .results_and_viewer(results, (width, list), theme, cx)
                 .into_any_element(),
         };

@@ -468,6 +468,7 @@ impl Studio {
         self.sheet.results = false;
         self.workbench.drawer = None;
         let bookmark = self.data.1.take();
+        let first_visit = bookmark.is_none();
         let filter = bookmark
             .as_ref()
             .map_or("", |b| b.find.read(cx).value())
@@ -502,6 +503,14 @@ impl Studio {
             lit: false,
         }));
         self.fill_data(window, cx);
+        if first_visit
+            && let Some(step) = self
+                .document
+                .editable()
+                .and_then(|draft| draft.selected.clone())
+        {
+            self.follow_step(&step, window, cx);
+        }
         self.data_takes_keys(window, cx);
         cx.notify();
     }
@@ -716,6 +725,7 @@ impl Studio {
 
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_data_item(id, window, cx);
+        self.sheet.follow[lower_panel::Tab::Data as usize] = false;
         if let Some(page) = &mut self.data.0 {
             page.lit = true;
         }

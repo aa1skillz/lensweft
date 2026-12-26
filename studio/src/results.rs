@@ -584,6 +584,7 @@ impl Studio {
         self.close_data();
         self.sheet.results = true;
         self.sheet.unread = true;
+        self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         if !self.lower_is_full() {
             results.page = Page::Results;
         }
@@ -676,7 +677,10 @@ impl Studio {
     /// The open results go along with the step that is chosen in the workflow.
     pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        if !self.sheet.follow {
+        if !self
+            .lower_tab()
+            .is_some_and(|tab| self.sheet.follow[tab as usize])
+        {
             return;
         }
         if self.results_sheet().is_some()
@@ -809,6 +813,7 @@ impl Studio {
         let Some(focus) = results.item_focus(item).cloned() else {
             return;
         };
+        self.sheet.follow[lower_panel::Tab::Results as usize] = false;
         if results.item != Some(item) {
             results.item = Some(item);
             results.open_rows(locale, window, cx);

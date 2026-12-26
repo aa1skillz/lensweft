@@ -147,10 +147,10 @@ impl Studio {
         let open = { self.lower_tab() }
             .filter(|_| self.lower_is_full() || self.workbench.drawer.is_none());
         let waits = self.in_memory.is_some() && !self.can_leave_run();
-        let mark = { self.results.as_ref() }.filter(|_| self.in_memory.is_none());
-        let mark = mark.map(|last| (last.status().tone(theme), last.heading(locale)));
+        let mark = self.results.as_ref().filter(|_| self.in_memory.is_none());
         let unread = self.sheet.unread && open != Some(Tab::Results) && mark.is_some();
-        let last = mark.as_ref().map(|(_, words)| {
+        let last = mark.map(|results| {
+            let words = results.heading(locale);
             let last = locale.label(Msg::Source("Last run", "Lượt chạy gần nhất"));
             if unread {
                 let new = locale.label(Msg::Source("New results", "Kết quả mới"));
@@ -385,8 +385,11 @@ impl Studio {
                     })
                     .child(div().flex_1().min_w_0())
                     .when(
-                        active && open && !full && (width >= 900 || (!tools && width >= 580)),
-                        |line| line.children(self.follows(theme, cx)).gap_2(),
+                        active
+                            && open
+                            && !full
+                            && (width >= 672 || ((stacked || !tools) && width >= 448)),
+                        |line| line.children(self.follows(width >= 936, theme, cx)).gap_2(),
                     )
                     .children(inline)
                     .when(active, |line| line.child(TabPlace::Below.wrap(controls))),
@@ -404,7 +407,7 @@ impl Studio {
     }
 
     /// Whether the panel goes along with the chosen step, as a switch.
-    fn follows(&self, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    fn follows(&self, with_name: bool, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let locale = self.locale;
         let draft = self.document.editable()?;
         let step = draft
@@ -413,7 +416,8 @@ impl Studio {
             .filter(|_| draft.additional_steps.is_empty())?;
         let (list, at) = draft.root().locate(step)?;
         let node = &list.nodes[at];
-        let on = self.sheet.follow;
+        let tab = self.lower_tab()? as usize;
+        let on = self.sheet.follow[tab];
         let words = locale.label(match on {
             true => Msg::Source("Follows", "Theo bước"),
             false => Msg::Source("Follow", "Theo bước"),
@@ -446,20 +450,22 @@ impl Studio {
             .when(!on, |chip| chip.opacity(0.7))
             .hover(move |chip| chip.bg(rgb(theme.selection)))
             .child(div().flex_none().text_color(rgb(theme.muted)).child(words))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
-            );
-        Some(in_memory_run::pressed(chip, cx, |s, w, c| {
-            s.sheet.follow = !s.sheet.follow;
-            let step = s
+            .when(with_name, |chip| {
+                chip.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+            });
+        Some(in_memory_run::pressed(chip, cx, move |s, w, c| {
+            s.sheet.follow[tab] = !s.sheet.follow[tab];
+            if let Some(step) = s
                 .document
                 .editable()
-                .and_then(|draft| draft.selected.clone());
-            if let Some(step) = step {
+                .and_then(|draft| draft.selected.clone())
+            {
                 s.follow_step(&step, w, c);
             }
             c.notify();
@@ -491,7 +497,7 @@ impl Studio {
         });
         let body = match self.data_page_view(width, theme, cx) {
             Some(data) => data,
-            None => self.results_body(true, width, theme, cx),
+            None => self.results_body(width, theme, cx),
         };
         div()
             .id("lower-panel")
