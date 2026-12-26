@@ -2413,12 +2413,11 @@ impl EditorSession {
                     )
                     .map(|variable| &variable.id)
                     .collect();
-                // Undo of a removal restores the original declaration.
+                // Undo restores the original subflow declarations, including
+                // locals reserved by undoing a later Apply.
                 for subflow in before.subflows() {
-                    for port in subflow.document.variables() {
-                        if matches!(port.scope, Scope::Input | Scope::Output) {
-                            self.removed_declarations.remove(&port.id);
-                        }
+                    for variable in subflow.document.variables() {
+                        self.removed_declarations.remove(&variable.id);
                     }
                 }
                 let copied = self.copied_call_variables.lock().unwrap();
