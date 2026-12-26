@@ -747,13 +747,20 @@ impl<'a> Step<'a> {
     }
 }
 
-// Both arms are planned in full. Only the ones that can reach the next
-// step contribute facts there. A loop can always have zero rounds.
-fn falls_through(steps: &[Step<'_>]) -> bool {
+// Planning joins both arms even for a literal. Only fixed wait accounting
+// follows the literal through nested calls and tries. A loop may be empty.
+fn falls_through(steps: &[Step<'_>], follow_literals: bool) -> bool {
+    let reaches = |body| falls_through(body, follow_literals);
     steps.iter().all(|step| match step {
         Step::Action { .. } | Step::ForEach { .. } => true,
         Step::Control { .. } => false,
-        Step::Call { body, .. } => falls_through(body),
+        Step::Call { body, .. } => reaches(body),
+        Step::If {
+            condition: IfV2Condition::Literal(take_then),
+            then_steps,
+            else_steps,
+            ..
+        } if follow_literals => reaches(if *take_then { then_steps } else { else_steps }),
         Step::If {
             then_steps: left,
             else_steps: right,
@@ -763,12 +770,12 @@ fn falls_through(steps: &[Step<'_>]) -> bool {
             body: left,
             catch_steps: right,
             ..
-        } => falls_through(left) || falls_through(right),
+        } => reaches(left) || reaches(right),
     })
 }
 
 fn join_arms(left: &[Step<'_>], right: &[Step<'_>], first: &mut HashSet<Id>, second: HashSet<Id>) {
-    match (falls_through(left), falls_through(right)) {
+    match (falls_through(left, false), falls_through(right, false)) {
         (false, true) => *first = second,
         (true, false) => (),
         _ => first.retain(|id| second.contains(id)),
@@ -1755,7 +1762,9 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Option<Durati
             // and only a jump on both paths rules out its successor.
             Step::Try {
                 body, catch_steps, ..
-            } if !falls_through(body) && !falls_through(catch_steps) => return Ok(None),
+            } if !falls_through(body, true) && !falls_through(catch_steps, true) => {
+                return Ok(None)
+            }
             Step::Action { .. } | Step::ForEach { .. } | Step::Try { .. } => continue,
             Step::Call { body, .. } => fixed_waits(body, total)?,
             Step::If {
