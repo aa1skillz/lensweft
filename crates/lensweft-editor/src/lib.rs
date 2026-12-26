@@ -15,6 +15,8 @@ pub use groups::{CopiedSteps, MAX_STEPS_AT_ONCE};
 mod if_structure;
 mod if_v2;
 mod loop_edit;
+mod message;
+pub use message::{MessagePart, MAX_MESSAGE_PARTS};
 mod prior_text;
 mod saved_local;
 mod saved_value;

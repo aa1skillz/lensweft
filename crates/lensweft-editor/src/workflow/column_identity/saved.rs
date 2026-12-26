@@ -274,6 +274,7 @@ pub(in crate::workflow) fn project(
         id,
         version,
         bindings,
+        text_parts: None,
         sort_columns,
     };
     references(&node)?;

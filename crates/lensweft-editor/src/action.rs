@@ -220,6 +220,7 @@ pub struct CatalogAction {
     pub(crate) id: &'static str,
     pub(crate) version: u32,
     pub(crate) bindings: Bindings,
+    pub(crate) text_parts: Option<Vec<crate::MessagePart>>,
     // Only the directed Sort transaction can set this. Never a generic Input.
     pub(crate) sort_columns: Option<crate::workflow::JsonLiteral>,
 }
@@ -1841,6 +1842,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1865,6 +1867,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1874,6 +1877,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1906,6 +1910,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1918,6 +1923,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1927,6 +1933,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1948,6 +1955,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1957,6 +1965,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1973,6 +1982,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1995,6 +2005,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2004,6 +2015,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2013,6 +2025,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2022,6 +2035,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2031,6 +2045,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2040,6 +2055,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2049,6 +2065,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2064,6 +2081,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2073,6 +2091,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2090,6 +2109,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2099,6 +2119,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2115,6 +2136,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2124,6 +2146,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2133,6 +2156,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2142,6 +2166,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2151,6 +2176,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2160,6 +2186,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2414,6 +2441,7 @@ impl Action {
             id,
             version,
             bindings,
+            text_parts: None,
             sort_columns: None,
         })))
     }

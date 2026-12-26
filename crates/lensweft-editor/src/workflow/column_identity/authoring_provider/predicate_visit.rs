@@ -329,6 +329,7 @@ pub(super) fn apply_tabular_stage(
         id,
         version: 1,
         bindings,
+        text_parts: None,
         sort_columns: None,
     }));
     insert_table_action(draft, slot, node_id, action, &[])
@@ -529,6 +530,7 @@ fn replace_saved_tabular(
         id,
         version: 1,
         bindings,
+        text_parts: None,
         sort_columns: None,
     }));
     replace_saved_action(

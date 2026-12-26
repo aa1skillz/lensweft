@@ -263,6 +263,7 @@ impl VerifiedSortCandidate<'_, '_> {
                 inputs: BTreeMap::from([("table".into(), Input::Variable(self.source.clone()))]),
                 outputs: BTreeMap::from([("table".into(), self.destination.clone())]),
             },
+            text_parts: None,
             sort_columns: Some(self.literal),
         }))
     }
