@@ -291,10 +291,7 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
                 Node::Call {
                     inputs, outputs, ..
                 } => {
-                    let read = inputs.values().filter_map(|input| match input {
-                        Input::Variable(id) => Some(id),
-                        _ => None,
-                    });
+                    let read = inputs.values().flat_map(Input::call_sources);
                     for id in outputs.values().chain(read) {
                         produced.remove(id);
                     }
@@ -377,8 +374,12 @@ pub(super) fn rename_copy(
         } => {
             *id = fresh(id)?;
             for input in inputs.values_mut() {
-                if let Input::Variable(source) = input {
-                    remap(source);
+                match input {
+                    Input::Variable(source) => remap(source),
+                    Input::TextParts(parts) => {
+                        parts.iter_mut().for_each(|part| part.rebind(locals))
+                    }
+                    _ => {}
                 }
             }
             if rebind_private {

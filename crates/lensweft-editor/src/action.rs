@@ -148,6 +148,8 @@ impl Variable {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Input {
+    /// Only for a Text port of a Call. Log has its own structured binding.
+    TextParts(Vec<crate::MessagePart>),
     Text(String),
     Boolean(bool),
     FilePath(String),
@@ -1820,6 +1822,13 @@ impl Action {
         version: u32,
         mut bindings: Bindings,
     ) -> Result<Self, EditError> {
+        if bindings
+            .inputs
+            .values()
+            .any(|input| matches!(input, Input::TextParts(_)))
+        {
+            return Err(InvalidBinding);
+        }
         let (id, action) = descriptor(id, version)?;
         if matches!(id, "text.length" | "text.case") {
             let [source, setting, output] =

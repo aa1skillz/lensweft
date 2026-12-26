@@ -1,4 +1,4 @@
-//! Structured Text for system.log@1. No parsing, interpolation or name lookup.
+//! Structured Text for system.log@1 and Call Text arguments. No parsing, interpolation or name lookup.
 //! Text is verbatim (including braces), Integer is signed base ten without
 //! grouping, Boolean is "true" or "false", Date is YYYY-MM-DD. RowCount
 //! explicitly selects the decimal row count, never any table contents.
@@ -48,17 +48,7 @@ impl CatalogAction {
     /// Use with Action::Catalog or Binding::Catalog. A pure literal still
     /// uses Action::Log. Document admission checks IDs, types and availability.
     pub fn log_parts(parts: Vec<MessagePart>) -> Result<Box<Self>, EditError> {
-        if parts.len() > MAX_MESSAGE_PARTS || !parts.iter().any(|part| part.reference().is_some()) {
-            return Err(EditError::InvalidBinding);
-        }
-        let mut remaining = SET_VARIABLE_TEXT_MAX_BYTES;
-        for part in &parts {
-            if let MessagePart::Literal(text) = part {
-                remaining = remaining
-                    .checked_sub(text.len())
-                    .ok_or(EditError::InvalidBinding)?;
-            }
-        }
+        validate_parts(&parts)?;
         Ok(Box::new(Self {
             id: "system.log",
             version: 1,
@@ -71,5 +61,36 @@ impl CatalogAction {
     /// A structured message replaces the ordinary message input.
     pub fn message_parts(&self) -> Option<&[MessagePart]> {
         self.text_parts.as_deref()
+    }
+}
+
+pub(super) fn validate_parts(parts: &[MessagePart]) -> Result<(), EditError> {
+    if parts.len() > MAX_MESSAGE_PARTS || !parts.iter().any(|part| part.reference().is_some()) {
+        return Err(EditError::InvalidBinding);
+    }
+    let mut remaining = SET_VARIABLE_TEXT_MAX_BYTES;
+    for part in parts {
+        if let MessagePart::Literal(text) = part {
+            remaining = remaining
+                .checked_sub(text.len())
+                .ok_or(EditError::InvalidBinding)?;
+        }
+    }
+    Ok(())
+}
+
+impl crate::Input {
+    /// Every read in argument order, including repeated references.
+    pub fn call_sources(&self) -> impl Iterator<Item = &Id> {
+        let (single, parts) = match self {
+            Self::Variable(id) => (Some(id), &[][..]),
+            Self::TextParts(parts) => (None, parts.as_slice()),
+            _ => (None, &[][..]),
+        };
+        single.into_iter().chain(
+            parts
+                .iter()
+                .filter_map(|part| part.reference().map(|(id, _)| id)),
+        )
     }
 }

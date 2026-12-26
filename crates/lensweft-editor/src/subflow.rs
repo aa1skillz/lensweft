@@ -282,6 +282,7 @@ pub(crate) fn signatures(
 
 fn literal_type(input: &Input) -> Option<Scalar> {
     Some(match input {
+        Input::TextParts(parts) if crate::message::validate_parts(parts).is_ok() => Scalar::Text,
         Input::Text(text) if text.len() <= crate::SET_VARIABLE_TEXT_MAX_BYTES => Scalar::Text,
         Input::FilePath(path) if !path.trim().is_empty() => Scalar::FilePath,
         Input::FolderPath(path) if !path.trim().is_empty() => Scalar::FolderPath,
@@ -306,6 +307,13 @@ pub(crate) fn check_call(
     let declared = |id: &Id| variables.by_id.get(id).map(|at| &variables.ordered[*at]);
     for (input, value) in inputs {
         let wanted = signature.inputs.iter().find(|wanted| &wanted.id == input);
+        if let Input::TextParts(parts) = value {
+            for (source, expected) in parts.iter().filter_map(crate::MessagePart::reference) {
+                if declared(source).map(|variable| variable.ty) != Some(expected) {
+                    return Err(EditError::InvalidBinding);
+                }
+            }
+        }
         let ty = match value {
             Input::Variable(id) => declared(id).map(|variable| variable.ty),
             literal => literal_type(literal),
