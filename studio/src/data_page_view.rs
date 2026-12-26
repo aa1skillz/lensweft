@@ -428,7 +428,12 @@ impl Studio {
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        let shown = shown.unwrap_or(caption);
+        // Keep the full type in the accessible name and the detail pane.
+        let shown = match (shown, variable.ty, self.locale) {
+            (Some(value), _, _) => value,
+            (None, Scalar::List, Locale::Vi) => "DS văn bản".into(),
+            _ => caption,
+        };
         let (icon, family) = type_tile(variable.ty);
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);

@@ -184,7 +184,8 @@ impl Studio {
         };
         let changed = draft.document().revision() != revision;
         let mut all = draft.document().variables().iter().rev();
-        let id = all.find(|one| one.name == name).map(|one| one.id.clone());
+        let named = all.find(|one| one.name == name);
+        let id = named.map(|one| one.id.clone());
         let renamed = old.is_some();
         if let Some(page) = &mut self.data.0 {
             page.naming = None;
@@ -195,6 +196,9 @@ impl Studio {
                     "Renamed · Ctrl+Z to undo",
                     "Đã đổi tên · Ctrl+Z để hoàn tác",
                 ),
+                false if named.is_some_and(|one| one.scope == Scope::Input) => {
+                    Msg::VariableInputAdded
+                }
                 false => Msg::VariableAdded,
             };
             self.set_notice(words, false);

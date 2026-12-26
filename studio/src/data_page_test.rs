@@ -672,6 +672,13 @@ fn named(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
     for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
         let (studio, cx) = mount(app, extent);
+        if extent == (1024., 700.) {
+            studio.update(cx, |s, c| {
+                s.locale = Locale::Vi;
+                c.notify();
+            });
+            settle(cx);
+        }
         click(cx, "lower-data");
         if cx.debug_bounds("data-new").is_none() {
             click(cx, "data-back");
@@ -705,6 +712,12 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
             named(&studio, cx).last().unwrap(),
             "orders to pay Date Input"
         );
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.status_text().as_ref(),
+                s.locale.label(Msg::VariableInputAdded)
+            );
+        });
         let new = chosen(&studio, cx).unwrap();
         let name = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -729,6 +742,9 @@ fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     click(cx, "data-name-asks");
     click(cx, "data-name-keep");
     assert_eq!(named(&studio, cx).last().unwrap(), "Names List Local");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.status_text().as_ref(), s.locale.label(Msg::VariableAdded));
+    });
 }
 
 #[gpui::test]
