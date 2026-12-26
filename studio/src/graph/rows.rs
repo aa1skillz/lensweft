@@ -229,7 +229,13 @@ impl<'a> Graph<'a> {
                 self.enter(steps.branch(id, Branch::Body, body.nodes));
                 self.branch_label(start, at.c, LOOP_CAPTION);
                 let top = at.c + HALF;
-                let inner = self.lane(&body, start, right - Self::GAP - TAIL, at.c, lengths);
+                let inner = self.lane(
+                    &body,
+                    start,
+                    right - Self::GAP - TAIL - ASIDE,
+                    at.c,
+                    lengths,
+                );
                 let turn = inner.reach + TAIL;
                 let back = inner.bottom + BACK;
                 self.line(inner.p, inner.c, turn, inner.c);
@@ -245,13 +251,19 @@ impl<'a> Graph<'a> {
                     arm: self.arm,
                 });
                 self.arm = outer;
-                self.push(turn - 4., inner.c, 8., 8., Kind::Join);
                 let under = self.frame(ground, Under::Inside(node));
+                // Above the body to leave, below it to repeat.
+                let exit = turn + ASIDE;
+                let above = at.c - HALF - BACK;
+                self.line(middle, at.c - HALF, middle, above);
+                self.line(middle, above, exit, above);
+                self.line(exit, above, exit, inner.c);
+                self.branch_label(exit, inner.c, LOOP_EXIT_CAPTION);
                 at = End {
-                    p: turn,
+                    p: exit,
                     c: inner.c,
                     bottom: at.bottom.max(under),
-                    reach: at.reach.max(turn),
+                    reach: at.reach.max(exit),
                     leave: Leave::Loop,
                 };
             }
@@ -391,7 +403,7 @@ impl<'a> Graph<'a> {
                     let first = self.natural(first.nodes, lengths);
                     FORK + first.max(self.natural(second.nodes, lengths)) + TAIL
                 } else if let Node::ForEach { body, .. } = node {
-                    self.loop_lead() + self.natural(body, lengths) + TAIL
+                    self.loop_lead() + self.natural(body, lengths) + TAIL + ASIDE
                 } else {
                     0.
                 };

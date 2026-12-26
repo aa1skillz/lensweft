@@ -172,9 +172,19 @@ impl Studio {
         } else {
             limit.map(|_| EDIT_ONLY)
         };
-        let meaning = entry
-            .control_leaf()
-            .map(|kind| locale.label(control_description(kind)));
+        let meaning = match entry.id {
+            "text.format" => Some(locale.label(Msg::Source(
+                "Combine values using a text template.",
+                "Ghép các giá trị theo mẫu văn bản.",
+            ))),
+            "text.join" => Some(locale.label(Msg::Source(
+                "Join the items of a list with a separator.",
+                "Nối các phần tử trong danh sách bằng dấu phân cách.",
+            ))),
+            _ => entry
+                .control_leaf()
+                .map(|kind| locale.label(control_description(kind))),
+        };
         let description = match meaning.or(limit) {
             Some(sentence) => format!("{sentence} {help}"),
             None => help.to_owned(),

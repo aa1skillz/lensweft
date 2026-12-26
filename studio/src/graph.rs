@@ -14,7 +14,7 @@ use crate::model::{CATCH_ARM, Sequence, TRY_ARM, Target};
 type Coordinate = (f32, f32);
 
 pub const LOOP_CAPTION: Msg = Msg::Source("Each time", "Mỗi lượt");
-pub const LOOP_RETURN_CAPTION: Msg = Msg::Source("When done", "Khi xong");
+pub const LOOP_EXIT_CAPTION: Msg = Msg::Source("When done", "Khi xong");
 
 pub struct Graph<'a> {
     orientation: Orientation,
@@ -318,16 +318,22 @@ impl<'a> Graph<'a> {
                 self.line(turn, rail, turn, c);
                 self.line(card, rail, turn, rail);
                 self.line(card, rail, card, c - node_width / 2.);
-                self.branch_label(turn, rail, LOOP_RETURN_CAPTION);
                 self.returns.push(Arrow {
                     tip: self.xy(card, c - node_width / 2. - 1.),
                     source: self.source,
                     arm: self.arm,
                 });
                 self.arm = outer;
-                self.push(turn - 4., c, 8., 8., Kind::Join);
                 self.frame(ground, Under::Inside(node));
-                p = turn;
+                // Completion bypasses the body on the opposite rail. Keep the
+                // next insertion slot on this path, outside the loop scope.
+                let exit = turn + self.loop_lead();
+                let outside = c + (body_width + Self::PAD) / 2.;
+                self.line(card, c + node_width / 2., card, outside);
+                self.line(card, outside, exit, outside);
+                self.line(exit, outside, exit, c);
+                self.branch_label(exit, c, LOOP_EXIT_CAPTION);
+                p = exit;
             }
         }
         if let Some(block) = open {

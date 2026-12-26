@@ -4248,15 +4248,6 @@ impl Studio {
     ) -> Div {
         let orientation = draft.editor().orientation();
 
-        let flows = flowchart_node_output::Flows::new(
-            draft,
-            graph.items.iter().filter_map(|item| match item.kind {
-                Kind::Node(node, _) => Some(node),
-                // Its line goes on from the last step.
-                Kind::Block(steps, _) => steps.last(),
-                _ => None,
-            }),
-        );
         let (bx, by, dx, dy) = match orientation {
             Orientation::Vertical => (0., -7., 4., 0.),
             Orientation::Horizontal => (-7., 0., 0., 4.),
@@ -4275,12 +4266,32 @@ impl Studio {
         let went: Vec<bool> = (graph.arms.iter().zip(&passed))
             .map(|(arm, passed)| !passed && forks.contains(&parent(arm)))
             .collect();
-        let ink = |source, arm| {
-            let passed = is_passed(arm);
+        // A literal condition is known before a run. Only quiet its wire,
+        // without claiming execution or disabling authoring in either arm.
+        let mut skipped = Vec::with_capacity(graph.arms.len());
+        for arm in &graph.arms {
+            let literal = arm.steps.scope.last().is_some_and(|step| {
+                let value = match draft.node(&step.parent) {
+                    Some(Node::If { condition, .. }) => *condition,
+                    Some(Node::IfV2 {
+                        condition: lensweft_editor::IfV2Condition::Literal(value),
+                        ..
+                    }) => *value,
+                    _ => return false,
+                };
+                matches!(
+                    (value, step.branch),
+                    (true, Branch::Else) | (false, Branch::Then)
+                )
+            });
+            skipped.push(literal || arm.outer.is_some_and(|outer| skipped[outer]));
+        }
+        let ink = |_source: crate::graph::Source<'_>, arm: Option<usize>| {
+            let passed = is_passed(arm) || arm.is_some_and(|arm| skipped[arm]);
             let color = if passed {
                 theme.control_outline
             } else {
-                flows.ink(source, theme)
+                theme.meaningful_edge
             };
             flowchart_paint::Ink { color, passed }
         };
@@ -4473,7 +4484,9 @@ impl Studio {
                     .into_any_element(),
                 // Too small for the text: Steps and the card still say it.
                 Kind::Branch(label)
-                    if label == crate::graph::LOOP_CAPTION && !flowchart_paint::show_detail(z) =>
+                    if (label == crate::graph::LOOP_CAPTION
+                        || label == crate::graph::LOOP_EXIT_CAPTION)
+                        && !flowchart_paint::show_detail(z) =>
                 {
                     gpui::Empty.into_any_element()
                 }
@@ -4482,15 +4495,11 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .into_any_element()
                 }
-                Kind::Branch(label) if label == crate::graph::LOOP_RETURN_CAPTION => {
-                    flowchart_paint::branch_caption(
-                        orientation,
-                        false,
-                        self.locale.label(label),
-                        z,
-                    )
-                    .text_color(rgb(theme.muted))
-                    .into_any_element()
+                Kind::Branch(label) if label == crate::graph::LOOP_EXIT_CAPTION => {
+                    flowchart_paint::loop_caption(orientation, self.locale.label(label), z)
+                        .debug_selector(|| "flowchart-loop-exit".into())
+                        .text_color(rgb(theme.muted))
+                        .into_any_element()
                 }
                 Kind::Branch(label) => flowchart_paint::branch_caption(
                     orientation,

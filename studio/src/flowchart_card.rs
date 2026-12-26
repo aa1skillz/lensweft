@@ -94,11 +94,11 @@ pub(super) fn state(
         .when_some(mark, |card, mark| {
             let card = card.when(matches!(mark.glyph.0, Icon::Pause), |card| {
                 let selector = format!("flowchart-next-{step}");
-                card.child(
+                card.bg(rgb(theme.selection)).child(
                     div()
                         .debug_selector(move || selector)
                         .absolute()
-                        .inset(px(-RING))
+                        .inset(px(1.))
                         .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1.))
                         .border(px(RING))
                         .border_color(rgb(theme.accent)),
