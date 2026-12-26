@@ -210,6 +210,50 @@ pub(super) fn saved_loop_items<'a>(
 
 pub(super) const LOOP_ITEM: Msg = Msg::Source("Loop item", "Mục của vòng lặp");
 
+/// Availability is already proven by Editor. Name a step only if it is the
+/// sole writer on the way to this consumer, including earlier control blocks.
+fn prior_writer<'a>(draft: &'a Draft, consumer: &Id, variable: &Id) -> Option<&'a Id> {
+    fn writes(node: &Node, variable: &Id) -> bool {
+        match node {
+            Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } => action.bindings().outputs.values().any(|id| id == variable),
+            Node::Call { outputs, .. } => outputs.values().any(|id| id == variable),
+            _ => node
+                .arms()
+                .any(|(_, arm)| arm.iter().any(|n| writes(n, variable))),
+        }
+    }
+
+    let (sequence, _) = draft.root().locate(consumer)?;
+    let path = sequence
+        .scope
+        .iter()
+        .map(|step| (&step.parent, Some(step.branch)));
+    let mut nodes = draft.document().body();
+    let mut writer = None;
+    for (stop, branch) in path.chain([(consumer, None)]) {
+        let at = nodes.iter().position(|n| n.id() == stop)?;
+        for node in &nodes[..at] {
+            if writes(node, variable) {
+                if writer.is_some() || !matches!(node, Node::Action { .. } | Node::Call { .. }) {
+                    return None;
+                }
+                writer = Some(node.id());
+            }
+        }
+        if let Some(branch) = branch {
+            // Even a write after the consumer can reach it on the next round.
+            if branch == Branch::Body && writer.is_some() && writes(&nodes[at], variable) {
+                return None;
+            }
+            nodes = nodes[at].branch(branch)?;
+        }
+    }
+    writer
+}
+
 pub(super) fn saved_source(
     draft: &Draft,
     entry: &Entry,
@@ -234,16 +278,10 @@ pub(super) fn saved_source(
         return None;
     }
     let scope = field_anatomy::scope_label(variable.scope, locale)?;
-    // Only attribute a unique, unconditional root writer. A join can have
-    // more than one producer even when the editor proves availability.
-    let mut writers = document.body().iter().take_while(|n| n.id()!=node).filter(|n| {
-        matches!(n, Node::If { .. }) || matches!(n, Node::Action { action: Action::Catalog(a), .. } if a.bindings().outputs.values().any(|id| id == &variable.id))
-    });
     let origin = if loop_item(draft, &variable.id) {
         locale.label(LOOP_ITEM).to_owned()
-    } else if let Some(writer @ Node::Action { .. }) = writers.next()
-        && writers.next().is_none()
-        && let Some(row) = position(draft, writer.id())
+    } else if let Some(writer) = prior_writer(draft, node, &variable.id)
+        && let Some(row) = position(draft, writer)
     {
         locale.format(Pattern::StepPosition { row })
     } else {
@@ -253,5 +291,122 @@ pub(super) fn saved_source(
         Some(format!("{:?} · {scope} · {origin}", variable.ty))
     } else {
         Some(format!("{:?} · {scope} · {origin}", field.ty))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::{Value, json};
+
+    fn write(id: &str, to: &str) -> Value {
+        json!({"id":id,"kind":"action","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" a "}}},
+            "outputs":{"text":to}})
+    }
+
+    fn read() -> Value {
+        json!({"id":"read","kind":"action","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"variable","id":"prior"}},"outputs":{"text":"result"}})
+    }
+
+    fn branch(id: &str, yes: Value, no: Value) -> Value {
+        json!({"id":id,"kind":"if","version":2,"condition":{"kind":"variable","id":"flag"},
+            "then":yes,"else":no})
+    }
+
+    fn check(body: Value, row: Option<usize>) {
+        let wire = json!({
+            "schema_version":1,"workflow_id":"main","name":"Main","revision":1,
+            "resources":[],"layout":{"positions":{}},"body":body,
+            "variables":[
+                {"id":"flag","name":"Flag","type":"Boolean","scope":"input"},
+                {"id":"prior","name":"Prior","type":"Text","scope":"local"},
+                {"id":"result","name":"Result","type":"Text","scope":"output"},
+                {"id":"names","name":"Names","type":"List","scope":"local"},
+                {"id":"item","name":"Item","type":"Text","scope":"local"}],
+            "subflows":[{"id":"sub","name":"Sub","layout":{"positions":{}},
+                "variables":[{"id":"made","name":"Made","type":"Text","scope":"output"}],
+                "body":[write("inside","made")]}]
+        });
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable source fixture");
+        };
+        let mut draft = Draft::new(flow);
+        draft.selected = Some(Id::new("read").unwrap());
+        let Some(Node::Action { action, .. }) = draft.selected_node() else {
+            panic!()
+        };
+        let entry = crate::catalog::binding_entry(action).unwrap();
+        let field = entry.fields().find(|f| source(entry, f)).unwrap();
+        let variable = |id: &str| {
+            draft
+                .document()
+                .variables()
+                .iter()
+                .find(|v| v.id.as_str() == id)
+                .unwrap()
+        };
+        for locale in [Locale::En, Locale::Vi] {
+            let origin = row.map_or_else(
+                || locale.label(RESULT).to_owned(),
+                |row| locale.format(Pattern::StepPosition { row }),
+            );
+            let scope = field_anatomy::scope_label(Scope::Local, locale).unwrap();
+            assert_eq!(
+                saved_source(&draft, entry, field, variable("prior"), locale),
+                Some(format!("Text · {scope} · {origin}"))
+            );
+            assert!(saved_source(&draft, entry, field, variable("result"), locale).is_none());
+        }
+    }
+
+    #[test]
+    fn nested_consumer_never_names_a_later_writer() {
+        let nested = branch(
+            "branch",
+            json!([write("first", "prior"), read()]),
+            json!([]),
+        );
+        check(json!([nested, write("later", "prior")]), Some(2));
+        let joined = branch(
+            "branch",
+            json!([write("left", "prior")]),
+            json!([write("right", "prior")]),
+        );
+        let nested = branch("outer", json!([joined, read()]), json!([]));
+        check(json!([nested, write("later", "prior")]), None);
+    }
+
+    #[test]
+    fn earlier_control_and_call_writes_prevent_unique_attribution() {
+        let first = write("first", "prior");
+        let second = write("second", "prior");
+        check(json!([first, read(), second]), Some(1));
+        for step in [
+            branch("branch", json!([second]), json!([])),
+            json!({"id":"attempt","kind":"try","version":1,"attempts":1,"wait_seconds":0,
+                "body":[],"catch":[second]}),
+            json!({"id":"call","kind":"call","version":1,"subflow":"sub",
+                "inputs":{},"outputs":{"made":"prior"}}),
+        ] {
+            check(json!([first, step, read()]), None);
+        }
+    }
+
+    #[test]
+    fn loop_writes_can_reach_a_consumer_on_the_next_iteration() {
+        let list: Value =
+            serde_json::from_str(include_str!("../../samples/start-list.lwflow")).unwrap();
+        let split = &list["body"][0];
+        let mut each = list["body"][1].clone();
+        each["item"] = json!("item");
+        let first = write("first", "prior");
+        each["body"] = json!([read(), write("later", "prior")]);
+        check(json!([split, first, each]), None);
+        each["body"] = json!([write("second", "prior")]);
+        check(json!([split, first, each, read()]), None);
     }
 }

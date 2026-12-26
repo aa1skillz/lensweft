@@ -23,6 +23,31 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 const AUTHORED_TABLE_LIMIT: usize = 8;
 
+fn loop_label(lens: &Lens, locale: Locale) -> Option<String> {
+    if lens.loops == 0 {
+        return None;
+    }
+    // Editor restricts ForEach.items to List/DataTable and loop_locals() to Text.
+    // The declaration view already lists each read of the collection as a step.
+    let caption = match lens.variable.ty {
+        Scalar::Text => {
+            return Some(
+                locale
+                    .label(Msg::Source(
+                        "Each item of a loop, inside that loop only",
+                        "Từng phần tử của vòng lặp, chỉ dùng bên trong vòng lặp đó",
+                    ))
+                    .to_owned(),
+            );
+        }
+        _ if matches!(lens.origin, Origin::Variables) => return None,
+        Scalar::List => Msg::Source("Loops over this list", "Số vòng lặp qua danh sách này"),
+        Scalar::DataTable => Msg::Source("Loops over this table", "Số vòng lặp qua bảng này"),
+        _ => return None,
+    };
+    Some(format!("{}: {}", locale.label(caption), lens.loops))
+}
+
 struct UseTableRow {
     id: u64,
     ordinal: i64,
@@ -3267,20 +3292,7 @@ impl Studio {
                         .child(label),
                 )
             })
-            .when(current && lens.loops > 0 && (!declaration_origin || lens.variable.ty != Scalar::List), |dialog| {
-                let caption = self.locale.label(if lens.variable.ty == Scalar::List {
-                    Msg::Source("Loops over this list", "Số vòng lặp qua danh sách này")
-                } else {
-                    Msg::Source(
-                        "Each item of a loop, inside that loop only",
-                        "Từng phần tử của vòng lặp, chỉ dùng bên trong vòng lặp đó",
-                    )
-                });
-                let label = if lens.variable.ty == Scalar::List {
-                    format!("{caption}: {}", lens.loops)
-                } else {
-                    caption.to_owned()
-                };
+            .when_some(if current { loop_label(lens, self.locale) } else { None }, |dialog, label| {
                 dialog.child(
                     div()
                         .id("binding-lens-loops")
@@ -3630,6 +3642,69 @@ mod use_table_tests {
             "Authored uses",
             EditorSession::new(document),
         ))
+    }
+
+    #[test]
+    fn table_loop_distinguishes_source_from_row_and_cell_in_both_locales() {
+        use lensweft_editor::{RowCell, workflow::column_identity::ColumnRef};
+        let id = |s: &str| Id::new(s).unwrap();
+        let sample = sample_with_uses(1);
+        let mut vars = sample.document().variables().to_vec();
+        vars.extend(["row", "cell"].map(|key| Variable {
+            id: id(key),
+            name: key.into(),
+            ty: Scalar::Text,
+            scope: Scope::Local,
+        }));
+        let mut body = sample.document().body().to_vec();
+        body.push(Node::ForEach {
+            id: id("each"),
+            items: id("table"),
+            item: id("row"),
+            cells: vec![RowCell {
+                item: id("cell"),
+                column: ColumnRef::new(
+                    id("table"),
+                    "p".into(),
+                    "s".into(),
+                    "r".into(),
+                    "col".into(),
+                )
+                .unwrap(),
+            }],
+            body: vec![],
+        });
+        let doc = WorkflowDocument::with_variables(id("flow"), 1, body, vars).unwrap();
+        let mut draft = Draft::new(WorkflowDraft::new("Rows", EditorSession::new(doc)));
+        draft.selected = Some(id("lookup_0"));
+        let field = inspect(&draft, 0).unwrap();
+        assert_eq!(field.variable.id, id("table"));
+        let table = inspect_declaration(&draft, &id("table")).unwrap();
+        assert!(
+            table
+                .steps
+                .iter()
+                .any(|step| step.node == id("each") && step.reads)
+        );
+        for (locale, source, local) in [
+            (
+                Locale::En,
+                "Loops over this table: 1",
+                "Each item of a loop, inside that loop only",
+            ),
+            (
+                Locale::Vi,
+                "Số vòng lặp qua bảng này: 1",
+                "Từng phần tử của vòng lặp, chỉ dùng bên trong vòng lặp đó",
+            ),
+        ] {
+            assert_eq!(loop_label(&field, locale).as_deref(), Some(source));
+            assert_eq!(loop_label(&table, locale), None);
+            for key in ["row", "cell"] {
+                let item = inspect_declaration(&draft, &id(key)).unwrap();
+                assert_eq!(loop_label(&item, locale).as_deref(), Some(local));
+            }
+        }
     }
 
     #[gpui::test]
