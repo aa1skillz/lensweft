@@ -655,6 +655,7 @@ impl Studio {
         let n = entries.len();
         let height = metrics::BUTTON.max(shell.line + 4.);
         let at_shapes = menu == Menu::Layout;
+        let zoom = menu == Menu::Zoom;
         let content = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -672,6 +673,7 @@ impl Studio {
             .w(px(match menu {
                 // The name of the step and the key stand on one line.
                 Menu::Run => shell.menu_width.max(RUN_MENU_WIDTH),
+                Menu::Zoom => shell.menu_width.max(252.),
                 _ => shell.menu_width,
             })
             .min(shell.menu_max_size.width))
@@ -692,6 +694,12 @@ impl Studio {
             .border_1()
             .border_color(rgb(theme.control_outline))
             .bg(rgb(theme.panel))
+            .when(zoom, |menu| {
+                menu.rounded(px(metrics::DIALOG_RADIUS))
+                    .p(px(6.))
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.workspace))
+            })
             .shadow_lg()
             .occlude()
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
@@ -740,6 +748,7 @@ impl Studio {
                     }
                     Menu::Place => cmd == Cmd::SelectAll,
                     Menu::Layout => matches!(cmd, Cmd::RevealSelected | Cmd::LayoutPreview),
+                    Menu::Zoom => cmd == Cmd::ActualSize,
                     _ => false,
                 };
                 let active = match cmd {
@@ -843,6 +852,11 @@ impl Studio {
                     .py_1()
                     .px_2()
                     .when(shape, |d| d.w_full().flex_col().gap_1().py_2())
+                    .when(zoom, |row| {
+                        row.min_h(px(height.max(metrics::ROW_COMFORTABLE)))
+                            .when(active, |row| row.font_weight(FontWeight::SEMIBOLD))
+                            .when(reason.is_some(), |row| row.opacity(0.7))
+                    })
                     .aria_label(label.clone())
                     .when(active, |d| {
                         d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
@@ -869,7 +883,18 @@ impl Studio {
                             .child(shape_picture(cmd, active, theme))
                             .child(div().whitespace_nowrap().child(label.clone()))
                     })
-                    .when(!shape, |d| {
+                    .when(zoom, |row| {
+                        let icon = match cmd {
+                            Cmd::Fit => Icon::Canvas,
+                            Cmd::FitSelection => Icon::Focus,
+                            Cmd::FitBlock => Icon::Block,
+                            _ => Icon::Search,
+                        };
+                        row.child(icon.glyph(if active { theme.ink } else { theme.muted }))
+                            .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
+                            .when(active, |row| row.child(Icon::Check.glyph(theme.ink)))
+                    })
+                    .when(!shape && !zoom, |d| {
                         let ink = if reason.is_none() { theme.accent } else { theme.muted };
                         let words = div().flex_1().min_w_0();
                         d.child(
@@ -899,6 +924,13 @@ impl Studio {
                                 .flex_none()
                                 .text_color(rgb(theme.muted))
                                 .text_size(px(shell.caption))
+                                .when(zoom, |keys| {
+                                    keys.font_weight(FontWeight::NORMAL)
+                                        .line_height(px(shell.caption + metrics::SPACE_8))
+                                        .px(px(6.))
+                                        .rounded(px(metrics::CHIP_RADIUS))
+                                        .bg(rgb(theme.panel))
+                                })
                                 .child(shortcut),
                         )
                     });

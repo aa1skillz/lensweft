@@ -846,7 +846,12 @@ impl Studio {
         };
         let strong = |text| shape_with_weight(text, font, FontWeight::SEMIBOLD).0;
         let views = strong(Flowchart.label(self.locale)) + strong(Steps.label(self.locale));
-        let save = shape(self.locale.label(shell_bar::SAVE), font).0 + metrics::GLYPH + 8.;
+        let save = [shell_bar::SAVE, shell_bar::SAVED]
+            .into_iter()
+            .map(|label| shape(self.locale.label(label), font).0)
+            .fold(0., f32::max)
+            + metrics::GLYPH
+            + 6.;
         let bar_end = self.bar_end(window);
         let captions = shell_bar::Captions {
             views,

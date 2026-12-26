@@ -447,6 +447,13 @@ impl Studio {
         self.stop_in_memory(w, c);
     }
 
+    /// Share the progress clock, including its delay for very short runs.
+    pub(super) fn toolbar_run_time(&self) -> Option<String> {
+        let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
+        let active = panel.active.as_ref()?;
+        (active.progress.shown && !active.disconnected).then(|| active.progress.time())
+    }
+
     pub(super) fn toolbar_stop_control(
         &self,
         (height, tiny): (f32, bool),
@@ -599,7 +606,7 @@ impl Studio {
             return self.workbench_body(shell.clone(), window, theme, c);
         }
         let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        body.child(self.editor_body_above(shell, theme, reserve, c))
+        body.child(self.editor_body_above(shell, theme, reserve, window, c))
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
@@ -2478,6 +2485,13 @@ mod tests {
                 if low {
                     let tab = test.debug_bounds("lower-results").unwrap();
                     assert!(tab.right() <= px(width));
+                    // Shrinking an open sheet promotes it to a page. The
+                    // active tab toggles it closed and opens it again.
+                    if test.debug_bounds("results-page").is_some() {
+                        test.simulate_click(tab.center(), Modifiers::default());
+                        draw(test);
+                        assert!(test.debug_bounds("results-page").is_none());
+                    }
                     test.simulate_click(tab.center(), Modifiers::default());
                     draw(test);
                     let page = test.debug_bounds("results-page").expect("the view");
@@ -2523,7 +2537,19 @@ mod tests {
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // What the run before gave keeps its place under the workflow.
+            // Revealing a step restores the sheet without leaving its log.
+            // Return to Output before checking that a rerun keeps it visible.
+            assert!(
+                test.debug_bounds("run-summary-step-replace_order")
+                    .is_some()
+            );
+            let output = test.debug_bounds("results-tab-results").unwrap();
+            test.simulate_click(output.center(), Modifiers::default());
+            draw(test);
+            assert!(
+                test.debug_bounds("run-results-output-normalized_label")
+                    .is_some()
+            );
             open_run_setup(&studio, test);
             draw(test);
             // The run that was stopped above is the first.
