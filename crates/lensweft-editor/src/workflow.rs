@@ -535,10 +535,15 @@ impl WorkflowDraft {
         // Keep only the declarations this Undo takes out of the workflow.
         // This includes implicit locals created by structural edits.
         let reserved_before = undo.map(|_| {
-            (
-                self.editor.removed_declarations.clone(),
-                self.editor.document.variables.declaration_tokens.clone(),
-            )
+            // Removed ports keep their token for Undo, but cannot grant
+            // replay rights to an unrelated edit.
+            let variables = &self.editor.document.variables;
+            let active = variables
+                .by_id
+                .keys()
+                .map(|id| (id.clone(), variables.declaration_tokens[id].clone()))
+                .collect::<std::collections::HashMap<_, _>>();
+            (self.editor.removed_declarations.clone(), active)
         });
         let metadata = projected_metadata
             .as_ref()

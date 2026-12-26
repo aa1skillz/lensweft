@@ -1232,7 +1232,11 @@ fn replace_loop_item() -> WorkflowDraft {
     flow
 }
 
-fn reject_stale_call(flow: &mut WorkflowDraft, steps: lensweft_editor::CopiedSteps, inside: bool) {
+fn paste_loop_call(
+    flow: &mut WorkflowDraft,
+    steps: lensweft_editor::CopiedSteps,
+    inside: bool,
+) -> Result<(), EditError> {
     let slot = lensweft_editor::InsertionSlot {
         workflow: id("steps"),
         revision: flow.editor().document().revision(),
@@ -1244,7 +1248,15 @@ fn reject_stale_call(flow: &mut WorkflowDraft, steps: lensweft_editor::CopiedSte
         } else {
             vec![]
         },
-        left: Some(id(if inside { "call" } else { "split" })),
+        left: if inside {
+            Some(id("call"))
+        } else {
+            flow.editor()
+                .document()
+                .body()
+                .last()
+                .map(|node| node.id().clone())
+        },
         right: None,
     };
     let command = Command::InsertSteps {
@@ -1258,12 +1270,11 @@ fn reject_stale_call(flow: &mut WorkflowDraft, steps: lensweft_editor::CopiedSte
     let preview = flow.would_take(command.clone());
     let applied = flow.dispatch_step_edit(command);
     assert_eq!(preview, applied);
-    assert_eq!(
-        applied.map_err(EditError::from),
-        Err(EditError::InvalidBinding)
-    );
-    assert_eq!(flow.to_bytes().unwrap(), before);
-    assert_eq!(flow.editor().history_state(), history);
+    if applied.is_err() {
+        assert_eq!(flow.to_bytes().unwrap(), before);
+        assert_eq!(flow.editor().history_state(), history);
+    }
+    applied.map_err(Into::into)
 }
 
 #[test]
@@ -1287,10 +1298,14 @@ fn undo_cannot_retarget_copied_argument_to_earlier_loop_item() {
     for _ in 0..3 {
         flow.dispatch(Command::Undo).unwrap();
     }
-    reject_stale_call(&mut flow, steps, true);
+    assert_eq!(
+        paste_loop_call(&mut flow, steps.clone(), true),
+        Err(EditError::InvalidBinding)
+    );
     for _ in 0..3 {
         flow.redo().unwrap();
     }
+    paste_loop_call(&mut flow, steps, false).unwrap();
 }
 
 #[test]
@@ -1304,5 +1319,12 @@ fn copy_between_undo_and_redo_preserves_exact_declaration_replay() {
     flow.redo().unwrap();
     flow.redo().unwrap();
     assert_eq!(content(&flow), replaced);
-    reject_stale_call(&mut flow, steps, false);
+    assert_eq!(
+        paste_loop_call(&mut flow, steps.clone(), false),
+        Err(EditError::InvalidBinding)
+    );
+    for _ in 0..2 {
+        flow.dispatch(Command::Undo).unwrap();
+    }
+    paste_loop_call(&mut flow, steps, true).unwrap();
 }
