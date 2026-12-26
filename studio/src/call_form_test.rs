@@ -151,7 +151,12 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     click(cx, "call-control-in-count-fixed");
     cx.simulate_input("oops");
     click(cx, "commit-insert");
-    assert!(cx.debug_bounds("picker-error").is_some());
+    assert!(cx.update(|window, _| {
+        window
+            .debug_a11y_tree_json()
+            .unwrap()
+            .contains("Enter a whole number in the Integer range.")
+    }));
     studio.read_with(cx, |studio, _| {
         let draft = studio.document.editable().unwrap();
         assert_eq!(call(draft), original);
