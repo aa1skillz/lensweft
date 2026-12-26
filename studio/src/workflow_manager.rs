@@ -3656,6 +3656,7 @@ impl Studio {
                             .h(gpui::auto())
                             .px_3()
                             .py_2()
+                            .when(page == Page::Resources && self.home.is_some(), |d| d.py_1())
                             .border_color(rgb(theme.border))
                             .when(page == Page::Manager && intent == Intent::Open, |d| {
                                 d.bg(rgb(theme.selection)).border_color(rgb(theme.accent))
@@ -3821,7 +3822,7 @@ impl Studio {
                             let heading = match item.intent {
                                 Intent::Example(Example::Review) => Some(Msg::Source("Open an example", "Mở quy trình mẫu")),
                                 Intent::Commands => Some(Msg::Source("Commands and settings", "Lệnh và cài đặt")),
-                                Intent::Settings if self.home.is_some() => Some(Msg::NavSettings),
+                                Intent::Settings if self.home.is_some() => Some(Msg::Source("Customize Studio", "Tùy chỉnh Studio")),
                                 Intent::About => Some(Msg::Source("About and navigation", "Thông tin và điều hướng")),
                                 _ => None,
                             };
