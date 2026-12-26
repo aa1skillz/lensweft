@@ -46,8 +46,8 @@ mod host {
         io::{self, Read, Write},
         path::Path,
         sync::{
-            atomic::{AtomicUsize, Ordering},
-            mpsc, Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            mpsc, Arc, Mutex,
         },
         thread,
         time::{Duration, Instant},
@@ -307,10 +307,37 @@ mod host {
         Failed(Problem),
     }
 
-    fn read(mut pipe: impl Read, budget: Arc<AtomicUsize>, logs: bool) -> Event {
+    // If the OS does not complete cancellation in time, retain ownership
+    // and refuse another launch until all outstanding I/O has been reaped.
+    static PENDING: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+    fn reap() -> Result<(), Uncertain> {
+        let mut pending = PENDING.lock().map_err(|_| Uncertain)?;
+        if pending.iter().any(|t| !t.is_finished()) {
+            #[cfg(windows)]
+            for t in pending.iter() {
+                super::windows::cancel(t)
+            }
+            return Err(Uncertain);
+        }
+        for task in std::mem::take(&mut *pending) {
+            task.join().map_err(|_| Uncertain)?;
+        }
+        Ok(())
+    }
+
+    fn read(
+        mut pipe: impl Read,
+        budget: Arc<AtomicUsize>,
+        logs: bool,
+        cancelled: Arc<AtomicBool>,
+    ) -> Event {
         let mut buf = [0; 16384];
         let mut bytes = Vec::new();
         loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Event::Failed(Problem::Broken);
+            }
             match pipe.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -338,6 +365,7 @@ mod host {
 
     fn start_io(
         threads: &mut Vec<thread::JoinHandle<()>>,
+        cancelled: Arc<AtomicBool>,
         input: impl Write + Send + 'static,
         output: impl Read + Send + 'static,
         logs: impl Read + Send + 'static,
@@ -346,17 +374,22 @@ mod host {
         let (tx, rx) = mpsc::channel();
         let budget = Arc::new(AtomicUsize::new(MAX_DATA_BYTES));
         let out = tx.clone();
+        let stop_output = cancelled.clone();
+        let stop_logs = cancelled.clone();
         let available = budget.clone();
         threads.push(thread::Builder::new().spawn(move || {
-            let _ = out.send(read(output, available, false));
+            let _ = out.send(read(output, available, false, stop_output));
         })?);
         let err = tx.clone();
         threads.push(thread::Builder::new().spawn(move || {
-            let _ = err.send(read(logs, budget, true));
+            let _ = err.send(read(logs, budget, true, stop_logs));
         })?);
         threads.push(thread::Builder::new().spawn(move || {
             let mut pipe = input;
-            let event = if pipe.write_all(&bytes).is_ok() {
+            let event = if bytes
+                .chunks(16384)
+                .all(|chunk| !cancelled.load(Ordering::Acquire) && pipe.write_all(chunk).is_ok())
+            {
                 Event::Written
             } else {
                 Event::Failed(Problem::Broken)
@@ -395,6 +428,7 @@ mod host {
             report.outcome = Err(Problem::Stopped);
             return Ok(report);
         }
+        reap()?;
         let deadline = Instant::now() + script.time.min(MAX_TIME);
         if Instant::now() >= deadline {
             report.outcome = Err(Problem::TimeLimit);
@@ -427,7 +461,8 @@ mod host {
             }
         };
         let mut threads = Vec::new();
-        let events = start_io(&mut threads, input, output, logs, bytes);
+        let cancel_io = Arc::new(AtomicBool::new(false));
+        let events = start_io(&mut threads, cancel_io.clone(), input, output, logs, bytes);
         let mut written = false;
         let mut answer = None;
         let mut logged = false;
@@ -484,12 +519,14 @@ mod host {
         while threads.iter().any(|t| !t.is_finished()) {
             if Instant::now() >= drain || cleanup.is_err() {
                 cancelled = true;
+                cancel_io.store(true, Ordering::Release);
                 #[cfg(windows)]
                 for t in &threads {
                     super::windows::cancel(t)
                 }
             }
             if Instant::now() >= end + Duration::from_millis(500) {
+                PENDING.lock().map_err(|_| Uncertain)?.extend(threads);
                 return Err(Uncertain);
             }
             thread::sleep(Duration::from_millis(1));
