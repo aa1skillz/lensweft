@@ -738,6 +738,7 @@ impl Studio {
             .children(empty.map(|empty| {
                 parts
                     .note(empty.clone())
+                    .id("run-step-guidance")
                     .role(Role::Label)
                     .aria_label(empty)
                     .flex_none()
