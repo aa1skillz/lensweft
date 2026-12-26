@@ -90,3 +90,5 @@ These historical observations are not a benchmark or a guaranteed speedup.
 4. `git revert` the toolchain commits (listed in the handoff) that added `devtools/`, `.mcp.json`, `.claude/settings.json`, `.codex/config.toml` and the `.gitignore` lines.
 
 No global Cargo, shell, Claude or Codex configuration and no service was changed. The only machine-level additions are the rustup component and that log file.
+
+- **Artifact lifecycle.** `devtools/lw-artifacts` manages opt-in, per-run build artifacts and evidence with leases and verified cleanup; see `devtools/ARTIFACT_LIFECYCLE.md`. It is not wired into CI and runs nothing unattended.
