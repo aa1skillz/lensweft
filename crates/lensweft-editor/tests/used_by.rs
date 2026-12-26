@@ -149,7 +149,10 @@ fn refused_input_removals_preserve_bytes_and_redo() {
     let before = draft.to_bytes().unwrap();
     let revision = draft.editor().document().revision();
     for (command, error) in [
-        (remove("other", revision, "unused"), EditError::WrongWorkflow),
+        (
+            remove("other", revision, "unused"),
+            EditError::WrongWorkflow,
+        ),
         (
             remove("flow", 1, "unused"),
             EditError::StaleRevision {
@@ -157,7 +160,10 @@ fn refused_input_removals_preserve_bytes_and_redo() {
                 actual: revision,
             },
         ),
-        (remove("flow", revision, "source"), EditError::InvalidBinding),
+        (
+            remove("flow", revision, "source"),
+            EditError::InvalidBinding,
+        ),
         (remove("flow", revision, "dest"), EditError::InvalidScope),
         (remove("flow", revision, "missing"), EditError::InvalidScope),
     ] {
