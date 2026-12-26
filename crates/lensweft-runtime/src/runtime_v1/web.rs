@@ -5,6 +5,9 @@
 //!
 //! The name of the server and the connection are written in the step itself.
 //! Only the path can come from data, so data never chooses where it is sent.
+mod confirmed;
+pub use confirmed::{ConfirmedWeb, WebGet};
+
 use super::{operation::Binding, Budget, Failure, RunKey, Value, MAX_NODES};
 use lensweft_connections::{ConnectionId, Host as Server};
 use lensweft_editor::{CatalogAction, Id, Input, Node, WorkflowDocument};
@@ -33,6 +36,9 @@ pub struct WebNeed {
 /// What one step asks for before the run.
 #[derive(Clone, Copy)]
 pub struct WebClaim<'a> {
+    /// Bound grant checks by the same absolute deadline as the run.
+    pub deadline: lensweft_wait::Deadline,
+    pub stopped: &'a dyn Fn() -> bool,
     pub calls: &'a [Id],
     pub node: &'a Id,
     pub server: &'a Server,
@@ -167,8 +173,16 @@ impl<'a> WebStep<'a> {
         }
     }
 
-    pub(super) fn claim<'v>(&'v self, calls: &'v [Id], node: &'v Id) -> WebClaim<'v> {
+    pub(super) fn claim<'v>(
+        &'v self,
+        calls: &'v [Id],
+        node: &'v Id,
+        deadline: lensweft_wait::Deadline,
+        stopped: &'v dyn Fn() -> bool,
+    ) -> WebClaim<'v> {
         WebClaim {
+            deadline,
+            stopped,
             calls,
             node,
             server: &self.server,

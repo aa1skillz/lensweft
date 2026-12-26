@@ -57,6 +57,7 @@ struct Web {
     /// connection.
     sent: RefCell<Vec<String>>,
     asked: RefCell<Vec<String>>,
+    deadlines: RefCell<Vec<Deadline>>,
     limits: RefCell<Vec<Limits>>,
     refuses: Option<WebRefusal>,
     takes: Duration,
@@ -75,6 +76,7 @@ impl WebHost for Web {
         let key = claim.connection.map(|id| id.as_str());
         let asked = format!("{place} {} {key:?} {:?}", claim.server, claim.path);
         self.asked.borrow_mut().push(asked);
+        self.deadlines.borrow_mut().push(claim.deadline);
         self.refuses.map_or(Ok(()), Err)
     }
 
@@ -405,8 +407,7 @@ fn the_wait_for_an_answer_is_no_working_time_and_stop_ends_it() {
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 
-#[test]
-fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
+fn two_calls(options: Json) -> Vec<u8> {
     let variables = |list: &[(&str, &str, &str)]| -> Json {
         let one = |(id, ty, scope): &(&str, &str, &str)| json!({"id":id,"name":id,"type":ty,"scope":scope});
         list.iter().map(one).collect()
@@ -414,7 +415,7 @@ fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
     let subflow = json!({
         "id":"ask","name":"ask","layout":{"positions":{}},
         "variables":variables(&[("where", "Text", "input"), ("said", "Text", "output")]),
-        "body":[get("get", from("where"), json!({}), "said")]
+        "body":[get("get", from("where"), options, "said")]
     });
     let call = |node: &str, path: &str, to: &str| {
         json!({
@@ -425,8 +426,42 @@ fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
     let body = vec![call("one", "/1", "got"), call("two", "/2", "more")];
     let mut document: Json = serde_json::from_slice(&wire(&VARIABLES, body)).unwrap();
     document["subflows"] = json!([subflow]);
-    let wire = serde_json::to_vec(&document).unwrap();
+    serde_json::to_vec(&document).unwrap()
+}
 
+#[test]
+fn nested_grants_receive_one_absolute_deadline_capped_at_thirty_seconds() {
+    let wire = two_calls(json!({}));
+    for work in [20_000, 60_000] {
+        let web = Web::new(&[Ok((200, "a")), Ok((200, "b"))]);
+        request(&wire, None, work, |req| {
+            let requested = req.deadline;
+            let cap = Duration::from_secs(30);
+            let before = Instant::now();
+            let report = run_with_waits(
+                req,
+                Host {
+                    web: Some(&web),
+                    ..Host::default()
+                },
+                &|_| {},
+            );
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            let deadlines = web.deadlines.borrow();
+            let expected = deadlines[0];
+            assert_eq!(*deadlines, [expected, expected]);
+            if work < 30_000 {
+                assert_eq!(expected, requested);
+            } else {
+                assert!((before + cap..=Instant::now() + cap).contains(&expected.expires_at()));
+            }
+        });
+    }
+}
+
+#[test]
+fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
+    let wire = two_calls(json!({}));
     let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
         panic!("the test workflow must open")
     };
@@ -445,4 +480,322 @@ fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
             "two/get https://api.example.com/2 None",
         ]
     );
+}
+
+mod invoices {
+    use super::*;
+    use lensweft_connections::{Connection, MemoryStore, Method, Secret, SecretStore};
+    use lensweft_runtime::ReadError;
+    use lensweft_web::Address;
+    use std::sync::Arc;
+
+    const PATH: &str = "/api/index.php/invoices?status=unpaid&limit=2";
+    const KEY: &str = "synthetic-only";
+
+    struct Payments;
+
+    impl FileHost for Payments {
+        fn grants(&self, _: &RunKey, claim: FileClaim<'_>) -> bool {
+            claim.path == Some("payments.csv")
+        }
+
+        fn content(
+            &self,
+            read: FileRead<'_>,
+            _: usize,
+            check: &ReadCheck<'_>,
+        ) -> Result<Vec<u8>, ReadError> {
+            check()?;
+            assert_eq!(read.path, "payments.csv");
+            Ok(b"ref,amount\nINV-02,19.00\nINV-03,10.00\n".to_vec())
+        }
+    }
+
+    fn invoices(
+        address: &Address,
+        pair: Option<(&Connection, &Secret)>,
+        limits: Limits,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Answer, WebError> {
+        assert!(!stopped());
+        assert_eq!(limits.bytes, MAX_ANSWER_BYTES);
+        assert_eq!(address.as_str(), format!("https://api.example.com{PATH}"));
+        let (connection, secret) = pair.unwrap();
+        let header = connection
+            .header(address.as_str(), secret)
+            .map_err(WebError::Refused)?;
+        assert_eq!(header.name, "DOLAPIKEY");
+        assert!(header.value() == KEY);
+        let body = json!([
+            {"ref":"INV-01","paye":"0","total_ttc":"10.00","note":header.value()},
+            {"ref":"INV-02","paye":"0","total_ttc":"19.00"}
+        ]);
+        Ok(Answer {
+            status: 200,
+            content_type: Some("application/json".into()),
+            redirect: None,
+            // Deliberately return an unmasked UTF-16 echo from the fake.
+            bytes: [0xff, 0xfe]
+                .into_iter()
+                .chain(body.to_string().encode_utf16().flat_map(u16::to_le_bytes))
+                .collect(),
+        })
+    }
+
+    fn workflow() -> (Vec<u8>, Vec<WebNeed>, Connection) {
+        let wire = wire(
+            &[
+                ("body", "Text", "local"),
+                ("open", "JSON", "output"),
+                ("paid", "DataTable", "output"),
+            ],
+            vec![
+                get(
+                    "get",
+                    text(PATH),
+                    json!({"connection":text("invoices")}),
+                    "body",
+                ),
+                step(
+                    "parse",
+                    "data.parse_json",
+                    json!({"text":from("body")}),
+                    json!({"value":"open"}),
+                ),
+                read("read", "payments.csv", "paid"),
+            ],
+        );
+        let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
+            panic!("invoice workflow must open")
+        };
+        let needs = web_needs(draft.editor().document());
+        let connection = Connection::new(
+            needs[0].connection.clone().unwrap(),
+            needs[0].server.clone(),
+            Method::Header {
+                name: "DOLAPIKEY".into(),
+            },
+        )
+        .unwrap();
+        (wire, needs, connection)
+    }
+
+    fn execute(wire: &[u8], web: &ConfirmedWeb<'_>) -> RunReport {
+        request(wire, None, 20_000, |request| {
+            run_with_waits(
+                request,
+                Host {
+                    web: Some(web),
+                    files: &Payments,
+                    ..Host::default()
+                },
+                &|_| {},
+            )
+        })
+    }
+
+    #[test]
+    fn confirmed_get_and_csv_produce_comparable_invoice_references() {
+        let (wire, needs, connection) = workflow();
+        let store = Arc::new(MemoryStore::default());
+        store
+            .write(&connection, &Secret::new(KEY.to_owned().into()).unwrap())
+            .unwrap();
+        let web = ConfirmedWeb {
+            run: &run_key(&wire),
+            confirmed: &needs,
+            connections: &[connection],
+            store: store.clone(),
+            preflight_stopped: &|| false,
+            send: invoices,
+        };
+        let report = execute(&wire, &web);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let [(_, Value::Json(open)), (_, Value::Table(paid))] = report.outputs.as_slice() else {
+            panic!("expected invoices and payments")
+        };
+        let rows = open.as_value().as_array().unwrap();
+        assert_eq!(rows[0]["note"], "***");
+        // Compare the two typed outputs here. The workflow itself stops at read.
+        let missing: Vec<_> = rows
+            .iter()
+            .map(|row| row["ref"].as_str().unwrap())
+            .filter(|reference| !paid.rows().iter().any(|row| row.cells()[0] == *reference))
+            .collect();
+        assert_eq!(missing, ["INV-01"]);
+    }
+
+    use lensweft_connections::{ConnectionId, StoreError};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Mutex,
+    };
+
+    struct Blocked {
+        reads: AtomicUsize,
+        delay_first: bool,
+        stop: Option<StopSignal>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl SecretStore for Blocked {
+        fn read(&self, _: &Connection) -> Result<Secret, StoreError> {
+            let index = self.reads.fetch_add(1, Ordering::AcqRel);
+            if self.delay_first && index == 0 {
+                std::thread::sleep(Duration::from_millis(40));
+                return Ok(Secret::new(KEY.to_owned().into()).unwrap());
+            }
+            if let Some(stop) = &self.stop {
+                stop.stop();
+            }
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3));
+            Ok(Secret::new(KEY.to_owned().into()).unwrap())
+        }
+        fn write(&self, _: &Connection, _: &Secret) -> Result<(), StoreError> {
+            unreachable!()
+        }
+        fn remove(&self, _: &ConnectionId) -> Result<(), StoreError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn nested_claims_share_the_run_deadline_and_stop_before_transport() {
+        let wire = two_calls(json!({"connection":text("invoices")}));
+        let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
+            panic!("the test workflow must open")
+        };
+        let needs = web_needs(draft.editor().document());
+        let (_, _, connection) = workflow();
+        for cancel in [false, true] {
+            let stop = StopSignal::default();
+            let (release, receive) = mpsc::channel();
+            let store = Arc::new(Blocked {
+                reads: AtomicUsize::new(0),
+                delay_first: true,
+                stop: cancel.then(|| stop.clone()),
+                release: Mutex::new(receive),
+            });
+            let web = ConfirmedWeb {
+                run: &run_key(&wire),
+                confirmed: &needs,
+                connections: std::slice::from_ref(&connection),
+                store: store.clone(),
+                preflight_stopped: &|| false,
+                send: |_, _, _, _| panic!("no request allowed"),
+            };
+            let start = Instant::now();
+            let report = request(&wire, None, if cancel { 20_000 } else { 300 }, |req| {
+                run_with_waits(
+                    Request {
+                        control: &stop.control(),
+                        ..req
+                    },
+                    Host {
+                        web: Some(&web),
+                        ..Host::default()
+                    },
+                    &|_| {},
+                )
+            });
+            release.send(()).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert_eq!(store.reads.load(Ordering::Acquire), 2);
+            assert_eq!(
+                report.terminal,
+                if cancel {
+                    Terminal::Stopped
+                } else {
+                    Terminal::TimedOut
+                }
+            );
+            assert_eq!(report.rejected_node, Some(id("get")));
+            assert!(report.events.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_blocked_store_cannot_hold_stop_or_send_a_late_request() {
+        let (wire, needs, connection) = workflow();
+        let need = &needs[0];
+        let address = Address::read(&format!("https://api.example.com{PATH}")).unwrap();
+        for case in ["preflight", "stop", "timeout"] {
+            let (release, receive) = mpsc::channel();
+            let store = Arc::new(Blocked {
+                reads: AtomicUsize::new(0),
+                delay_first: false,
+                stop: None,
+                release: Mutex::new(receive),
+            });
+            let stopped = || case != "timeout" && store.reads.load(Ordering::Acquire) > 0;
+            let web = ConfirmedWeb {
+                run: &run_key(&wire),
+                confirmed: &needs,
+                connections: std::slice::from_ref(&connection),
+                store: store.clone(),
+                preflight_stopped: &stopped,
+                send: |_, _, _, _| panic!("no request allowed"),
+            };
+            let start = Instant::now();
+            if case == "preflight" {
+                let claim = WebClaim {
+                    deadline: Deadline::after(Duration::from_secs(20)).unwrap(),
+                    stopped: &|| false,
+                    calls: &need.calls,
+                    node: &need.node,
+                    server: &need.server,
+                    connection: need.connection.as_ref(),
+                    path: need.path.as_deref(),
+                };
+                assert_eq!(web.grants(web.run, claim), Err(WebRefusal::NoConnection));
+            } else {
+                let read = WebRead {
+                    calls: &need.calls,
+                    node: &need.node,
+                    address: &address,
+                    connection: need.connection.as_ref(),
+                };
+                let (time, error) = if case == "timeout" {
+                    (Duration::from_millis(50), WebError::TimedOut)
+                } else {
+                    (Duration::from_secs(5), WebError::Stopped)
+                };
+                assert_eq!(
+                    web.get(read, Limits { bytes: 100, time }, &stopped),
+                    Err(WebProblem::Failed(error))
+                );
+            }
+            assert!(start.elapsed() < Duration::from_secs(2));
+            release.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn stale_consent_changed_query_and_missing_secret_fail_before_any_step() {
+        let (wire, mut needs, connection) = workflow();
+        let mut key = run_key(&wire);
+        let store = Arc::new(MemoryStore::default());
+        let check = |run: &RunKey, confirmed: &[WebNeed], reason| {
+            let web = ConfirmedWeb {
+                run,
+                confirmed,
+                connections: std::slice::from_ref(&connection),
+                store: store.clone(),
+                preflight_stopped: &|| false,
+                send: |_, _, _, _| panic!("no request allowed"),
+            };
+            rejected(
+                &execute(&wire, &web),
+                Failure::Web(WebProblem::Refused(reason)),
+            );
+        };
+        check(&key, &needs, WebRefusal::NoConnection);
+        key.generation += 1;
+        check(&key, &needs, WebRefusal::NotConfirmed);
+        needs[0].path = Some("/api/index.php/invoices".into());
+        check(&run_key(&wire), &needs, WebRefusal::NotConfirmed);
+    }
 }

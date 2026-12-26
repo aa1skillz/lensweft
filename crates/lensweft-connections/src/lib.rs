@@ -20,8 +20,6 @@ use zeroize::Zeroizing;
 
 /// The longest ID, and the longest name of a user or a header.
 const MAX_NAME_BYTES: usize = 128;
-/// The shortest secret that is taken out of an answer.
-pub const MIN_HIDDEN_BYTES: usize = 6;
 
 /// Names a connection in a workflow and its secret in the store.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -158,11 +156,23 @@ impl Connection {
         })
     }
 
-    /// `answer` with `***` in place of the secret, for services that repeat what
-    /// they were sent. It finds the secret as it is in UTF-8, inside JSON, and in the
-    /// form in which `Basic` sends it, and no other form. One of less than
-    /// `MIN_HIDDEN_BYTES` stays: it would also be found in words of the answer.
+    /// Replace every credential length, even when this masks ordinary words.
+    /// Pass decoded UTF-8 before exposing text to a workflow. Matches literal
+    /// and JSON-escaped text, standard Base64 of the secret and Basic payload.
+    /// Other transformations by a server (such as URL encoding) can survive.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
+        self.hide_checked(secret, answer, || Ok::<_, std::convert::Infallible>(()))
+            .unwrap()
+    }
+
+    /// Poll Stop and the caller's deadline during long scans, including
+    /// responses with many near matches. Never return a partial result.
+    pub fn hide_checked<E>(
+        &self,
+        secret: &Secret,
+        answer: Vec<u8>,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<u8>, E> {
         let secret = secret.reveal();
         let coded = match &self.method {
             Method::Basic { user } => Some(joined(&[user, ":", secret])),
@@ -170,29 +180,47 @@ impl Connection {
             Method::Bearer | Method::Header { .. } => None,
         };
         let coded = coded.map(|pair| base64(pair.as_bytes()));
-        let mut forms: Vec<&str> = [Some(secret), coded.as_ref().map(|coded| coded.as_str())]
-            .into_iter()
-            .flatten()
-            .filter(|form| form.len() >= MIN_HIDDEN_BYTES)
-            .collect();
+        let encoded = base64(secret.as_bytes());
+        let mut forms: Vec<&str> = [
+            Some(secret),
+            Some(encoded.as_str()),
+            coded.as_ref().map(|coded| coded.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         // Where one form is the start of the other, the longer one goes.
         forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-        let found = |rest: &[u8]| forms.iter().find_map(|form| length_at(rest, form));
-        let Some(first) = (0..answer.len()).find(|at| found(&answer[*at..]).is_some()) else {
-            return answer;
+        let found = |rest: &[u8]| {
+            forms.iter().find_map(|form| {
+                // In plain text a literal backslash can look like a JSON escape.
+                length_at(rest, form)
+                    .or_else(|| rest.starts_with(form.as_bytes()).then_some(form.len()))
+            })
         };
-        let mut hidden = answer[..first].to_vec();
-        let mut at = first;
-        while let Some(byte) = answer.get(at) {
+        let mut hidden = Vec::new();
+        let mut copied = 0;
+        let mut at = 0;
+        let mut next_check = 0;
+        while at < answer.len() {
+            if at >= next_check {
+                check()?;
+                next_check = at + 256;
+            }
             if let Some(length) = found(&answer[at..]) {
+                hidden.extend_from_slice(&answer[copied..at]);
                 hidden.extend_from_slice(b"***");
                 at += length;
+                copied = at;
             } else {
-                hidden.push(*byte);
                 at += 1;
             }
         }
-        hidden
+        if copied == 0 {
+            return Ok(answer);
+        }
+        hidden.extend_from_slice(&answer[copied..]);
+        Ok(hidden)
     }
 }
 

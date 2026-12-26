@@ -68,8 +68,8 @@ pub use table::{
     SUMMARY_EXAMPLES,
 };
 pub use web::{
-    web_needs, WebClaim, WebHost, WebNeed, WebProblem, WebRead, WebRefusal, DEFAULT_WEB_SECONDS,
-    MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
+    web_needs, ConfirmedWeb, WebClaim, WebGet, WebHost, WebNeed, WebProblem, WebRead, WebRefusal,
+    DEFAULT_WEB_SECONDS, MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
 };
 
 const MAX_NODES: usize = 256;
@@ -1905,20 +1905,31 @@ fn ungranted(
 fn unconfirmed(
     steps: &[Step<'_>],
     run: &RunKey,
-    web: Option<&dyn WebHost>,
+    budget: &Budget<'_>,
     calls: &mut Vec<Id>,
-) -> Result<(), (Id, WebRefusal)> {
+) -> Result<(), (Id, Failure)> {
     for step in steps {
         match step {
             Step::Action {
                 id,
                 operation: Operation::Web(step),
-            } => web
-                .ok_or(WebRefusal::NotConfirmed)
-                .and_then(|web| web.grants(run, step.claim(calls, id)))
-                .map_err(|refusal| ((*id).clone(), refusal))?,
+            } => {
+                let check = || budget.check().map_err(|error| ((*id).clone(), error));
+                check()?;
+                let grant = budget.web.ok_or(WebRefusal::NotConfirmed).and_then(|web| {
+                    web.grants(
+                        run,
+                        step.claim(calls, id, budget.deadline, &|| {
+                            budget.control.check().is_err()
+                        }),
+                    )
+                });
+                // Stop and expiry take precedence even when the host refuses.
+                check()?;
+                grant.map_err(|reason| ((*id).clone(), WebProblem::Refused(reason).into()))?;
+            }
             Step::Control { .. } | Step::Action { .. } => {}
-            Step::ForEach { body, .. } => unconfirmed(body, run, web, calls)?,
+            Step::ForEach { body, .. } => unconfirmed(body, run, budget, calls)?,
             Step::If {
                 then_steps: one,
                 else_steps: other,
@@ -1929,12 +1940,12 @@ fn unconfirmed(
                 catch_steps: other,
                 ..
             } => {
-                unconfirmed(one, run, web, calls)?;
-                unconfirmed(other, run, web, calls)?;
+                unconfirmed(one, run, budget, calls)?;
+                unconfirmed(other, run, budget, calls)?;
             }
             Step::Call { id, body, .. } => {
                 calls.push((*id).clone());
-                unconfirmed(body, run, web, calls)?;
+                unconfirmed(body, run, budget, calls)?;
                 calls.pop();
             }
         }
@@ -2486,9 +2497,9 @@ fn run_inner(
             report.refused_file = path;
             return Err(Failure::File(ReadError::Denied));
         }
-        if let Err((node, refusal)) = unconfirmed(&plan, &run, host.web, &mut Vec::new()) {
+        if let Err((node, error)) = unconfirmed(&plan, &run, &budget, &mut Vec::new()) {
             report.rejected_node = Some(node);
-            return Err(WebProblem::Refused(refusal).into());
+            return Err(error);
         }
         let shown = until.map_or_else(Vec::new, |until| last_outputs(&plan, until));
         // A run up to a step shows that step, and not what is unread only because
