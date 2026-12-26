@@ -282,6 +282,14 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     );
     assert!(says(cx, "item 2 of 2"));
     assert!(cx.debug_bounds("flowchart-next-each").is_some());
+    cx.simulate_resize(size(px(520.), px(430.)));
+    settle(cx);
+    let visible = |cx: &mut VisualTestContext, id: &'static str| {
+        let card = cx.debug_bounds(id).unwrap();
+        let clear = studio.read_with(cx, |s, _| s.clear_view());
+        assert!(clear.contains(&card.center()), "{id} {card:?} {clear:?}");
+    };
+    visible(cx, "flowchart-next-each");
     let now = studio.read_with(cx, |s, _| fresh(s));
     assert!(now.contains(&("Two".into(), "x".into(), None)), "{now:?}");
     press(cx, "f10");
@@ -293,6 +301,7 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     );
     press(cx, "f10");
     waits_for(&studio, cx, "yes");
+    visible(cx, "flowchart-next-yes");
     press(cx, "f10");
     assert_eq!(ends(&studio, cx), Terminal::Succeeded);
     assert_eq!(studio.read_with(cx, bytes), before);

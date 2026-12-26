@@ -38,7 +38,7 @@ mod sideways;
 
 // GPUI delivers the first callback before layout. The following
 // frame can consume geometry measured for the new aperture.
-fn after_designer_layout(
+pub(super) fn after_designer_layout(
     w: &mut Window,
     cx: &Context<Studio>,
     action: impl FnOnce(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,

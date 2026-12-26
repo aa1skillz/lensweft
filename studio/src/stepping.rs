@@ -446,10 +446,7 @@ impl Studio {
         if first {
             w.focus(&stepping.next, c);
         }
-        let node = stepping.stop.as_ref().map(|stop| stop.node.clone());
-        if let Some(node) = node {
-            c.on_next_frame(w, move |s, w, _| s.show_running_node(&node, w));
-        }
+        camera::after_designer_layout(w, c, |s, w, _| s.reveal_held_step(w));
         true
     }
 
@@ -471,7 +468,20 @@ impl Studio {
         }
     }
 
-    pub(super) fn stepping_shows(&self) -> bool {
+    /// Read the current gate again after layout. Stop or advance may have
+    /// retired the previous card while the viewport was changing.
+    pub(in crate::studio) fn reveal_held_step(&self, w: &mut Window) {
+        if let Some(node) = self
+            .in_memory
+            .as_ref()
+            .and_then(|panel| panel.active.as_ref())
+            .and_then(Active::waits_before)
+        {
+            self.show_running_node(node, w);
+        }
+    }
+
+    pub(in crate::studio) fn stepping_shows(&self) -> bool {
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
         active.is_some_and(Active::shows_stop)
     }
@@ -612,7 +622,11 @@ impl Studio {
                             .truncate()
                             .text_size(px(metrics::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(words),
+                            .child(if waits && !tall {
+                                stepping.title.clone()
+                            } else {
+                                words
+                            }),
                     )
                     .when(!line, |status| status.child(parts.caption(place))),
             )

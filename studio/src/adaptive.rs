@@ -246,6 +246,9 @@ impl Studio {
         self.finish_resize_focus(resize_focus, window, cx);
         if dimensions_changed {
             self.reveal_only_compact_library_match(window, cx);
+            if self.stepping_shows() {
+                camera::after_designer_layout(window, cx, |s, w, _| s.reveal_held_step(w));
+            }
         }
         cx.notify();
     }
