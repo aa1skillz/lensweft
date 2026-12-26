@@ -9,6 +9,8 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "data.sort" => Icon::Sort,
         "data.group" => Icon::Group,
         "data.join" => Icon::Combine,
+        "text.split" => Icon::Split,
+        "text.join" => Icon::Combine,
         "data.deduplicate" => Icon::Deduplicate,
         "number.compare" | "text.compare" => Icon::Equal,
         "text.sanitize_filename" => Icon::RenameFile,

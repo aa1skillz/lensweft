@@ -14,6 +14,7 @@ use crate::model::{CATCH_ARM, Sequence, TRY_ARM, Target};
 type Coordinate = (f32, f32);
 
 pub const LOOP_CAPTION: Msg = Msg::Source("Each time", "Mỗi lượt");
+pub const LOOP_RETURN_CAPTION: Msg = Msg::Source("When done", "Khi xong");
 
 pub struct Graph<'a> {
     orientation: Orientation,
@@ -317,6 +318,7 @@ impl<'a> Graph<'a> {
                 self.line(turn, rail, turn, c);
                 self.line(card, rail, turn, rail);
                 self.line(card, rail, card, c - node_width / 2.);
+                self.branch_label(turn, rail, LOOP_RETURN_CAPTION);
                 self.returns.push(Arrow {
                     tip: self.xy(card, c - node_width / 2. - 1.),
                     source: self.source,

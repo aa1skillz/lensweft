@@ -101,8 +101,7 @@ pub(super) fn state(
                         .inset(px(-RING))
                         .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1.))
                         .border(px(RING))
-                        .border_color(rgb(theme.accent))
-                        .border_style(gpui::BorderStyle::Dashed),
+                        .border_color(rgb(theme.accent)),
                 )
             });
             card.when(mark.ended, |card| {

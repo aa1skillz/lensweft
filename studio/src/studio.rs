@@ -4482,6 +4482,16 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .into_any_element()
                 }
+                Kind::Branch(label) if label == crate::graph::LOOP_RETURN_CAPTION => {
+                    flowchart_paint::branch_caption(
+                        orientation,
+                        false,
+                        self.locale.label(label),
+                        z,
+                    )
+                    .text_color(rgb(theme.muted))
+                    .into_any_element()
+                }
                 Kind::Branch(label) => flowchart_paint::branch_caption(
                     orientation,
                     label == Msg::FlowThen || label == crate::model::TRY_ARM,

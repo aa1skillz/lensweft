@@ -664,8 +664,8 @@ impl Studio {
                     "Nhấn Bước tiếp để chạy {0} trước. Kết quả sẽ hiện ở đây.",
                     stepping.title
                 ),
-            }),
-            Behind::Done(_) => Some(say("It gave no value.", "Bước này không trả về giá trị.")),
+            }.to_owned()),
+            Behind::Done(_) => Some(say("It gave no value.", "Bước này không trả về giá trị.").to_owned()),
             Behind::Into(_) | Behind::Failed(_) => None,
         };
         let heading = |words: String| {
