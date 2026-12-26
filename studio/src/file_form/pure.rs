@@ -28,7 +28,7 @@ pub(super) fn integer(field: &Field, raw: &str) -> Result<Input, Msg> {
     }
 }
 
-fn prior<'a>(
+pub(super) fn prior<'a>(
     draft: &'a Draft,
     target: PriorTextTarget<'_>,
     entry: &Entry,

@@ -4550,3 +4550,6 @@ mod inline_edit_test;
 #[cfg(debug_assertions)]
 #[path = "file_form/shared_field_test.rs"]
 mod shared_field_test;
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[path = "file_form/source_properties_test.rs"]
+mod source_properties_test;

@@ -217,7 +217,9 @@ pub(super) fn saved_source(
     variable: &Variable,
     locale: Locale,
 ) -> Option<String> {
-    if !source(entry, field) {
+    if !matches!(field.role, FieldRole::Input | FieldRole::VariableInput)
+        || !(source(entry, field) || entry.typed_pure_form())
+    {
         return None;
     }
     let document = draft.document();
@@ -227,10 +229,7 @@ pub(super) fn saved_source(
         revision: document.revision(),
         node,
     };
-    let eligible = draft
-        .editor()
-        .prior_produced_text_sources(target, entry.id, entry.version, field, None)
-        .ok()?;
+    let eligible = pure::prior(draft, target, entry, field);
     if !eligible.contains(&&variable.id) {
         return None;
     }
@@ -250,5 +249,5 @@ pub(super) fn saved_source(
     } else {
         locale.label(RESULT).to_owned()
     };
-    Some(format!("Text · {scope} · {origin}"))
+    Some(format!("{:?} · {scope} · {origin}", field.ty))
 }

@@ -683,6 +683,12 @@ pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
 }
 
 fn label(field: &Field, locale: Locale) -> &'static str {
+    // Log has a dedicated Properties editor. Only its source picker uses this form.
+    if field.key == "message"
+        && log_message_field(&crate::catalog::LOG).is_some_and(|log| std::ptr::eq(log, field))
+    {
+        return locale.label(Msg::Source("Message", "Thông báo"));
+    }
     locale.label(binding_label(field).expect("supported binding"))
 }
 
@@ -9468,6 +9474,9 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, choice_id)
+                        .when(log_message_field(form.entry).is_some(), |button| {
+                            button.debug_selector(|| "log-message-choice".into())
+                        })
                         .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
                         .children(form.exact_control_reveal(&row.focus))
