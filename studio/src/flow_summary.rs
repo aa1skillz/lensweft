@@ -120,7 +120,7 @@ impl Studio {
             )
         };
         let parts = Parts::new(theme, Density::Compact);
-        // Both act only on the workflow that they were painted for.
+        // Act only on the workflow that they were painted for.
         let press = |id: &'static str, kind, words: &'static str, icon, act: Act| {
             let pin = DraftPin::for_draft(&self.document_session, draft);
             let go = Rc::new(move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
@@ -190,17 +190,8 @@ impl Studio {
                 )
                 .children(press_next.map(|(words, icon, go)| {
                     press("flow-next", Button::Secondary, words, icon, go)
-                }))
-                .child(
-                    press(
-                        "flow-data",
-                        Button::Quiet,
-                        say("Tables and values", "Bảng và giá trị"),
-                        Icon::Table,
-                        |s, w, c| s.toggle_data(w, c),
-                    )
-                    .track_focus(&self.flow_summary_focus),
-                ),
+                        .track_focus(&self.flow_summary_focus)
+                })),
         )
     }
 }
@@ -323,7 +314,8 @@ mod tests {
                 test.debug_bounds("flow-next").is_none(),
                 "Run is on the bar"
             );
-            let data = test.debug_bounds("flow-data").unwrap().center();
+            assert!(test.debug_bounds("flow-data").is_none());
+            let data = test.debug_bounds("lower-data").unwrap().center();
             test.simulate_click(data, gpui::Modifiers::default());
             draw(test);
             studio.read_with(test, |s, _| {

@@ -604,7 +604,7 @@ impl Studio {
             } else {
                 self.page_open()
             };
-            let selected = !page && view == Some(own);
+            let selected = (!page || self.results_full()) && view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))

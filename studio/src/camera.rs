@@ -2152,7 +2152,7 @@ impl Studio {
         let room = if self.stacked_footer(shell) {
             canvas_width
         } else {
-            canvas_width - 292.
+            canvas_width - self.footer_controls_width(shell)
         };
         let footer = footer::Footer::measure(room, shell.percent);
         let overview = self.overview_hud(
