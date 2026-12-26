@@ -1123,3 +1123,43 @@ fn deleted_loop_item_cannot_become_a_copied_calls_workflow_input() {
         draft.redo().unwrap();
     }
 }
+
+#[test]
+fn copied_port_survives_child_redo_and_rename() {
+    let (mut parent, mut child, steps) = copied_call_with_new_port();
+    parent.dispatch(Command::Undo).unwrap();
+    child.dispatch(Command::Undo).unwrap();
+    child.redo().unwrap();
+    child
+        .dispatch(Command::RenameVariable {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: id("x"),
+            name: "Renamed".into(),
+        })
+        .unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    parent.redo().unwrap();
+    paste_call(&mut parent, steps).unwrap();
+}
+
+#[test]
+fn undo_of_an_earlier_replacement_cannot_retarget_a_later_copy() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child.dispatch(declare_input_x(&child, "Original")).unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    child.dispatch(Command::Undo).unwrap();
+    child
+        .dispatch(declare_input_x(&child, "Replacement"))
+        .unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let steps = map_and_copy_call(&mut parent);
+    parent.dispatch(Command::Undo).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    assert!(paste_call(&mut parent, steps.clone()).is_err());
+    parent.redo().unwrap();
+    parent.redo().unwrap();
+    paste_call(&mut parent, steps).unwrap();
+}
