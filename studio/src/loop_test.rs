@@ -737,3 +737,138 @@ mod review3_loop_test;
 
 #[path = "if_editing_test.rs"]
 mod if_editing_test;
+
+#[gpui::test]
+fn control_leaf_refuses_a_jump_outside_any_loop_without_an_edit(app: &mut TestAppContext) {
+    for (locale, query) in [
+        (Locale::En, "control.break"),
+        (Locale::Vi, "control.continue"),
+    ] {
+        let (studio, cx) = mount(
+            app,
+            &wire(json!([]), json!([])),
+            locale,
+            SIZES[0],
+            View::Steps,
+        );
+        let before = bytes(&studio, cx);
+        keys(cx, "a");
+        cx.simulate_input(query);
+        draw(cx);
+        assert!(tree(cx).contains(locale.label(crate::catalog::LOOP_ONLY)));
+        keys(cx, "enter");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(locale.label(crate::catalog::CHOOSE_LOOP))
+            );
+            assert!(s.last_report().is_none());
+        });
+        keys(cx, "escape");
+        assert_eq!(bytes(&studio, cx), before);
+        assert_eq!(undo_depth(&studio, cx), 0);
+    }
+}
+
+#[gpui::test]
+fn control_leaf_nested_slots_undo_reopen_and_run(app: &mut TestAppContext) {
+    let raw = wire(
+        json!([list("parts", "Parts"), text("part", "Part")]),
+        json!([
+            split("split", "parts", "a,b"),
+            each(
+                "each",
+                "parts",
+                "part",
+                json!([
+                    {"kind":"if","id":"check","version":2,
+                     "condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+                     "then":[{"kind":"try","id":"tried","version":1,"attempts":2,"wait_seconds":0,
+                              "body":[],"catch":[]}],"else":[]}
+                ])
+            )
+        ]),
+    );
+    let (studio, cx) = mount(app, &raw, Locale::En, SIZES[0], View::Steps);
+    let mut ids = Vec::new();
+    for (depth, (slot, query, kind)) in [
+        (
+            "insert/each/body/check/then/tried/catch/~",
+            "control.break",
+            "break",
+        ),
+        (
+            "insert/each/body/check/then/tried/try/~",
+            "control.continue",
+            "continue",
+        ),
+        ("insert/each", "control.stop", "stop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tab_to_canvas(&studio, cx, slot);
+        keys(cx, "enter");
+        cx.simulate_input(query);
+        keys(cx, "enter");
+        let node = selected(&studio, cx);
+        let authored = body(&studio, cx);
+        let tried = &authored[1]["body"][0]["then"][0];
+        let step = match kind {
+            "break" => &tried["catch"][0],
+            "continue" => &tried["body"][0],
+            _ => &authored[2],
+        };
+        assert_eq!(*step, json!({"kind":kind, "id":node, "version":1}));
+        ids.push(node);
+        assert_eq!(undo_depth(&studio, cx), depth + 1);
+        keys(cx, "ctrl-z");
+        assert_eq!(undo_depth(&studio, cx), depth);
+        keys(cx, "ctrl-shift-z");
+        assert_eq!(body(&studio, cx), authored);
+    }
+    let authored = body(&studio, cx);
+    for view in ["alt-1", "alt-2", "alt-3"] {
+        keys(cx, view);
+        studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            for id in &ids {
+                assert!(controls.contains_key(&format!("node-{id}")), "{view} {id}");
+            }
+            assert!(s.last_report().is_none());
+        });
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("control.lwflow");
+    cx.simulate_keystrokes("ctrl-shift-s");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    draw(cx);
+    let reopened = Document::open(path).unwrap();
+    assert_eq!(
+        reopened.editable().unwrap().workflow_bytes(),
+        bytes(&studio, cx)
+    );
+    run(cx);
+    studio.read_with(cx, |s, _| {
+        let report = s.last_report().unwrap();
+        assert_eq!(
+            report.terminal,
+            lensweft_runtime::runtime_v1::Terminal::WorkflowStopped
+        );
+        assert!(report.caught.is_empty() && report.outputs.is_empty());
+        assert_eq!(report.events.last().unwrap().node.as_str(), ids[2]);
+        assert!(
+            report
+                .events
+                .iter()
+                .all(|event| event.node.as_str() != ids[0])
+        );
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|event| event.node.as_str() == ids[1])
+        );
+    });
+    assert_eq!(body(&studio, cx), authored);
+}
