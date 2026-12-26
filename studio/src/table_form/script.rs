@@ -1104,9 +1104,14 @@ impl Studio {
         });
         let time = self.choice(form, choices, &script.focus[2], parts, pick, cx);
         blocks.push(
-            parts
-                .field_group("script-time-group", label, time, None)
+            div()
+                .id("script-time-group")
+                .flex()
                 .flex_none()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().whitespace_normal().child(label))
+                .child(div().w(px(148.)).child(time))
                 .into_any_element(),
         );
         blocks
@@ -1664,7 +1669,6 @@ impl Studio {
             .debug_selector(|| "script-answer".into())
             .role(Role::Group)
             .aria_label(say("What the code gave", "Kết quả của code"))
-            .flex_auto()
             .min_h_0()
             .max_h(gpui::relative(0.42))
             .border_t_1()
@@ -1673,7 +1677,7 @@ impl Studio {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(
                 if last.problem.is_some() {
                     say("Error", "Lỗi")
