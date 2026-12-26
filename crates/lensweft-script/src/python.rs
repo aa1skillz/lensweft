@@ -59,11 +59,9 @@ mod host {
     pub(super) const POLL: Duration = Duration::from_millis(10);
     const CLEANUP: Duration = Duration::from_secs(2);
 
-    fn distinct<'a>(names: impl Iterator<Item = &'a String>) -> bool {
+    fn distinct<'a>(mut names: impl Iterator<Item = &'a String>) -> bool {
         let mut seen = HashSet::new();
-        names
-            .into_iter()
-            .all(|n| !n.trim().is_empty() && seen.insert(n))
+        names.all(|n| !n.trim().is_empty() && seen.insert(n))
     }
 
     fn day(s: &str) -> bool {
@@ -89,6 +87,53 @@ mod host {
         y > 0 && (1..=days).contains(&s[8..].parse::<u32>().unwrap())
     }
 
+    // Check nested JSON without building a second tree. A duplicate key
+    // would silently lose an input when CPython turns the object into a dict.
+    struct Json;
+    impl<'de> serde::Deserialize<'de> for Json {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Json)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for Json {
+        type Value = Self;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON value")
+        }
+        fn visit_unit<E>(self) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+            while seq.next_element::<Json>()?.is_some() {}
+            Ok(self)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+            let mut keys = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !keys.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                map.next_value::<Json>()?;
+            }
+            Ok(self)
+        }
+    }
+
     fn validate(name: &str, value: &Data) -> Result<Kind, Problem> {
         let exact = |n: &i64| {
             if (-MAX_WHOLE..=MAX_WHOLE).contains(n) {
@@ -106,7 +151,7 @@ mod host {
                 Kind::Whole
             }
             Data::Date(s) if day(s) => Kind::Date,
-            Data::Json(s) if serde_json::from_str::<serde_json::Value>(s).is_ok() => Kind::Json,
+            Data::Json(s) if serde_json::from_str::<Json>(s).is_ok() => Kind::Json,
             Data::Table(t) => {
                 if !distinct(t.columns.iter()) || t.columns.iter().any(|c| c.len() > 80) {
                     return Err(Problem::ColumnName(name.into()));
@@ -218,16 +263,10 @@ mod host {
         let mut bytes = Vec::new();
         loop {
             match pipe.read(&mut buf) {
-                Ok(0) => {
-                    return if logs {
-                        Event::Logs(bytes)
-                    } else {
-                        Event::Output(bytes)
-                    }
-                }
+                Ok(0) => break,
                 Ok(n) => {
                     if budget
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                             left.checked_sub(n)
                         })
                         .is_err()
@@ -236,16 +275,15 @@ mod host {
                     }
                     bytes.extend_from_slice(&buf[..n]);
                 }
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
-                    return if logs {
-                        Event::Logs(bytes)
-                    } else {
-                        Event::Output(bytes)
-                    }
-                }
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return Event::Failed(Problem::Broken),
             }
+        }
+        if logs {
+            Event::Logs(bytes)
+        } else {
+            Event::Output(bytes)
         }
     }
 
@@ -303,6 +341,10 @@ mod host {
             logs_cut: false,
             outcome: Err(Problem::Broken),
         };
+        if stop() {
+            report.outcome = Err(Problem::Stopped);
+            return Ok(report);
+        }
         let bytes = match request(script) {
             Ok(b) => b,
             Err(e) => {
@@ -378,7 +420,11 @@ mod host {
             if stop() {
                 return Err(Problem::Stopped);
             }
-            reply(script, &answer.ok_or(Problem::Broken)?)
+            let result = reply(script, &answer.ok_or(Problem::Broken)?);
+            if stop() {
+                return Err(Problem::Stopped);
+            }
+            result
         });
         Ok(report)
     }
@@ -570,6 +616,20 @@ mod tests {
                 Err(Problem::Broken | Problem::WrongKind(_))
             ));
         }
+    }
+
+    #[test]
+    fn duplicate_json_keys_are_not_lost() {
+        let mut s = script("pass");
+        s.inputs
+            .push(("j".into(), Data::Json(r#"[{"a":1,"a":2}]"#.into())));
+        assert_eq!(run(&s).outcome, Err(Problem::WrongKind("j".into())));
+    }
+
+    #[test]
+    fn overflow_ends_a_worker_without_waiting_for_eof() {
+        let s = script("import os\nchunk=b'x'*65536\nwhile True: os.write(1,chunk)");
+        assert_eq!(run(&s).outcome, Err(Problem::TooMuchData));
     }
 
     #[test]
