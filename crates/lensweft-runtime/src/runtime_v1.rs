@@ -1397,11 +1397,13 @@ fn execute(
                 budget.check()?;
                 match operation {
                     Operation::Log(message) => {
-                        let text = message.resolve(host, values)?;
+                        let text = message
+                            .resolve(host, values)
+                            .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
                         budget.check()?;
                         trace
                             .log
-                            .record(id, iteration.map(|(_, number)| number), text);
+                            .record(id, iteration.map(|(_, number)| number), &text);
                         trace.emit(id, Phase::Completed);
                         continue;
                     }

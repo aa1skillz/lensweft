@@ -29,8 +29,10 @@ use crate::portable_date::{
     Error as DateError,
 };
 use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
-use lensweft_editor::{scalar_ops::ScalarOperation, Action, Date, Id, Input, Scalar, Variable};
-use std::{collections::HashMap, time::Duration};
+use lensweft_editor::{
+    scalar_ops::ScalarOperation, Action, Date, Id, Input, MessagePart, Scalar, Variable,
+};
+use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 impl<'a> Binding<'a> {
     pub(super) fn text(input: &'a Input) -> Result<Self, Failure> {
@@ -53,6 +55,50 @@ impl<'a> Binding<'a> {
                 _ => Err(Failure::MissingValue),
             },
         }
+    }
+}
+
+pub(super) enum Message<'a> {
+    Plain(Binding<'a>),
+    Parts(&'a [MessagePart]),
+}
+
+impl Message<'_> {
+    pub(super) fn resolve<'a>(
+        &'a self,
+        host: &'a HashMap<Id, Value>,
+        values: &'a HashMap<Id, Value>,
+    ) -> Result<Cow<'a, str>, Failure> {
+        let parts = match self {
+            Self::Plain(binding) => return binding.resolve(host, values).map(Cow::Borrowed),
+            Self::Parts(parts) => *parts,
+        };
+        let mut result = String::new();
+        for part in parts {
+            let value = part
+                .reference()
+                .and_then(|(id, _)| values.get(id).or_else(|| host.get(id)));
+            let text: Cow<'_, str> = match (part, value) {
+                (MessagePart::Literal(text), _)
+                | (MessagePart::Text(_), Some(Value::Text(text))) => Cow::Borrowed(text),
+                (MessagePart::Integer(_), Some(Value::Integer(number))) => {
+                    Cow::Owned(number.to_string())
+                }
+                (MessagePart::Date(_), Some(Value::Date(date))) => Cow::Owned(date.to_string()),
+                (MessagePart::Boolean(_), Some(Value::Boolean(flag))) => {
+                    Cow::Borrowed(if *flag { "true" } else { "false" })
+                }
+                (MessagePart::RowCount(_), Some(Value::Table(table))) => {
+                    Cow::Owned(table.rows().len().to_string())
+                }
+                _ => return Err(Failure::MissingValue),
+            };
+            if text.len() > MAX_LOG_ENTRY_BYTES - result.len() {
+                return Err(Failure::Limit);
+            }
+            result.push_str(&text);
+        }
+        Ok(Cow::Owned(result))
     }
 }
 
@@ -262,7 +308,7 @@ pub(super) enum Operation<'a> {
     Text(TextInputs, Vec<Binding<'a>>, &'a Id),
     Table(TableOperation<'a>),
     Read(ReadOperation<'a>),
-    Log(Binding<'a>),
+    Log(Message<'a>),
     Wait(Duration),
     Confirm(Confirm<'a>),
     Web(WebStep<'a>),
@@ -280,7 +326,7 @@ impl<'a> Operation<'a> {
         script: bool,
     ) -> Result<Self, Failure> {
         if let Action::Log { message } = action {
-            return Ok(Self::Log(Binding::Literal(message)));
+            return Ok(Self::Log(Message::Plain(Binding::Literal(message))));
         }
         let Action::Catalog(node) = action else {
             return Err(Failure::UnsupportedAction);
@@ -290,12 +336,15 @@ impl<'a> Operation<'a> {
         let destination = |key: &str| bindings.outputs.get(key).ok_or(Failure::InvalidBinding);
         let family = registry::resolve(id, version).ok_or(Failure::UnsupportedAction)?;
         Ok(match family {
-            Family::Log => Self::Log(Binding::text(
-                bindings
-                    .inputs
-                    .get("message")
-                    .ok_or(Failure::InvalidBinding)?,
-            )?),
+            Family::Log => Self::Log(match node.message_parts() {
+                Some(parts) => Message::Parts(parts),
+                None => Message::Plain(Binding::text(
+                    bindings
+                        .inputs
+                        .get("message")
+                        .ok_or(Failure::InvalidBinding)?,
+                )?),
+            }),
             Family::Wait => {
                 let Some(Input::Duration(value)) = bindings.inputs.get("duration") else {
                     return Err(Failure::InvalidBinding);
@@ -489,10 +538,10 @@ impl<'a> Operation<'a> {
     pub(super) fn references(&self) -> Vec<(&Id, Scalar)> {
         let mut refs = Vec::new();
         match self {
-            Self::Log(message) => {
-                if let Binding::Reference(id) = message {
-                    refs.push((*id, Scalar::Text));
-                }
+            Self::Log(Message::Plain(Binding::Reference(id))) => refs.push((*id, Scalar::Text)),
+            Self::Log(Message::Plain(Binding::Literal(_))) => (),
+            Self::Log(Message::Parts(parts)) => {
+                refs.extend(parts.iter().filter_map(MessagePart::reference))
             }
             Self::Business(code, message) => {
                 for input in std::iter::once(code).chain(message.iter()) {
