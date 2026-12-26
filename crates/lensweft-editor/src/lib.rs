@@ -398,6 +398,12 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Withdraw an Output. Keep a produced value as a Local with the same ID.
+    RemoveWorkflowOutput {
+        workflow: Id,
+        revision: u64,
+        variable: Id,
+    },
     SetBinding {
         workflow: Id,
         revision: u64,
@@ -696,6 +702,7 @@ impl Command {
             Self::AddVariable { revision, .. }
             | Self::DeclareWorkflowInput { revision, .. }
             | Self::RemoveWorkflowInput { revision, .. }
+            | Self::RemoveWorkflowOutput { revision, .. }
             | Self::DeclareWorkflowOutput { revision, .. }
             | Self::SetBinding { revision, .. }
             | Self::EditFields { revision, .. }
@@ -948,7 +955,10 @@ pub struct EditorSession {
 #[derive(Clone)]
 enum UndoEntry {
     VariableAdded,
-    InputRemoved {
+    OutputMadeLocal {
+        index: usize,
+    },
+    VariableRemoved {
         index: usize,
         variable: Variable,
         saved: Option<SavedValue>,
@@ -1181,6 +1191,7 @@ impl EditorSession {
             | Command::RenameStep { .. }
             | Command::RenameVariable { .. }
             | Command::RemoveWorkflowInput { .. }
+            | Command::RemoveWorkflowOutput { .. }
             | Command::SetSavedValue { .. }
             | Command::SetBlock { .. } => true,
             command if command.is_of_steps() => true,
@@ -1646,6 +1657,14 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.remove_workflow_input(&variable)
+            }
+            Command::RemoveWorkflowOutput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.remove_workflow_output(&variable)
             }
             Command::DeclareWorkflowOutput {
                 workflow,
@@ -2276,7 +2295,10 @@ impl EditorSession {
         let (_, entry) = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
         match entry {
-            UndoEntry::InputRemoved {
+            UndoEntry::OutputMadeLocal { index } => {
+                self.document.variables.ordered[*index].scope = Scope::Output;
+            }
+            UndoEntry::VariableRemoved {
                 index,
                 variable,
                 saved,
