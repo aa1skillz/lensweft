@@ -157,6 +157,7 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
         assert_eq!(call(draft), original);
         assert_eq!(draft.editor().undo_depth(), 0);
     });
+    click(cx, "call-control-in-count-fixed");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("0");
     click(cx, "call-control-in-flag-fixed");
