@@ -2359,7 +2359,34 @@ impl EditorSession {
                 now_inputs.clone_from(inputs);
                 now_outputs.clone_from(outputs);
             }
-            UndoEntry::Document(before) => self.document = (**before).clone(),
+            UndoEntry::Document(before) => {
+                // A document edit can retire a declaration inside a subflow
+                // without using the dedicated removal command. Keep its ID
+                // reserved after Undo so a reopened subflow cannot make an old
+                // copied call bind to a distinct declaration with the same ID.
+                let before_ids: HashSet<_> = before
+                    .variables()
+                    .iter()
+                    .chain(
+                        before
+                            .subflows()
+                            .iter()
+                            .flat_map(|subflow| subflow.document.variables().iter()),
+                    )
+                    .map(|variable| &variable.id)
+                    .collect();
+                for variable in self.document.variables().iter().chain(
+                    self.document
+                        .subflows()
+                        .iter()
+                        .flat_map(|subflow| subflow.document.variables().iter()),
+                ) {
+                    if !before_ids.contains(&variable.id) {
+                        self.removed_declarations.insert(variable.id.clone());
+                    }
+                }
+                self.document = (**before).clone();
+            }
             UndoEntry::ForEachItems { node_id, previous } => {
                 loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
                     .clone_from(previous);

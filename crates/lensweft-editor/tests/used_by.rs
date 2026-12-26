@@ -567,3 +567,73 @@ fn copied_call_cannot_bind_a_replacement_input_after_reopening_the_subflow() {
         json!({"kind":"variable","id":"source"})
     );
 }
+
+#[test]
+fn undoing_subflow_apply_reserves_ports_before_reopening_for_a_paste() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child
+        .dispatch(Command::DeclareWorkflowInput {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: Variable {
+                id: id("x"),
+                name: "X".into(),
+                ty: Scalar::Text,
+                scope: Scope::Input,
+            },
+        })
+        .unwrap();
+    parent
+        .dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            subflows: vec![child.as_subflow()],
+        })
+        .unwrap();
+    parent
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            node_id: id("call"),
+            inputs: [
+                (id("first"), Input::Variable(id("source"))),
+                (id("second"), Input::Variable(id("source"))),
+                (id("x"), Input::Variable(id("source"))),
+            ]
+            .into(),
+            outputs: [(id("out"), id("dest"))].into(),
+        })
+        .unwrap();
+    let steps = parent.copy_steps(&[], &[id("call")]).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+
+    let reopened = parent.open_subflow(&id("tidy")).unwrap();
+    assert!(
+        !reopened.editor().can_allocate_declaration_id(&id("x")),
+        "Undo of Apply must keep the copied call's retired port reserved",
+    );
+    assert!(reopened.editor().can_allocate_declaration_id(&id("fresh")));
+    let paste = parent.dispatch(Command::InsertSteps {
+        slot: lensweft_editor::InsertionSlot {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            scope: vec![],
+            left: Some(id("call")),
+            right: None,
+        },
+        steps: Box::new(steps),
+        nodes: vec![(id("call"), id("copy"))],
+        locals: vec![(
+            id("dest"),
+            Variable {
+                id: id("copy_dest"),
+                name: "Copy result".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            },
+        )],
+    });
+    assert!(paste.is_err());
+}

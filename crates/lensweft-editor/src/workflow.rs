@@ -351,6 +351,9 @@ impl WorkflowDraft {
                 }
             }
         }
+        editor
+            .removed_declarations
+            .extend(self.editor.removed_declarations.iter().cloned());
         editor.orientation = v1::orientation(&subflow.look.layout);
         Some(Self {
             editor: Box::new(editor),

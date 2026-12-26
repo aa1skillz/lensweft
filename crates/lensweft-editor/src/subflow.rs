@@ -196,18 +196,16 @@ impl WorkflowDocument {
                 .position(ready)
                 .ok_or(EditError::SubflowCycle)?;
             let mut subflow = wanted.remove(next);
-            subflow.document = subflow
-                .document
-                .rebuilt(Callees::Before(known.clone()), &known)?;
+            subflow.document = subflow.document.rebuilt(Callees::Before(known.clone()))?;
             subflow.document.revision = Subflow::REVISION;
             known.push(Signature::of(&subflow.document)?);
             arranged.push(subflow);
         }
-        self.rebuilt(Callees::Own(arranged), &known)
+        self.rebuilt(Callees::Own(arranged))
     }
 
     /// All checks of a document again against the resulting callee signatures.
-    fn rebuilt(&self, callees: Callees, known: &[Signature]) -> Result<Self, EditError> {
+    fn rebuilt(&self, callees: Callees) -> Result<Self, EditError> {
         let variables = self.variables.ordered.clone();
         // The table forms in it were admitted when it was opened or edited.
         Self::from_projected(
