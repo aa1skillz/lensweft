@@ -885,7 +885,7 @@ impl Studio {
                     })
                     .when(zoom, |row| {
                         let icon = match cmd {
-                            Cmd::Fit => Icon::Canvas,
+                            Cmd::Fit => Icon::FitWorkflow,
                             Cmd::FitSelection => Icon::Focus,
                             Cmd::FitBlock => Icon::Block,
                             _ => Icon::Search,

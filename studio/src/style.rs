@@ -280,6 +280,7 @@ pub enum Icon {
     PropertiesOpen,
     Steps,
     Canvas,
+    FitWorkflow,
     TidyLayout,
     PreviewLayout,
     Focus,
@@ -392,6 +393,7 @@ impl Icon {
             Self::PropertiesOpen => "panel-right-open.svg",
             Self::Steps => "checklist.svg",
             Self::Canvas => "canvas.svg",
+            Self::FitWorkflow => "fit-workflow.svg",
             // Unmodified Lucide 1.43.0 masks from the pinned Kit assets, covered
             // by Studio's existing Lucide notice (`about.hbs`). One meaning each.
             Self::TidyLayout => "tidy-layout.svg",
@@ -547,6 +549,7 @@ assets!(
     "panel-right-open.svg",
     "checklist.svg",
     "canvas.svg",
+    "fit-workflow.svg",
     "tidy-layout.svg",
     "preview-layout.svg",
     "focus-mode.svg",
@@ -756,8 +759,11 @@ mod tests {
     fn u1_layout_commands_do_not_share_a_glyph() {
         let mut seen = std::collections::HashMap::new();
         for icon in [
+            Icon::Home,
+            Icon::Workflow,
             Icon::Workflows,
             Icon::Canvas,
+            Icon::FitWorkflow,
             Icon::TidyLayout,
             Icon::PreviewLayout,
             Icon::Focus,
