@@ -1,7 +1,7 @@
-//! How the results of a run look: the sheet over the flowchart and the view
-//! Results. Both show the same list and the same viewer.
+//! The outcome, output viewer and nested pages in the Results sheet.
 use super::*;
 use crate::studio::choices::Separator;
+use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers};
 use run_rows::disc;
@@ -407,13 +407,13 @@ impl Studio {
             );
         };
         let wide = width >= WIDE;
-        let list = if wide && full { LIST } else { LIST_NARROW };
+        let list = if wide { LIST } else { LIST_NARROW };
         let body = match results.page {
             Page::Steps if pages => self.run_steps(results, wide, theme, cx).into_any_element(),
             Page::Earlier if pages => self.run_list_view(width, theme, cx),
             // One result needs no list. The flowchart is there to look at the rest.
             _ => self
-                .results_and_viewer(results, full || results.items.len() > 1, list, theme, cx)
+                .results_and_viewer(results, (width, list), theme, cx)
                 .into_any_element(),
         };
         page.child(
@@ -467,15 +467,16 @@ impl Studio {
     fn results_and_viewer(
         &self,
         results: &Results,
-        list: bool,
-        width: f32,
+        (width, list_width): (f32, f32),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let list = (self.lower_is_full() || results.items.len() > 1) && !results.items.is_empty();
+        let room = if list { width - list_width } else { width };
         let viewer = match results.item {
-            Some(item) => self.result_viewer(results, item, theme, cx),
+            Some(item) => self.result_viewer(results, item, room, theme, cx),
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -498,8 +499,8 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(list && !results.items.is_empty(), |body| {
-                body.child(self.results_list(results, width, theme, cx))
+            .when(list, |body| {
+                body.child(self.results_list(results, list_width, theme, cx))
             })
             .child(viewer.flex_1().min_w_0().min_h_0())
     }
@@ -522,6 +523,7 @@ impl Studio {
             let tone = match item {
                 Item::Problem => results.status().tone(theme),
                 Item::Caught => theme.warning,
+                _ if icon == Icon::Table => theme.tone(Family::Table).ink,
                 _ => theme.muted,
             };
             let selector: SharedString = match item {
@@ -558,8 +560,14 @@ impl Studio {
                 .key_context("ActivateChoice")
                 // One stop for Tab. The arrows walk the list.
                 .track_focus(&focus.clone().tab_stop(on))
-                .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
-                .when(on, |row| row.bg(rgb(theme.selection)))
+                .hover(move |row| {
+                    row.bg(rgb(if on {
+                        theme.tone(Family::Table).fill
+                    } else {
+                        theme.hover
+                    }))
+                })
+                .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
                 .h_auto()
                 .min_h(px(ITEM))
                 .w_full()
@@ -576,7 +584,7 @@ impl Studio {
                             div()
                                 .whitespace_normal()
                                 .line_clamp(2)
-                                .font_weight(FontWeight::MEDIUM)
+                                .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                                 .child(name),
                         )
                         .child(
@@ -644,6 +652,7 @@ impl Studio {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
+            .bg(rgb(theme.panel))
             .p_2()
             .gap(px(2.))
             .border_r_1()
@@ -656,6 +665,7 @@ impl Studio {
         &self,
         results: &Results,
         item: Item,
+        room: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -680,6 +690,12 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .mx_4()
+                    .mb_3()
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .rounded(px(metrics::CONTROL_RADIUS))
+                    .overflow_hidden()
                     .child(rows.view(&name, cx))
                     .into_any_element(),
                 None => {
@@ -720,7 +736,7 @@ impl Studio {
             .flex()
             .flex_col()
             .when(output, |viewer| {
-                viewer.child(self.viewer_bar(results, item, name, caption, theme, cx))
+                viewer.child(self.viewer_bar(results, item, (name, caption), room, theme, cx))
             })
             .child(body)
     }
@@ -729,8 +745,8 @@ impl Studio {
         &self,
         results: &Results,
         item: Item,
-        name: String,
-        caption: String,
+        (name, caption): (String, String),
+        room: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -747,6 +763,13 @@ impl Studio {
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
+        let compact = room < 700.;
+        let action = if compact {
+            Button::Icon
+        } else {
+            Button::Secondary
+        };
+        let (icon, _, _) = results.item_words(item, locale);
         let running = self.in_memory.is_some();
         let parts = if running {
             parts.state(State::Disabled(say(
@@ -774,7 +797,7 @@ impl Studio {
                 }
             };
             parts
-                .button(id, Button::Secondary, words, None)
+                .button(id, action, words, compact.then_some(if saving { Icon::Close } else { Icon::Save }))
                 .debug_selector(move || id.into())
                 .flex_none()
                 .key_context("ActivateChoice")
@@ -825,7 +848,9 @@ impl Studio {
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .child(parts.caption(say("Separator", "Dấu phân cách")))
+                .when(!compact, |group| {
+                    group.child(parts.caption(say("Separator", "Dấu phân cách")))
+                })
                 .child(
                     parts
                         .segments("run-export-separators", group)
@@ -851,8 +876,6 @@ impl Studio {
             .flex_none()
             .px_4()
             .py_2()
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .child(
                 // The buttons go under the name where both do not fit.
                 div()
@@ -864,11 +887,21 @@ impl Studio {
                         div()
                             .flex()
                             .flex_1()
-                            .min_w(px(220.))
+                            .min_w(px(if compact { 156. } else { 220. }))
                             .items_center()
                             .gap_2()
                             .child(
+                                icon.glyph(if icon == Icon::Table {
+                                    theme.tone(Family::Table).ink
+                                } else {
+                                    theme.muted
+                                })
+                                .flex_none(),
+                            )
+                            .child(
                                 div()
+                                    .id("result-heading")
+                                    .tooltip(rail::status_tip(theme, &name))
                                     .debug_selector(move || selector)
                                     .min_w_0()
                                     .truncate()
@@ -881,6 +914,7 @@ impl Studio {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(rgb(theme.muted))
+                                    .text_size(px(metrics::CAPTION))
                                     .child(caption),
                             ),
                     )
@@ -897,7 +931,18 @@ impl Studio {
                                         Some(reason) => parts.state(State::Disabled(reason)),
                                         None => parts,
                                     }
-                                    .button("run-export-copy", Button::Secondary, copy, None)
+                                    .button(
+                                        "run-export-copy",
+                                        action,
+                                        copy,
+                                        compact.then_some(Icon::ClipboardWrite),
+                                    )
+                                    .when(
+                                        compact && too_large.is_none() && !running,
+                                        |copy_button| {
+                                            copy_button.tooltip(commands::tip(theme, copy))
+                                        },
+                                    )
                                     .debug_selector(|| "run-export-copy".into())
                                     .when_some(too_large, |copy, reason| {
                                         copy.aria_description(reason)

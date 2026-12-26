@@ -305,6 +305,7 @@ struct Page {
     narrow: bool,
     detail: bool,
     new: FocusHandle,
+    manage: FocusHandle,
     back: FocusHandle,
     /// Closes the chosen column.
     close: FocusHandle,
@@ -467,8 +468,11 @@ impl Studio {
         self.sheet.results = false;
         self.workbench.drawer = None;
         let bookmark = self.data.1.take();
-        let filter = bookmark.as_ref().map_or("", |b| b.find.read(cx).value());
-        let (find, watch) = search(self.theme(), self.locale, filter, cx);
+        let filter = bookmark
+            .as_ref()
+            .map_or("", |b| b.find.read(cx).value())
+            .to_owned();
+        let (find, watch) = search(self.theme(), self.locale, &filter, cx);
         let narrow = self.data_is_narrow(window, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
@@ -487,6 +491,7 @@ impl Studio {
             narrow,
             detail: narrow && bookmark.is_some_and(|b| b.detail),
             new: stop(),
+            manage: stop(),
             back: stop(),
             close: stop(),
             tabs: std::array::from_fn(|_| stop()),

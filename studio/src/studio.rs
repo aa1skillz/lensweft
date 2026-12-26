@@ -2532,7 +2532,7 @@ impl Studio {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.editor_body_above(&shell, theme, reserve, cx))
+            .child(self.editor_body_above(&shell, theme, reserve, window, cx))
     }
 
     /// The same body with `reserve` DIP kept free below the Canvas only, so what
@@ -2542,6 +2542,7 @@ impl Studio {
         shell: &Shell,
         theme: Theme,
         reserve: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let layout = &shell.layout;
