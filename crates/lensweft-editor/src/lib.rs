@@ -467,7 +467,7 @@ pub enum Command {
     WriteStep {
         workflow: Id,
         revision: u64,
-        /// `script::SCRIPT_STEP` or `formula::FORMULA_STEP`.
+        /// `script::SCRIPT_STEP`, `script::PYTHON_STEP` or `formula::FORMULA_STEP`.
         step: (&'static str, u32),
         slot: Option<InsertionSlot>,
         node_id: Id,
@@ -630,7 +630,7 @@ pub enum Command {
 /// other step.
 pub(crate) fn types_of_written_step(step: (&str, u32)) -> Option<Vec<Scalar>> {
     match step {
-        script::SCRIPT_STEP => Some(script::TYPES.map(|(ty, _)| ty).to_vec()),
+        script::SCRIPT_STEP | script::PYTHON_STEP => Some(script::TYPES.map(|(ty, _)| ty).to_vec()),
         formula::FORMULA_STEP => Some(formula::VARIABLE_TYPES.to_vec()),
         _ => None,
     }
@@ -1081,7 +1081,7 @@ impl EditorSession {
                 || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
                 || recipe::find(id, version).is_some()
                 || (id, version) == formula::FORMULA_STEP
-                || (id, version) == script::SCRIPT_STEP
+                || script::is_script_step((id, version))
                 || action::is_confirm_insert_profile(id, version)
                 || action::is_http_get(id, version)
         };

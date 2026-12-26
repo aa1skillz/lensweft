@@ -225,6 +225,11 @@ fn local(name: &str, ty: Scalar) -> Variable {
 
 #[test]
 fn a_new_script_and_its_new_variables_are_one_edit() {
+    check_one_edit(SCRIPT_STEP);
+    check_one_edit(PYTHON_STEP);
+}
+
+fn check_one_edit(identity: (&'static str, u32)) {
     let base = |body| file(variables(), body);
     let mut draft = open(&base(json!([first()]))).unwrap();
     let before = draft.to_bytes().unwrap();
@@ -241,7 +246,7 @@ fn a_new_script_and_its_new_variables_are_one_edit() {
                 right: None,
             };
             Command::WriteStep {
-                step: SCRIPT_STEP,
+                step: identity,
                 workflow: document.id().clone(),
                 revision: document.revision(),
                 slot: new.then_some(slot),
@@ -292,7 +297,15 @@ fn a_new_script_and_its_new_variables_are_one_edit() {
 
 #[test]
 fn copied_scripts_work_with_the_variables_of_the_copy() {
-    let mut draft = open(&file(variables(), json!([first(), second()]))).unwrap();
+    check_copy(second());
+    check_copy(python(
+        second(),
+        "output = {'total': 0, 'rows': input['orders']}",
+    ));
+}
+
+fn check_copy(second: Value) {
+    let mut draft = open(&file(variables(), json!([first(), second]))).unwrap();
     let steps = draft.copy_steps(&[], &[id("first"), id("second")]).unwrap();
     let fresh = |old: &str| id(&format!("copy-{old}"));
     let locals = steps.declares(draft.editor().document());
@@ -326,4 +339,68 @@ fn copied_scripts_work_with_the_variables_of_the_copy() {
     let given = &copy["inputs"]["script"]["value"]["value"]["inputs"][0];
     assert!(given.to_string().contains(orders.as_str()), "{given}");
     assert!(open(&draft.to_bytes().unwrap()).is_some());
+}
+
+fn python(mut node: Value, source: &str) -> Value {
+    node["action"] = json!(PYTHON_STEP.0);
+    node["inputs"]["script"]["value"]["value"]["code"] = json!(source);
+    node
+}
+
+#[test]
+fn python_source_without_results_is_specific_to_version_two() {
+    let script = ScriptSetting {
+        code: "# Đơn hàng\r\nraise Exception('never run on open')\r\n".into(),
+        inputs: vec![],
+        results: vec![],
+        seconds: DEFAULT_SECONDS,
+    };
+    let bound = bindings(&script, &[]);
+    assert_eq!(script_step(&bound), None);
+    assert_eq!(script_step_for(PYTHON_STEP, &bound), Some(script.clone()));
+    let node = python(step("sample", &script, json!({})), &script.code);
+    let save = |node| file(json!([]), json!([node]));
+    let wire = save(node.clone());
+    let draft = open(&wire).unwrap();
+    let saved = draft.to_bytes().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap(),
+        serde_json::from_slice::<Value>(&wire).unwrap()
+    );
+    assert!(open(&saved).is_some());
+    for (action, version) in [SCRIPT_STEP, (PYTHON_STEP.0, 1), (PYTHON_STEP.0, 3)] {
+        let mut wrong = node.clone();
+        wrong["action"] = json!(action);
+        wrong["version"] = json!(version);
+        assert!(open(&save(wrong)).is_none());
+    }
+    for key in ["path", "grant", "interpreter"] {
+        let mut wrong = node.clone();
+        wrong["inputs"]["script"]["value"]["value"][key] = json!("extra");
+        assert!(open(&save(wrong)).is_none());
+    }
+    let mut wrong = node;
+    wrong["outputs"] = json!({"extra":"n"});
+    assert!(open(&file(variables(), json!([wrong]))).is_none());
+}
+
+#[test]
+fn python_checks_typed_references_and_publishes_results_in_order() {
+    let first = python(first(), "output = {'orders': [], 'any': False}");
+    let second = python(second(), "output = {'total': 0, 'rows': input['orders']}");
+    let choice = json!({"id":"if","kind":"if","version":2,
+        "condition":{"kind":"variable","id":"yes"},"then":[],"else":[]});
+    let wire = file(variables(), json!([first, second, choice]));
+    let saved = open(&wire).unwrap().to_bytes().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap(),
+        serde_json::from_slice::<Value>(&wire).unwrap()
+    );
+    assert!(open(&file(variables(), json!([second, first]))).is_none());
+    let mut wrong = second.clone();
+    wrong["outputs"]["total"] = json!("yes");
+    assert!(open(&file(variables(), json!([first, wrong]))).is_none());
+    let mut wrong = second;
+    wrong["inputs"]["script"]["value"]["value"]["inputs"][0]["type"] = json!("Text");
+    assert!(open(&file(variables(), json!([first, wrong]))).is_none());
 }
