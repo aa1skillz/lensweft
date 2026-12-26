@@ -143,7 +143,7 @@ impl Studio {
         let fields = picker_action_preview::ActionPreview::supports(entry);
         let outside = entry.needs_loop() && !draft.target_after_selection().in_loop();
         let place = if outside {
-            locale.label(crate::catalog::CHOOSE_LOOP)
+            locale.label(CHOOSE_LOOP)
         } else {
             place
         };
@@ -167,13 +167,13 @@ impl Studio {
         // What an action does on a run is worth a word only when it does not run.
         let limit = (!support.runs()).then(|| locale.label(support.sentence()));
         let detail = if outside {
-            Some(crate::catalog::LOOP_ONLY)
+            Some(LOOP_ONLY)
         } else {
             limit.map(|_| EDIT_ONLY)
         };
         let meaning = entry
             .control_leaf()
-            .map(|kind| locale.label(crate::catalog::control_description(kind)));
+            .map(|kind| locale.label(control_description(kind)));
         let description = match meaning.or(limit) {
             Some(sentence) => format!("{sentence} {help}"),
             None => help.to_owned(),

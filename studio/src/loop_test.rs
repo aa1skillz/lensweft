@@ -755,12 +755,12 @@ fn control_leaf_refuses_a_jump_outside_any_loop_without_an_edit(app: &mut TestAp
         keys(cx, "a");
         cx.simulate_input(query);
         draw(cx);
-        assert!(tree(cx).contains(locale.label(crate::catalog::LOOP_ONLY)));
+        assert!(tree(cx).contains(locale.label(library::LOOP_ONLY)));
         keys(cx, "enter");
         studio.read_with(cx, |s, _| {
             assert_eq!(
                 s.picker.as_ref().unwrap().error,
-                Some(locale.label(crate::catalog::CHOOSE_LOOP))
+                Some(locale.label(library::CHOOSE_LOOP))
             );
             assert!(s.last_report().is_none());
         });

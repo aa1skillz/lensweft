@@ -43,7 +43,7 @@ impl Studio {
         let target = picker.target.clone();
         let locale = picker.filter.locale;
         if entry.needs_loop() && !target.in_loop() {
-            self.picker.as_mut().unwrap().error = Some(locale.label(crate::catalog::CHOOSE_LOOP));
+            self.picker.as_mut().unwrap().error = Some(locale.label(library::CHOOSE_LOOP));
             cx.notify();
             return;
         }

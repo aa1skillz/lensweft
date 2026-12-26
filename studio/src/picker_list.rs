@@ -440,7 +440,7 @@ impl Studio {
         let group = locale.label(entry.group.labels());
         let outside = entry.needs_loop() && !picker.target.in_loop();
         let limit = if outside {
-            Some(locale.label(crate::catalog::LOOP_ONLY))
+            Some(locale.label(library::LOOP_ONLY))
         } else {
             (!library::runs(entry)).then(|| locale.label(library::EDIT_ONLY))
         };
@@ -466,9 +466,9 @@ impl Studio {
             )
             .on_click(cx.listener(move |this, _, w, cx| this.choose_entry(entry, w, cx)));
         if let Some(kind) = entry.control_leaf() {
-            let meaning = locale.label(crate::catalog::control_description(kind));
+            let meaning = locale.label(library::control_description(kind));
             let help = if outside {
-                format!("{meaning} {}", locale.label(crate::catalog::CHOOSE_LOOP))
+                format!("{meaning} {}", locale.label(library::CHOOSE_LOOP))
             } else {
                 meaning.to_owned()
             };

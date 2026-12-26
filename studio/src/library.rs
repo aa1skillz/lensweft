@@ -28,6 +28,44 @@ pub(super) use test_presses::{double_click, toggle_every_action};
 mod discovery;
 pub(super) use discovery::*;
 
+pub(super) const LOOP_ONLY: Msg = Msg::Source("Inside a loop only", "Chỉ trong vòng lặp");
+pub(super) const CHOOSE_LOOP: Msg = Msg::Source(
+    "Choose a + inside a For each loop.",
+    "Chọn dấu + bên trong vòng lặp Lặp từng phần tử.",
+);
+
+pub(super) fn control_description(kind: Control) -> Msg {
+    match kind {
+        Control::Stop => Msg::Source(
+            "When this step runs, it ends the entire workflow, even from a subflow.",
+            "Khi chạy đến bước này, toàn bộ quy trình kết thúc, kể cả khi bước này ở trong quy trình con.",
+        ),
+        Control::Break => Msg::Source(
+            "Leave the innermost loop and run the step after it.",
+            "Thoát vòng lặp trong cùng và chạy bước sau vòng lặp đó.",
+        ),
+        Control::Continue => Msg::Source(
+            "Skip the rest of this item and move to the next item in the innermost loop.",
+            "Bỏ qua các bước còn lại của phần tử này và chuyển sang phần tử tiếp theo trong vòng lặp trong cùng.",
+        ),
+    }
+}
+
+impl Entry {
+    pub(super) fn control_leaf(&self) -> Option<Control> {
+        [Control::Stop, Control::Break, Control::Continue]
+            .into_iter()
+            .find(|kind| self.version == 1 && self.id == kind.catalog_id())
+    }
+
+    pub(super) fn needs_loop(&self) -> bool {
+        matches!(
+            self.control_leaf(),
+            Some(Control::Break | Control::Continue)
+        )
+    }
+}
+
 /// Preserve the original selector when only one profile has a row.
 pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
     if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
@@ -848,7 +886,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if entry.needs_loop() && !target.in_loop() {
-            self.set_notice(crate::catalog::CHOOSE_LOOP, true);
+            self.set_notice(CHOOSE_LOOP, true);
             cx.notify();
             return;
         }

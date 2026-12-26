@@ -1174,7 +1174,7 @@ mod tests {
                 let place = match id {
                     "control.break" | "control.continue" => {
                         assert!(s.library_goes.is_none());
-                        locale.label(crate::catalog::CHOOSE_LOOP).to_owned()
+                        locale.label(library::CHOOSE_LOOP).to_owned()
                     }
                     _ => s.library_place(s.document.editable().unwrap()),
                 };

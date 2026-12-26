@@ -3354,11 +3354,8 @@ impl Studio {
                 ),
                 Node::Control { kind, .. } => (
                     locale.label(Msg::Source("What it does", "Tác dụng")),
-                    Self::property_value(
-                        locale.label(crate::catalog::control_description(*kind)),
-                        theme,
-                    )
-                    .into_any_element(),
+                    Self::property_value(locale.label(library::control_description(*kind)), theme)
+                        .into_any_element(),
                 ),
                 Node::Call { .. } => (
                     locale.label(Msg::Source("Subflow", "Quy trình con")),

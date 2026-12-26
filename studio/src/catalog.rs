@@ -197,29 +197,6 @@ fn control_entry(kind: Control) -> Entry {
     control(row.id, Msg::Source(row.title.en, row.title.vi), row.aliases)
 }
 
-pub(crate) const LOOP_ONLY: Msg = Msg::Source("Inside a loop only", "Chỉ trong vòng lặp");
-pub(crate) const CHOOSE_LOOP: Msg = Msg::Source(
-    "Choose a + inside a For each loop.",
-    "Chọn dấu + bên trong vòng lặp Lặp từng phần tử.",
-);
-
-pub(crate) fn control_description(kind: Control) -> Msg {
-    match kind {
-        Control::Stop => Msg::Source(
-            "When this step runs, it ends the entire workflow, even from a subflow.",
-            "Khi chạy đến bước này, toàn bộ quy trình kết thúc, kể cả khi bước này ở trong quy trình con.",
-        ),
-        Control::Break => Msg::Source(
-            "Leave the innermost loop and run the step after it.",
-            "Thoát vòng lặp trong cùng và chạy bước sau vòng lặp đó.",
-        ),
-        Control::Continue => Msg::Source(
-            "Skip the rest of this item and move to the next item in the innermost loop.",
-            "Bỏ qua các bước còn lại của phần tử này và chuyển sang phần tử tiếp theo trong vòng lặp trong cùng.",
-        ),
-    }
-}
-
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
 const NAVIGATION: Entry = Entry {
     id: "browser.navigate",
@@ -2436,19 +2413,6 @@ impl Entry {
                 choices: Choices::Unspecified
             })
         ) && fields.next().is_none()
-    }
-
-    pub(crate) fn control_leaf(&self) -> Option<Control> {
-        [Control::Stop, Control::Break, Control::Continue]
-            .into_iter()
-            .find(|kind| self.version == 1 && self.id == kind.catalog_id())
-    }
-
-    pub(crate) fn needs_loop(&self) -> bool {
-        matches!(
-            self.control_leaf(),
-            Some(Control::Break | Control::Continue)
-        )
     }
 
     pub(crate) fn is_control(&self) -> bool {
