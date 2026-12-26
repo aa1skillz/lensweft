@@ -128,7 +128,9 @@ fn fork(node: &Node) -> Option<(&lensweft_editor::Id, Lane<'_>, Lane<'_>)> {
             lane(Branch::Try, body, TRY_ARM),
             lane(Branch::Catch, catch_body, CATCH_ARM),
         )),
-        Node::Action { .. } | Node::ForEach { .. } | Node::Call { .. } => None,
+        Node::Action { .. } | Node::ForEach { .. } | Node::Control { .. } | Node::Call { .. } => {
+            None
+        }
     }
 }
 

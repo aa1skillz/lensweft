@@ -195,8 +195,7 @@ fn refused_title(failure: Failure, locale: Locale) -> String {
     locale.label(Msg::Source(en, vi)).to_owned()
 }
 
-/// The exact texts of Trim, Replace and Clean file name that a run refuses, and of Set variable.
-/// No other step is judged here: the run itself does that.
+/// Check saved text literals and empty branches. The run judges the other steps.
 fn known(draft: &Draft, found: &mut Vec<Finding>) {
     let mut pending: Vec<_> = draft.document().body().iter().rev().collect();
     while let Some(node) = pending.pop() {
@@ -208,7 +207,7 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
                 inside: false,
             })
         };
-        match node {
+        let empty = match node {
             Node::Action {
                 action: action @ Action::Catalog(catalog),
                 ..
@@ -242,23 +241,17 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
                         _ => {}
                     }
                 }
+                continue;
             }
-            Node::Action { .. } | Node::Call { .. } => {}
-            _ => {
-                if node.arms().all(|(_, nodes)| nodes.is_empty()) {
-                    add(
-                        None,
-                        match node {
-                            Node::ForEach { .. } => What::EmptyLoop,
-                            Node::Try { .. } => What::EmptyTry,
-                            _ => What::EmptyIf,
-                        },
-                    );
-                }
-                let arms: Vec<_> = node.arms().map(|(_, nodes)| nodes).collect();
-                pending.extend(arms.into_iter().rev().flat_map(|nodes| nodes.iter().rev()));
-            }
+            Node::Action { .. } | Node::Call { .. } | Node::Control { .. } => continue,
+            Node::If { .. } | Node::IfV2 { .. } => What::EmptyIf,
+            Node::ForEach { .. } => What::EmptyLoop,
+            Node::Try { .. } => What::EmptyTry,
+        };
+        if node.arms().all(|(_, nodes)| nodes.is_empty()) {
+            add(None, empty);
         }
+        pending.extend(node.arms().rev().flat_map(|(_, nodes)| nodes.iter().rev()));
     }
 }
 

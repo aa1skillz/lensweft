@@ -152,6 +152,25 @@ fn what_stops_a_run_comes_first_and_the_rest_in_the_order_of_the_steps() {
 }
 
 #[test]
+fn a_control_leaf_is_never_an_empty_if() {
+    let choice = json!({"id":"choice","kind":"if","version":2,
+        "condition":{"kind":"variable","id":"contract"},
+        "then":[{"kind":"break","version":1,"id":"leave"}],
+        "else":[{"kind":"continue","version":1,"id":"skip"}]});
+    let rows = json!({"id":"rows","kind":"for_each",
+        "items":"orders","item":"held","body":[choice]});
+    let empty = json!({"id":"empty","kind":"if","version":2,
+        "condition":{"kind":"variable","id":"contract"},"then":[],"else":[]});
+    let stop = json!({"kind":"stop","version":1,"id":"finish"});
+    let mut found = Vec::new();
+    known(&draft(json!([rows, empty, stop])), &mut found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].step.as_ref().unwrap().as_str(), "empty");
+    assert_eq!(found[0].what, What::EmptyIf);
+    assert!(!found[0].stops());
+}
+
+#[test]
 fn a_text_may_have_exactly_as_many_bytes_as_a_step_takes() {
     let of = |bytes: usize| {
         let step = json!({"id":"trim","kind":"action","action":"text.trim","version":1,

@@ -260,7 +260,10 @@ pub(super) fn render_sent_inputs(
 pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str> {
     use NativeTerminal::{Failed, Rejected};
     let (en, vi) = match report.terminal {
-        NativeTerminal::Succeeded | NativeTerminal::Stopped | NativeTerminal::Cancelled => {
+        NativeTerminal::WorkflowStopped
+        | NativeTerminal::Succeeded
+        | NativeTerminal::Stopped
+        | NativeTerminal::Cancelled => {
             return None;
         }
         NativeTerminal::TimedOut => (

@@ -328,6 +328,7 @@ pub(super) fn rename_copy(
         }
     };
     match node {
+        Node::Control { id, .. } => *id = fresh(id)?,
         Node::Action { id, action } => {
             *id = fresh(id)?;
             // A saved table step names its table once more inside each column

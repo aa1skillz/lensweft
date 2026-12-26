@@ -3352,6 +3352,7 @@ impl Studio {
                     locale.label(try_step::TIMES),
                     self.try_properties(draft, id, *retry, theme, cx),
                 ),
+                Node::Control { .. } => ("", gpui::Empty.into_any_element()),
                 Node::Call { .. } => (
                     locale.label(Msg::Source("Subflow", "Quy trình con")),
                     Self::property_value(&crate::model::call_words(draft, node, locale), theme)
@@ -5993,6 +5994,9 @@ fn node_icon(node: &Node) -> Icon {
         Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::ForEach { .. } => library::library_icon(&crate::catalog::LOOP),
         Node::Try { .. } => library::icons::glyph("control.try").unwrap_or(Icon::Branch),
+        Node::Control { kind, .. } => {
+            library::icons::glyph(kind.catalog_id()).unwrap_or(Icon::Branch)
+        }
         Node::Call { .. } => Icon::Actions,
         Node::Action {
             action: Action::Log { .. },
@@ -6011,9 +6015,11 @@ fn node_icon(node: &Node) -> Icon {
 /// The family that colours a step's tile and the line leaving it.
 fn node_family(node: &Node) -> crate::style::Family {
     match node {
-        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } => {
-            crate::style::Family::Logic
-        }
+        Node::Control { .. }
+        | Node::If { .. }
+        | Node::IfV2 { .. }
+        | Node::ForEach { .. }
+        | Node::Try { .. } => crate::style::Family::Logic,
         Node::Call { .. } => crate::style::Family::Neutral,
         Node::Action { action, .. } => library::icons::family(action.id()),
     }

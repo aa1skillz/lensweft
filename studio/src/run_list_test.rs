@@ -13,6 +13,7 @@ fn run(workflow: &str, ago: Duration, end: End) -> Run {
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,
+        stop_id: None,
         step: failed.then(|| Step {
             number: 2,
             name: "Read the orders".into(),

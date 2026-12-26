@@ -431,3 +431,27 @@ fn kept_texts_are_charged_like_those_of_a_new_run() {
     assert_eq!((kept, new), (Terminal::Failed(Failure::Limit), new));
     assert!(form.show(&body("short"), vec![], "show").reached);
 }
+
+#[test]
+fn jumping_before_a_preview_target_neither_runs_it_nor_caches_the_prefix() {
+    let mut form = Form::new();
+    for kind in ["continue", "break", "stop"] {
+        let jump = json!({"id":"jump","kind":kind,"version":1});
+        let body = vec![jump, text("target", from("item"), "word")];
+        let wire = of(vec![split(), each("loop", "parts", "item", body)]);
+        for preview in [true, false] {
+            let result = form.either(&wire, vec![], "target", preview);
+            assert_eq!(
+                result.report.terminal,
+                if kind == "stop" {
+                    Terminal::WorkflowStopped
+                } else {
+                    Terminal::Succeeded
+                }
+            );
+            assert!(!result.reached && form.kept.is_empty());
+            assert_eq!(started(&result), ["split", "loop", "jump"]);
+        }
+        assert!(form.either(&wire, vec![], "jump", false).reached);
+    }
+}

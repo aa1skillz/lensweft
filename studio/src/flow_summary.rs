@@ -13,7 +13,7 @@ fn steps(draft: &Draft) -> usize {
     while let Some(node) = pending.pop() {
         found += 1;
         match node {
-            Node::Action { .. } | Node::Call { .. } => {}
+            Node::Action { .. } | Node::Control { .. } | Node::Call { .. } => {}
             Node::ForEach { body, .. } => pending.extend(body),
             Node::Try {
                 body, catch_body, ..

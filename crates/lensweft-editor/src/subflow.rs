@@ -61,6 +61,7 @@ fn calls(body: &[Node]) -> impl Iterator<Item = (&Id, &Id)> {
 /// What a call has to know of a subflow.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signature {
+    pub(crate) returns: bool,
     id: Id,
     inputs: Vec<Variable>,
     outputs: Vec<SubflowOutput>,
@@ -92,6 +93,7 @@ impl Signature {
         };
         Ok(Self {
             id: document.id().clone(),
+            returns: document.falls_through(document.body()),
             inputs: of(Scope::Input).collect(),
             outputs: of(Scope::Output)
                 .map(|variable| SubflowOutput {
