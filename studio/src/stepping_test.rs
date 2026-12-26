@@ -194,7 +194,7 @@ fn ran(s: &Studio) -> Vec<String> {
     nodes
 }
 
-#[test]
+#[std::prelude::v1::test]
 fn list_preview_distinguishes_whitespace_literals_and_controls() {
     let items = vec![
         " x\r\n\t ".to_owned(),
@@ -211,7 +211,7 @@ fn list_preview_distinguishes_whitespace_literals_and_controls() {
     assert_eq!(list_preview(&[], LINE_LETTERS), "[]");
 }
 
-#[test]
+#[std::prelude::v1::test]
 fn list_preview_bounds_many_items_and_long_multibyte_text() {
     for limit in [LINE_LETTERS, LIST_LETTERS] {
         let long = ["ắ".repeat(limit * 2)];
@@ -542,6 +542,7 @@ fn a_screen_reader_never_gets_the_name_of_a_file() {
     let file = Seen::Text {
         icon: Icon::File,
         text: "salaries.csv".into(),
+        list_line: None,
         path: true,
     };
     assert_eq!(file.said(Locale::En), "");
