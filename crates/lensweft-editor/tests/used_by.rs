@@ -1015,6 +1015,19 @@ fn remapped_call_only_depends_on_the_final_argument() {
 
 #[test]
 fn copied_call_keeps_its_caller_input_only_on_redo() {
+    for binding in [
+        Input::Variable(id("x")),
+        Input::TextParts(vec![
+            MessagePart::Text(id("source")),
+            MessagePart::Literal(" / ".into()),
+            MessagePart::Text(id("x")),
+        ]),
+    ] {
+        check_copied_caller_input(binding);
+    }
+}
+
+fn check_copied_caller_input(binding: Input) {
     let mut draft = call_draft();
     let declare = |revision, name: &str| Command::DeclareWorkflowInput {
         workflow: id("flow"),
@@ -1033,13 +1046,21 @@ fn copied_call_keeps_its_caller_input_only_on_redo() {
             revision: draft.editor().document().revision(),
             node_id: id("call"),
             inputs: [
-                (id("first"), Input::Variable(id("x"))),
+                (id("first"), binding),
                 (id("second"), Input::Variable(id("source"))),
             ]
             .into(),
             outputs: [(id("out"), id("dest"))].into(),
         })
         .unwrap();
+    assert_eq!(
+        draft.editor().document().input_used_by(&id("x")),
+        Some(vec![&id("call")])
+    );
+    assert_eq!(
+        draft.dispatch(remove("flow", draft.editor().document().revision(), "x")),
+        Err(EditError::InvalidBinding)
+    );
     let steps = draft.copy_steps(&[], &[id("call")]).unwrap();
     let original = content(&draft);
     for _ in 0..2 {
