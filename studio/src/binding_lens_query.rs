@@ -1,5 +1,5 @@
-//! On-demand authored variable references. Only supported form fields get
-//! navigable rows; a declared JSON destination is a read-only hint.
+//! On-demand authored variable references. Only supported form fields can
+//! open Properties; a declared JSON destination is a read-only hint.
 //! Both arms of an If are visited. No runtime values are inspected.
 
 use super::portable_json_draft::declares_output;
@@ -638,6 +638,25 @@ fn collect_with_find(
             pending.push(Walk::Nodes(rest));
         }
         ordinal += 1;
+        // A structural step has no editable field. Count it once per
+        // declaration, even if several arguments refer to the same ID.
+        let mut record_declaration = |reads, writes| {
+            if declaration {
+                record_step_use(
+                    &mut steps,
+                    &mut more_steps,
+                    &mut total,
+                    skip,
+                    declaration,
+                    StepUse {
+                        node: node.id().clone(),
+                        ordinal,
+                        reads,
+                        writes,
+                    },
+                );
+            }
+        };
         match node {
             Node::If {
                 id,
@@ -666,20 +685,8 @@ fn collect_with_find(
                         .any(|id| *id == variable.id)
                 {
                     loops += 1;
-                    if declaration && *items == variable.id {
-                        record_step_use(
-                            &mut steps,
-                            &mut more_steps,
-                            &mut total,
-                            skip,
-                            declaration,
-                            StepUse {
-                                node: id.clone(),
-                                ordinal,
-                                reads: true,
-                                writes: false,
-                            },
-                        );
+                    if *items == variable.id {
+                        record_declaration(true, false);
                     }
                 }
                 pending.push(Walk::Enter(body, id, BranchArm::Body));
@@ -695,19 +702,24 @@ fn collect_with_find(
                 {
                     // Count a real conditioned read without adding an editable Catalog row.
                     typed_if_conditions += 1;
+                    record_declaration(true, false);
                 }
                 pending.push(Walk::Enter(else_body, id, BranchArm::Else));
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
-            // Its form is not one of the catalog, so it has no row to go to.
             Node::Call {
                 inputs, outputs, ..
             } => {
-                let given = |one: &Input| matches!(one, Input::Variable(id) if *id == variable.id);
-                if (branch.is_none() || arms.last().is_some_and(|(_, _, active)| *active))
-                    && (inputs.values().any(given) || outputs.values().any(|id| *id == variable.id))
-                {
+                if branch.is_some() && !arms.last().is_some_and(|(_, _, active)| *active) {
+                    continue;
+                }
+                let reads = inputs
+                    .values()
+                    .any(|one| matches!(one, Input::Variable(id) if *id == variable.id));
+                let writes = outputs.values().any(|id| *id == variable.id);
+                if reads || writes {
                     calls += 1;
+                    record_declaration(reads, writes);
                 }
             }
             Node::Action { id, action } => {
@@ -895,6 +907,68 @@ mod tests {
         assert!(inspect_lens_page(&example, &second, 2).is_none());
         let empty = inspect_declaration(&draft(vec![]), &id("temp")).unwrap();
         assert_eq!((empty.total, empty.shown_range()), (0, (0, 0)));
+    }
+
+    #[test]
+    fn declaration_pages_count_if_and_call_once_per_step_and_exact_id() {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::json;
+
+        let flag = json!({"kind":"variable","id":"flag"});
+        let mut body: Vec<_> = (0..ROW_LIMIT)
+            .map(|i| {
+                json!({"kind":"if","version":2,"id":format!("if_{i}"),
+                "condition":flag,"then":[],"else":[]})
+            })
+            .collect();
+        body.push(
+            json!({"kind":"call","version":1,"id":"call","subflow":"sub",
+            "inputs":{"given":flag,"again":flag},"outputs":{"made":"result"}}),
+        );
+        let wire = json!({
+            "schema_version":1,"workflow_id":"main","name":"Main","revision":0,
+            "variables":[
+                {"id":"flag","name":"Flag","type":"Boolean","scope":"input"},
+                {"id":"other","name":"Flag","type":"Boolean","scope":"input"},
+                {"id":"result","name":"Result","type":"Text","scope":"output"}],
+            "resources":[],"layout":{"positions":{}},"body":body,
+            "subflows":[{"id":"sub","name":"Sub","layout":{"positions":{}},
+                "variables":[
+                    {"id":"given","name":"Given","type":"Boolean","scope":"input"},
+                    {"id":"again","name":"Again","type":"Boolean","scope":"input"},
+                    {"id":"made","name":"Made","type":"Text","scope":"output"}],
+                "body":[{"kind":"action","id":"inside","action":"text.trim","version":1,
+                    "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" x "}}},
+                    "outputs":{"text":"made"}}]}]
+        });
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable subflow fixture");
+        };
+        let draft = Draft::new(flow);
+        let first = inspect_declaration(&draft, &id("flag")).unwrap();
+        assert_eq!((first.typed_if_conditions, first.calls), (64, 1));
+        assert_eq!((first.total, first.shown_range()), (65, (1, 64)));
+        assert_eq!(first.field_total, 0);
+        assert_eq!(first.steps[63].node, id("if_63"));
+        assert!(first.steps.iter().all(|step| step.reads && !step.writes));
+        let last = inspect_lens_page(&draft, &first, 1).unwrap();
+        assert_eq!(last.shown_range(), (65, 65));
+        let output = inspect_declaration(&draft, &id("result")).unwrap();
+        assert_eq!(output.total, 1);
+        for (lens, reads) in [(&last, true), (&output, false)] {
+            assert!(lens.uses.is_empty());
+            assert_eq!(
+                lens.steps,
+                [StepUse {
+                    node: id("call"),
+                    ordinal: 65,
+                    reads,
+                    writes: !reads,
+                }]
+            );
+        }
+        assert_eq!(inspect_declaration(&draft, &id("other")).unwrap().total, 0);
     }
 
     #[test]

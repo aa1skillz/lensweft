@@ -271,14 +271,25 @@ fn resume_field_occurrence(
     }
 }
 
+#[derive(Clone, Copy)]
+enum LensRow {
+    Field(usize),
+    Step(usize),
+}
+
 pub(super) struct Panel {
     lens: Lens,
     legacy_variable_list: bool,
     field_visit: Option<FieldVisit>,
     pin: DraftPin,
     declaration: String,
+    // Only field handles can activate Properties. A read-only step can take
+    // keyboard focus without changing the field index used by the table.
     rows: Vec<FocusHandle>,
     selected: usize,
+    order: Vec<LensRow>,
+    step_rows: Vec<FocusHandle>,
+    selected_step: Option<usize>,
     close: FocusHandle,
     context_focus: FocusHandle,
     presentation_button: FocusHandle,
@@ -319,24 +330,36 @@ impl Panel {
         })
     }
 
-    fn scroll_to_use(&self, index: usize) {
-        let earlier_steps = if self.legacy_variable_list {
-            self.lens.uses.get(index).map_or(0, |usage| {
-                self.lens
-                    .steps
-                    .partition_point(|step| step.ordinal < usage.ordinal)
-            })
-        } else {
-            0
-        };
-        self.scroll.scroll_to_item(index + earlier_steps);
+    fn selected_row(&self) -> Option<&FocusHandle> {
+        self.selected_step
+            .and_then(|i| self.step_rows.get(i))
+            .or_else(|| self.rows.get(self.selected))
+    }
+
+    fn row_focus(&self, row: LensRow) -> &FocusHandle {
+        match row {
+            LensRow::Field(i) => &self.rows[i],
+            LensRow::Step(i) => &self.step_rows[i],
+        }
+    }
+
+    fn reveal_selected(&self) {
+        if let Some(selected) = self.selected_row()
+            && let Some(index) = self
+                .order
+                .iter()
+                .position(|&row| self.row_focus(row) == selected)
+        {
+            self.scroll.scroll_to_item(index);
+        }
     }
 
     fn has_paging_focus(&self, w: &Window) -> bool {
-        (self.rows.is_empty() && self.close.is_focused(w) && self.close.is_rendered(w))
+        (self.selected_row().is_none() && self.close.is_focused(w) && self.close.is_rendered(w))
             || self
                 .rows
                 .iter()
+                .chain(&self.step_rows)
                 .chain([&self.previous_page, &self.next_page])
                 .any(|handle| handle.is_focused(w) && handle.is_rendered(w))
     }
@@ -738,7 +761,28 @@ impl Studio {
         let rows: Vec<_> = lens.uses.iter().map(|_| c.focus_handle()).collect();
         let close = c.focus_handle();
         let selected = selected.min(rows.len().saturating_sub(1));
-        let focus = rows.get(selected).cloned().unwrap_or_else(|| close.clone());
+        let step_rows: Vec<_> = match &lens.origin {
+            Origin::Variables => lens.steps.iter().map(|_| c.focus_handle()).collect(),
+            Origin::Field { .. } => Vec::new(),
+        };
+        // Paint, keyboard movement and reveal share one bounded order. Keep
+        // fields before any additional read-only use at the same ordinal.
+        let mut order: Vec<_> = (0..rows.len()).map(LensRow::Field).collect();
+        if !step_rows.is_empty() {
+            order.extend((0..step_rows.len()).map(LensRow::Step));
+            order.sort_by_key(|row| match *row {
+                LensRow::Field(i) => lens.uses[i].ordinal,
+                LensRow::Step(i) => lens.steps[i].ordinal,
+            });
+        }
+        let selected_step = (rows.is_empty() && !step_rows.is_empty()).then_some(0);
+        let focus = rows
+            .get(selected)
+            .or_else(|| step_rows.first())
+            .unwrap_or(&close)
+            .clone();
+        // Field zero may follow dozens of read-only steps on this page.
+        let reveal = selected > 0 || !step_rows.is_empty();
         w.focus(&focus, c);
         let field_visit = match &lens.origin {
             Origin::Field { .. } => Some(visit.unwrap_or(FieldVisit {
@@ -804,6 +848,9 @@ impl Studio {
             declaration,
             rows,
             selected,
+            order,
+            step_rows,
+            selected_step,
             close,
             context_focus: c.focus_handle(),
             presentation_button: c.focus_handle().tab_stop(true),
@@ -824,7 +871,7 @@ impl Studio {
             last_table_use: None,
             scroll: ScrollHandle::new(),
         });
-        if selected > 0 {
+        if reveal {
             Self::reveal_lens_row_after_paint(selected, focus, w, c);
         }
         c.notify();
@@ -842,11 +889,11 @@ impl Studio {
                 && panel.table.is_none()
                 && panel.finder.is_none()
                 && panel.selected == selected
-                && panel.rows.get(selected) == Some(&focus)
+                && panel.selected_row() == Some(&focus)
                 && focus.is_focused(w)
                 && this.binding_lens_current(panel)
             {
-                panel.scroll_to_use(selected);
+                panel.reveal_selected();
                 c.notify();
             }
         });
@@ -1307,6 +1354,7 @@ impl Studio {
         });
         panel.table = None;
         panel.selected = index;
+        panel.selected_step = None;
         if matches!(
             navigation,
             UseTableNavigation::OpenStep | UseTableNavigation::OpenSourceStep
@@ -2063,7 +2111,7 @@ impl Studio {
                     || find_offer)
                     && (default || key.modifiers == Modifiers::shift()) =>
             {
-                let first = panel.rows.get(panel.selected).unwrap_or(&panel.close);
+                let first = panel.selected_row().unwrap_or(&panel.close);
                 let stops: Vec<_> = [
                     Some(first),
                     offer.then_some(&panel.table_button),
@@ -2090,14 +2138,17 @@ impl Studio {
                 let target = stops[(index + step) % stops.len()];
                 w.focus(target, c);
                 if target == first {
-                    panel.scroll_to_use(panel.selected);
+                    panel.reveal_selected();
                 }
                 c.notify();
             }
             "tab" if default || key.modifiers == Modifiers::shift() => {
-                if current && panel.close.is_focused(w) && !panel.rows.is_empty() {
-                    w.focus(&panel.rows[panel.selected], c);
-                    panel.scroll_to_use(panel.selected);
+                if current
+                    && panel.close.is_focused(w)
+                    && let Some(row) = panel.selected_row()
+                {
+                    w.focus(row, c);
+                    panel.reveal_selected();
                 } else {
                     w.focus(&panel.close, c);
                 }
@@ -2193,6 +2244,7 @@ impl Studio {
                         self.close_binding_lens(None, w, c);
                     }
                 } else if matches!(&panel.lens.origin, Origin::Field { .. })
+                    || !panel.step_rows.is_empty()
                     || (panel.legacy_variable_list && panel.has_usage_pages())
                 {
                     if let Some(index) = row {
@@ -2207,24 +2259,31 @@ impl Studio {
                     self.close_binding_lens(row, w, c);
                 }
             }
-            "up" | "down" | "home" | "end" if default && current && !panel.rows.is_empty() => {
-                // Navigation belongs only to the painted occurrence list.
-                // Every header/footer control retains its own focus; otherwise
-                // a following Enter could unexpectedly open an authored field.
-                if panel
-                    .rows
-                    .iter()
-                    .any(|row| row.is_focused(w) && row.is_rendered(w))
-                {
-                    let last = panel.rows.len() - 1;
-                    panel.selected = match key.key.as_str() {
+            "up" | "down" | "home" | "end"
+                if default && current && panel.selected_row().is_some() =>
+            {
+                // Header and footer controls must retain their own focus.
+                if let Some(at) = panel.order.iter().position(|&row| {
+                    let focus = panel.row_focus(row);
+                    focus.is_focused(w) && focus.is_rendered(w)
+                }) {
+                    let last = panel.order.len() - 1;
+                    let index = match key.key.as_str() {
                         "home" => 0,
                         "end" => last,
-                        "up" => panel.selected.saturating_sub(1),
-                        _ => (panel.selected + 1).min(last),
+                        "up" => at.saturating_sub(1),
+                        _ => (at + 1).min(last),
                     };
-                    panel.scroll_to_use(panel.selected);
-                    w.focus(&panel.rows[panel.selected], c);
+                    let row = panel.order[index];
+                    match row {
+                        LensRow::Field(i) => {
+                            panel.selected = i;
+                            panel.selected_step = None;
+                        }
+                        LensRow::Step(i) => panel.selected_step = Some(i),
+                    }
+                    panel.scroll.scroll_to_item(index);
+                    w.focus(panel.row_focus(row), c);
                     c.notify();
                 }
             }
@@ -2354,7 +2413,7 @@ impl Studio {
         // Presentation is not a new Lens visit. Keep the actual authored row,
         // its painted identity, scope and parent Properties opener.
         if let Some(row) = panel.rows.get(panel.selected) {
-            panel.scroll_to_use(panel.selected);
+            panel.reveal_selected();
             window.focus(row, cx);
         } else {
             window.focus(&panel.close, cx);
@@ -2868,12 +2927,28 @@ impl Studio {
         };
         let compact_rows = window_frame::screen_size(window).width < px(960.)
             || window_frame::screen_size(window).height < px(640.);
-        let rows = lens
-            .uses
+        let rows = panel
+            .order
             .iter()
-            .enumerate()
             .filter(|_| current)
-            .map(|(i, usage)| {
+            .map(|&row| {
+                let i = match row {
+                    LensRow::Field(i) => i,
+                    LensRow::Step(i) => {
+                        return self
+                            .lens_step_row(i, &lens.steps[i])
+                            .track_focus(&panel.step_rows[i])
+                            .when(passive_find, |row| {
+                                row.role(Role::ListBoxOption)
+                                    .aria_selected(panel.selected_step == Some(i))
+                            })
+                            .focus_visible(move |style| {
+                                theme.focus_ring(style.bg(rgb(theme.selection)))
+                            })
+                            .into_any_element();
+                    }
+                };
+                let usage = &lens.uses[i];
                 let field = usage
                     .entry
                     .fields()
@@ -2937,11 +3012,14 @@ impl Studio {
                     }))
                     .w_full()
                     .min_w_0()
-                    .when(panel.selected == i, |row| row.bg(rgb(theme.selection)))
+                    .when(
+                        panel.selected_step.is_none() && panel.selected == i,
+                        |row| row.bg(rgb(theme.selection)),
+                    )
                     .when(passive_find, |row| {
                         row.role(Role::ListBoxOption)
                             .cursor_default()
-                            .aria_selected(panel.selected == i)
+                            .aria_selected(panel.selected_step.is_none() && panel.selected == i)
                     })
                     .child(
                         div()
@@ -2979,17 +3057,9 @@ impl Studio {
                                 this.activate_binding_lens_row(i, &painted, w, c);
                             }))
                     });
-                (usage.ordinal, row.into_any_element())
-            });
-        let mut rows: Vec<_> = rows.collect();
-        if current && panel.legacy_variable_list {
-            rows.extend(
-                lens.steps.iter().enumerate().map(|(i, step)| {
-                    (step.ordinal, self.lens_step_row(i, step).into_any_element())
-                }),
-            );
-            rows.sort_by_key(|(ordinal, _)| *ordinal);
-        }
+                row.into_any_element()
+            })
+            .collect::<Vec<_>>();
         let short = window_frame::screen_size(window).height < px(400.);
         let dialog = div()
             .id("binding-lens-dialog")
@@ -3140,7 +3210,7 @@ impl Studio {
                             .id("binding-lens-provenance-unavailable")
                             .debug_selector(|| "binding-lens-provenance-unavailable".into())
                             .role(Role::Status).aria_label(unavailable)
-                            .when_some(panel.rows.get(panel.selected), |notice, focus| {
+                            .when_some(panel.selected_row(), |notice, focus| {
                                 notice.track_focus(focus)
                             })
                             .text_color(rgb(theme.muted))
@@ -3181,7 +3251,7 @@ impl Studio {
                         .child(label),
                 )
             })
-            .when(current && lens.typed_if_conditions > 0, |dialog| {
+            .when(current && !declaration_origin && lens.typed_if_conditions > 0, |dialog| {
                 let caption = self.locale.label(Msg::Source(
                     "Typed If condition references",
                     "Tham chiếu điều kiện Nếu có kiểu",
@@ -3221,7 +3291,7 @@ impl Studio {
                         .child(label),
                 )
             })
-            .when(current && lens.calls > 0, |dialog| {
+            .when(current && !declaration_origin && lens.calls > 0, |dialog| {
                 let caption = self.locale.label(Msg::Source(
                     "Steps that call a subflow with it",
                     "Số bước gọi quy trình con có dùng mục dữ liệu này",
@@ -3237,7 +3307,7 @@ impl Studio {
                         .child(label),
                 )
             })
-            .when(current && !panel.legacy_variable_list && !lens.steps.is_empty(), |dialog| {
+            .when(current && !declaration_origin && !lens.steps.is_empty(), |dialog| {
                 dialog.child(self.lens_steps(lens, theme))
             })
             .when(
@@ -3266,7 +3336,7 @@ impl Studio {
                     .when(!contextual,|list|list.max_h(px(320.)))
                     .overflow_y_scroll()
                     .track_scroll(&panel.scroll)
-                    .children(rows.into_iter().map(|(_, row)| row)),
+                    .children(rows),
             )
             .child(
                 crate::ui::dialog::footer()
@@ -7395,6 +7465,106 @@ mod lens_branch_scope_test {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn legacy_variables_keyboard_reveals_read_only_steps_and_first_field_after_logs(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        test.simulate_resize(size(px(640.), px(430.)));
+        test.simulate_accessibility_activation();
+        let source = fixture();
+        let source = source.document();
+        let log = Action::catalog(
+            "system.log",
+            1,
+            Bindings {
+                inputs: [(
+                    "message".into(),
+                    Input::Variable(Id::new("source").unwrap()),
+                )]
+                .into(),
+                outputs: Default::default(),
+            },
+        )
+        .unwrap();
+        let mut body: Vec<_> = (0..96)
+            .map(|i| Node::Action {
+                id: Id::new(&format!("log_{i}")).unwrap(),
+                action: log.clone(),
+            })
+            .collect();
+        body.push(source.body()[0].clone());
+        let doc = WorkflowDocument::with_variables(
+            source.id().clone(),
+            7,
+            body,
+            source.variables().to_vec(),
+        )
+        .unwrap();
+        let mut draft = Draft::new(WorkflowDraft::new(
+            "Read-only uses",
+            EditorSession::new(doc),
+        ));
+        draft.selected = None;
+        studio.update_in(test, |s, w, app| {
+            s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, app);
+            w.focus(&s.search_trigger, app);
+            w.activate_window();
+        });
+        let snapshot = |s: &Studio, _: &gpui::App| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().history_state(), d.is_dirty())
+        };
+        let before = studio.read_with(test, snapshot);
+        test.simulate_keystrokes("ctrl-k");
+        test.simulate_input("view.variables");
+        test.simulate_keystrokes("enter alt-i tab tab tab tab tab enter");
+        settle(test);
+        let check_step = |test: &mut VisualTestContext, i: usize, selector: &'static str| {
+            let bounds = test.debug_bounds(selector).unwrap();
+            test.update(|w, app| {
+                let s = studio.read(app);
+                let panel = s.binding_lens.as_ref().unwrap();
+                assert!(panel.step_rows[i].is_focused(w));
+                assert!(panel.scroll.bounds().contains(&bounds.center()));
+                assert!(s.document.editable().unwrap().selected.is_none());
+                assert_eq!(snapshot(s, app), before);
+            });
+        };
+        check_step(test, 0, "binding-lens-step-0");
+        test.simulate_keystrokes("end");
+        settle(test);
+        check_step(test, 63, "binding-lens-step-63");
+        test.simulate_keystrokes("enter space tab shift-tab home down");
+        settle(test);
+        check_step(test, 1, "binding-lens-step-1");
+        test.simulate_keystrokes("pagedown");
+        settle(test);
+        let field = test.debug_bounds("binding-use-0").unwrap();
+        test.update(|w, app| {
+            let panel = studio.read(app).binding_lens.as_ref().unwrap();
+            assert_eq!(panel.lens.shown_range(), (65, 97));
+            assert_eq!(panel.lens.uses[0].node.as_str(), "main_0");
+            assert!(panel.rows[0].is_focused(w));
+            assert!(panel.scroll.bounds().contains(&field.center()));
+        });
+        test.simulate_keystrokes("up enter");
+        settle(test);
+        check_step(test, 31, "binding-lens-step-31");
+        test.simulate_keystrokes("down enter");
+        settle(test);
+        studio.read_with(test, |s, app| {
+            assert!(s.binding_lens.is_none());
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().unwrap().as_str(), "main_0");
+            assert_eq!(snapshot(s, app), before);
+        });
     }
 
     #[gpui::test]

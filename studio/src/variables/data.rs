@@ -121,6 +121,7 @@ impl Studio {
         references.extend(lens.steps.iter().filter_map(|step| {
             let node = draft.node(&step.node)?;
             let field = match node {
+                lensweft_editor::Node::IfV2 { .. } => Msg::Source("Condition", "Điều kiện"),
                 lensweft_editor::Node::ForEach { .. } => Msg::Source("Items", "Danh sách"),
                 _ => Msg::Source("—", "—"),
             };
