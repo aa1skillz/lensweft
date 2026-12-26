@@ -108,7 +108,7 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
-fn click(cx: &mut VisualTestContext, selector: &str) {
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not rendered"));

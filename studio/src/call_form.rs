@@ -466,7 +466,7 @@ impl Studio {
             _ => locale.label(VARIABLE).to_owned(),
         };
         div()
-            .id(("call-port", port.id.as_str().to_owned()))
+            .id(format!("call-port-{}", port.id.as_str()))
             .flex().flex_col().flex_none().gap_1()
             .child(div().flex().gap_2().justify_between()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(port.name.clone()))
