@@ -422,9 +422,15 @@ impl Studio {
         match rows {
             Some(rows) => {
                 let rows = results::row_words(rows, self.locale);
-                match self.is_of_the_last_round(&variable.id) {
-                    true => format!("{rows}, {}", say(self.locale, "last round", "vòng cuối")),
-                    false => rows,
+                match self.result_round(&variable.id) {
+                    Some(results::Round::Last) => {
+                        format!("{rows}, {}", say(self.locale, "last round", "vòng cuối"))
+                    }
+                    Some(results::Round::Earlier) => format!(
+                        "{rows}, {}",
+                        say(self.locale, "earlier round", "vòng trước")
+                    ),
+                    None => rows,
                 }
             }
             None => type_words(variable.ty, self.locale).into(),
@@ -445,8 +451,7 @@ impl Studio {
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
             return Some(table.rows().len());
         }
-        let mut sizes = report.tables.iter().rev();
-        Some(sizes.find(|size| size.output == *id)?.rows)
+        Some(results::current_table(&report, id)?.rows)
     }
 
     fn data_item(
@@ -765,13 +770,19 @@ impl Studio {
     fn about_the_last_run(&self, id: &Id) -> String {
         let locale = self.locale;
         let mut words = String::new();
-        if self.is_of_the_last_round(id) {
-            words += say(
+        words += match self.result_round(id) {
+            Some(results::Round::Last) => say(
                 locale,
                 ", the last round of its loop only",
                 ", chỉ vòng cuối của vòng lặp",
-            );
-        }
+            ),
+            Some(results::Round::Earlier) => say(
+                locale,
+                ", from an earlier round of its loop",
+                ", từ một vòng trước của vòng lặp",
+            ),
+            None => "",
+        };
         if let Some((report, _)) = self.last_run() {
             if report.terminal != Terminal::Succeeded {
                 words += say(
@@ -800,17 +811,14 @@ impl Studio {
     /// How many columns the table has. Not all of them have to be kept.
     fn data_width(&self, id: &Id, kept: usize) -> usize {
         let whole = self.kept_table(id).filter(|(_, at)| at.is_none());
-        let size = whole.and_then(|(report, _)| {
-            let mut sizes = report.tables.iter().rev();
-            Some(sizes.find(|size| size.output == *id)?.columns)
-        });
+        let size = whole.and_then(|(report, _)| Some(results::current_table(&report, id)?.columns));
         size.unwrap_or(kept)
     }
 
     /// How many rows are kept of a table that is not whole, and how many it had.
     fn data_rows_kept(&self, id: &Id) -> Option<(usize, usize)> {
         let (report, _) = self.kept_table(id)?;
-        let table = report.tables.iter().rev().find(|size| size.output == *id)?;
+        let table = results::current_table(&report, id)?;
         let kept = report.first_rows.get(&table.node, id)?;
         Some((kept.rows.len(), table.rows))
     }

@@ -480,8 +480,8 @@ pub struct StepTable {
     pub node: Id,
     /// The variable that got the table.
     pub output: Id,
-    /// A later writer supplied the current value in an earlier loop round.
-    /// Its own step preview expired, so this step can only show its own rows.
+    /// The latest write expired at a loop boundary or a call cleared the value.
+    /// This step can only show its own rows.
     pub overwritten_in_loop: bool,
     /// Without the header.
     pub rows: usize,
@@ -1232,6 +1232,27 @@ struct Mark {
 }
 
 impl Trace<'_> {
+    fn table(
+        &mut self,
+        node: &Id,
+        output: &Id,
+        table: &DataTable,
+        source_rows: &[usize],
+        right_alone: Option<usize>,
+    ) {
+        self.expired_writers.remove(output);
+        self.first_rows.add(node, output, table);
+        self.tables.push(StepTable {
+            node: node.clone(),
+            output: output.clone(),
+            overwritten_in_loop: false,
+            rows: table.rows().len(),
+            columns: table.columns().len(),
+            source_rows: source_rows.to_vec(),
+            right_alone,
+        });
+    }
+
     fn mark(&self) -> Mark {
         Mark {
             cells: self.cells.clone(),
@@ -1467,17 +1488,7 @@ fn execute(
                 let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     if let Value::Table(table) = &value {
-                        trace.expired_writers.remove(destination);
-                        trace.first_rows.add(id, destination, table);
-                        trace.tables.push(StepTable {
-                            node: (*id).clone(),
-                            output: destination.clone(),
-                            overwritten_in_loop: false,
-                            rows: table.rows().len(),
-                            columns: table.columns().len(),
-                            source_rows: source_rows.clone(),
-                            right_alone: notes.right_alone,
-                        });
+                        trace.table(id, destination, table, &source_rows, notes.right_alone);
                     }
                     values.insert(destination.clone(), value);
                 }
@@ -1655,9 +1666,18 @@ fn execute(
                 budget.check()?;
                 for (output, destination) in *outputs {
                     match values.remove(output) {
-                        Some(value) => values.insert(destination.clone(), value),
-                        None => values.remove(destination),
-                    };
+                        Some(value) => {
+                            if let Value::Table(table) = &value {
+                                trace.table(id, destination, table, &[], None);
+                            }
+                            values.insert(destination.clone(), value);
+                        }
+                        None => {
+                            if matches!(values.remove(destination), Some(Value::Table(_))) {
+                                trace.expired_writers.insert(destination.clone());
+                            }
+                        }
+                    }
                 }
                 for variable in own {
                     values.remove(&variable.id);

@@ -48,12 +48,19 @@ pub(in crate::studio) fn read_report(
         "body":body
     }))
     .unwrap();
+    run_fixture(bytes, &wire)
+}
+
+pub(in crate::studio) fn run_fixture(
+    bytes: &[u8],
+    wire: &[u8],
+) -> lensweft_runtime::runtime_v1::RunReport {
     run_with(
         Request {
-            workflow: &wire,
+            workflow: wire,
             workflow_id: &Id::new("export").unwrap(),
             revision: 1,
-            revision_hash: Sha256::digest(&wire).into(),
+            revision_hash: Sha256::digest(wire).into(),
             generation: 1,
             inputs: &Default::default(),
             control: &StopSignal::default().control(),
