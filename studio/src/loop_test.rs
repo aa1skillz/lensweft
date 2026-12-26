@@ -179,7 +179,7 @@ fn add_trim(studio: &Entity<Studio>, cx: &mut VisualTestContext, source: &str, o
     tab_to(studio, cx, "source mode", |s, _| choice(s, 0, false));
     keys(cx, "space");
     for _ in 0..8 {
-        tab_to(studio, cx, "source variable", |s, _| choice(s, 0, true));
+        tab_to(studio, cx, "source data item", |s, _| choice(s, 0, true));
         let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
             Phase::Bindings(form) => form.test_choice(0),
             _ => None,
@@ -681,8 +681,12 @@ fn loop_variables_tab_and_lens_name_the_loop(app: &mut TestAppContext) {
     for (locale, variable, expected) in [
         (Locale::En, "file", "Each item of a loop"),
         (Locale::Vi, "file", "Từng phần tử của vòng lặp"),
-        (Locale::En, "files", "Loops over this list: 1"),
-        (Locale::Vi, "files", "Số vòng lặp qua danh sách này: 1"),
+        (Locale::En, "files", "#3 · For each item: uses it"),
+        (
+            Locale::Vi,
+            "files",
+            "#3 · Lặp từng phần tử: dùng mục dữ liệu này",
+        ),
     ] {
         let (studio, cx) = mount(app, &nested(), locale, SIZES[0], View::Steps);
         studio.read_with(cx, |s, _| {
@@ -693,6 +697,12 @@ fn loop_variables_tab_and_lens_name_the_loop(app: &mut TestAppContext) {
             assert_eq!(found.scope, Scope::Local);
             let lens = super::binding_lens_query::inspect_declaration(draft, &id).unwrap();
             assert_eq!(lens.loops, 1);
+            if variable == "files" {
+                let step = lens.steps.iter().find(|step| step.node.as_str() == "outer").unwrap();
+                assert_eq!(step.ordinal, 3);
+                assert!(step.reads && !step.writes);
+                assert!(matches!(draft.node(&step.node), Some(Node::ForEach { items, .. }) if items == &id));
+            }
         });
         studio.update_in(cx, |s, w, c| {
             let draft = s.document.editable().unwrap();

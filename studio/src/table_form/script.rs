@@ -49,7 +49,7 @@ const TYPES: [(Scalar, Made); 7] = [
 ];
 
 const CHOOSE_VALUE: Msg = Msg::Source("Choose a value", "Chọn giá trị");
-const GONE: Msg = Msg::Source("Variable not found", "Không tìm thấy biến");
+const GONE: Msg = Msg::Source("Data item not found", "Không tìm thấy mục dữ liệu");
 const NO_VALUES: Msg = Msg::Source(
     "No step before this one makes a value yet.",
     "Phía trước chưa có bước nào tạo ra giá trị.",
@@ -228,8 +228,8 @@ fn free_code_name(name: String, taken: &[String]) -> String {
 
 fn first_code(locale: Locale) -> String {
     let words = locale.label(Msg::Source(
-        "// input.name reads a value from the left. return hands the results back.",
-        "// input.tên đọc một giá trị ở bên trái. return trả kết quả về.",
+        "// Read inputs with input.name",
+        "// Đọc đầu vào bằng input.name",
     ));
     format!("{words}\nreturn {{ {FIRST_RESULT}: \"\" }};\n")
 }
@@ -1008,10 +1008,10 @@ impl Studio {
         };
         let mut blocks = Vec::new();
         let mut first = Some(heading(
-            say("Goes into the code", "Đưa vào code"),
+            say("Inputs", "Đầu vào"),
             say(
-                "The code reads each value as input.name.",
-                "Code đọc mỗi giá trị bằng input.tên.",
+                "Read a value with input.name.",
+                "Đọc giá trị bằng input.name.",
             ),
         ));
         for (at, one) in script.inputs.iter().enumerate() {
@@ -1021,7 +1021,7 @@ impl Studio {
         let none = values.is_empty().then(|| locale.label(NO_VALUES));
         let more = self.add_button(
             "script-add-input",
-            say("Value", "Giá trị"),
+            say("Add input", "Thêm đầu vào"),
             full(script.inputs.len()).or(none),
             &script.focus[0],
             move |form, window, cx| {
@@ -1037,10 +1037,10 @@ impl Studio {
         );
         blocks.push(block(first.take(), more.into_any_element()));
         let mut first = Some(heading(
-            say("Comes out of the code", "Code trả về"),
+            say("Outputs", "Đầu ra"),
             say(
-                "return { name: value } gives each result its value.",
-                "return { tên: giá trị } trả giá trị cho từng kết quả.",
+                "Use return { name: value } in your code.",
+                "Dùng return { name: value } trong code.",
             ),
         ));
         for (at, one) in script.results.iter().enumerate() {
@@ -1052,7 +1052,7 @@ impl Studio {
         let wrong = wrong.filter(|one| one.at == Spot::Item(script.inputs.len() + 1));
         let more = self.add_button(
             "script-add-result",
-            say("Result", "Kết quả"),
+            say("Add output", "Thêm đầu ra"),
             full(script.results.len()),
             &script.focus[1],
             move |form, window, cx| {
@@ -1086,7 +1086,7 @@ impl Studio {
             times.push(script.seconds);
             times.sort_unstable();
         }
-        let label = say("Stop the code after", "Dừng code sau");
+        let label = say("Time limit", "Giới hạn thời gian");
         let choices = Choices {
             place: Open::Option(0),
             id: "script-time".into(),
@@ -1104,9 +1104,14 @@ impl Studio {
         });
         let time = self.choice(form, choices, &script.focus[2], parts, pick, cx);
         blocks.push(
-            parts
-                .field_group("script-time-group", label, time, None)
+            div()
+                .id("script-time-group")
+                .flex()
                 .flex_none()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().whitespace_normal().child(label))
+                .child(div().w(px(148.)).child(time))
                 .into_any_element(),
         );
         blocks
@@ -1288,10 +1293,10 @@ impl Studio {
                 place: Open::Rule(key, Part::Value(0)),
                 id: format!("script-{key}-to").into(),
                 label: format!("{name}, {label}").into(),
-                button: say("Use a variable that is there", "Dùng biến đã có"),
+                button: say("Use existing data", "Dùng dữ liệu hiện có"),
                 gone: locale.label(GONE),
                 icon: Icon::Variable,
-                type_again: Some(say("Make a new variable", "Tạo biến mới")),
+                type_again: Some(say("Make a new data item", "Tạo mục dữ liệu mới")),
                 kind: ty,
                 items: items.unwrap_or_default(),
             },
@@ -1304,7 +1309,7 @@ impl Studio {
         );
         let same = is_empty(&one.to, cx).then(|| {
             say(
-                "Left empty, it has the name in the code.",
+                "Leave blank to use the name in code.",
                 "Để trống thì lấy tên trong code.",
             )
         });
@@ -1372,15 +1377,15 @@ impl Studio {
                 "script-try",
                 Button::Secondary,
                 say("Try", "Chạy thử"),
-                Some(Icon::Runs),
+                Some(Icon::Start),
             )
             .debug_selector(|| "script-try".into())
             .flex_none()
             .track_focus(&script.focus[3])
             .on_click(cx.listener(|studio, _, window, cx| studio.try_script(window, cx)));
         let rights = say(
-            "Ctrl+Enter. The code has no file and no network.",
-            "Ctrl+Enter. Code không đọc được tệp hay mạng.",
+            "No file or network access.",
+            "Code không thể truy cập tệp hoặc mạng.",
         );
         let edge = match wrong {
             Some(_) => theme.danger,
@@ -1392,7 +1397,23 @@ impl Studio {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_3()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("JavaScript"))
+                    .child(
+                        parts
+                            .note(rights)
+                            .flex_1()
+                            .text_right()
+                            .id("script-rights")
+                            .debug_selector(|| "script-rights".into()),
+                    ),
+            )
             .child(
                 div()
                     .id("script-code")
@@ -1400,7 +1421,7 @@ impl Studio {
                     // The editor hears its own keys only below this.
                     .key_context("LensweftKit")
                     .flex_1()
-                    .min_h(px(140.))
+                    .min_h(px(80.))
                     .overflow_hidden()
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .border_1()
@@ -1412,17 +1433,10 @@ impl Studio {
                 div()
                     .flex()
                     .flex_none()
-                    .flex_wrap()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .child(again)
-                    .child(
-                        parts
-                            .caption(rights)
-                            .flex_1()
-                            .min_w(px(160.))
-                            .whitespace_normal(),
-                    ),
+                    .child(parts.note("Ctrl+Enter")),
             )
             .children(self.script_answer(form, script, theme, cx))
     }
@@ -1640,7 +1654,10 @@ impl Studio {
                 .flex_col()
                 .flex_none()
                 .gap_1()
-                .child(parts.caption("console.log"))
+                .border_t_1()
+                .border_color(rgb(theme.border))
+                .pt_2()
+                .child(div().font_weight(FontWeight::MEDIUM).child("console.log"))
                 .children(last.lines.iter().map(|line| {
                     let line = run_results::readable(line).to_string();
                     div().whitespace_normal().child(line)
@@ -1652,12 +1669,22 @@ impl Studio {
             .debug_selector(|| "script-answer".into())
             .role(Role::Group)
             .aria_label(say("What the code gave", "Kết quả của code"))
-            .flex_1()
-            .min_h(px(120.))
+            .min_h_0()
+            .max_h(gpui::relative(0.42))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .pt_2()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(
+                if last.problem.is_some() {
+                    say("Error", "Lỗi")
+                } else {
+                    say("Results", "Kết quả")
+                },
+            ))
             .children(old)
             .children(round)
             .children(problem)

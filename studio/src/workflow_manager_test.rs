@@ -3037,7 +3037,12 @@ fn unfiltered_templates_disclose_real_starter_structure_and_directions_without_e
             let tree: serde_json::Value =
                 serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             let (steps, input, local, output) = if locale == Locale::Vi {
-                ("Bước cấp cao nhất", "Đầu vào", "Biến cục bộ", "Đầu ra")
+                (
+                    "Bước cấp cao nhất",
+                    "Đầu vào",
+                    "Mục dữ liệu cục bộ",
+                    "Đầu ra",
+                )
             } else {
                 ("Top-level steps", "Input", "Local", "Output")
             };

@@ -76,10 +76,11 @@ pub(super) fn label(field: &Field) -> Option<Msg> {
         "left" => ("Left operand", "Toán hạng trái"),
         "right" => ("Right operand", "Toán hạng phải"),
         "operator" => ("Operator", "Toán tử"),
-        "value" if field.role == Role::Output => ("Destination", "Biến đích"),
-        "value" if field.ty == FieldType::Any => {
-            ("Value (destination type)", "Giá trị (theo kiểu biến đích)")
-        }
+        "value" if field.role == Role::Output => ("Destination", "Mục dữ liệu đích"),
+        "value" if field.ty == FieldType::Any => (
+            "Value (destination type)",
+            "Giá trị (theo kiểu mục dữ liệu đích)",
+        ),
         "value" => ("Value", "Giá trị"),
         "result" => ("Result", "Kết quả"),
         "path" => ("JSON Pointer", "Con trỏ JSON"),

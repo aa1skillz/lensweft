@@ -768,24 +768,10 @@ impl Studio {
             return;
         }
 
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        let previous = draft
-            .document()
-            .variables()
-            .iter()
-            .map(|declaration| declaration.id.clone())
-            .collect::<HashSet<_>>();
-        self.commit_variable(Some(&previous), window, cx);
+        self.commit_variable(true, window, cx);
     }
 
-    fn inspect_created_variable(
-        &mut self,
-        previous: &HashSet<Id>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
+    fn created_variable_id(&self, previous: &HashSet<Id>, cx: &gpui::App) -> Option<Id> {
         let form = self.variables.as_ref()?;
         let draft = self.document.editable()?;
         let document = draft.document();
@@ -806,11 +792,24 @@ impl Studio {
         {
             return None;
         }
+        Some(declaration.id.clone())
+    }
+
+    fn inspect_created_variable(
+        &mut self,
+        id: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let form = self.variables.as_ref()?;
+        let draft = self.document.editable()?;
+        let document = draft.document();
+        let declarations = document.variables();
         let index = declarations
             .iter()
             .filter(|row| row.scope == form.scope)
-            .position(|row| row.id == declaration.id)?;
-        let lens = inspect_declaration(draft, &declaration.id)?;
+            .position(|row| &row.id == id)?;
+        let lens = inspect_declaration(draft, id)?;
         let revision = document.revision();
         let (name, name_changed) = self.new_variable_name(cx);
         let form = self.variables.as_mut()?;
@@ -831,15 +830,11 @@ impl Studio {
     }
 
     fn add_variable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_variable(None, window, cx);
+        self.commit_variable(false, window, cx);
     }
 
-    fn commit_variable(
-        &mut self,
-        inspect: Option<&HashSet<Id>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn commit_variable(&mut self, inspect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let track = inspect || self.data_open();
         let Some(form) = &mut self.variables else {
             return;
         };
@@ -849,6 +844,14 @@ impl Studio {
         }
         let name = input.value();
         let workflow_input = form.scope == Scope::Input;
+        let previous = self.document.editable().filter(|_| track).map(|draft| {
+            draft
+                .document()
+                .variables()
+                .iter()
+                .map(|v| v.id.clone())
+                .collect()
+        });
         let result = self
             .document
             .editable_mut()
@@ -875,13 +878,19 @@ impl Studio {
                     Msg::VariableAdded
                 };
                 self.set_notice(notice, false);
-                if inspect.is_some_and(|previous| {
-                    self.inspect_created_variable(previous, window, cx)
-                        .is_some()
-                }) {
+                let added = previous
+                    .as_ref()
+                    .and_then(|ids| self.created_variable_id(ids, cx));
+                if inspect
+                    && let Some(id) = &added
+                    && self.inspect_created_variable(id, window, cx).is_some()
+                {
                     return;
                 }
                 self.close_variables(window, cx);
+                if let Some(id) = added {
+                    self.reveal_created_data(&id, window, cx);
+                }
                 return;
             }
             Err(DraftEditError::WireTooLarge) => TOO_LARGE,
@@ -1934,7 +1943,7 @@ impl Studio {
         let title = locale.label(if form.scope == Scope::Input {
             Msg::Source("Find workflow inputs", "Tìm đầu vào quy trình")
         } else {
-            Msg::Source("Find Local variables", "Tìm biến cục bộ")
+            Msg::Source("Find Local data items", "Tìm mục dữ liệu cục bộ")
         });
         let field = find.query.read(cx);
         let search = field.value();
@@ -2192,8 +2201,8 @@ impl Studio {
                                 .debug_selector(|| "variables-find-empty".into())
                                 .p_2()
                                 .child(locale.label(Msg::Source(
-                                    "No matching variable",
-                                    "Không có biến phù hợp",
+                                    "No matching data item",
+                                    "Không có mục dữ liệu phù hợp",
                                 ))),
                         )
                     }),
@@ -2216,8 +2225,8 @@ impl Studio {
                     } else {
                         (
                             locale.label(Msg::Source(
-                                "Search local variables",
-                                "Tìm trong biến cục bộ",
+                                "Search local data items",
+                                "Tìm trong mục dữ liệu cục bộ",
                             )),
                             "variables-find-search-local",
                         )
@@ -2679,7 +2688,7 @@ impl Studio {
         let cancel = locale.label(if parked.is_some() {
             Msg::Source("Back to configuration", "Quay lại cấu hình")
         } else {
-            Msg::Cancel
+            Msg::Source("Close", "Đóng")
         });
         let add = locale.label(if workflow_input {
             Msg::VariableInputAdd
@@ -3051,7 +3060,7 @@ impl Studio {
                 )
             })
             .when_some(duplicate, |footer, (focus, target)| {
-                let label = locale.label(Msg::Source("Select existing", "Chọn biến có sẵn"));
+                let label = locale.label(Msg::Source("Select existing", "Chọn mục dữ liệu có sẵn"));
                 footer.child(
                     button(theme, &focus)
                         .debug_selector(|| "variable-select-existing".into())
@@ -3231,8 +3240,8 @@ impl Studio {
                         .debug_selector(|| "format-record-variables-review".into())
                         .child(div().text_size(px(metrics::CAPTION)).child(locale.label(
                             Msg::Source(
-                                "Review this variable. No value is read or changed.",
-                                "Xem biến này. Không đọc hoặc thay đổi giá trị.",
+                                "Review this data item. No value is read or changed.",
+                                "Xem mục dữ liệu này. Không đọc hoặc thay đổi giá trị.",
                             ),
                         )))
                 })
@@ -5478,7 +5487,7 @@ mod tests {
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     tree["gpui_focus"].as_str().is_some_and(|focused| {
                         tree["nodes"][focused]["aria"]["label"]
-                            == locale.label(Msg::Source("Back to the variable", "Quay lại biến"))
+                            == locale.label(Msg::Source("Back to Data", "Quay lại Dữ liệu"))
                     })
                 })
             };
@@ -6541,7 +6550,7 @@ mod tests {
         studio.read_with(cx, |studio, _| {
             assert_eq!(
                 studio.variables.as_ref().unwrap().error,
-                Some("Nhập tên biến.")
+                Some("Nhập tên mục dữ liệu.")
             );
             assert!(!studio.document.editable().unwrap().is_dirty());
         });

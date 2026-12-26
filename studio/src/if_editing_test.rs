@@ -295,7 +295,7 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
             assert!(!choices.iter().any(|choice| choice.contains("Outside item")));
         });
         keys(cx, "alt-b");
-        tab_to(&studio, cx, "source variable", |s, _| row_focus(s));
+        tab_to(&studio, cx, "source data item", |s, _| row_focus(s));
         for _ in 0..3 {
             let is_item = studio.read_with(cx, |s, _| {
                 let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {

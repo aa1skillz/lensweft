@@ -6,7 +6,7 @@ use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command as Edit, EditError};
 use view::say;
 
-/// The kinds with a place in the line. The window behind More has them all.
+/// The kinds with a place in the line. The Manage data dialog has them all.
 const KINDS: [Scalar; 6] = [
     Scalar::Text,
     Scalar::Integer,
@@ -184,15 +184,11 @@ impl Studio {
         };
         let changed = draft.document().revision() != revision;
         let mut all = draft.document().variables().iter().rev();
-        let id = all.find(|one| one.name == name).map(|one| one.id.clone());
+        let named = all.find(|one| one.name == name);
+        let id = named.map(|one| one.id.clone());
         let renamed = old.is_some();
-        let (find, watch) = search(self.theme(), self.locale, "", cx);
         if let Some(page) = &mut self.data.0 {
             page.naming = None;
-            // What was searched for could hide the new one.
-            if !renamed {
-                (page.find, page._find) = (find, watch);
-            }
         }
         if changed {
             let words = match renamed {
@@ -200,16 +196,23 @@ impl Studio {
                     "Renamed · Ctrl+Z to undo",
                     "Đã đổi tên · Ctrl+Z để hoàn tác",
                 ),
+                false if named.is_some_and(|one| one.scope == Scope::Input) => {
+                    Msg::VariableInputAdded
+                }
                 false => Msg::VariableAdded,
             };
             self.set_notice(words, false);
         }
+        if !renamed
+            && stay
+            && let Some(id) = &id
+        {
+            self.reveal_created_data(id, window, cx);
+            return;
+        }
         self.fill_data(window, cx);
         if let Some(id) = id.filter(|_| stay) {
             self.choose_data(&id, window, cx);
-            if !renamed {
-                self.focus_saved_field(window, cx);
-            }
         }
         cx.notify();
     }
@@ -276,22 +279,22 @@ impl Studio {
         let naming = page.naming.as_ref().filter(|naming| naming.old.is_none())?;
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
-        let icon = |id: &'static str, icon, words, focus: &FocusHandle| {
+        let action = |id: &'static str, kind, words, focus: &FocusHandle| {
             parts
-                .button(id, Button::Icon, words, Some(icon))
+                .button(id, kind, words, None)
                 .debug_selector(move || id.into())
                 .flex_none()
                 .track_focus(focus)
         };
-        let keep = icon(
+        let keep = action(
             "data-name-keep",
-            Icon::Check,
-            say(locale, "Add it", "Thêm"),
+            Button::Primary,
+            say(locale, "Add", "Thêm"),
             &naming.keep,
         );
-        let leave = icon(
+        let leave = action(
             "data-name-leave",
-            Icon::Close,
+            Button::Quiet,
             say(locale, "Cancel", "Hủy"),
             &naming.leave,
         );
@@ -320,11 +323,7 @@ impl Studio {
             .state(state)
             .check(
                 "data-name-asks",
-                say(
-                    locale,
-                    "I give it, no step does",
-                    "Tôi nhập, không do bước điền",
-                ),
+                say(locale, "I provide it", "Tôi nhập"),
                 naming.asked,
             )
             .debug_selector(|| "data-name-asks".into())
@@ -336,7 +335,7 @@ impl Studio {
             .button(
                 "data-name-more",
                 Button::Quiet,
-                say(locale, "More…", "Thêm loại…"),
+                say(locale, "Manage data…", "Quản lý dữ liệu…"),
                 None,
             )
             .debug_selector(|| "data-name-more".into())
@@ -351,7 +350,11 @@ impl Studio {
                 .id("data-new-line")
                 .debug_selector(|| "data-new-line".into())
                 .role(Role::Group)
-                .aria_label(say(locale, "New table or variable", "Bảng hoặc biến mới"))
+                .aria_label(say(
+                    locale,
+                    "New table or data item",
+                    "Bảng hoặc mục dữ liệu mới",
+                ))
                 .flex()
                 .flex_none()
                 .flex_col()

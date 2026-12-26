@@ -276,7 +276,7 @@ fn factory_wiring_mounted_trim_replace_and_date_keep_directed_order(cx: &mut Tes
         assert_eq!(row.literal().unwrap().read(app).value(), "2000-02-20");
         assert!(
             row.choices.is_empty(),
-            "even a present Date input cannot add Variable mode"
+            "even a present Date input cannot add Data mode"
         );
     });
     cx.simulate_keystrokes("escape");
@@ -1328,8 +1328,8 @@ fn parse_json_factory_discloses_first_local_staging_and_cancel_leaves_no_orphan(
         cx.simulate_input("sAmE");
         click(cx, "commit-insert");
         let refused = Msg::Source(
-            "Enter a unique local variable name without control characters.",
-            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+            "Enter a unique local data item name without control characters.",
+            "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
         );
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -2637,7 +2637,7 @@ fn saved_date_parse_format_switches_modes_and_restores_the_same_keyboard_trigger
             let row = &binding_form(s).rows[0];
             assert!(
                 row.selected().is_none(),
-                "Variable mode does not silently choose"
+                "Data mode does not silently choose"
             );
             assert_eq!(
                 row.choices
@@ -4259,8 +4259,8 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
         assert_eq!(
             s.picker.as_ref().unwrap().error,
             Some(s.locale.label(Msg::Source(
-                "Values: add a Record in Variables → Workflow input (Esc to close).",
-                "Giá trị: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+                "Values: add a Record in Data → Workflow input (Esc to close).",
+                "Giá trị: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
             )))
         );
     });
@@ -5853,7 +5853,7 @@ fn replace_insert_named_local_retries_at_wire_limit_then_reopens_for_saved_edit(
         assert!(local.name.focus_handle(app).is_focused(w));
         assert_eq!(
             s.picker.as_ref().unwrap().error,
-            Some("Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.")
+            Some("Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.")
         );
     });
     edit_name(cx, LONG_NAME);
@@ -6374,7 +6374,7 @@ fn saved_regex_source_and_pattern_keep_disjoint_modes_and_reject_same_wire_repla
     assert_eq!(
         snapshot(&studio, cx),
         initial,
-        "Variable mode cannot default to the first ID"
+        "Data mode cannot default to the first ID"
     );
     click(cx, variable);
     click(cx, variable);
@@ -19846,6 +19846,28 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
         assert_eq!(snapshot(&studio, cx), before);
     };
     let hit = "binding-destination-match-table_target";
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                window.simulate_next_frame(app);
+                window.refresh();
+                window.draw(app).clear(app);
+            });
+        }
+    };
+    let assert_target_visible = |cx: &mut VisualTestContext| {
+        let center = cx.debug_bounds(hit).expect("Excel Table result").center();
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            let outer = form.scroll.bounds();
+            let inner = form.destination_filter.as_ref().unwrap().scroll.bounds();
+            assert!(
+                outer.contains(&center) && inner.contains(&center),
+                "target {center:?} outside form {outer:?} or filter {inner:?}"
+            );
+        });
+    };
     search(cx, "du lieu");
     for id in [
         "binding-destination-match-table_current",
@@ -19867,6 +19889,11 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
     });
     assert!(a11y.contains("Dữ liệu · table_target"));
     assert!(a11y.contains(Locale::Vi.label(Msg::BindingOutput)));
+    // The third match can extend below the form viewport into the footer.
+    cx.simulate_keystrokes("tab tab tab");
+    draw(cx);
+    selected(cx, "table_current");
+    assert_target_visible(cx);
     click(cx, hit);
     selected(cx, "table_target");
     assert_eq!(snapshot(&studio, cx), before);
@@ -19885,18 +19912,9 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
             .clone()
     });
     cx.simulate_keystrokes("tab");
-    let draw = |cx: &mut VisualTestContext| {
-        for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update(|window, app| {
-                window.simulate_next_frame(app);
-                window.refresh();
-                window.draw(app).clear(app);
-            });
-        }
-    };
     draw(cx);
     let pos = cx.debug_bounds(hit).expect("exact stable result").center();
+    assert_target_visible(cx);
     assert!(
         cx.debug_bounds("binding-destination-match-table_other")
             .is_none()
@@ -19933,6 +19951,7 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
     selected(cx, "table_current");
     assert_eq!(snapshot(&studio, cx), before);
 
+    assert_target_visible(cx);
     click(cx, hit);
     selected(cx, "table_target");
     assert_eq!(snapshot(&studio, cx), before);
@@ -26860,7 +26879,11 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_searc
     let before = snapshot(&studio, cx);
     open_inert_choose_folder(&studio, cx);
     assert!(cx.debug_bounds("resource-choice-authoring-only").is_none());
-    assert_choose_file_picker_alert(&studio, cx, "Không có biến FolderPath đích có thể ghi");
+    assert_choose_file_picker_alert(
+        &studio,
+        cx,
+        "Không có mục dữ liệu FolderPath đích có thể ghi",
+    );
     assert_eq!(snapshot(&studio, cx), before);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -26905,7 +26928,7 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_searc
     click(cx, "library-system.choose_folder");
     assert!(cx.debug_bounds("resource-choice-authoring-only").is_some());
     click(cx, "commit-insert");
-    assert_choose_file_picker_alert(&studio, cx, "Chọn biến FolderPath đích");
+    assert_choose_file_picker_alert(&studio, cx, "Chọn mục dữ liệu FolderPath đích");
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "resource-choice-destination");
     assert!(
@@ -28815,7 +28838,7 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
                 s.picker.as_ref().unwrap().error,
                 Some(locale.label(Msg::Source(
                     "Choose an earlier Text result that is different from the destination.",
-                    "Chọn kết quả Text của bước trước khác với biến đích."
+                    "Chọn kết quả Text của bước trước khác với mục dữ liệu đích."
                 )))
             );
         });

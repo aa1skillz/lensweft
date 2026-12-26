@@ -86,6 +86,103 @@ fn table(csv: &str) -> Value {
     Value::Table(result_export::tests::read_table(csv.as_bytes()))
 }
 
+#[gpui::test]
+fn data_more_counts_loop_and_log_references(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1200., 850.));
+    let OpenedWorkflow::Editable(example) =
+        decode(include_bytes!("../samples/start-list.lwflow")).unwrap()
+    else {
+        panic!("list example must be editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::En;
+        s.replace_document(Document::Editable(Box::new(Draft::new(example))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    click(cx, "data-name-more");
+    assert!(says(cx, "References in this workflow"));
+    assert!(says(cx, "For each item"));
+    click(cx, "variable-lens-0");
+    assert!(says(cx, "References · All branches · 2/2"));
+    assert!(says(cx, "#1 · Split text"));
+    assert!(says(cx, "#2 · For each item: uses it"));
+    keys(cx, "escape");
+    click(cx, "variable-lens-1");
+    assert!(says(cx, "References · All branches · 1/1"));
+    assert!(says(cx, "#3 · Log message: uses it"));
+    assert!(cx.debug_bounds("binding-use-0").is_none());
+    keys(cx, "escape");
+    assert!(says(cx, "Log message"));
+    assert!(!says(cx, "No matching references."));
+}
+
+#[gpui::test]
+fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    let before = named(&studio, cx);
+    click(cx, "data-find");
+    cx.simulate_input("Orders");
+    settle(cx);
+    click(cx, "data-new");
+    assert!(says(cx, "Manage data…"));
+    click(cx, "data-name-more");
+    cx.simulate_input("Approved");
+    settle(cx);
+    click(cx, "variable-type-0");
+    click(cx, "add-variable");
+    assert!(says(cx, "Approved, Yes or no"));
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let added = draft
+            .document()
+            .variables()
+            .iter()
+            .find(|v| v.name == "Approved")
+            .unwrap();
+        let page = s.data.0.as_ref().unwrap();
+        assert_eq!(page.chosen.as_ref(), Some(&added.id));
+        assert!(page.find.read(c).value().is_empty());
+        assert!(
+            page.items
+                .iter()
+                .any(|(id, focus)| id == &added.id && focus.is_focused(w))
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let list = &page.scroll[0];
+        // Three section headings precede the last row.
+        let row = list.bounds_for_item(page.items.len() + 2).unwrap();
+        assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
+fn saved_value_marks_pending_edits_until_applied(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    keys(cx, "down down");
+    click(cx, "data-saved");
+    cx.simulate_input("Draft");
+    settle(cx);
+    assert!(says(cx, "Unsaved changes."));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.document().saved_value(&id("note")).is_none());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    keys(cx, "enter");
+    assert!(!says(cx, "Unsaved changes."));
+    assert!(says(cx, "Config: saved values"));
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1)
+    });
+}
+
 const ORDERS: &str = "Order,Customer,Amount,Due\n\
     A-1,An,1500,2026-12-02\n\
     A-2,Binh ,20,2026-12-31\n\
@@ -112,7 +209,7 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     for words in [
         "Tables",
         "Asked when it runs",
-        "Variables",
+        "Data",
         "Orders, Table",
         "Note, Text",
     ] {
@@ -244,6 +341,8 @@ fn the_page_follows_the_language(app: &mut TestAppContext) {
         page.find.read(c).value().to_owned()
     };
     assert_eq!(studio.read_with(cx, find), "orders");
+    click(cx, "data-new");
+    assert!(says(cx, "Quản lý dữ liệu…"));
 }
 
 /// Only the first columns are listed and counted, and the arrows stay in sight.
@@ -397,6 +496,11 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     cx.simulate_input("zzz");
     settle(cx);
     assert!(says(cx, "Nothing has this name."));
+    assert!(cx.debug_bounds("data-main").is_none());
+    assert!(cx.debug_bounds("data-from-0").is_none());
+    keys(cx, "ctrl-a backspace");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert!(cx.debug_bounds("data-from-0").is_some());
 }
 
 #[gpui::test]
@@ -568,6 +672,13 @@ fn named(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
     for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
         let (studio, cx) = mount(app, extent);
+        if extent == (1024., 700.) {
+            studio.update(cx, |s, c| {
+                s.locale = Locale::Vi;
+                c.notify();
+            });
+            settle(cx);
+        }
         click(cx, "lower-data");
         if cx.debug_bounds("data-new").is_none() {
             click(cx, "data-back");
@@ -601,6 +712,12 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
             named(&studio, cx).last().unwrap(),
             "orders to pay Date Input"
         );
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.status_text().as_ref(),
+                s.locale.label(Msg::VariableInputAdded)
+            );
+        });
         let new = chosen(&studio, cx).unwrap();
         let name = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -625,6 +742,9 @@ fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     click(cx, "data-name-asks");
     click(cx, "data-name-keep");
     assert_eq!(named(&studio, cx).last().unwrap(), "Names List Local");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.status_text().as_ref(), s.locale.label(Msg::VariableAdded));
+    });
 }
 
 #[gpui::test]

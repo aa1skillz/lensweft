@@ -662,6 +662,7 @@ fn placing(studio: &Entity<Studio>, cx: &VisualTestContext) -> bool {
 #[gpui::test]
 fn arrows_and_enter_choose_where_the_copies_go(app: &mut TestAppContext) {
     let (studio, cx) = open_branches(app);
+    cx.simulate_accessibility_activation();
     press(&studio, cx, "save", Modifiers::default());
     keys(cx, "ctrl-c");
     assert!(cx.debug_bounds("placing-dock").is_some());
@@ -699,6 +700,9 @@ fn arrows_and_enter_choose_where_the_copies_go(app: &mut TestAppContext) {
     press(&studio, cx, "save", Modifiers::default());
     keys(cx, "ctrl-c end");
     assert!(told(&studio, cx).unwrap_err().contains("Orders"));
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Arrows to choose a place"));
+    assert!(!tree.contains("Ctrl+V or Enter to paste"));
     let before = undos(&studio, cx);
     enter(cx);
     assert_eq!(undos(&studio, cx), before);
@@ -885,6 +889,7 @@ fn a_move_that_ended_leaves_nothing_to_paste(app: &mut TestAppContext) {
     keys(cx, "ctrl-c");
     press(&studio, cx, "d", Modifiers::default());
     assert!(placing(&studio, cx));
+    assert!(cx.debug_bounds("placing-keys").is_none());
     let place = studio.read_with(cx, |s, _| {
         let controls = s.canvas_controls.borrow();
         let mut places = controls.values().filter(|one| one.target.is_some());
@@ -894,4 +899,36 @@ fn a_move_that_ended_leaves_nothing_to_paste(app: &mut TestAppContext) {
     settle(cx);
     keys(cx, "delete");
     assert_eq!(body(&studio, cx), all);
+}
+
+#[gpui::test]
+fn placement_hints_follow_the_focused_slot_and_cancel_mode(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Steps);
+    cx.simulate_accessibility_activation();
+    let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "ctrl-c home");
+    assert!(cx.debug_bounds("placing-keys").is_some());
+    assert!(tree(cx).contains("Ctrl+V or Enter to paste"));
+    assert!(tree(cx).contains("Cancel paste"));
+    keys(cx, "ctrl-v");
+    let after = body(&studio, cx);
+    assert_eq!(after[1..], ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), 1);
+    keys(cx, "ctrl-z");
+    studio.update_in(cx, |s, _, c| {
+        s.locale = Locale::Vi;
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "ctrl-x home");
+    assert!(tree(cx).contains("Ctrl+V hoặc Enter để chuyển"));
+    assert!(tree(cx).contains("Hủy chuyển"));
+    let cancel = cx.debug_bounds("placing-stop").unwrap().center();
+    cx.simulate_click(cancel, Modifiers::default());
+    settle(cx);
+    assert!(!placing(&studio, cx));
+    assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), 0);
 }

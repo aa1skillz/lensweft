@@ -186,7 +186,14 @@ impl Results {
             ),
             Item::Output(at) => {
                 let (id, value) = &self.report.outputs[at];
-                (value_icon(value), self.name(id), kind_words(value, locale))
+                let mut caption = kind_words(value, locale);
+                if matches!(value, Value::Table(_))
+                    && run_results::shared_table(&self.report.tables, id)
+                {
+                    let final_value = say("Final table", "Bảng cuối cùng");
+                    caption = format!("{final_value} · {caption}");
+                }
+                (value_icon(value), self.name(id), caption)
             }
             Item::Previous(at) => {
                 let old = self.previous.as_ref().expect("its items are listed");
@@ -209,9 +216,9 @@ impl Results {
                     .map_or(0, |few| few.rows.len());
                 let mut words = first_rows_words(shown, table.rows, locale);
                 // Two steps can write the same table. The step tells them apart.
-                let same = |one: &&StepTable| one.output == table.output;
-                if self.report.tables.iter().filter(same).count() > 1 {
-                    words = format!("{}, {words}", self.summary.title(&table.node));
+                if run_results::shared_table(&self.report.tables, &table.output) {
+                    let preview = say("Step preview", "Xem trước theo bước");
+                    words = format!("{} · {preview} · {words}", self.summary.title(&table.node));
                 }
                 (Icon::Table, self.name(&table.output), words)
             }
@@ -294,12 +301,13 @@ impl Studio {
                 ))
             })
         };
+        let stale = old.is_some();
         let part = results
             .until
             .as_ref()
             .map(|until| until.words(status, locale));
         let old = match (part, old) {
-            (Some(part), Some(old)) => Some(format!("{part} · {old}")),
+            (Some(part), Some(old)) => Some(format!("{old} · {part}")),
             (part, old) => part.or(old.map(str::to_owned)),
         };
         let spoken = match &old {
@@ -335,11 +343,18 @@ impl Studio {
                     .when_some(old, |words, old| {
                         words.child(
                             div()
+                                .id("run-results-old")
                                 .debug_selector(|| "run-results-old".into())
+                                .tooltip(rail::status_tip(theme, &old))
                                 .truncate()
-                                .text_size(px(metrics::CAPTION))
-                                .line_height(px(metrics::CAPTION_LINE))
+                                .text_size(px(metrics::BODY))
+                                .line_height(px(metrics::BODY_LINE))
                                 .text_color(rgb(theme.muted))
+                                .when(stale, |warning| {
+                                    warning
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.warning))
+                                })
                                 .child(old),
                         )
                     }),
@@ -684,7 +699,7 @@ impl Studio {
             },
             Item::Log => self
                 .reading(results, theme)
-                .children(self.log_rows(results, theme))
+                .children(self.log_rows(results, None, theme))
                 .into_any_element(),
             Item::Answers => self
                 .reading(results, theme)
@@ -977,7 +992,7 @@ impl Studio {
             ),
             (
                 "run-results-refused-variable",
-                Msg::Source("Variable", "Biến"),
+                Msg::Source("Data item", "Mục dữ liệu"),
                 &refused_variable,
             ),
         ];
@@ -1047,7 +1062,7 @@ impl Studio {
             let refused = [
                 (say("File", "Tệp"), &caught.refused_file),
                 (say("Column", "Cột"), &caught.refused_column),
-                (say("Variable", "Biến"), &variable),
+                (say("Data item", "Mục dữ liệu"), &variable),
             ];
             lines.extend(refused.into_iter().filter_map(|(caption, name)| {
                 let name = run_results::readable(name.as_ref()?);
@@ -1098,39 +1113,46 @@ impl Studio {
         self.reading(results, theme).children(entries)
     }
 
-    fn log_rows(&self, results: &Results, theme: Theme) -> Vec<Stateful<Div>> {
+    fn log_rows(&self, results: &Results, step: Option<&Id>, theme: Theme) -> Vec<Stateful<Div>> {
         let locale = self.locale;
         let log = &results.report.log;
-        let entries = log.entries.iter().enumerate().map(|(at, entry)| {
-            let title = results.summary.title(&entry.node);
-            let from = match entry.iteration {
-                Some(item) => format!(
-                    "{title}, {} {}",
-                    locale.label(Msg::Source("item", "phần tử")),
-                    locale.quantity(item)
-                ),
-                None => title,
-            };
-            let mut text = run_results::readable(&entry.text);
-            if entry.truncated {
-                text.push('…');
-            }
-            div()
-                .id(("run-log-entry", at))
-                .debug_selector(move || format!("run-log-entry-{}", at + 1))
-                .role(Role::ListItem)
-                .aria_label(format!("{from}. {text}"))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(from),
-                )
-                .child(div().whitespace_normal().child(text))
-        });
+        // Keep report order and original positions. Iteration is local to the
+        // innermost loop and cannot identify a step or an enclosing round.
+        let entries = log
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| step.is_none_or(|id| id == &entry.node))
+            .map(|(at, entry)| {
+                let title = results.summary.title(&entry.node);
+                let from = match entry.iteration {
+                    Some(item) => format!(
+                        "{title}, {} {}",
+                        locale.label(Msg::Source("item", "phần tử")),
+                        locale.quantity(item)
+                    ),
+                    None => title,
+                };
+                let mut text = run_results::readable(&entry.text);
+                if entry.truncated {
+                    text.push('…');
+                }
+                div()
+                    .id(("run-log-entry", at))
+                    .debug_selector(move || format!("run-log-entry-{}", at + 1))
+                    .role(Role::ListItem)
+                    .aria_label(format!("{from}. {text}"))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(from),
+                    )
+                    .child(div().whitespace_normal().child(text))
+            });
         let mut rows: Vec<_> = entries.collect();
-        if log.omitted > 0 {
+        if log.omitted > 0 && step.is_none() {
             let words = count(
                 locale,
                 log.omitted,
@@ -1156,6 +1178,10 @@ impl Studio {
     /// The steps of this run, and the first rows of the chosen one.
     fn run_steps(&self, results: &Results, wide: bool, theme: Theme, cx: &Context<Self>) -> Div {
         let locale = self.locale;
+        let mut message_counts = std::collections::HashMap::new();
+        for entry in &results.report.log.entries {
+            *message_counts.entry(&entry.node).or_insert(0usize) += 1;
+        }
         let sizes = |step: &Id| {
             let tables = results.report.tables.iter();
             let tables = tables.filter(|table| table.node == *step);
@@ -1166,7 +1192,10 @@ impl Studio {
                     row_words(table.rows, locale)
                 )
             });
-            words.collect::<Vec<_>>().join(", ")
+            let messages = message_counts
+                .get(step)
+                .map(|&total| count(locale, total, ["message", "messages", "thông báo"]));
+            words.chain(messages).collect::<Vec<_>>().join(", ")
         };
         let open = results.peek.as_ref().map(|peek| &peek.step);
         let list = results
@@ -1177,6 +1206,9 @@ impl Studio {
             let there = self.step_is_there(&step);
             let show = locale.label(Msg::Source("Show the step", "Hiện bước này"));
             let words = results.summary.words(&step, locale);
+            let messages = self.log_rows(results, Some(&step), theme);
+            let has_messages = !messages.is_empty();
+            let omitted = results.report.log.omitted > 0;
             div()
                 .id("run-step-detail")
                 .debug_selector(|| "run-step-detail".into())
@@ -1233,6 +1265,34 @@ impl Studio {
                             )
                         }),
                 )
+                // The report counts omissions across the run, even when this
+                // step has no retained messages. It does not say which step lost any.
+                .when(omitted, |detail| {
+                    let notice = locale.label(Msg::Source(
+                        "Some messages were omitted from the run log.",
+                        "Nhật ký lần chạy đã lược bớt một số thông báo.",
+                    ));
+                    detail.child(
+                        div()
+                            .id("run-step-log-omitted")
+                            .role(Role::Status)
+                            .aria_label(notice)
+                            .flex_none()
+                            .whitespace_normal()
+                            .text_color(rgb(theme.warning))
+                            .child(notice),
+                    )
+                })
+                .when(has_messages, |detail| {
+                    let title = count(locale, messages.len(), ["message", "messages", "thông báo"]);
+                    detail.child(
+                        self.reading(results, theme)
+                            .role(Role::List)
+                            .aria_label(title.clone())
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .children(messages),
+                    )
+                })
                 .children(peek.tables.iter().map(|(name, rows)| {
                     div()
                         .flex_none()

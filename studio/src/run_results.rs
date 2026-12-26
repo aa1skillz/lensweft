@@ -15,6 +15,17 @@ use lensweft_runtime::{
     runtime_v1::{Failure, RunReport, Terminal as NativeTerminal, Value},
 };
 
+/// Repeated rounds of a single writer do not make a shared output.
+pub(super) fn shared_table(
+    tables: &[lensweft_runtime::runtime_v1::StepTable],
+    output: &lensweft_editor::Id,
+) -> bool {
+    let mut writers = tables.iter().filter(|table| &table.output == output);
+    writers
+        .next()
+        .is_some_and(|first| writers.any(|other| other.node != first.node))
+}
+
 const TEXT_CHARACTER_LIMIT: usize = 160;
 
 fn bounded_text(text: &str) -> (String, bool) {
@@ -671,13 +682,13 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::UnsupportedOption("sheet") => label(
             locale,
-            "Type the sheet name in the step. This version does not take it from a variable.",
-            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ biến.",
+            "Type the sheet name in the step. This version does not take it from a data item.",
+            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ mục dữ liệu.",
         ),
         Failure::UnsupportedOption("range") => label(
             locale,
-            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a variable.",
-            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ biến.",
+            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a data item.",
+            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ mục dữ liệu.",
         ),
         _ => return None,
     };
@@ -719,6 +730,29 @@ pub(super) fn caught_outcome(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_table_requires_distinct_steps_and_the_same_output() {
+        use lensweft_editor::Id;
+        use lensweft_runtime::runtime_v1::StepTable;
+        let table = |node: &str, output: &str| StepTable {
+            node: Id::new(node).unwrap(),
+            output: Id::new(output).unwrap(),
+            rows: 1,
+            columns: 1,
+            source_rows: vec![],
+            right_alone: None,
+        };
+        let output = Id::new("result").unwrap();
+        let mut tables = vec![
+            table("a", "result"),
+            table("a", "result"),
+            table("b", "other"),
+        ];
+        assert!(!super::shared_table(&tables, &output));
+        tables.push(table("b", "result"));
+        assert!(super::shared_table(&tables, &output));
+    }
+
     #[test]
     fn only_a_refused_failed_or_timed_out_run_is_a_problem() {
         use super::{Failure, Locale, NativeTerminal as End};

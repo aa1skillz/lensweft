@@ -26,6 +26,16 @@ impl SavedField {
         self.id == *variable
     }
 
+    pub(super) fn pending(&self, cx: &App) -> bool {
+        let raw = self.input.read(cx).value();
+        match self.was.as_ref() {
+            Some(SavedValue::Text(text)) => raw != text.as_str(),
+            Some(SavedValue::Boolean(_)) => false,
+            Some(value) => raw != typed(value),
+            None => !raw.is_empty(),
+        }
+    }
+
     fn refusal(&self, cx: &App) -> Option<Msg> {
         let (text, words) = self.refused.as_ref()?;
         (text == self.input.read(cx).value()).then_some(*words)
@@ -415,6 +425,11 @@ impl Studio {
         });
         let wrong = field.refusal(cx).map(|words| locale.label(words));
         let note = match field.was {
+            _ if field.pending(cx) => say(
+                locale,
+                "Unsaved changes. Press Enter or leave the field to apply. Esc discards changes. Never enter a password.",
+                "Chưa lưu thay đổi. Nhấn Enter hoặc rời ô để áp dụng. Nhấn Esc để bỏ thay đổi. Đừng nhập mật khẩu.",
+            ),
             Some(_) => say(
                 locale,
                 "Each run uses it and does not ask. It is saved in the workflow file, so never put a password here.",

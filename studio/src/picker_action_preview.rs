@@ -1531,7 +1531,7 @@ mod tests {
                 720.,
                 false,
                 "Lookup value",
-                "Table: add a DataTable in Variables → Workflow input (Esc to close).",
+                "Table: add a DataTable in Data → Workflow input (Esc to close).",
             ),
             (
                 Locale::Vi,
@@ -1539,7 +1539,7 @@ mod tests {
                 320.,
                 true,
                 "Tra cứu giá trị",
-                "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
             ),
         ] {
             let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
@@ -2314,7 +2314,7 @@ mod edit_search_tests {
         cx: &mut TestAppContext,
     ) {
         const LOOKUP_REFUSAL: &str =
-            "Table: add a DataTable in Variables → Workflow input (Esc to close).";
+            "Table: add a DataTable in Data → Workflow input (Esc to close).";
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);

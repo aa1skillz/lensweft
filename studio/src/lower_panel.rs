@@ -8,8 +8,9 @@ const PAGES: f32 = 820.;
 /// A canvas from this width has room for both names beside its own buttons.
 pub(super) const BESIDE_BUTTONS: i32 = 560;
 const CHIP: f32 = 1100.;
-/// What the corner with the two names takes of a list that ends under it.
-const CORNER: f32 = 48.;
+const CORNER_HEIGHT: f32 = metrics::BUTTON;
+/// The corner, its inset from the canvas edge and clearance above it.
+const CORNER: f32 = CORNER_HEIGHT + 2. * metrics::SPACE_8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -138,7 +139,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn lower_tabs(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn lower_tabs(&self, in_corner: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
         let open = { self.lower_tab() }
             .filter(|_| self.lower_is_full() || self.workbench.drawer.is_none());
@@ -167,8 +168,17 @@ impl Studio {
                 }),
             };
             let on = open == Some(tab);
-            run_rows::strip_tab(theme, id, on)
-                .debug_selector(move || id.into())
+            let face = if in_corner {
+                button_base(theme, id)
+                    .h_full()
+                    .px_2()
+                    .text_color(rgb(theme.ink))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(move |style| style.bg(rgb(theme.selection)))
+            } else {
+                run_rows::strip_tab(theme, id, on)
+            };
+            face.debug_selector(move || id.into())
                 .track_focus(&self.sheet.tabs[tab as usize])
                 .role(Role::Tab)
                 .aria_label(name)
@@ -208,7 +218,17 @@ impl Studio {
             .flex()
             .flex_none()
             .h_full()
+            .when(in_corner, |tabs| tabs.items_center())
             .child(tab(Tab::Data, "lower-data"))
+            .when(in_corner, |tabs| {
+                tabs.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(metrics::GLYPH))
+                        .bg(rgb(theme.border)),
+                )
+            })
             .child(results)
     }
 
@@ -233,12 +253,14 @@ impl Studio {
                 // Delete and the like are for the steps, not for these names.
                 .key_context("PanelHeader")
                 .occlude()
-                .h(px(36.))
+                .h(px(CORNER_HEIGHT))
                 .px_1()
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .bg(rgb(theme.panel))
-                .shadow_md()
-                .child(self.lower_tabs(theme, cx))
+                .rounded(px(metrics::CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.control_outline))
+                .bg(rgb(theme.workspace))
+                .shadow_sm()
+                .child(self.lower_tabs(true, theme, cx))
         })
     }
 
@@ -349,7 +371,7 @@ impl Studio {
             .pr_2()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(self.lower_tabs(theme, cx))
+            .child(self.lower_tabs(false, theme, cx))
             .child(match results {
                 Some(results) => self.run_outcome(results, theme),
                 None => div().flex_1().min_w_0(),

@@ -598,7 +598,10 @@ impl Studio {
             let (label, icon) = if row.choices.is_empty() {
                 (Msg::Source("More options", "Tùy chọn khác"), Icon::Right)
             } else {
-                (Msg::Source("Use a variable", "Dùng biến"), Icon::Variable)
+                (
+                    Msg::Source("Use a data item", "Dùng mục dữ liệu"),
+                    Icon::Variable,
+                )
             };
             let label = locale.label(label);
             line = line

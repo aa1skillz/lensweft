@@ -16,11 +16,7 @@ use step_groups::steps_word;
 /// How wide the words of a place are on the canvas, before zoom.
 pub(super) const PILL: f32 = 150.;
 /// What the line with the keys covers at the bottom of the canvas.
-const DOCK: f32 = 64.;
-/// A canvas from this width has room for the keys beside the words.
-const WITH_KEYS: f32 = 880.;
-/// And from this one also beside the reason of a refusal.
-const WIDE: f32 = 960.;
+const DOCK: f32 = 88.;
 /// Farther than this to the side is another branch.
 const ASIDE: f32 = 20.;
 
@@ -491,27 +487,48 @@ impl Studio {
         let canvas = shell.layout.canvas;
         let inset = 12.;
         let room = (canvas.w as f32 - 2. * inset).max(0.);
-        let with_keys = room >= WITH_KEYS;
         let word = |en, vi| locale.label(Msg::Source(en, vi));
-        let hint = |keys: &'static str, words: &'static str| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .text_color(rgb(theme.muted))
-                .child(key_cap(keys, theme))
-                .child(words)
-        };
-        let put = if moving {
-            word("move here", "chuyển vào đây")
+        let (cancel, explanation) = if moving {
+            (
+                word("Cancel move", "Hủy chuyển"),
+                word("Leave the steps where they are", "Giữ các bước ở vị trí cũ"),
+            )
         } else {
-            word("paste", "dán")
+            (
+                word("Cancel paste", "Hủy dán"),
+                word(
+                    "Exit placement and keep the copy",
+                    "Thoát chọn vị trí và giữ bản sao",
+                ),
+            )
         };
-        let spoken = match &place {
+        let hint = aim.filter(|_| !cx.has_active_drag()).map(|_| {
+            let arrows = word(
+                "Arrows to choose a place",
+                "Dùng phím mũi tên để chọn vị trí",
+            );
+            if problem {
+                return arrows.to_owned();
+            }
+            let put = if moving {
+                word("Ctrl+V or Enter to move", "Ctrl+V hoặc Enter để chuyển")
+            } else {
+                word("Ctrl+V or Enter to paste", "Ctrl+V hoặc Enter để dán")
+            };
+            if room >= 580. {
+                format!("{arrows} · {put}")
+            } else {
+                format!("↑ ↓ ← → · {put}")
+            }
+        });
+        let mut spoken = match &place {
             Some(place) => format!("{taken}. {place}"),
             None => taken.clone(),
         };
+        if let Some(keys) = &hint {
+            spoken.push_str(". ");
+            spoken.push_str(keys);
+        }
         Some(
             div()
                 .absolute()
@@ -548,37 +565,57 @@ impl Studio {
                         .child(
                             div()
                                 .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap_2()
-                                .child(Icon::CopyFile.glyph(theme.ink).flex_none())
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(taken)),
-                        )
-                        .children(place.map(|place| {
-                            div()
-                                .id("placing-says")
-                                .debug_selector(|| "placing-says".into())
+                                .flex_col()
                                 .min_w_0()
-                                .max_w(px(if problem { 520. } else { 320. }))
-                                .line_clamp(2)
-                                .tooltip(rail::status_tip(theme, &place))
-                                .text_color(rgb(if problem { theme.danger } else { theme.muted }))
-                                .child(place)
-                        }))
-                        .when(with_keys && (!problem || room >= WIDE), |dock| {
-                            dock.child(div().w(px(1.)).h(px(18.)).bg(rgb(theme.border)))
-                                .child(hint("↑ ↓ ← →", word("choose a place", "chọn chỗ")))
-                                .when(!problem, |dock| dock.child(hint("Enter", put)))
-                        })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .truncate()
+                                                .child(taken),
+                                        )
+                                        .children(place.map(|place| {
+                                            div()
+                                                .id("placing-says")
+                                                .debug_selector(|| "placing-says".into())
+                                                .min_w_0()
+                                                .max_w(px(if problem { 520. } else { 320. }))
+                                                .line_clamp(2)
+                                                .tooltip(rail::status_tip(theme, &place))
+                                                .text_color(rgb(if problem {
+                                                    theme.danger
+                                                } else {
+                                                    theme.muted
+                                                }))
+                                                .child(place)
+                                        })),
+                                )
+                                .children(hint.map(|keys| {
+                                    div()
+                                        .debug_selector(|| "placing-keys".into())
+                                        .text_size(px(metrics::CAPTION))
+                                        .text_color(rgb(theme.ink))
+                                        .child(keys)
+                                })),
+                        )
                         .child(
                             Parts::new(theme, Density::Compact)
-                                .button("placing-stop", Button::Quiet, word("Stop", "Dừng"), None)
+                                .button("placing-stop", Button::Quiet, cancel, None)
+                                .aria_description(explanation)
+                                .tooltip(commands::tip(theme, explanation))
                                 .debug_selector(|| "placing-stop".into())
                                 .flex_none()
                                 // The place keeps the keyboard, so the line
                                 // does not change under the pointer.
                                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                                .child(key_cap("Esc", theme))
+                                .when(aim.is_some() && !cx.has_active_drag(), |button| {
+                                    button.child(key_cap("Esc", theme))
+                                })
                                 .on_click(cx.listener(|s, _, w, c| {
                                     s.stop_placing(w, c);
                                 })),
@@ -683,7 +720,13 @@ pub(super) fn offered(
         .text_color(rgb(ink))
         .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
         .when(!offer.aimed, |place| place.border_dashed())
-        .when(offer.aimed, |place| place.font_weight(FontWeight::SEMIBOLD))
+        .when(offer.aimed, |place| {
+            // The slot already owns its hover style. Keep the active fill
+            // above that background and below the clipboard and label.
+            place
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().absolute().inset_0().rounded_full().bg(rgb(ground)))
+        })
         .whitespace_nowrap()
         .child(
             Icon::ClipboardRead
@@ -706,12 +749,13 @@ pub(super) fn offered_row(
 ) -> Stateful<Div> {
     let middle = steps_place::THIN / 2.;
     let from = px(level.rail());
+    let thickness = if offer.aimed { 3. } else { 1. };
     let line = div()
         .absolute()
         .left(from)
         .right_0()
-        .top(px(middle - 0.5))
-        .h(px(1.))
+        .top(px(middle - thickness / 2.))
+        .h(px(thickness))
         .bg(rgb(if offer.aimed {
             theme.accent
         } else {

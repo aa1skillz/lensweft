@@ -489,7 +489,10 @@ mod tests {
         let mut draft = Draft::new(WorkflowDraft::new("Review", EditorSession::new(doc)));
         let lens = crate::studio::binding_lens_query::inspect_declaration(&draft, &flag).unwrap();
         assert_eq!(lens.typed_if_conditions, 1);
-        assert_eq!(lens.total, 0);
+        assert_eq!((lens.total, lens.shown_range()), (1, (1, 1)));
+        assert_eq!(lens.steps[0].node, condition);
+        assert_eq!(lens.steps[0].ordinal, 1);
+        assert!(lens.steps[0].reads && !lens.steps[0].writes);
         assert!(
             lens.uses.is_empty(),
             "an authored condition is not a Catalog edit route"

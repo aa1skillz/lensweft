@@ -14,13 +14,17 @@ const REQUEST_INPUT_NO_EXECUTION: Msg = Msg::Source(
 );
 const REQUEST_INPUT_NO_RECORD: Msg = Msg::Source(
     "No writable Record destination",
-    "Không có biến Record đích có thể ghi",
+    "Không có mục dữ liệu Record đích có thể ghi",
 );
 
-const NO_JSON_DESTINATION: Msg =
-    Msg::Source("No writable JSON variable", "Không có biến JSON có thể ghi");
-const SELECT_JSON_DESTINATION: Msg =
-    Msg::Source("Choose a JSON destination.", "Chọn biến JSON đích.");
+const NO_JSON_DESTINATION: Msg = Msg::Source(
+    "No writable JSON data item",
+    "Không có mục dữ liệu JSON có thể ghi",
+);
+const SELECT_JSON_DESTINATION: Msg = Msg::Source(
+    "Choose a JSON data item destination.",
+    "Chọn mục dữ liệu JSON đích.",
+);
 
 fn parse_json_insert_fields(entry: &Entry) -> Option<(&'static Field, &'static Field)> {
     ((entry.id, entry.version) == ("data.parse_json", 1) && entry.factory_insert_only())
@@ -45,7 +49,7 @@ fn parse_json_insert_literal<'a>(entry: &Entry, rows: &'a [Row]) -> Option<&'a E
 
 const NO_SESSION_DESTINATION: Msg = Msg::Source(
     "No writable Record destination",
-    "Không có biến Record đích có thể ghi",
+    "Không có mục dữ liệu Record đích có thể ghi",
 );
 
 #[path = "file_form/configuration_header.rs"]
@@ -679,6 +683,12 @@ pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
 }
 
 fn label(field: &Field, locale: Locale) -> &'static str {
+    // Log has a dedicated Properties editor. Only its source picker uses this form.
+    if field.key == "message"
+        && log_message_field(&crate::catalog::LOG).is_some_and(|log| std::ptr::eq(log, field))
+    {
+        return locale.label(Msg::Source("Message", "Thông báo"));
+    }
     locale.label(binding_label(field).expect("supported binding"))
 }
 
@@ -956,7 +966,7 @@ fn file_transfer_output_field(field: &Field) -> bool {
 
 const NO_TRANSFER_DESTINATION: Msg = Msg::Source(
     "No writable FilePath destination",
-    "Không có biến FilePath đích có thể ghi",
+    "Không có mục dữ liệu FilePath đích có thể ghi",
 );
 const TRANSFER_DISTINCT_PATHS_REQUIRED: Msg = Msg::Source(
     "Choose different FilePath bindings for the source and destination.",
@@ -965,7 +975,7 @@ const TRANSFER_DISTINCT_PATHS_REQUIRED: Msg = Msg::Source(
 
 const NO_WRITABLE_FOLDERPATH_DESTINATION: Msg = Msg::Source(
     "No writable FolderPath destination",
-    "Không có biến FolderPath đích có thể ghi",
+    "Không có mục dữ liệu FolderPath đích có thể ghi",
 );
 
 fn mkdir_output_field(field: &Field) -> bool {
@@ -1083,8 +1093,8 @@ fn notice(entry: &Entry, locale: Locale) -> &'static str {
     }
     if entry.rename_insert() {
         return locale.label(Msg::Source(
-            "Editing only · Use existing FilePath variables. No files are accessed.",
-            "Chỉ chỉnh sửa · Dùng các biến FilePath hiện có. Không truy cập tệp.",
+            "Editing only · Use existing FilePath data items. No files are accessed.",
+            "Chỉ chỉnh sửa · Dùng các mục dữ liệu FilePath hiện có. Không truy cập tệp.",
         ));
     }
     if entry.choose_file_insert() || entry.choose_folder_insert() {
@@ -1596,6 +1606,24 @@ fn binding_display(
         None
     };
     if let Some(id) = reference {
+        // Set v2's two Any rows share a key. A produced input still needs
+        // the earlier-step proof in saved_source, even when its type matches.
+        if field.ty == FieldType::Any
+            && let Some([input, output]) = lensweft_editor::set_variable_scalar_fields()
+            && (std::ptr::eq(field, input) || std::ptr::eq(field, output))
+            && let Ok(kind) = lensweft_editor::set_variable_scalar_type(bindings, variables)
+            && let Some(variable) = variables.iter().find(|v| v.id == *id)
+            && let Some(scope) = (match (&field.role, variable.scope) {
+                (FieldRole::Input, Scope::Input) => Some(locale.label(Msg::BindingFromInput)),
+                (FieldRole::Output, scope) => field_anatomy::scope_label(scope, locale),
+                _ => None,
+            })
+        {
+            return (
+                format!("{{{}}}", variable_label(variable, names)),
+                Some(format!("{kind:?} · {scope}")),
+            );
+        }
         if let Some(variable) = variables.iter().find(|v| v.id == *id)
             && let Some(scope) = binding_relationship(variable, field, locale)
         {
@@ -1941,8 +1969,8 @@ impl Row {
             || excel_create_file_output_field(self.field)
         {
             Msg::Source(
-                "No writable FilePath variable",
-                "Không có biến FilePath có thể ghi",
+                "No writable FilePath data item",
+                "Không có mục dữ liệu FilePath có thể ghi",
             )
         } else if mkdir_output_field(self.field) || choose_folder_output_field(self.field) {
             NO_WRITABLE_FOLDERPATH_DESTINATION
@@ -1952,15 +1980,18 @@ impl Row {
             Msg::NoBoolean
         } else if self.field.ty == FieldType::Integer {
             Msg::Source(
-                "No writable Integer variable",
-                "Không có biến Integer có thể ghi",
+                "No writable Integer data item",
+                "Không có mục dữ liệu Integer có thể ghi",
             )
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
         } else if self.field.ty == FieldType::List {
             Msg::NoList
         } else if self.field.ty == FieldType::Date {
-            Msg::Source("No writable Date variable", "Không có biến Date có thể ghi")
+            Msg::Source(
+                "No writable Date data item",
+                "Không có mục dữ liệu Date có thể ghi",
+            )
         } else if self.field.ty == FieldType::JSON {
             NO_JSON_DESTINATION
         } else {
@@ -1999,26 +2030,32 @@ impl Row {
                             || choose_file_output_field(self.field)
                             || excel_create_file_output_field(self.field)
                         {
-                            Msg::Source("Choose a FilePath destination", "Chọn biến FilePath đích")
+                            Msg::Source(
+                                "Choose a FilePath destination",
+                                "Chọn mục dữ liệu FilePath đích",
+                            )
                         } else if mkdir_output_field(self.field)
                             || choose_folder_output_field(self.field)
                         {
                             Msg::Source(
                                 "Choose a FolderPath destination",
-                                "Chọn biến FolderPath đích",
+                                "Chọn mục dữ liệu FolderPath đích",
                             )
                         } else if self.field.ty == FieldType::Record {
                             Msg::FormVariable
                         } else if self.field.ty == FieldType::Boolean {
                             Msg::SelectBoolean
                         } else if self.field.ty == FieldType::Integer {
-                            Msg::Source("Choose an Integer destination", "Chọn biến Integer đích")
+                            Msg::Source(
+                                "Choose an Integer destination",
+                                "Chọn mục dữ liệu Integer đích",
+                            )
                         } else if self.field.ty == FieldType::DataTable {
                             Msg::SelectTable
                         } else if self.field.ty == FieldType::List {
                             Msg::SelectList
                         } else if self.field.ty == FieldType::Date {
-                            Msg::Source("Choose a Date destination", "Chọn biến Date đích")
+                            Msg::Source("Choose a Date destination", "Chọn mục dữ liệu Date đích")
                         } else if self.field.ty == FieldType::JSON {
                             SELECT_JSON_DESTINATION
                         } else {
@@ -2153,7 +2190,7 @@ fn current_saved_date_parse_destination(draft: &Draft) -> Option<(&'static Entry
     saved_date_parse::saved_date_parse_destination(action, draft.document().variables())
 }
 
-const DESTINATION_FILTER_LABEL: Msg = Msg::Source("Filter destinations", "Lọc biến đích");
+const DESTINATION_FILTER_LABEL: Msg = Msg::Source("Filter destinations", "Lọc mục dữ liệu đích");
 const DESTINATION_FILTER_VISIBLE: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3198,12 +3235,12 @@ impl BindingForm {
         }
         let guidance = match (&row.field.role, row.field.key, &row.field.ty) {
             (FieldRole::Input, "table", FieldType::DataTable) => Msg::Source(
-                "Table: add a DataTable in Variables → Workflow input (Esc to close).",
-                "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+                "Table: add a DataTable in Data → Workflow input (Esc to close).",
+                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
             ),
             (FieldRole::Input, "key", FieldType::Record) => Msg::Source(
-                "Key: add a Record in Variables → Workflow input (Esc to close).",
-                "Khóa: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+                "Key: add a Record in Data → Workflow input (Esc to close).",
+                "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
             ),
             _ => return None,
         };
@@ -3611,8 +3648,8 @@ impl BindingForm {
                         )
                     {
                         locale.label(Msg::Source(
-                            "Enter a unique local variable name without control characters.",
-                            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                            "Enter a unique local data item name without control characters.",
+                            "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
                         ))
                     } else {
                         locale.label(crate::model::bounded_authoring_error(error))
@@ -5029,8 +5066,8 @@ impl BindingForm {
                 {
                     self.reveal_row(index);
                     locale.label(Msg::Source(
-                        "Values: add a Record in Variables → Workflow input (Esc to close).",
-                        "Giá trị: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+                        "Values: add a Record in Data → Workflow input (Esc to close).",
+                        "Giá trị: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
                     ))
                 } else {
                     error
@@ -5904,10 +5941,10 @@ impl BindingForm {
                         self.reveal_focus(window, cx);
                         match locale {
                             Locale::En => {
-                                "Enter a unique local variable name without control characters."
+                                "Enter a unique local data item name without control characters."
                             }
                             Locale::Vi => {
-                                "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển."
+                                "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển."
                             }
                         }
                     } else if error == DraftEditError::WireTooLarge
@@ -6575,8 +6612,8 @@ impl Studio {
                 .any(|variable| variable.validate_reference(output).is_ok())
         {
             picker.error = Some(locale.label(Msg::Source(
-                "No writable FilePath variable",
-                "Không có biến FilePath có thể ghi",
+                "No writable FilePath data item",
+                "Không có mục dữ liệu FilePath có thể ghi",
             )));
             cx.notify();
             return;
@@ -6588,7 +6625,7 @@ impl Studio {
         {
             picker.error = Some(locale.label(Msg::Source(
                 "No writable DataTable destination",
-                "Không có biến DataTable đích có thể ghi",
+                "Không có mục dữ liệu DataTable đích có thể ghi",
             )));
             cx.notify();
             return;
@@ -6605,7 +6642,7 @@ impl Studio {
             } else if !vars.iter().any(|v| v.validate_reference(output).is_ok()) {
                 Some(Msg::Source(
                     "No writable FilePath destination",
-                    "Không có biến FilePath đích có thể ghi",
+                    "Không có mục dữ liệu FilePath đích có thể ghi",
                 ))
             } else {
                 None
@@ -7309,8 +7346,8 @@ impl Studio {
                                 theme,
                                 "",
                                 match locale {
-                                    Locale::En => "Local variable name",
-                                    Locale::Vi => "Tên biến cục bộ",
+                                    Locale::En => "Local data item name",
+                                    Locale::Vi => "Tên mục dữ liệu cục bộ",
                                 },
                                 cx,
                             )
@@ -8296,8 +8333,10 @@ impl Studio {
             (false, Locale::Vi) if total_count == 0 && workflow_input => {
                 "Không có đầu vào quy trình phù hợp.".to_owned()
             }
-            (false, Locale::En) if total_count == 0 => "No matching destination.".to_owned(),
-            (false, Locale::Vi) if total_count == 0 => "Không có biến đích phù hợp.".to_owned(),
+            (false, Locale::En) if total_count == 0 => "No matching data item.".to_owned(),
+            (false, Locale::Vi) if total_count == 0 => {
+                "Không có mục dữ liệu đích phù hợp.".to_owned()
+            }
             (false, _) if total_count > DESTINATION_FILTER_VISIBLE => {
                 let page = locale.label(Msg::Source("Page", "Trang"));
                 format!(
@@ -8313,7 +8352,9 @@ impl Studio {
                 format!("{total_count} kết quả. Chọn đầu vào quy trình trước khi áp dụng.")
             }
             (_, Locale::En) => format!("{total_count} matches. Select a destination to stage it."),
-            (_, Locale::Vi) => format!("{total_count} kết quả. Chọn biến đích trước khi áp dụng."),
+            (_, Locale::Vi) => {
+                format!("{total_count} kết quả. Chọn mục dữ liệu đích trước khi áp dụng.")
+            }
         };
         let mut status_line = div().flex().min_w_0().items_center().gap_1().child(
             div()
@@ -8388,8 +8429,8 @@ impl Studio {
         if filter.supports_r4_browse() && form.destination_filter_current(self) {
             let heading = locale.label(Msg::Source("Workflow inputs", "Đầu vào quy trình"));
             let reason = locale.label(Msg::Source(
-                "This saved field offers workflow inputs only. Other variables or earlier-step results are not offered by this provider.",
-                "Trường đã lưu này chỉ nhận đầu vào quy trình. Nhà cung cấp này không cho chọn biến khác hoặc kết quả bước trước.",
+                "This saved field offers workflow inputs only. Other data items or earlier-step results are not offered here.",
+                "Trường đã lưu này chỉ nhận đầu vào quy trình. Ở đây không thể chọn mục dữ liệu khác hoặc kết quả bước trước.",
             ));
             view = view.child(
                 div()
@@ -8885,8 +8926,8 @@ impl Studio {
             })
         };
         let parse_local_commit = locale.label(Msg::Source(
-            "The variable is created only when you add this action.",
-            "Biến chỉ được tạo khi bạn thêm hành động này.",
+            "The data item is created only when you add this action.",
+            "Mục dữ liệu chỉ được tạo khi bạn thêm hành động này.",
         ));
         let refusal = form
             .inline_refusal
@@ -8919,7 +8960,7 @@ impl Studio {
             (mode.mode == TextMode::Variable && !eligible.iter().any(|&index| &row.choices[index].0 == selected))
                 .then_some(locale.label(Msg::Source(
                     "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
-                    "Nguồn đã chọn không còn phù hợp với biến đích này. Chọn nguồn hoặc biến đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
+                    "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
                 )))
         });
         for (i, row) in form.rows.iter().enumerate() {
@@ -9115,11 +9156,11 @@ impl Studio {
                 .when(direct_output, |line| {
                     let title = locale.label(Msg::Source("Result", "Kết quả"));
                     let description = locale.label(if row.choices.is_empty() {
-                        Msg::Source("No writable Text destination exists. Create a Local when adding this action. Workflow inputs never receive results.",
-                            "Chưa có biến Text có thể ghi. Tạo biến cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")
+                        Msg::Source("No writable Text data item exists. Create one when adding this action. Workflow inputs never receive results.",
+                            "Chưa có mục dữ liệu Text có thể ghi. Tạo mục cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")
                     } else {
-                        Msg::Source("Choose an existing writable Text variable or create a Local when adding this action. Workflow inputs never receive results.",
-                            "Chọn biến Text có thể ghi hoặc tạo biến cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")
+                        Msg::Source("Choose an existing writable Text data item or create one when adding this action. Workflow inputs never receive results.",
+                            "Chọn mục dữ liệu Text có thể ghi hoặc tạo mục cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")
                     });
                     line.child(div().id("r4-save-result-to").debug_selector(|| "r4-save-result-to".into())
                         .role(Role::Heading).aria_level(2).aria_label(title).aria_description(description)
@@ -9171,8 +9212,8 @@ impl Studio {
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(locale.label(Msg::Source(
-                                    "The variable and this output change together when you apply.",
-                                    "Biến mới và đầu ra này cùng thay đổi khi bạn áp dụng.",
+                                    "The data item and this output change together when you apply.",
+                                    "Mục dữ liệu mới và đầu ra này cùng thay đổi khi bạn áp dụng.",
                                 ))),
                         ),
                 );
@@ -9209,8 +9250,8 @@ impl Studio {
                 } else if parse_first_local {
                     locale
                         .label(Msg::Source(
-                            "Name a new local JSON variable",
-                            "Đặt tên biến JSON cục bộ mới",
+                            "Name a new local JSON data item",
+                            "Đặt tên mục dữ liệu JSON cục bộ mới",
                         ))
                         .into()
                 } else if let Some(mode) = &row.text_modes {
@@ -9237,12 +9278,12 @@ impl Studio {
                         (Scalar::List, _) => locale.label(Msg::CreateLocalList).into(),
                         (Scalar::Date, _) => locale
                             .label(Msg::Source(
-                                "Create local Date variable",
-                                "Tạo biến Date cục bộ",
+                                "Create local Date data item",
+                                "Tạo mục dữ liệu Date cục bộ",
                             ))
                             .into(),
-                        (_, Locale::En) => "Create local Text variable".into(),
-                        (_, Locale::Vi) => "Tạo biến Text cục bộ".into(),
+                        (_, Locale::En) => "Create local Text data item".into(),
+                        (_, Locale::Vi) => "Tạo mục dữ liệu Text cục bộ".into(),
                     }
                 } else if saved_write_encoding
                     || (form.entry.file_write_text_insert()
@@ -9274,7 +9315,7 @@ impl Studio {
                 } else if row.choices.is_empty() {
                     match locale {
                         Locale::En => "No destination · activate to create one",
-                        Locale::Vi => "Chưa có biến đích · chọn để tạo biến",
+                        Locale::Vi => "Chưa có mục dữ liệu đích · chọn để tạo mục dữ liệu",
                     }
                     .into()
                 } else {
@@ -9451,6 +9492,9 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, choice_id)
+                        .when(log_message_field(form.entry).is_some(), |button| {
+                            button.debug_selector(|| "log-message-choice".into())
+                        })
                         .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
                         .children(form.exact_control_reveal(&row.focus))
@@ -9691,9 +9735,9 @@ impl Studio {
                             let base = mode_presentation::description(locale, mode, mode_has_variables);
                             let reason = if direct_mode {
                                 format!("{base} {}", locale.label(if mode_has_variables {
-                                    Msg::Source("Alt+V chooses Value; Alt+B chooses Variable.", "Alt+V chọn Giá trị; Alt+B chọn Biến.")
+                                    Msg::Source("Alt+V chooses Value; Alt+B chooses Data.", "Alt+V chọn Giá trị; Alt+B chọn Dữ liệu.")
                                 } else {
-                                    Msg::Source("Alt+V chooses Value. Alt+B is unavailable until a candidate exists.", "Alt+V chọn Giá trị. Alt+B chưa khả dụng khi không có biến phù hợp.")
+                                    Msg::Source("Alt+V chooses Value. Alt+B is unavailable until a candidate exists.", "Alt+V chọn Giá trị. Alt+B chưa khả dụng khi không có mục dữ liệu phù hợp.")
                                 }))
                             } else {
                                 base.to_owned()
@@ -9911,14 +9955,20 @@ impl Studio {
             }
             if let Some(painted) = local_switch {
                 let label = locale.label(if want_local {
-                    Msg::Source("New local variable · Alt+N", "Biến cục bộ mới · Alt+N")
+                    Msg::Source(
+                        "New local data item · Alt+N",
+                        "Mục dữ liệu cục bộ mới · Alt+N",
+                    )
                 } else {
-                    Msg::Source("Use existing variable · Alt+E", "Dùng biến có sẵn · Alt+E")
+                    Msg::Source(
+                        "Use existing data item · Alt+E",
+                        "Dùng mục dữ liệu có sẵn · Alt+E",
+                    )
                 });
                 let reason = locale.label(if want_local {
-                    Msg::Source("Stage a new Local Text variable. It is created only when Add succeeds.", "Soạn biến Text cục bộ mới. Biến chỉ được tạo khi Thêm thành công.")
+                    Msg::Source("Stage a new local Text data item. It is created only when Add succeeds.", "Soạn mục dữ liệu Text cục bộ mới. Mục này chỉ được tạo khi Thêm thành công.")
                 } else {
-                    Msg::Source("Return to the previous existing variable, if one was selected. The new local name remains in this form.", "Quay lại biến có sẵn đã chọn, nếu có. Tên biến cục bộ mới vẫn được giữ trong biểu mẫu.")
+                    Msg::Source("Return to the previous data item, if one was selected. The new local name remains in this form.", "Quay lại Dữ liệu có sẵn đã chọn, nếu có. Tên mục dữ liệu cục bộ mới vẫn được giữ trong biểu mẫu.")
                 });
                 let click = painted.clone();
                 let keyboard = painted.clone();

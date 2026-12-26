@@ -399,3 +399,21 @@ fn a_try_without_rows_keeps_the_columns_of_the_same_code(app: &mut TestAppContex
     assert_eq!(presses::apply(&studio, cx), None);
     assert!(saved(&studio, cx).0.results[0].columns.is_empty());
 }
+
+#[gpui::test]
+fn code_and_access_note_fit_beside_settings(app: &mut TestAppContext) {
+    for locale in [Locale::En, Locale::Vi] {
+        let (_studio, cx) = opened(app, locale);
+        for (width, height) in [(1024., 700.), (1920., 1080.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            settle(cx);
+            let code = cx.debug_bounds("script-code").unwrap();
+            let settings = cx.debug_bounds("table-form-settings").unwrap();
+            let note = cx.debug_bounds("script-rights").unwrap();
+            let run = cx.debug_bounds("script-try").unwrap();
+            assert!(code.size.width > settings.size.width);
+            assert!(note.right() <= code.right() && note.bottom() <= code.top());
+            assert!(run.top() >= code.bottom() && run.bottom() <= px(height));
+        }
+    }
+}

@@ -336,7 +336,7 @@ fn a_value_can_come_from_a_variable_of_the_right_type(cx: &mut TestAppContext) {
     exit(cx);
     studio.update_in(cx, |s, w, c| {
         let document = fresh_document(&serde_json::to_vec(&wire).unwrap());
-        s.replace_document(document, "With variables", w, c);
+        s.replace_document(document, "With data items", w, c);
         s.open_variables(w, c);
     });
     cx.simulate_keystrokes("alt-i");

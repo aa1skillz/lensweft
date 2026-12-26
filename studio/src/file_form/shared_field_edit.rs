@@ -480,7 +480,7 @@ impl Batch {
                 self.conflict.replace(Some((change, id, ordinal)));
                 return Err(locale.label(Msg::Source(
                     "A step cannot read its own destination.",
-                    "Một bước không thể đọc chính biến đích của nó.",
+                    "Một bước không thể đọc chính mục dữ liệu đích của nó.",
                 )));
             }
             let message = match error {
@@ -490,8 +490,8 @@ impl Batch {
                 ),
                 DraftEditError::Edit(EditError::InvalidBinding | EditError::InvalidScope) => {
                     Msg::Source(
-                        "This binding is not valid for all selected steps. Check the value and variable scope.",
-                        "Liên kết không hợp lệ cho tất cả các bước đã chọn. Kiểm tra giá trị và phạm vi biến.",
+                        "This binding is not valid for all selected steps. Check the value and data item scope.",
+                        "Liên kết không hợp lệ cho tất cả các bước đã chọn. Kiểm tra giá trị và phạm vi mục dữ liệu.",
                     )
                 }
                 _ => Msg::Source(

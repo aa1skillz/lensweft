@@ -598,8 +598,8 @@ impl Draft {
         self.insert_configured_with_diagnostic(&target.slot, action, local)
             .map_err(|error| match error {
                 DraftEditError::Edit(EditError::InvalidVariableName) => Msg::Source(
-                    "Enter a unique local variable name without control characters.",
-                    "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                    "Enter a unique local data item name without control characters.",
+                    "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
                 ),
                 other => bounded_authoring_error(other),
             })
@@ -2793,7 +2793,7 @@ pub fn node_detail(node: &Node) -> &str {
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Variable(_),
             ..
-        } => "Condition · Boolean variable",
+        } => "Condition · Boolean data item",
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Rules(_),
             ..

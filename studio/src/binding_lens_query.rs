@@ -1,5 +1,5 @@
-//! On-demand authored variable references. Only supported form fields get
-//! navigable rows; a declared JSON destination is a read-only hint.
+//! On-demand authored variable references. Only supported form fields can
+//! open Properties; a declared JSON destination is a read-only hint.
 //! Both arms of an If are visited. No runtime values are inspected.
 
 use super::portable_json_draft::declares_output;
@@ -49,13 +49,15 @@ pub(super) struct Lens {
     pub(super) variable: Variable,
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
+    pub(super) field_total: usize,
+    pub(super) fields_before_page: usize,
     pub(super) typed_if_conditions: usize,
     /// Loops that repeat over this list, or declare it as their item.
     pub(super) loops: usize,
     /// Steps that give this to a subflow, or get it from one.
     pub(super) calls: usize,
     /// Steps that use it in a way that has no row above, such as the two tables
-    /// of a Join. The first ones, and how many there are.
+    /// of a Join. The declaration page's rows, or the first few for a field visit.
     pub(super) steps: Vec<StepUse>,
     pub(super) more_steps: usize,
     pub(super) json_declared_target: bool,
@@ -66,6 +68,15 @@ pub(super) struct Lens {
 }
 
 impl Lens {
+    pub(super) fn shown_count(&self) -> usize {
+        self.uses.len()
+            + if matches!(&self.origin, Origin::Variables) {
+                self.steps.len()
+            } else {
+                0
+            }
+    }
+
     pub(super) fn page(&self) -> usize {
         self.page
     }
@@ -77,8 +88,8 @@ impl Lens {
     pub(super) fn shown_range(&self) -> (usize, usize) {
         let start = self.page * ROW_LIMIT;
         (
-            start + usize::from(!self.uses.is_empty()),
-            start + self.uses.len(),
+            start + usize::from(self.shown_count() != 0),
+            start + self.shown_count(),
         )
     }
 
@@ -126,7 +137,7 @@ pub(super) struct StepUse {
 #[derive(Clone)]
 pub(super) struct Usage {
     pub(super) node: Id,
-    /// One-based position among all Action nodes in document order.
+    /// One-based position among all steps in authored order.
     pub(super) ordinal: usize,
     pub(super) entry: &'static Entry,
     pub(super) field_index: usize,
@@ -463,7 +474,7 @@ pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
 }
 
 /// Re-resolve a bounded authoring context, never filter the already truncated
-/// list. Global action ordinals stay comparable in both scope modes.
+/// list. Global step ordinals stay comparable in both scope modes.
 pub(super) fn inspect_in_origin_branch(draft: &Draft, lens: &Lens, enabled: bool) -> Option<Lens> {
     if !lens.is_current(draft) {
         return None;
@@ -528,10 +539,11 @@ fn inspect_page_with_find(
     };
     let next = collect_with_find(draft, variable, origin, branch, page, search);
     (next.total == lens.total
+        && next.field_total == lens.field_total
         && next.typed_if_conditions == lens.typed_if_conditions
         && next.loops == lens.loops
         && next.calls == lens.calls
-        && next.steps == lens.steps
+        && (matches!(&lens.origin, Origin::Variables) || next.steps == lens.steps)
         && next.origin_branch == lens.origin_branch
         && page < next.pages())
     .then_some(next)
@@ -545,6 +557,26 @@ fn collect(
     page: usize,
 ) -> Lens {
     collect_with_find(draft, variable, origin, branch, page, None)
+}
+
+fn record_step_use(
+    steps: &mut Vec<StepUse>,
+    more_steps: &mut usize,
+    total: &mut usize,
+    skip: usize,
+    declaration: bool,
+    step: StepUse,
+) {
+    if declaration {
+        *total += 1;
+        if *total > skip && *total - skip <= ROW_LIMIT {
+            steps.push(step);
+        }
+    } else if steps.len() < ROW_LIMIT {
+        steps.push(step);
+    } else {
+        *more_steps += 1;
+    }
 }
 
 fn collect_with_find(
@@ -565,6 +597,9 @@ fn collect_with_find(
     let mut uses = Vec::new();
     let skip = page.saturating_mul(ROW_LIMIT);
     let mut total = 0;
+    let mut field_total = 0;
+    let mut fields_before_page = 0;
+    let declaration = matches!(&origin, Origin::Variables);
     let mut typed_if_conditions = 0;
     let mut loops = 0;
     let mut calls = 0;
@@ -602,6 +637,26 @@ fn collect_with_find(
         if !rest.is_empty() {
             pending.push(Walk::Nodes(rest));
         }
+        ordinal += 1;
+        // A structural step has no editable field. Count it once per
+        // declaration, even if several arguments refer to the same ID.
+        let mut record_declaration = |reads, writes| {
+            if declaration {
+                record_step_use(
+                    &mut steps,
+                    &mut more_steps,
+                    &mut total,
+                    skip,
+                    declaration,
+                    StepUse {
+                        node: node.id().clone(),
+                        ordinal,
+                        reads,
+                        writes,
+                    },
+                );
+            }
+        };
         match node {
             Node::If {
                 id,
@@ -630,6 +685,9 @@ fn collect_with_find(
                         .any(|id| *id == variable.id)
                 {
                     loops += 1;
+                    if *items == variable.id {
+                        record_declaration(true, false);
+                    }
                 }
                 pending.push(Walk::Enter(body, id, BranchArm::Body));
             }
@@ -644,24 +702,27 @@ fn collect_with_find(
                 {
                     // Count a real conditioned read without adding an editable Catalog row.
                     typed_if_conditions += 1;
+                    record_declaration(true, false);
                 }
                 pending.push(Walk::Enter(else_body, id, BranchArm::Else));
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
-            // Its form is not one of the catalog, so it has no row to go to.
             Node::Call {
                 inputs, outputs, ..
             } => {
-                ordinal += 1;
-                let given = |one: &Input| matches!(one, Input::Variable(id) if *id == variable.id);
-                if (branch.is_none() || arms.last().is_some_and(|(_, _, active)| *active))
-                    && (inputs.values().any(given) || outputs.values().any(|id| *id == variable.id))
-                {
+                if branch.is_some() && !arms.last().is_some_and(|(_, _, active)| *active) {
+                    continue;
+                }
+                let reads = inputs
+                    .values()
+                    .any(|one| matches!(one, Input::Variable(id) if *id == variable.id));
+                let writes = outputs.values().any(|id| *id == variable.id);
+                if reads || writes {
                     calls += 1;
+                    record_declaration(reads, writes);
                 }
             }
             Node::Action { id, action } => {
-                ordinal += 1;
                 if matches!(&origin, Origin::Field { node, .. } if node == id) {
                     origin_branch = arms.last().map(|(owner, arm, _)| BranchKey {
                         owner: (*owner).clone(),
@@ -695,16 +756,19 @@ fn collect_with_find(
                     writes &= field.role != Role::Output;
                 }
                 if reads || writes {
-                    if steps.len() < ROW_LIMIT {
-                        steps.push(StepUse {
+                    record_step_use(
+                        &mut steps,
+                        &mut more_steps,
+                        &mut total,
+                        skip,
+                        declaration,
+                        StepUse {
                             node: id.clone(),
                             ordinal,
                             reads,
                             writes,
-                        });
-                    } else {
-                        more_steps += 1;
-                    }
+                        },
+                    );
                 }
                 let Some((entry, bindings)) = shown else {
                     continue;
@@ -717,7 +781,11 @@ fn collect_with_find(
                             search.record(id, ordinal, entry, field_index, field, total);
                         }
                         total += 1;
-                        if total > skip && uses.len() < ROW_LIMIT {
+                        field_total += 1;
+                        if total <= skip {
+                            fields_before_page += 1;
+                        }
+                        if total > skip && total - skip <= ROW_LIMIT {
                             let location = arms.last().map(|(_, nearest, _)| BranchLocation {
                                 nearest: *nearest,
                                 enclosing: arms.iter().rev().nth(1).map(|(_, arm, _)| *arm),
@@ -743,6 +811,8 @@ fn collect_with_find(
         variable: variable.clone(),
         uses,
         total,
+        field_total,
+        fields_before_page,
         typed_if_conditions,
         loops,
         calls,
@@ -791,6 +861,114 @@ mod tests {
         });
         let doc = WorkflowDocument::with_variables(id("flow"), 7, body, vars.into()).unwrap();
         Draft::new(WorkflowDraft::new("Test", EditorSession::new(doc)))
+    }
+
+    #[test]
+    fn declaration_pages_count_read_only_uses_and_keep_real_zero() {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+        let OpenedWorkflow::Editable(example) =
+            decode(include_bytes!("../samples/start-list.lwflow")).unwrap()
+        else {
+            panic!("list example must be editable");
+        };
+        let source = example.editor().document();
+        let mut nodes = source.body().to_vec();
+        let Node::ForEach { body, .. } = &mut nodes[1] else {
+            panic!("list example must have a loop");
+        };
+        let Node::Action { action, .. } = &body[0] else {
+            panic!("loop must log its item");
+        };
+        let action = action.clone();
+        *body = (0..=ROW_LIMIT)
+            .map(|i| Node::Action {
+                id: id(&format!("log_{i}")),
+                action: action.clone(),
+            })
+            .collect();
+        let document = WorkflowDocument::with_variables(
+            source.id().clone(),
+            source.revision(),
+            nodes,
+            source.variables().to_vec(),
+        )
+        .unwrap();
+        let example = Draft::new(WorkflowDraft::new("List", EditorSession::new(document)));
+        let first = inspect_declaration(&example, &id("name")).unwrap();
+        assert_eq!((first.total, first.shown_range()), (65, (1, 64)));
+        assert!(first.uses.is_empty());
+        assert_eq!(first.steps[0].ordinal, 3);
+        let second = inspect_lens_page(&example, &first, 1).unwrap();
+        assert_eq!((second.total, second.shown_range()), (65, (65, 65)));
+        assert!(second.uses.is_empty());
+        assert_eq!(second.steps[0].node, id("log_64"));
+        assert_eq!(second.steps[0].ordinal, 67);
+        assert!(inspect_lens_page(&example, &second, 2).is_none());
+        let empty = inspect_declaration(&draft(vec![]), &id("temp")).unwrap();
+        assert_eq!((empty.total, empty.shown_range()), (0, (0, 0)));
+    }
+
+    #[test]
+    fn declaration_pages_count_if_and_call_once_per_step_and_exact_id() {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        use serde_json::json;
+
+        let flag = json!({"kind":"variable","id":"flag"});
+        let mut body: Vec<_> = (0..ROW_LIMIT)
+            .map(|i| {
+                json!({"kind":"if","version":2,"id":format!("if_{i}"),
+                "condition":flag,"then":[],"else":[]})
+            })
+            .collect();
+        body.push(
+            json!({"kind":"call","version":1,"id":"call","subflow":"sub",
+            "inputs":{"given":flag,"again":flag},"outputs":{"made":"result"}}),
+        );
+        let wire = json!({
+            "schema_version":1,"workflow_id":"main","name":"Main","revision":0,
+            "variables":[
+                {"id":"flag","name":"Flag","type":"Boolean","scope":"input"},
+                {"id":"other","name":"Flag","type":"Boolean","scope":"input"},
+                {"id":"result","name":"Result","type":"Text","scope":"output"}],
+            "resources":[],"layout":{"positions":{}},"body":body,
+            "subflows":[{"id":"sub","name":"Sub","layout":{"positions":{}},
+                "variables":[
+                    {"id":"given","name":"Given","type":"Boolean","scope":"input"},
+                    {"id":"again","name":"Again","type":"Boolean","scope":"input"},
+                    {"id":"made","name":"Made","type":"Text","scope":"output"}],
+                "body":[{"kind":"action","id":"inside","action":"text.trim","version":1,
+                    "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" x "}}},
+                    "outputs":{"text":"made"}}]}]
+        });
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable subflow fixture");
+        };
+        let draft = Draft::new(flow);
+        let first = inspect_declaration(&draft, &id("flag")).unwrap();
+        assert_eq!((first.typed_if_conditions, first.calls), (64, 1));
+        assert_eq!((first.total, first.shown_range()), (65, (1, 64)));
+        assert_eq!(first.field_total, 0);
+        assert_eq!(first.steps[63].node, id("if_63"));
+        assert!(first.steps.iter().all(|step| step.reads && !step.writes));
+        let last = inspect_lens_page(&draft, &first, 1).unwrap();
+        assert_eq!(last.shown_range(), (65, 65));
+        let output = inspect_declaration(&draft, &id("result")).unwrap();
+        assert_eq!(output.total, 1);
+        for (lens, reads) in [(&last, true), (&output, false)] {
+            assert!(lens.uses.is_empty());
+            assert_eq!(
+                lens.steps,
+                [StepUse {
+                    node: id("call"),
+                    ordinal: 65,
+                    reads,
+                    writes: !reads,
+                }]
+            );
+        }
+        assert_eq!(inspect_declaration(&draft, &id("other")).unwrap().total, 0);
     }
 
     #[test]
@@ -883,10 +1061,10 @@ mod tests {
         assert_eq!(
             rows,
             [
-                (1, "first", "text.trim", 0),
-                (3, "replace", "text.replace", 0),
-                (3, "replace", "text.replace", 1),
-                (4, "last", "text.trim", 0),
+                (2, "first", "text.trim", 0),
+                (5, "replace", "text.replace", 0),
+                (5, "replace", "text.replace", 1),
+                (6, "last", "text.trim", 0),
             ]
         );
         assert!(inspect(&d, 2).is_none());

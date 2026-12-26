@@ -11,9 +11,6 @@ const PLUS: f32 = 24.;
 /// Where the search field, the names of the families and the rows begin.
 const EDGE: f32 = 12.;
 
-/// The list as a whole, for what shows only while the pointer is away.
-const LIST: &str = "library-list";
-
 type ActionId = (&'static str, u32);
 
 impl Studio {
@@ -171,52 +168,37 @@ impl Studio {
             this.library_selected = None;
             this.add_library_entry(entry, revision, w, cx);
         };
-        let mark = || {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .border_1()
-                .border_color(rgb(theme.control_outline))
-                .bg(rgb(theme.workspace))
-                .child(Icon::Plus.glyph(theme.ink).size(px(14.)))
-        };
-        // The ground of the plus is always there, so it always learns that the
-        // pointer left. Only the drawing comes and goes. The row around it is
-        // the one control for the keyboard and a screen reader; its name
-        // already says where the step goes.
+        // The visible plus adds directly. The row remains the single keyboard
+        // and accessibility control, with the destination in its name.
         let plus = div()
             .id(("library-add", entry.version as usize))
             .debug_selector(move || row_selector("library-add", entry))
             .relative()
             .flex_none()
             .size(px(PLUS))
-            // The chosen row shows it while the pointer is not in the list,
-            // so there is never more than one.
-            .when(present, |plus| {
-                plus.child(mark().group_hover(LIST, |style| style.invisible()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(if present {
+                theme.accent
+            } else {
+                theme.control_outline
+            }))
+            .bg(rgb(theme.workspace))
+            .group_hover(hover.clone(), move |style| {
+                style.border_color(rgb(theme.accent))
             })
-            .child(
-                mark()
-                    .invisible()
-                    .group_hover(hover.clone(), |style| style.visible())
-                    .hover(move |style| style.bg(rgb(theme.hover))),
-            )
+            .hover(move |style| style.bg(rgb(theme.hover)))
+            .child(Icon::Plus.glyph(theme.ink).size(px(14.)))
             .tooltip(super::super::commands::tip(theme, place))
             // A press here is not the start of a drag of the row.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(move |this, on: &bool, _, cx| this.aim_library(id, *on, cx)))
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
+            .on_click(cx.listener(move |this, _, w, cx| {
                 cx.stop_propagation();
-                // A finger has no hover: it meets a plus on the chosen row only.
-                if matches!(event, gpui::ClickEvent::Touch(_)) && !present {
-                    this.choose_library_row(id, w, cx);
-                } else {
-                    add(this, w, cx);
-                }
+                add(this, w, cx);
             }));
         let pressed = cx.entity().downgrade();
         button(theme, id)
@@ -648,7 +630,6 @@ impl Studio {
         let place = draft.map(|draft| self.library_place(draft));
         let mut list = div()
             .id("library-scroll")
-            .group(LIST)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

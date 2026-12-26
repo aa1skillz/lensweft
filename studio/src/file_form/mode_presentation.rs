@@ -9,20 +9,20 @@ pub(super) fn description(
 ) -> &'static str {
     locale.label(match (mode.allow_unset, has_variables) {
         (true, true) => Msg::Source(
-            "Cycle Unset, Value and Variable. Expression and Resource are unavailable: this editor cannot author those bindings.",
-            "Chuyển giữa Chưa đặt, Giá trị và Biến. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
+            "Cycle Unset, Value and Data. Expression and Resource are unavailable: this editor cannot author those bindings.",
+            "Chuyển giữa Chưa đặt, Giá trị và Dữ liệu. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
         ),
         (true, false) => Msg::Source(
-            "Cycle Unset and Value. Variable is unavailable: no eligible declaration. Expression and Resource cannot be authored here.",
-            "Chuyển giữa Chưa đặt và Giá trị. Biến chưa khả dụng: không có khai báo phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
+            "Cycle Unset and Value. Data is unavailable: no eligible item. Expression and Resource cannot be authored here.",
+            "Chuyển giữa Chưa đặt và Giá trị. Dữ liệu chưa khả dụng: không có mục phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
         ),
         (false, true) => Msg::Source(
-            "Cycle Value and Variable. Expression and Resource are unavailable: this editor cannot author those bindings.",
-            "Chuyển giữa Giá trị và Biến. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
+            "Cycle Value and Data. Expression and Resource are unavailable: this editor cannot author those bindings.",
+            "Chuyển giữa Giá trị và Dữ liệu. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
         ),
         (false, false) => Msg::Source(
-            "Value only. Variable is unavailable: no eligible declaration. Expression and Resource cannot be authored here.",
-            "Chỉ Giá trị. Biến chưa khả dụng: không có khai báo phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
+            "Value only. Data is unavailable: no eligible item. Expression and Resource cannot be authored here.",
+            "Chỉ Giá trị. Dữ liệu chưa khả dụng: không có mục phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
         ),
     })
 }
@@ -51,8 +51,8 @@ pub(super) fn content(
         )
     } else {
         Msg::Source(
-            "Variable / Expression / Resource · unavailable",
-            "Biến / Biểu thức / Tài nguyên · chưa hỗ trợ",
+            "Data / Expression / Resource · unavailable",
+            "Dữ liệu / Biểu thức / Tài nguyên · chưa hỗ trợ",
         )
     });
     div()

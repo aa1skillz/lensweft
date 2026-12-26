@@ -82,6 +82,11 @@ impl Studio {
         let parts = Parts::new(theme, Density::Comfortable);
         let bounds = Self::table_form_bounds(window);
         let compact = Self::compact(window);
+        // Give code the wider column even at the minimum side-by-side width.
+        let settings_width = match form.kind {
+            Kind::Script(_) => 352.,
+            _ => WIDTH,
+        };
         let (title, place) = self.table_form_heading(picker, form);
         let sheet = div()
             .id("table-form")
@@ -111,9 +116,9 @@ impl Studio {
                     .min_h_0()
                     .when(!compact || !form.shows_rows, |body| {
                         let settings = self.table_form_settings(form, parts, cx);
-                        body.child(
-                            settings.when(!compact, |side| side.flex_none().w(px(WIDTH)).h_full()),
-                        )
+                        body.child(settings.when(!compact, |side| {
+                            side.flex_none().w(px(settings_width)).h_full()
+                        }))
                     })
                     .when(!compact || form.shows_rows, |body| {
                         body.child(self.rows_side(form, !compact, theme, cx))
@@ -468,9 +473,9 @@ impl Studio {
             .is_some_and(|p| p.saved_table.is_some());
         let (button, gone, again, icon) = match form.kind {
             Kind::Compose(_) | Kind::Formula(_) => (
-                say("Use a variable that is there", "Dùng biến đã có"),
-                say("Variable not found", "Không tìm thấy biến"),
-                say("Make a new variable", "Tạo biến mới"),
+                say("Use existing data", "Dùng dữ liệu hiện có"),
+                say("Data item not found", "Không tìm thấy mục dữ liệu"),
+                say("Make a new data item", "Tạo mục dữ liệu mới"),
                 Icon::Variable,
             ),
             _ => (
@@ -554,6 +559,9 @@ impl Studio {
             .gap(px(metrics::SPACE_14))
             .px_4()
             .py_4()
+            .when(matches!(form.kind, Kind::Script(_)), |side| {
+                side.gap_2().py_3()
+            })
             .children(blocks)
             .children(results)
     }
