@@ -467,7 +467,7 @@ fn a_subflow_is_changed_in_its_own_draft() {
 }
 
 #[test]
-fn a_call_loses_what_its_subflow_no_longer_has() {
+fn a_call_rejects_when_its_subflow_loses_mapped_ports() {
     let mut document = good();
     document["body"].as_array_mut().unwrap().remove(1);
     let mut draft = open(&document).unwrap();
@@ -476,12 +476,10 @@ fn a_call_loses_what_its_subflow_no_longer_has() {
         "variables": [var("day", "Date", "input")], "body": []});
     let source = open(&flow(json!([other]), json!([]), json!([]))).unwrap();
     let other = source.editor().document().subflows().to_vec();
-    set(&mut draft, other.clone()).unwrap();
-    let now = saved(&draft);
-    assert_eq!(now["body"][0]["inputs"], json!({}));
-    assert_eq!(now["body"][0]["outputs"], json!({}));
-    assert_eq!(saved(&open(&now).unwrap()), now);
-    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(
+        set(&mut draft, other.clone()),
+        Err(EditError::InvalidBinding)
+    );
     assert_eq!(content(&draft), before);
 
     // Not when a later step reads the result.

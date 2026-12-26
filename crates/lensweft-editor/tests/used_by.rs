@@ -1,7 +1,7 @@
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, WorkflowDraft},
-    Action, CatalogAction, Command, EditError, Id, MessagePart, Node, Scalar, Scope, Variable,
-    WorkflowDocument,
+    Action, CatalogAction, Command, EditError, Id, Input, MessagePart, Node, Scalar, Scope,
+    Variable, WorkflowDocument,
 };
 use serde_json::json;
 
@@ -306,20 +306,14 @@ fn a_same_named_replacement_output_does_not_inherit_a_call_mapping() {
             },
         })
         .unwrap();
-    parent
-        .dispatch(Command::SetSubflows {
-            workflow: id("flow"),
-            revision: 1,
-            subflows: vec![child.as_subflow()],
-        })
-        .unwrap();
-    let saved = content(&parent);
-    assert_eq!(saved["body"][0]["outputs"], json!({}));
-    assert_eq!(saved["subflows"][0]["body"][0]["outputs"]["text"], "out");
-    let OpenedWorkflow::Editable(back) = decode(&parent.to_bytes().unwrap()).unwrap() else {
-        panic!("editable workflow")
-    };
-    assert_eq!(content(&back), saved);
+    let before = content(&parent);
+    let result = parent.dispatch(Command::SetSubflows {
+        workflow: id("flow"),
+        revision: 1,
+        subflows: vec![child.as_subflow()],
+    });
+    assert_eq!(result, Err(EditError::InvalidBinding));
+    assert_eq!(content(&parent), before);
 }
 
 #[test]
@@ -338,19 +332,88 @@ fn a_replacement_input_cannot_inherit_a_call_binding_by_reusing_a_removed_id() {
             scope: Scope::Input,
         },
     };
-    let result = child.dispatch(replacement);
+    let replacement_result = child.dispatch(replacement);
+    let before = content(&parent);
+    let result = parent.dispatch(Command::SetSubflows {
+        workflow: id("flow"),
+        revision: 1,
+        subflows: vec![child.as_subflow()],
+    });
+    assert_eq!(result, Err(EditError::InvalidBinding));
+    assert_eq!(content(&parent), before);
+    assert_eq!(replacement_result, Err(EditError::InvalidId));
+}
+
+#[test]
+fn an_unmapped_removed_port_is_allowed() {
+    let mut parent = call_draft();
+    parent
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: 1,
+            node_id: id("call"),
+            inputs: [(id("first"), Input::Variable(id("source")))].into(),
+            outputs: [(id("out"), id("dest"))].into(),
+        })
+        .unwrap();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child
+        .dispatch(remove(
+            "tidy",
+            child.editor().document().revision(),
+            "second",
+        ))
+        .unwrap();
     parent
         .dispatch(Command::SetSubflows {
             workflow: id("flow"),
-            revision: 1,
+            revision: parent.editor().document().revision(),
             subflows: vec![child.as_subflow()],
         })
         .unwrap();
+    let saved = content(&parent);
     assert_eq!(
-        content(&parent)["body"][0]["inputs"],
-        json!({"first":{"kind":"variable","id":"source"}})
+        saved["body"][0]["inputs"],
+        json!({
+            "first": {"kind": "variable", "id": "source"}
+        })
     );
-    assert_eq!(result, Err(EditError::InvalidId));
+}
+
+#[test]
+fn a_literal_mapping_to_a_removed_port_is_rejected() {
+    let mut parent = call_draft();
+    parent
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: 1,
+            node_id: id("call"),
+            inputs: [
+                (id("first"), Input::Text("literal".into())),
+                (id("second"), Input::Text("still mapped".into())),
+            ]
+            .into(),
+            outputs: [(id("out"), id("dest"))].into(),
+        })
+        .unwrap();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child
+        .dispatch(remove(
+            "tidy",
+            child.editor().document().revision(),
+            "second",
+        ))
+        .unwrap();
+    let before = content(&parent);
+    assert_eq!(
+        parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            subflows: vec![child.as_subflow()],
+        }),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(content(&parent), before);
 }
 
 #[test]
@@ -425,6 +488,23 @@ fn copied_call_cannot_bind_a_replacement_input_after_reopening_the_subflow() {
             child.editor().document().revision(),
             "second",
         ))
+        .unwrap();
+    assert_eq!(
+        parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            subflows: vec![child.as_subflow()],
+        }),
+        Err(EditError::InvalidBinding)
+    );
+    parent
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            node_id: id("call"),
+            inputs: [(id("first"), Input::Variable(id("source")))].into(),
+            outputs: [(id("out"), id("dest"))].into(),
+        })
         .unwrap();
     apply(&mut parent, &child);
 
