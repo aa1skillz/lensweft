@@ -845,3 +845,75 @@ fn a_call_in_an_earlier_loop_round_owns_the_result_even_without_a_preview() {
         );
     }
 }
+
+#[test]
+fn catch_break_keeps_the_table_from_the_earlier_round() {
+    caught_table_round("break", false);
+}
+
+#[test]
+fn catch_continue_keeps_the_table_from_the_earlier_round() {
+    caught_table_round("continue", false);
+}
+
+#[test]
+fn outer_rollback_discards_nested_writes_from_every_attempt() {
+    caught_table_round("continue", true);
+}
+
+fn caught_table_round(jump: &str, nested: bool) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::json;
+
+    let read = json!({"id":"read","kind":"action","action":"csv.read","version":1,
+        "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}}},
+        "outputs":{"table":"table"}});
+    let write = if nested {
+        json!({"id":"inner","kind":"try","version":1,"attempts":1,"wait_seconds":0,
+            "body":[read],"catch":[]})
+    } else {
+        read
+    };
+    // Only the second item grows beyond the text limit, after the table was written.
+    let attempts = if nested { 2 } else { 1 };
+    let wire = serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"export","name":"Export","revision":1,
+        "resources":[],"layout":{"positions":{}},"subflows":[],
+        "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"},
+            {"id":"parts","name":"Parts","type":"List","scope":"local"},
+            {"id":"item","name":"Item","type":"Text","scope":"local"},
+            {"id":"text","name":"Text","type":"Text","scope":"local"}],
+        "body":[{"id":"split","kind":"action","action":"text.split","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a,bbbbbbbbbbbb"}},
+                "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},
+            "outputs":{"parts":"parts"}},
+            {"id":"each","kind":"for_each","items":"parts","item":"item","body":[
+                {"id":"outer","kind":"try","version":1,"attempts":attempts,"wait_seconds":0,
+                    "body":[write,{"id":"grow","kind":"action","action":"text.replace","version":1,
+                        "inputs":{"text":{"kind":"variable","id":"item"},
+                            "from":{"kind":"literal","value":{"type":"Text","value":"b"}},
+                            "to":{"kind":"literal","value":{"type":"Text","value":"x".repeat(2000)}}},
+                        "outputs":{"text":"text"}}],
+                    "catch":[{"kind":jump,"id":"jump","version":1}]}]}]
+    }))
+    .unwrap();
+    let OpenedWorkflow::Editable(flow) = decode(&wire).unwrap() else {
+        panic!("editable workflow")
+    };
+    let report = result_export::tests::run_fixture(b"Item\nTea\n", &wire);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.outputs[0].0, id("table"));
+    assert!(report.tables.is_empty());
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .filter(|event| event.node == id("read") && event.phase == Phase::Completed)
+            .count(),
+        attempts + 1
+    );
+    assert_eq!(
+        rounds(&Draft::new(flow), &report)[&id("table")],
+        Round::Earlier
+    );
+}
