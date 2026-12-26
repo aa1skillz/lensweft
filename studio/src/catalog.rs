@@ -373,7 +373,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 97]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -540,6 +540,14 @@ static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
             lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
             Group::Data,
         ),
+        Entry {
+            title: Msg::Source("Python script", "Mã Python"),
+            ..pure::version(
+                lensweft_catalog::SCRIPT_PYTHON_ID,
+                lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION,
+                Group::Data,
+            )
+        },
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
@@ -2279,7 +2287,7 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
-        if self.runs_script() || self.calculates_value() {
+        if self.has_script_form() || self.calculates_value() {
             return true;
         }
         if self.typed_pure_form() {
@@ -2918,6 +2926,7 @@ mod tests {
             "list.slice",
             "list.reverse",
             lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+            lensweft_catalog::SCRIPT_PYTHON_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
@@ -2955,6 +2964,9 @@ mod tests {
                 lensweft_catalog::DATE_NOW_ID => 2,
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID => {
                     lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION
+                }
+                lensweft_catalog::SCRIPT_PYTHON_ID => {
+                    lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION
                 }
                 _ => 1,
             };
@@ -3130,7 +3142,9 @@ mod tests {
                         Output("text"),
                     ]
                 }
-                lensweft_catalog::SCRIPT_JAVASCRIPT_ID => &[Input("script"), Output("results")],
+                lensweft_catalog::SCRIPT_JAVASCRIPT_ID | lensweft_catalog::SCRIPT_PYTHON_ID => {
+                    &[Input("script"), Output("results")]
+                }
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
@@ -3168,6 +3182,7 @@ mod tests {
                     entry.id,
                     "system.log"
                         | lensweft_catalog::SCRIPT_JAVASCRIPT_ID
+                        | lensweft_catalog::SCRIPT_PYTHON_ID
                         | "text.case"
                         | "text.length"
                         | "text.compare"

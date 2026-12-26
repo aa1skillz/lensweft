@@ -9,7 +9,7 @@ const HEADING: Msg = Msg::Source(
     "What do you want to automate?",
     "Bạn muốn tự động hóa việc gì?",
 );
-const SEARCH: Msg = Msg::Source("Search workflows", "Tìm quy trình");
+const SEARCH: Msg = Msg::Source("Search workflows and templates", "Tìm quy trình và mẫu");
 const OPEN: Msg = Msg::Source("Open…", "Mở…");
 const NEW: Msg = Msg::Source("New workflow", "Quy trình mới");
 const RECENT: Msg = Msg::Source("Recent", "Gần đây");
@@ -23,8 +23,11 @@ const GONE: Msg = Msg::Source("File not found", "Không tìm thấy tệp");
 const IS_OPEN: Msg = Msg::Source("Open now", "Đang mở");
 const UNSAVED: Msg = Msg::Source("Open now, not saved", "Đang mở, chưa lưu");
 const CHANGED: Msg = Msg::Source("Open now, unsaved changes", "Đang mở, có thay đổi chưa lưu");
-const NOTHING: Msg = Msg::Source("Nothing with these words", "Không có gì khớp với từ này");
-const CLEAR: Msg = Msg::Source("Clear search", "Xóa từ tìm");
+const NOTHING: Msg = Msg::Source(
+    "No matching workflows or templates",
+    "Không tìm thấy quy trình hoặc mẫu phù hợp",
+);
+const CLEAR: Msg = Msg::Source("Clear search", "Xóa nội dung tìm kiếm");
 
 /// The entries with their words, and with the icons alone.
 const SIDE: f32 = 208.;
@@ -34,7 +37,7 @@ const WIDE: i32 = 900;
 const ENTRY: f32 = 36.;
 const ROW: f32 = 46.;
 /// Lines longer than this are hard to follow to their end.
-const MEASURE: f32 = 860.;
+const MEASURE: f32 = 1040.;
 const FIND_WIDTH: f32 = 420.;
 const LOGO: f32 = 24.;
 
@@ -390,6 +393,15 @@ impl Studio {
             .when(!starts.is_empty(), |content| {
                 content
                     .child(heading(START))
+                    .child(
+                        div()
+                            .pb(px(metrics::SPACE_12))
+                            .text_color(rgb(theme.muted))
+                            .child(locale.label(Msg::Source(
+                                "Open a copy without running it. Workflow and variable names stay in English.",
+                                "Mở bản sao mà không chạy. Tên quy trình và tên biến trong mẫu vẫn giữ nguyên tiếng Anh.",
+                            ))),
+                    )
                     .child(self.home_cards(home, &starts, shell, theme, cx))
             })
             .when(nothing, |content| {
@@ -756,7 +768,7 @@ impl Studio {
                 .flex_col()
                 .items_start()
                 .gap(px(metrics::SPACE_10))
-                .p(px(metrics::SPACE_14))
+                .p(px(metrics::SPACE_20))
                 .rounded(px(metrics::CARD_RADIUS))
                 .border_color(rgb(theme.border))
                 .hover(move |card| card.bg(rgb(theme.hover)))
@@ -772,12 +784,13 @@ impl Studio {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .w_full()
+                        .gap(px(4.))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(
                             div()
-                                .text_size(px(shell.caption))
-                                .text_color(rgb(theme.muted))
+                                .text_size(px(shell.font))
+                                .text_color(rgb(theme.ink))
                                 .child(line),
                         ),
                 )

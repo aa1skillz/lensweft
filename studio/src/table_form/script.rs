@@ -1,9 +1,8 @@
-//! Run JavaScript: what goes into the code, the code, and what comes out of it.
-//! The code runs only when the user asks for it with Try, and has no file and no
-//! network then or in a run.
+//! Typed script inputs, source and outputs. Only pure JavaScript has Try.
+//! Python is saved as data and must never enter the JavaScript preview.
 use super::*;
 use crate::{
-    catalog::{Msg, fold_search},
+    catalog::{Entry, Msg, fold_search, registered_entry},
     code_editor::{CodeDraft, Language, Request, Source},
     ui::{
         parts::{Button, Density, Parts, State},
@@ -13,8 +12,8 @@ use crate::{
 use lensweft_editor::{
     Bindings, Input, PriorTextTarget,
     script::{
-        DEFAULT_SECONDS, Given, MAX_CODE_BYTES, MAX_NAMES, MAX_RESULT_COLUMNS, Returned,
-        SCRIPT_STEP, ScriptSetting, is_name,
+        DEFAULT_SECONDS, Given, MAX_CODE_BYTES, MAX_NAMES, MAX_RESULT_COLUMNS, PYTHON_STEP,
+        Returned, SCRIPT_STEP, ScriptSetting, is_name, script_step_for,
     },
     workflow::{
         DraftEditError, OpenedWorkflow,
@@ -29,8 +28,10 @@ use lensweft_script::{Kind as Made, Problem as Fault};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use view::{Choices, Named, Pick, item_card, problem_line};
 
-pub(super) const ID: &str = SCRIPT_STEP.0;
-pub(super) const NAME: Msg = Msg::Source("Run JavaScript", "Chạy JavaScript");
+const PYTHON_STATUS: Msg = Msg::Source(
+    "You can save Python code here, but Studio cannot run it. External Python is not sandboxed and can access files and the network with your permissions.",
+    "Bạn có thể lưu mã Python ở đây. Studio chưa chạy được Python. Python bên ngoài không có sandbox và có thể truy cập tệp và mạng với quyền của bạn.",
+);
 /// The name in the code of the first result of a new step.
 const FIRST_RESULT: &str = "result";
 /// How much of a long text one value shows.
@@ -132,6 +133,7 @@ struct Last {
 }
 
 pub(super) struct Script {
+    pub(super) entry: &'static Entry,
     editor: CodeDraft,
     inputs: Vec<Goes>,
     results: Vec<Comes>,
@@ -159,13 +161,10 @@ pub(super) struct Tried {
     pub(super) rounds: usize,
 }
 
-fn is_this(action: &Action) -> bool {
-    (action.id(), action.version()) == SCRIPT_STEP
-}
-
 /// Whether the step is the code that this form can change.
 pub(in crate::studio) fn holds_script(action: &Action) -> bool {
-    matches!(action, Action::Catalog(node) if is_this(action) && saved_setting(node).is_some())
+    matches!(action, Action::Catalog(node)
+        if script_step_for((action.id(), action.version()), node.bindings()).is_some())
 }
 
 fn kind_words(ty: Scalar, locale: Locale) -> &'static str {
@@ -182,13 +181,6 @@ fn time_words(seconds: u32, locale: Locale) -> String {
         Locale::En if count == 1 => format!("1 {en}"),
         Locale::En => format!("{count} {en}s"),
         Locale::Vi => format!("{count} {vi}"),
-    }
-}
-
-fn saved_setting(node: &CatalogAction) -> Option<ScriptSetting> {
-    match node.bindings().inputs.get("script") {
-        Some(Input::Json(setting)) => ScriptSetting::from_setting(setting),
-        _ => None,
     }
 }
 
@@ -226,7 +218,14 @@ fn free_code_name(name: String, taken: &[String]) -> String {
     }
 }
 
-fn first_code(locale: Locale) -> String {
+fn first_code(locale: Locale, language: Language) -> String {
+    if language == Language::Python {
+        let words = locale.label(Msg::Source(
+            "# Read inputs with input[\"name\"]",
+            "# Đọc đầu vào bằng input[\"name\"]",
+        ));
+        return format!("{words}\noutput = {{\"{FIRST_RESULT}\": \"\"}}\n");
+    }
     let words = locale.label(Msg::Source(
         "// Read inputs with input.name",
         "// Đọc đầu vào bằng input.name",
@@ -264,22 +263,37 @@ fn is_empty(field: &ValueField, cx: &App) -> bool {
 }
 
 impl Script {
+    fn step(&self) -> (&'static str, u32) {
+        (self.entry.id, self.entry.version)
+    }
+
+    pub(super) fn can_try(&self) -> bool {
+        self.step() == SCRIPT_STEP
+    }
+
     fn new(
+        entry: &'static Entry,
         saved: Option<&ScriptSetting>,
         locale: Locale,
         window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
-        let text = saved.map_or_else(|| first_code(locale), |saved| saved.code.clone());
+        let language = match (entry.id, entry.version) {
+            SCRIPT_STEP => Language::JavaScript,
+            PYTHON_STEP => Language::Python,
+            _ => return None,
+        };
+        let text = saved.map_or_else(|| first_code(locale, language), |saved| saved.code.clone());
         let host = cx.weak_entity();
         let changed = move |cx: &mut App| {
             if let Some(host) = host.upgrade() {
                 host.update(cx, |studio, cx| studio.table_form_changed(cx));
             }
         };
-        let source = Source::Code(Language::JavaScript, text);
+        let source = Source::Code(language, text);
         let editor = CodeDraft::open_with_code_change(&source, window, cx, Some(changed)).ok()?;
         Some(Self {
+            entry,
             editor,
             inputs: Vec::new(),
             results: Vec::new(),
@@ -380,7 +394,11 @@ impl Script {
     /// What takes the keyboard beside the settings.
     pub(super) fn side_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let [.., again, fix] = &self.focus;
-        let mut stops = vec![self.editor.focus_handle(cx), again.clone(), fix.clone()];
+        let mut stops = vec![self.editor.focus_handle(cx)];
+        if !self.can_try() {
+            return stops;
+        }
+        stops.extend([again.clone(), fix.clone()]);
         for one in self.last.iter().flat_map(|last| &last.values) {
             stops.push(one.focus.clone());
             if let Seen::Table(rows, _) = &one.seen {
@@ -522,10 +540,10 @@ impl Script {
         if now.code.len() > MAX_CODE_BYTES {
             return Err(code(TOO_LONG));
         }
-        if now.results.is_empty() {
+        if self.step() == SCRIPT_STEP && now.results.is_empty() {
             return Err(wrong(first, NO_RESULT));
         }
-        match now.is_valid() {
+        match now.is_valid_for(self.step()) {
             true => Ok(now),
             false => Err(Problem::form(STALE, locale)),
         }
@@ -646,7 +664,8 @@ impl Studio {
     /// step that the popup was opened for.
     pub(in crate::studio) fn open_script_form(
         &mut self,
-        saved: Option<&CatalogAction>,
+        entry: &'static Entry,
+        saved: Option<&Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -660,12 +679,20 @@ impl Studio {
             known: None,
         };
         let locale = place.locale;
-        let setting = saved.and_then(saved_setting);
-        // A step whose settings this version cannot read stays as it is.
+        let step = (entry.id, entry.version);
+        // Bindings alone cannot distinguish Python with outputs from JavaScript.
+        let saved = match saved {
+            None => None,
+            Some(action @ Action::Catalog(node)) if (action.id(), action.version()) == step => {
+                Some(node.as_ref())
+            }
+            _ => return,
+        };
+        let setting = saved.and_then(|node| script_step_for(step, node.bindings()));
         if saved.is_some() && setting.is_none() {
             return;
         }
-        let Some(mut script) = Script::new(setting.as_ref(), locale, window, cx) else {
+        let Some(mut script) = Script::new(entry, setting.as_ref(), locale, window, cx) else {
             return;
         };
         match (setting, saved) {
@@ -712,9 +739,12 @@ impl Studio {
         let Some(Node::Action { action, .. }) = draft.selected_node().filter(|_| selected) else {
             return;
         };
-        let Action::Catalog(node) = action.clone() else {
+        let Some(entry) =
+            registered_entry(action.id(), action.version()).filter(|e| e.has_script_form())
+        else {
             return;
         };
+        let action = action.clone();
         let target = SavedTableTarget {
             workflow: draft.document().id().clone(),
             revision: draft.document().revision(),
@@ -724,7 +754,7 @@ impl Studio {
         self.open_picker(after, Some(restore), true, window, cx);
         if let Some(picker) = self.picker.as_mut() {
             picker.saved_table = Some(target);
-            self.open_script_form(Some(&node), window, cx);
+            self.open_script_form(entry, Some(&action), window, cx);
         }
     }
 
@@ -742,9 +772,12 @@ impl Studio {
             },
             None => PriorTextTarget::Insert(&form.place.slot),
         };
+        let Some(script) = form.script() else {
+            return Vec::new();
+        };
         let made = draft
             .editor()
-            .sources_of_step(SCRIPT_STEP, place)
+            .sources_of_step(script.step(), place)
             .unwrap_or_default();
         let variables = draft.document().variables();
         let names = file_form::name_counts(variables);
@@ -847,10 +880,11 @@ impl Studio {
         let anchor = (saved.is_none())
             .then(|| self.capture_insert_edit_point(&target, window))
             .flatten();
+        let step = script.step();
         let draft = self.document.editable_mut().ok_or_else(stale)?;
         let slot = saved.is_none().then_some(&target.slot);
         draft
-            .write_step(SCRIPT_STEP, slot, saved, bindings, declare)
+            .write_step(step, slot, saved, bindings, declare)
             .map_err(|error| match error {
                 DraftEditError::WireTooLarge => Problem::form(TOO_LARGE, locale),
                 DraftEditError::Edit(_) => stale(),
@@ -871,6 +905,11 @@ impl Studio {
     ) -> Result<(StagedWire, Id, Vec<Id>), &'static str> {
         let locale = form.place.locale;
         let script = form.script().expect("the form is for a script");
+        // Python with declared outputs can also be valid JavaScript form data.
+        // Check the action before building any copy for the pure runner.
+        if !script.can_try() {
+            return Err(locale.label(PYTHON_STATUS));
+        }
         let setting = script.config(locale, cx).map_err(|one| one.words)?;
         if let Some(problem) = self.script_input_gone(form) {
             return Err(problem.words);
@@ -909,7 +948,7 @@ impl Studio {
                 slot
             });
             copy.dispatch(lensweft_editor::Command::WriteStep {
-                step: SCRIPT_STEP,
+                step: script.step(),
                 workflow,
                 revision,
                 slot,
@@ -936,7 +975,7 @@ impl Studio {
             return;
         };
         let Some(script) = form.script() else { return };
-        if matches!(form.preview.state, preview::State::Working) {
+        if !script.can_try() || matches!(form.preview.state, preview::State::Working) {
             return;
         }
         let ready = script.config(form.place.locale, cx);
@@ -962,9 +1001,15 @@ impl Studio {
             // Tab belongs to the code, so Escape is the way out of it. The next
             // one closes the form.
             Request::Cancel => {
-                if let Some(script) = self.table_form().and_then(TableForm::script) {
-                    let again = script.focus[3].clone();
-                    window.focus(&again, cx);
+                if let Some(picker) = &self.picker
+                    && let Some(script) = picker.table_form.as_ref().and_then(TableForm::script)
+                {
+                    let next = if script.can_try() {
+                        &script.focus[3]
+                    } else {
+                        &picker.cancel
+                    };
+                    window.focus(next, cx);
                 }
             }
             Request::Rejected(_) => {
@@ -1009,10 +1054,17 @@ impl Studio {
         let mut blocks = Vec::new();
         let mut first = Some(heading(
             say("Inputs", "Đầu vào"),
-            say(
-                "Read a value with input.name.",
-                "Đọc giá trị bằng input.name.",
-            ),
+            if script.step() == PYTHON_STEP {
+                say(
+                    "Read a value with input[\"name\"].",
+                    "Đọc giá trị bằng input[\"name\"].",
+                )
+            } else {
+                say(
+                    "Read a value with input.name.",
+                    "Đọc giá trị bằng input.name.",
+                )
+            },
         ));
         for (at, one) in script.inputs.iter().enumerate() {
             let item = self.script_input(form, (at, one), &values, parts, cx);
@@ -1038,10 +1090,17 @@ impl Studio {
         blocks.push(block(first.take(), more.into_any_element()));
         let mut first = Some(heading(
             say("Outputs", "Đầu ra"),
-            say(
-                "Use return { name: value } in your code.",
-                "Dùng return { name: value } trong code.",
-            ),
+            if script.step() == PYTHON_STEP {
+                say(
+                    "Optional. Set output = {\"name\": value}.",
+                    "Không bắt buộc. Gán output = {\"name\": value}.",
+                )
+            } else {
+                say(
+                    "Use return { name: value } in your code.",
+                    "Dùng return { name: value } trong code.",
+                )
+            },
         ));
         for (at, one) in script.results.iter().enumerate() {
             let item = self.script_result(form, script, (at, one), parts, cx);
@@ -1191,7 +1250,14 @@ impl Studio {
             },
             cx,
         );
+        let python = form
+            .script()
+            .is_some_and(|script| script.step() == PYTHON_STEP);
         let help = one.variable.as_ref().map(|(_, ty)| match ty {
+            Scalar::DataTable if python => say(
+                "A dict with keys \"columns\" and \"rows\".",
+                "Một dict có hai khóa \"columns\" và \"rows\".",
+            ),
             Scalar::DataTable => say(
                 "A list of rows. Read a cell with row[\"Column\"].",
                 "Danh sách các hàng. Đọc một ô bằng row[\"Cột\"].",
@@ -1217,7 +1283,11 @@ impl Studio {
                     .child(remove),
             )
             .child(name_line(
-                "input.",
+                if python {
+                    ("input[\"", "\"]")
+                } else {
+                    ("input.", "")
+                },
                 &one.name,
                 format!("script-{key}-name"),
                 theme,
@@ -1322,7 +1392,7 @@ impl Studio {
                     .items_start()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(name_line(
-                        "",
+                        ("", ""),
                         &one.name,
                         format!("script-{key}-name"),
                         theme,
@@ -1371,22 +1441,31 @@ impl Studio {
             }
             _ => State::Rest,
         };
-        let again = parts
-            .state(state)
-            .button(
-                "script-try",
-                Button::Secondary,
-                say("Try", "Chạy thử"),
-                Some(Icon::Start),
+        let again = || {
+            parts
+                .state(state)
+                .button(
+                    "script-try",
+                    Button::Secondary,
+                    say("Try", "Chạy thử"),
+                    Some(Icon::Start),
+                )
+                .debug_selector(|| "script-try".into())
+                .flex_none()
+                .track_focus(&script.focus[3])
+                .on_click(cx.listener(|studio, _, window, cx| studio.try_script(window, cx)))
+        };
+        let (language, rights) = if script.can_try() {
+            (
+                "JavaScript",
+                say(
+                    "No file or network access.",
+                    "Code không thể truy cập tệp hoặc mạng.",
+                ),
             )
-            .debug_selector(|| "script-try".into())
-            .flex_none()
-            .track_focus(&script.focus[3])
-            .on_click(cx.listener(|studio, _, window, cx| studio.try_script(window, cx)));
-        let rights = say(
-            "No file or network access.",
-            "Code không thể truy cập tệp hoặc mạng.",
-        );
+        } else {
+            ("Python", locale.label(PYTHON_STATUS))
+        };
         let edge = match wrong {
             Some(_) => theme.danger,
             None => theme.border,
@@ -1404,13 +1483,15 @@ impl Studio {
                     .flex_none()
                     .items_center()
                     .gap_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("JavaScript"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(language))
                     .child(
                         parts
                             .note(rights)
                             .flex_1()
                             .text_right()
                             .id("script-rights")
+                            .role(Role::Note)
+                            .aria_label(rights)
                             .debug_selector(|| "script-rights".into()),
                     ),
             )
@@ -1429,16 +1510,18 @@ impl Studio {
                     .child(editor),
             )
             .children(wrong.map(|one| problem_line("script-problem", one.words, theme)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(again)
-                    .child(parts.note("Ctrl+Enter")),
-            )
-            .children(self.script_answer(form, script, theme, cx))
+            .when(script.can_try(), |side| {
+                side.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .child(again())
+                        .child(parts.note("Ctrl+Enter")),
+                )
+                .children(self.script_answer(form, script, theme, cx))
+            })
     }
 
     /// Below the code: a file to choose, that it works, or what it gave.
@@ -1705,15 +1788,13 @@ impl Studio {
         let Action::Catalog(node) = action else {
             return None;
         };
-        if !is_this(action) {
-            return None;
-        }
+        let step_kind = (action.id(), action.version());
+        let setting = script_step_for(step_kind, node.bindings())?;
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let pin = DraftPin::current(self)?;
         let step = draft.selected.clone()?;
         let variables = draft.document().variables();
-        let setting = saved_setting(node)?;
         let mut lines = setting.code.lines();
         let mut code: Vec<String> = { lines.by_ref().take(LINES) }
             .map(|line| line.chars().take(200).collect())
@@ -1756,11 +1837,16 @@ impl Studio {
                         div().truncate().child(line)
                     })),
             )
-            .child(
-                parts
-                    .caption(format!("{} {results}", say("Result:", "Kết quả:")))
-                    .whitespace_normal(),
-            )
+            .when(!results.is_empty(), |panel| {
+                panel.child(
+                    parts
+                        .caption(format!("{} {results}", say("Result:", "Kết quả:")))
+                        .whitespace_normal(),
+                )
+            })
+            .when(step_kind == PYTHON_STEP, |panel| {
+                panel.child(parts.note(locale.label(PYTHON_STATUS)))
+            })
             .child(self.edit_step_button("saved-script-edit", open, theme, cx));
         Some(panel.into_any_element())
     }
@@ -1774,18 +1860,30 @@ fn script_bindings(setting: &ScriptSetting, ids: &[Id]) -> Option<Bindings> {
     })
 }
 
-/// The field for a name in the code, after what stands before it there.
-fn name_line(before: &'static str, field: &ValueField, id: String, theme: Theme) -> Div {
-    let before =
-        (!before.is_empty()).then(|| div().flex_none().text_color(rgb(theme.muted)).child(before));
-    div().flex().items_center().gap_1().children(before).child(
-        div()
-            .id(SharedString::from(id.clone()))
-            .debug_selector(move || id)
-            .flex_1()
-            .min_w_0()
-            .child(field.input.clone()),
-    )
+/// Show the access syntax around the editable name.
+fn name_line(
+    (before, after): (&'static str, &'static str),
+    field: &ValueField,
+    id: String,
+    theme: Theme,
+) -> Div {
+    let syntax = |text: &'static str| {
+        (!text.is_empty()).then(|| div().flex_none().text_color(rgb(theme.muted)).child(text))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .children(syntax(before))
+        .child(
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id)
+                .flex_1()
+                .min_w_0()
+                .child(field.input.clone()),
+        )
+        .children(syntax(after))
 }
 
 #[cfg(test)]

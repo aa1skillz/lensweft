@@ -18,8 +18,8 @@ impl Example {
             Self::Trace => Msg::StartTrace,
             Self::CleanCode => Msg::Source("Clean up an order code", "Làm sạch mã đơn hàng"),
             Self::DueDate => Msg::Source("Count the days left", "Đếm số ngày còn lại"),
-            Self::EachItem => Msg::Source("Go through a list", "Đi qua một danh sách"),
-            Self::Bill => Msg::Source("Add up a bill", "Cộng một hóa đơn"),
+            Self::EachItem => Msg::Source("Loop through a list", "Lặp qua danh sách"),
+            Self::Bill => Msg::Source("Add up a bill", "Tính tổng hóa đơn"),
             Self::ReadJson => Msg::Source("Read one value from JSON", "Lấy một giá trị từ JSON"),
         })
     }
@@ -27,7 +27,10 @@ impl Example {
     pub(super) fn description(self, locale: Locale) -> &'static str {
         locale.label(match self {
             Self::Blank => Msg::StartBlankHint,
-            Self::Review => Msg::StartReviewHint,
+            Self::Review => Msg::Source(
+                "A fixed Boolean selects the branch. No file is read.",
+                "Giá trị Boolean cố định chọn nhánh. Mẫu không đọc tệp.",
+            ),
             Self::OrderCode => Msg::StartOrderCodeHint,
             Self::Trace => Msg::StartTraceHint,
             Self::CleanCode => Msg::Source(
@@ -35,19 +38,19 @@ impl Example {
                 "Đổi “ ord-2026-08 ” thành ORD202608.",
             ),
             Self::DueDate => Msg::Source(
-                "From a day you set until an invoice is due.",
-                "Từ ngày bạn chọn đến hạn trả hóa đơn.",
+                "Counts days from a date you choose to the invoice due date.",
+                "Tính số ngày từ ngày bạn chọn đến hạn thanh toán.",
             ),
             Self::EachItem => Msg::Source(
-                "Does the same step for every name on it.",
-                "Làm cùng một bước cho từng tên.",
+                "Repeats one step for each name.",
+                "Lặp lại một bước cho từng tên.",
             ),
             Self::Bill => Msg::Source(
                 "Price times quantity, plus delivery.",
                 "Đơn giá nhân số lượng, cộng phí giao hàng.",
             ),
             Self::ReadJson => Msg::Source(
-                "Finds the customer in an order.",
+                "Reads the customer name from an order.",
                 "Tìm tên khách hàng trong một đơn hàng.",
             ),
         })

@@ -6002,8 +6002,8 @@ impl Studio {
             if !picker.any(|p| p.searching() && !p.is_composing(cx)) {
                 return;
             }
-            if entry.runs_script() {
-                self.open_script_form(None, window, cx);
+            if entry.has_script_form() {
+                self.open_script_form(entry, None, window, cx);
             } else if entry.calculates_value() {
                 self.open_formula_form(None, window, cx);
             } else {

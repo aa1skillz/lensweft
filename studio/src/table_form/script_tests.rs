@@ -1,7 +1,9 @@
 //! The form for code of the user: what goes in, what comes out, a try before the
 //! step is there, and a step that is there already.
 use super::*;
-use lensweft_editor::script::ScriptSetting;
+use crate::code_editor::{Language, Source};
+use crate::studio::library::RunSupport;
+use lensweft_editor::script::{PYTHON_STEP, ScriptSetting, script_step_for};
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -21,6 +23,34 @@ fn add_step(cx: &mut VisualTestContext, locale: Locale) {
 }
 
 fn opened(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = dates(app, locale);
+    add_step(cx, locale);
+    (studio, cx)
+}
+
+fn python(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = dates(app, locale);
+    // Python is offered only when the user includes edit-only actions.
+    studio.update(cx, |s, _| s.library_show_all = true);
+    picker(cx);
+    cx.simulate_input("Python");
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(cx.debug_bounds("script-rights").is_some());
+    assert!(cx.debug_bounds("script-try").is_none());
+    form(&studio, cx, |form, c| {
+        let script = form.script().unwrap();
+        assert_eq!(RunSupport::of(script.entry), RunSupport::EditOnly);
+        let Source::Code(Language::Python, text) = script.code().apply(c).unwrap() else {
+            panic!("expected the Python editor")
+        };
+        assert!(text.contains("output = "));
+    });
+    (studio, cx)
+}
+
+fn dates(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = fixture(app, locale);
     exit(cx);
@@ -42,7 +72,6 @@ fn opened(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut Vis
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
     });
     settle(cx);
-    add_step(cx, locale);
     (studio, cx)
 }
 
@@ -90,18 +119,14 @@ fn fill_in(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
 fn saved(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (ScriptSetting, Vec<String>) {
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
-        let Some(Node::Action {
-            action: Action::Catalog(node),
-            ..
-        }) = draft.selected_node()
-        else {
+        let Some(Node::Action { action, .. }) = draft.selected_node() else {
             panic!("the step is selected")
         };
-        let bindings = node.bindings();
-        let Some(lensweft_editor::Input::Json(setting)) = bindings.inputs.get("script") else {
-            panic!("the settings")
+        let Action::Catalog(node) = action else {
+            panic!("a script step")
         };
-        let setting = ScriptSetting::from_setting(setting).unwrap();
+        let bindings = node.bindings();
+        let setting = script_step_for((action.id(), action.version()), bindings).unwrap();
         let variables = draft.document().variables();
         let names = setting.results.iter().map(|one| {
             let id = &bindings.outputs[&one.name];
@@ -117,6 +142,121 @@ fn revision(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> u64 {
     studio.read_with(cx, |s, _| {
         s.document.editable().unwrap().document().revision()
     })
+}
+
+/// Even with a JS-compatible result shape, Python must never reach Try or its wire.
+#[gpui::test]
+fn python_with_outputs_never_enters_javascript_preview(app: &mut TestAppContext) {
+    let (studio, cx) = python(app, Locale::En);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    choose(&studio, cx, part(0, Part::Reading), 1);
+    code(&studio, cx, "output = {\"result\": 1}\n");
+    cx.simulate_keystrokes("ctrl-enter");
+    wait(cx);
+    studio.update_in(cx, |s, w, c| {
+        let form = s.table_form().unwrap();
+        let setting = form
+            .script()
+            .unwrap()
+            .config(Locale::En, c)
+            .map_err(|p| p.words)
+            .unwrap();
+        assert!(
+            setting.is_valid(),
+            "the JS shape check alone would accept this"
+        );
+        assert!(matches!(s.script_wire(form, c), Err(words) if words.contains("cannot run")));
+        s.try_script(w, c);
+        s.preview_asked(w, c);
+    });
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        assert!(!form.script().unwrap().asked);
+        assert!(!form.preview.script);
+        assert!(matches!(form.preview.state, preview::State::Waiting));
+        assert!(form.preview.since.is_none() && form.preview.files.is_none());
+    });
+    assert!(cx.debug_bounds("script-answer").is_none());
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}
+
+#[gpui::test]
+fn python_typed_bindings_round_trip_and_edit_once(app: &mut TestAppContext) {
+    let (studio, cx) = python(app, Locale::Vi);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    presses::press(cx, "script-add-input");
+    choose(&studio, cx, part(1, Part::Column), 0);
+    choose(&studio, cx, part(0, Part::Reading), 1);
+    fill_in(cx, "script-0-to", "Độ dài");
+    choose(&studio, cx, Open::Option(0), 1);
+    let source = "output = {\"result\": len(input[\"startDay\"])}\n";
+    code(&studio, cx, source);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let (bytes, _, depth, selected) = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!(depth, before.2 + 1);
+    let step = selected.unwrap();
+    let (setting, names) = saved(&studio, cx);
+    assert_eq!(setting.code, source);
+    assert_eq!(setting.seconds, 30);
+    assert_eq!(setting.inputs[0].variable, id("start"));
+    assert_eq!(setting.inputs[0].name, "startDay");
+    assert_eq!(setting.inputs[0].ty, Scalar::Text);
+    assert_eq!(setting.results[0].ty, Scalar::Integer);
+    assert_eq!(names, ["Độ dài"]);
+    let original = body(&studio, cx);
+    assert_eq!(original[1]["action"], PYTHON_STEP.0);
+    assert_eq!(original[1]["version"], PYTHON_STEP.1);
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(fresh_document(&bytes), "Dates", w, c);
+        s.document.editable_mut().unwrap().selected = Some(step.clone());
+    });
+    settle(cx);
+    let reopened = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let node = draft.selected_node().unwrap();
+        assert_eq!(
+            RunSupport::of_node(draft.document(), node),
+            RunSupport::EditOnly
+        );
+        snapshot(s)
+    });
+    click(cx, "saved-script-edit");
+    assert!(cx.debug_bounds("script-try").is_none());
+    studio.read_with(cx, |s, c| {
+        assert!(s.script_wire(s.table_form().unwrap(), c).is_err());
+    });
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), reopened);
+    click(cx, "saved-script-edit");
+    let changed = "output = {\"result\": len(input[\"startDay\"]) + 1}\n";
+    code(&studio, cx, changed);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let (_, _, depth, selected) = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!(depth, reopened.2 + 1);
+    assert_eq!(selected, Some(step));
+    assert_eq!(saved(&studio, cx).0.code, changed);
+    let edited = body(&studio, cx);
+    assert_eq!(edited[1]["outputs"], original[1]["outputs"]);
+    assert_eq!(edited[1]["action"], PYTHON_STEP.0);
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert_eq!(body(&studio, cx), original);
+}
+
+#[gpui::test]
+fn python_can_save_and_reopen_without_outputs(app: &mut TestAppContext) {
+    let (studio, cx) = python(app, Locale::En);
+    presses::press(cx, "script-0-remove");
+    code(&studio, cx, "pass\n");
+    assert_eq!(presses::apply(&studio, cx), None);
+    let (setting, names) = saved(&studio, cx);
+    assert!(setting.results.is_empty() && names.is_empty());
+    assert!(!setting.is_valid(), "JavaScript still requires an output");
+    click(cx, "saved-script-edit");
+    assert!(cx.debug_bounds("script-0-remove").is_none());
+    code(&studio, cx, "# No outputs\npass\n");
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert!(saved(&studio, cx).0.results.is_empty());
 }
 
 const NEXT_MONDAY: &str = "\

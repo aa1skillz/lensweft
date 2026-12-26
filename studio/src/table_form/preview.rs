@@ -920,7 +920,7 @@ impl Studio {
         // when the file is there, and a try that runs is not disturbed.
         if let Kind::Script(script) = &form.kind {
             let waits = matches!(form.preview.state, State::Files | State::Working);
-            if !script.asked || !waits || form.preview.kept.is_none() {
+            if !script.can_try() || !script.asked || !waits || form.preview.kept.is_none() {
                 return;
             }
         }
@@ -949,6 +949,9 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
+        if form.script().is_some_and(|script| !script.can_try()) {
+            return;
+        }
         let visit = Rc::new(());
         form.preview.visit = visit.clone();
         form.preview.stop.stop();
