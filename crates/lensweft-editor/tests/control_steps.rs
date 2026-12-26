@@ -16,7 +16,7 @@ fn workflow(body: Value) -> Value {
 
 fn editable(value: &Value) -> Option<WorkflowDraft> {
     let bytes = serde_json::to_vec(value).unwrap();
-    match decode(&bytes).ok()? {
+    match decode(&bytes).unwrap() {
         OpenedWorkflow::Editable(d) => Some(d),
         OpenedWorkflow::ReadOnly(kept) => {
             assert_eq!(kept.original_bytes(), bytes);
@@ -36,6 +36,8 @@ fn only_closed_control_leaves_in_their_own_scope() {
     );
     for bad in [
         json!({"version":2}),
+        json!({"version":1.0}),
+        json!({"version":"1"}),
         json!({"body":[]}),
         json!({"disabled":true}),
         json!({"inputs":{}}),

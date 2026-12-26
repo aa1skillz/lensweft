@@ -668,7 +668,8 @@ fn project_node(
         }
         kind @ ("stop" | "break" | "continue") => {
             only(node, &["kind", "id", "label", "disabled", "version"])?;
-            if unsigned_integer(required(node, "version")?)?.as_str() != "1" {
+            // Unversioned controls used to open read-only. Keep their exact bytes.
+            if !matches!(node.get("version"), Some(Value::Number(n)) if n.as_str() == "1") {
                 return Err(ProjectionError::Unsupported("control version"));
             }
             let kind = match kind {

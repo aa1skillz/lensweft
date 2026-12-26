@@ -2110,9 +2110,9 @@ pub fn run_with_waits(
 /// `first_rows` also have the tables of those steps: find them by their node.
 pub struct PartialRun {
     pub report: RunReport,
-    /// Whether the run succeeded and the step was completed. False with `Terminal::Succeeded` when an
-    /// If before it went the other way or its loop had no items: `events` says
-    /// which.
+    /// Whether the target completed, including an authored Stop as the target.
+    /// False on failure or interruption, and when a branch, empty loop or jump
+    /// skipped the target. The events say which.
     pub reached: bool,
     /// Every loop around the step, from the outside, with the number of its
     /// rounds. The result is that of the first round only.
