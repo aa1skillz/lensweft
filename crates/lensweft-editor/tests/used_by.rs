@@ -508,6 +508,17 @@ fn copied_call_cannot_bind_a_replacement_input_after_reopening_the_subflow() {
         .unwrap();
     apply(&mut parent, &child);
 
+    // A separate draft still has the withdrawn port. Neither preview nor
+    // Apply may reintroduce it, even at the current parent revision.
+    let external = call_draft().open_subflow(&id("tidy")).unwrap();
+    let restore = Command::SetSubflows {
+        workflow: id("flow"),
+        revision: parent.editor().document().revision(),
+        subflows: vec![external.as_subflow()],
+    };
+    assert!(parent.would_take(restore.clone()).is_err());
+    assert_eq!(parent.dispatch(restore), Err(EditError::InvalidId));
+
     let mut reopened = parent.open_subflow(&id("tidy")).unwrap();
     let replacement = reopened.dispatch(Command::DeclareWorkflowInput {
         workflow: id("tidy"),

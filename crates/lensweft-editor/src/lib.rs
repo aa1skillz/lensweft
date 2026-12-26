@@ -472,8 +472,8 @@ pub enum Command {
         outputs: BTreeMap<Id, Id>,
     },
     /// The subflows of the workflow from now on, in any order: a new one, one
-    /// changed in its own draft, one with another name, or one less. Every call
-    /// loses what its subflow no longer has.
+    /// changed in its own draft, one with another name, or one less. The edit is
+    /// rejected if any Call mapping would become stale.
     SetSubflows {
         workflow: Id,
         revision: u64,
@@ -2192,12 +2192,39 @@ impl EditorSession {
     }
 
     fn set_subflows(&mut self, subflows: Vec<Subflow>) -> Result<(), EditError> {
+        // A retained or externally supplied draft may predate the reservation.
+        // Redo releases only the IDs reserved by Undo of that exact edit.
+        let declared = |flow: Option<&Subflow>, id: &Id| {
+            flow.is_some_and(|one| one.document.variables.by_id.contains_key(id))
+        };
+        for subflow in &subflows {
+            let current = self.document.subflow(subflow.document.id());
+            for variable in subflow.document.variables() {
+                if self.removed_declarations.contains(&variable.id)
+                    && !declared(current, &variable.id)
+                {
+                    return Err(EditError::InvalidId);
+                }
+            }
+        }
         let changed = self.document.with_subflows(subflows)?;
         if changed == self.document {
             return Ok(());
         }
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
+        // Keep retired ports on the parent for both detached previews and
+        // newly opened drafts, even when the child was edited elsewhere.
+        for subflow in self.document.subflows() {
+            let next = changed.subflow(subflow.document.id());
+            for port in subflow.document.variables() {
+                if matches!(port.scope, Scope::Input | Scope::Output)
+                    && !declared(next, &port.id)
+                {
+                    self.removed_declarations.insert(port.id.clone());
+                }
+            }
+        }
         let before = std::mem::replace(&mut self.document, changed);
         self.record_edit(revision, state, UndoEntry::Document(Box::new(before)));
         Ok(())
@@ -2388,6 +2415,14 @@ impl EditorSession {
                     )
                     .map(|variable| &variable.id)
                     .collect();
+                // Undo of a removal restores the original declaration.
+                for subflow in before.subflows() {
+                    for port in subflow.document.variables() {
+                        if matches!(port.scope, Scope::Input | Scope::Output) {
+                            self.removed_declarations.remove(&port.id);
+                        }
+                    }
+                }
                 let copied = self.copied_call_variables.lock().unwrap();
                 let caller = self
                     .document

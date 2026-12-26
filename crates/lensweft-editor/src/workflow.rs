@@ -342,22 +342,6 @@ impl WorkflowDraft {
         let subflow = document.subflow(id)?;
         let opened = subflow.document.opened(document.callable_in(id));
         let mut editor = EditorSession::new(opened);
-        // A copied call can outlive a subflow editor. Recover retired port IDs
-        // from the parent's applied snapshots so Undo and Redo track them too.
-        for (_, entry) in &self.editor.undo {
-            let crate::UndoEntry::Document(before) = entry else {
-                continue;
-            };
-            if let Some(previous) = before.subflow(id) {
-                for port in previous.document.variables() {
-                    if matches!(port.scope, crate::Scope::Input | crate::Scope::Output)
-                        && !subflow.document.variables.by_id.contains_key(&port.id)
-                    {
-                        editor.removed_declarations.insert(port.id.clone());
-                    }
-                }
-            }
-        }
         editor
             .removed_declarations
             .extend(self.editor.removed_declarations.iter().cloned());
