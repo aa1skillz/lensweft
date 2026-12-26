@@ -759,8 +759,15 @@ fn subflow_local_survives_repeated_parent_undo_and_redo() {
     }
 }
 
-#[test]
-fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
+struct CopiedCallAfterLocalRemoval {
+    parent: WorkflowDraft,
+    retained: WorkflowDraft,
+    steps: lensweft_editor::CopiedSteps,
+    local: serde_json::Value,
+    removed: serde_json::Value,
+}
+
+fn copied_call_after_local_removal() -> CopiedCallAfterLocalRemoval {
     let mut parent = call_draft();
     let mut child = parent.open_subflow(&id("tidy")).unwrap();
     child
@@ -781,7 +788,24 @@ fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
     apply_subflow(&mut parent, &child).unwrap();
     let removed = content(&parent);
 
-    let input = |draft: &WorkflowDraft, name: &str| Command::DeclareWorkflowInput {
+    let mut retained = parent.open_subflow(&id("tidy")).unwrap();
+    retained
+        .dispatch(declare_input_x(&retained, "Replacement"))
+        .unwrap();
+    child.dispatch(declare_input_x(&child, "Original")).unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let steps = map_and_copy_call(&mut parent);
+    CopiedCallAfterLocalRemoval {
+        parent,
+        retained,
+        steps,
+        local,
+        removed,
+    }
+}
+
+fn declare_input_x(draft: &WorkflowDraft, name: &str) -> Command {
+    Command::DeclareWorkflowInput {
         workflow: id("tidy"),
         revision: draft.editor().document().revision(),
         variable: Variable {
@@ -790,12 +814,44 @@ fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
             ty: Scalar::Text,
             scope: Scope::Input,
         },
-    };
-    let mut retained = parent.open_subflow(&id("tidy")).unwrap();
-    retained.dispatch(input(&retained, "Replacement")).unwrap();
-    child.dispatch(input(&child, "Original")).unwrap();
-    apply_subflow(&mut parent, &child).unwrap();
-    let steps = map_and_copy_call(&mut parent);
+    }
+}
+
+#[test]
+fn copied_call_rejects_direct_replacement_of_restored_local() {
+    let CopiedCallAfterLocalRemoval {
+        mut parent,
+        retained,
+        steps,
+        local,
+        ..
+    } = copied_call_after_local_removal();
+    for _ in 0..3 {
+        parent.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(content(&parent), local);
+    assert!(parent.can_redo());
+    let before = parent.to_bytes().unwrap();
+    let history = parent.editor().history_state();
+
+    let apply = apply_subflow(&mut parent, &retained);
+    let paste = paste_call(&mut parent, steps);
+    assert!(paste.is_err(), "copied Call bound to the replacement input");
+    assert_eq!(apply, Err(EditError::InvalidId));
+    assert_eq!(parent.to_bytes().unwrap(), before);
+    assert_eq!(parent.editor().history_state(), history);
+    assert!(parent.can_redo());
+}
+
+#[test]
+fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
+    let CopiedCallAfterLocalRemoval {
+        mut parent,
+        retained,
+        steps,
+        local,
+        removed,
+    } = copied_call_after_local_removal();
     let mapped = content(&parent);
 
     for _ in 0..2 {
@@ -810,7 +866,7 @@ fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
         let mut reopened = parent.open_subflow(&id("tidy")).unwrap();
         let child_before = reopened.to_bytes().unwrap();
         assert_eq!(
-            reopened.dispatch(input(&reopened, "Replacement")),
+            reopened.dispatch(declare_input_x(&reopened, "Replacement")),
             Err(EditError::InvalidId)
         );
         assert_eq!(reopened.to_bytes().unwrap(), child_before);
