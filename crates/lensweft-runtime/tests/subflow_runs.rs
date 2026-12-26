@@ -646,3 +646,54 @@ fn only_a_call_that_ran_replaces_the_table_before_a_jump() {
         }
     }
 }
+
+#[test]
+fn call_renders_parts_before_entering_the_callee_and_checks_sources_before_effects() {
+    let log = step(
+        "log",
+        "system.log",
+        json!({"message":{"kind":"text_parts","parts":[
+            {"kind":"text","id":"message"},{"kind":"boolean","id":"flag"},
+            {"kind":"integer","id":"count"},{"kind":"text","id":"empty"}
+        ]}}),
+        json!({}),
+    );
+    let show = subflow(
+        "show",
+        &[
+            ("message", "Text", "input"),
+            ("flag", "Boolean", "input"),
+            ("count", "Integer", "input"),
+            ("empty", "Text", "input"),
+        ],
+        json!([log]),
+    );
+    let inputs = json!({
+        "message":{"kind":"text_parts","parts":[
+            {"kind":"text","id":"team"},{"kind":"literal","value":"{team}"},
+            {"kind":"text","id":"team"},{"kind":"row_count","id":"rows"}
+        ]},
+        "flag":literal("Boolean",json!(false)), "count":literal("Integer",json!(0)),
+        "empty":literal("Text",json!(""))
+    });
+    let wire = flow(
+        json!([show]),
+        &[("team", "Text", "input"), ("rows", "DataTable", "local")],
+        vec![
+            read("read", "a.csv", "rows"),
+            call("call", "show", inputs, json!({})),
+        ],
+    );
+    let files = Files::default();
+    let missing = run(&wire, &files);
+    assert!(matches!(missing.terminal, Terminal::Rejected(_)));
+    assert!(files.seen.borrow().is_empty());
+    let with =
+        |team: String| run_with_inputs(&wire, &files, [(id("team"), Value::Text(team))].into());
+    let ok = with("Huế".into());
+    assert_eq!(ok.terminal, Terminal::Succeeded);
+    assert_eq!(ok.log.entries[0].text, "Huế{team}Huế1false0");
+    let long = with("a".repeat(4096));
+    assert_eq!(long.terminal, Terminal::Failed(Failure::Limit));
+    assert!(long.log.entries.is_empty());
+}

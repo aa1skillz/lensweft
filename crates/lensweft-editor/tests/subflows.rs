@@ -779,3 +779,55 @@ fn a_jump_carries_revocations_before_it_but_never_a_write_after_it() {
         );
     }
 }
+
+#[test]
+fn mixed_call_text_follows_ids_and_counts_each_step_once() {
+    let mut doc = good();
+    doc["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(var("team", "Text", "input"));
+    let mixed = json!({"kind":"text_parts","parts":[
+        {"kind":"text","id":"team"},{"kind":"literal","value":"{team}\n"},
+        {"kind":"text","id":"team"}
+    ]});
+    doc["body"][0]["inputs"]["tidy-in"] = mixed.clone();
+    let mut draft = open(&doc).unwrap();
+    assert_eq!(saved(&draft), doc);
+    assert_eq!(
+        draft.editor().document().input_used_by(&id("team")),
+        Some(vec![&id("call")])
+    );
+    draft
+        .dispatch(Command::RenameVariable {
+            workflow: id("flow"),
+            revision: 1,
+            variable: id("team"),
+            name: "Renamed".into(),
+        })
+        .unwrap();
+    let mut inner = draft.open_subflow(&id("tidy")).unwrap();
+    inner
+        .dispatch(Command::RenameVariable {
+            workflow: id("tidy"),
+            revision: inner.editor().document().revision(),
+            variable: id("tidy-in"),
+            name: "New port".into(),
+        })
+        .unwrap();
+    set(&mut draft, vec![inner.as_subflow()]).unwrap();
+    let saved_doc = saved(&draft);
+    assert_eq!(saved_doc["body"][0]["inputs"]["tidy-in"], mixed);
+    assert_eq!(saved(&open(&saved_doc).unwrap()), saved_doc);
+
+    // No resolution by display name, forward read or lookup in the callee.
+    for source in ["Renamed", "name", "tidy-in"] {
+        let mut bad = saved_doc.clone();
+        bad["body"][0]["inputs"]["tidy-in"]["parts"][2]["id"] = json!(source);
+        assert!(open(&bad).is_none(), "{source}");
+    }
+    for kind in ["integer", "row_count", "secret", "session"] {
+        doc["body"][0]["inputs"]["tidy-in"]["parts"][0]["kind"] = json!(kind);
+        assert!(open(&doc).is_none(), "{kind}");
+    }
+}
