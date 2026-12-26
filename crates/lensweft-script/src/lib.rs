@@ -1,4 +1,5 @@
-//! Runs a person's JavaScript in a process of its own.
+//! JavaScript runs in a process of its own.
+//! See [python] for the separate, full-user-rights CPython backend.
 //!
 //! The script gets the values that the person picked and gives values back. It
 //! has no file, network, module, process or timer. The process is there so that
@@ -6,6 +7,7 @@
 //! interrupted from inside. It is an ordinary process of the user, so a fault in
 //! the engine itself is not held back by the operating system.
 mod engine;
+pub mod python;
 mod runner;
 
 use serde::{Deserialize, Serialize};

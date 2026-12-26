@@ -17,6 +17,8 @@ Check `rustup show active-toolchain` in each directory. Invoking Cargo from the 
 
 ## Core workspace (root)
 
+On Windows, set `LENSWEFT_TEST_PYTHON` to the absolute path of a trusted local x64 CPython 3.12+ `python.exe` before running the workspace or `lensweft-script` tests. The synthetic process tests start that interpreter and its children under a Windows Job Object. They require no interactive desktop or Office.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings

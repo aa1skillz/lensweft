@@ -1,0 +1,984 @@
+//! External CPython runs with the user's rights. The caller must obtain consent
+//! for the interpreter, environment, script and inputs before calling this.
+//! A Job limits resources and process lifetime only. No outcome proves external
+//! effects were rolled back or permits an automatic retry.
+use crate::{Problem, Report, Script};
+use std::path::PathBuf;
+
+/// The host could not verify termination. Reconcile independently.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Uncertain;
+
+pub struct Runner {
+    program: PathBuf,
+}
+
+impl Runner {
+    pub fn new(program: PathBuf) -> Self {
+        Self { program }
+    }
+
+    /// Call off the UI thread. All logs and error fields are untrusted local data. Never send them to telemetry.
+    pub fn run(&self, script: &Script, stop: impl Fn() -> bool) -> Result<Report, Uncertain> {
+        #[cfg(any(windows, test))]
+        if self.program.is_absolute() {
+            return host::run(&self.program, script, stop);
+        }
+        #[cfg(not(any(windows, test)))]
+        let _ = (&self.program, script, stop);
+        Ok(Report {
+            logs: vec![],
+            logs_cut: false,
+            outcome: Err(Problem::CannotStart),
+        })
+    }
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(windows, test))]
+mod host {
+    use super::*;
+    use crate::{Cell, Data, Kind, MAX_DATA_BYTES, MAX_LOGS, MAX_LOG_CHARS, MAX_TIME, MAX_WHOLE};
+    use std::{
+        collections::HashSet,
+        io::{self, Read, Write},
+        path::Path,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            mpsc, Arc, Mutex,
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[cfg(windows)]
+    use super::windows::Process;
+    pub(super) const WORKER: &str = include_str!("python_worker.py");
+    pub(super) const POLL: Duration = Duration::from_millis(10);
+    const CLEANUP: Duration = Duration::from_secs(2);
+
+    fn distinct<'a>(mut names: impl Iterator<Item = &'a String>) -> bool {
+        let mut seen = HashSet::new();
+        names.all(|n| !n.trim().is_empty() && seen.insert(n))
+    }
+
+    fn day(s: &str) -> bool {
+        if s.len() != 10
+            || !s.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 4 | 7) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit()
+                }
+            })
+        {
+            return false;
+        }
+        let y = s[..4].parse::<u32>().unwrap();
+        let days = match &s[5..7] {
+            "02" if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) => 29,
+            "02" => 28,
+            "04" | "06" | "09" | "11" => 30,
+            "01" | "03" | "05" | "07" | "08" | "10" | "12" => 31,
+            _ => return false,
+        };
+        y > 0 && (1..=days).contains(&s[8..].parse::<u32>().unwrap())
+    }
+
+    // Check nested JSON without building a second tree. A duplicate key
+    // would silently lose an input when CPython turns the object into a dict.
+    struct Json;
+    impl<'de> serde::Deserialize<'de> for Json {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Json)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for Json {
+        type Value = Self;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON value")
+        }
+        fn visit_unit<E>(self) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+            while seq.next_element::<Json>()?.is_some() {}
+            Ok(self)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+            let mut keys = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !keys.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                map.next_value::<Json>()?;
+            }
+            Ok(self)
+        }
+    }
+
+    fn validate(name: &str, value: &Data) -> Result<Kind, Problem> {
+        let exact = |n: &i64| {
+            if (-MAX_WHOLE..=MAX_WHOLE).contains(n) {
+                Ok(())
+            } else {
+                Err(Problem::InexactNumber(name.into()))
+            }
+        };
+        Ok(match value {
+            Data::Text(_) => Kind::Text,
+            Data::YesNo(_) => Kind::YesNo,
+            Data::List(_) => Kind::List,
+            Data::Whole(n) => {
+                exact(n)?;
+                Kind::Whole
+            }
+            Data::Date(s) if day(s) => Kind::Date,
+            Data::Json(s) => {
+                budget(s.as_bytes(), 128)?;
+                if serde_json::from_str::<Json>(s).is_err() {
+                    return Err(Problem::WrongKind(name.into()));
+                }
+                Kind::Json
+            }
+            Data::Table(t) => {
+                if !distinct(t.columns.iter()) || t.columns.iter().any(|c| c.len() > 80) {
+                    return Err(Problem::ColumnName(name.into()));
+                }
+                for row in &t.rows {
+                    if row.len() != t.columns.len() {
+                        return Err(Problem::WrongKind(name.into()));
+                    }
+                    for c in row {
+                        if let Cell::Whole(n) = c {
+                            exact(n)?
+                        }
+                    }
+                }
+                Kind::Table
+            }
+            _ => return Err(Problem::WrongKind(name.into())),
+        })
+    }
+
+    struct Limited(Vec<u8>);
+    impl Write for Limited {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if b.len() > MAX_DATA_BYTES - self.0.len() {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            self.0.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn request(script: &Script) -> Result<Vec<u8>, Problem> {
+        crate::runner::check(script)?;
+        let mut bytes = Limited(vec![]);
+        serde_json::to_writer(&mut bytes, script).map_err(|_| Problem::TooMuchData)?;
+        if !distinct(script.inputs.iter().map(|x| &x.0))
+            || !distinct(script.results.iter().map(|x| &x.0))
+        {
+            return Err(Problem::Broken);
+        }
+        for (name, value) in &script.inputs {
+            validate(name, value)?;
+        }
+        Ok(bytes.0)
+    }
+
+    // The wire has shallow fixed containers. JSON payloads are quoted
+    // strings here. Count every possible element before serde reserves any
+    // Vec, including empty values and containers. Charge 128 bytes per
+    // slot for Vec growth, tags and owned strings, plus the wire itself.
+    pub(super) fn budget(bytes: &[u8], max_depth: usize) -> Result<(), Problem> {
+        let mut left = (128 * 1024 * 1024usize)
+            .checked_sub(bytes.len())
+            .ok_or(Problem::TooMuchData)?;
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut escaped = false;
+        for &byte in bytes {
+            if quoted {
+                if escaped {
+                    escaped = false
+                } else if byte == b'\\' {
+                    escaped = true
+                } else if byte == b'"' {
+                    quoted = false
+                }
+                continue;
+            }
+            match byte {
+                b'"' => quoted = true,
+                b'[' | b'{' => {
+                    depth += 1;
+                    if depth > max_depth {
+                        return Err(Problem::Broken);
+                    }
+                    left = left.checked_sub(128).ok_or(Problem::TooMuchData)?;
+                }
+                b',' => left = left.checked_sub(128).ok_or(Problem::TooMuchData)?,
+                b']' | b'}' => depth = depth.checked_sub(1).ok_or(Problem::Broken)?,
+                _ => (),
+            }
+        }
+        if quoted || depth != 0 {
+            return Err(Problem::Broken);
+        }
+        Ok(())
+    }
+
+    fn reply(script: &Script, bytes: &[u8]) -> Result<Vec<Data>, Problem> {
+        budget(bytes, 8)?;
+        let answer: Result<Vec<(String, Data)>, Problem> =
+            serde_json::from_slice(bytes).map_err(|_| Problem::Broken)?;
+        // Require the exact compact shape, including object fields, even for
+        // serde structs which also accept arrays and ignore extra fields.
+        if serde_json::to_vec(&answer).map_err(|_| Problem::Broken)? != bytes {
+            return Err(Problem::Broken);
+        }
+        let values = answer.map_err(|p| {
+            let declared = |n: &str| script.results.iter().any(|(name, _)| name == n);
+            match &p {
+                Problem::Syntax { message, line } | Problem::Threw { message, line }
+                    if !message.is_empty()
+                        && message.chars().count() <= 100
+                        && message.chars().all(|c| c.is_alphanumeric() || c == '_')
+                        && *line != Some(0) =>
+                {
+                    p
+                }
+                Problem::WrongKind(n) | Problem::MissingResult(n) if declared(n) => p,
+                Problem::UnknownResult { name, kind: None }
+                    if !declared(name) && name.chars().count() <= 100 =>
+                {
+                    p
+                }
+                Problem::NoResults
+                | Problem::MemoryLimit
+                | Problem::HalfCharacter
+                | Problem::TooMuchData => p,
+                _ => Problem::Broken,
+            }
+        })?;
+        if values.len() != script.results.len() {
+            return Err(Problem::Broken);
+        }
+        values
+            .into_iter()
+            .zip(&script.results)
+            .map(|((name, v), (expected, kind))| {
+                if name != *expected {
+                    return Err(Problem::Broken);
+                }
+                if validate(&name, &v)? != *kind {
+                    return Err(Problem::WrongKind(name));
+                }
+                Ok(v)
+            })
+            .collect()
+    }
+
+    enum Event {
+        Written,
+        Output(Vec<u8>),
+        Logs(Logs),
+        Failed(Problem),
+    }
+
+    // If the OS does not complete cancellation in time, retain ownership
+    // and refuse another launch until all outstanding I/O has been reaped.
+    static PENDING: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+    #[cfg(windows)]
+    pub(super) fn retain(task: thread::JoinHandle<()>) -> Result<(), Uncertain> {
+        PENDING.lock().map_err(|_| Uncertain)?.push(task);
+        Ok(())
+    }
+
+    // Always issue the first cleanup request, even at an expired deadline.
+    #[cfg(any(windows, test))]
+    pub(super) fn supervise(
+        end: Instant,
+        mut terminate_and_verify: impl FnMut() -> Result<bool, Uncertain>,
+    ) -> Result<(), Uncertain> {
+        loop {
+            if terminate_and_verify()? {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err(Uncertain);
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    #[cfg(windows)]
+    use super::windows::signaled;
+
+    #[cfg(not(windows))]
+    fn signaled(task: &thread::JoinHandle<()>) -> bool {
+        task.is_finished()
+    }
+
+    pub(super) struct Slot<'a>(&'a AtomicBool);
+
+    impl Drop for Slot<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    pub(super) fn acquire<'a>(
+        busy: &'a AtomicBool,
+        deadline: Instant,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Slot<'a>, Problem> {
+        loop {
+            let slot = (!busy.swap(true, Ordering::AcqRel)).then(|| Slot(busy));
+            // Check again on the successful iteration, including after a
+            // sleep. The guard releases the slot on every early return.
+            if stop() {
+                return Err(Problem::Stopped);
+            }
+            if Instant::now() >= deadline {
+                return Err(Problem::TimeLimit);
+            }
+            if let Some(slot) = slot {
+                return Ok(slot);
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    pub(super) struct LaunchWindow {
+        pub(super) deadline: Instant,
+        pub(super) revoked: AtomicBool,
+    }
+
+    impl LaunchWindow {
+        pub(super) fn open(&self) -> bool {
+            !self.revoked.load(Ordering::Acquire) && Instant::now() < self.deadline
+        }
+    }
+
+    pub(super) fn reap() -> Result<(), Uncertain> {
+        let mut pending = PENDING.lock().map_err(|_| Uncertain)?;
+        if pending.iter().any(|t| !signaled(t)) {
+            #[cfg(windows)]
+            for t in pending.iter() {
+                super::windows::cancel(t)
+            }
+            return Err(Uncertain);
+        }
+        for task in std::mem::take(&mut *pending) {
+            task.join().map_err(|_| Uncertain)?;
+        }
+        Ok(())
+    }
+
+    fn read(
+        mut pipe: impl Read,
+        budget: Arc<AtomicUsize>,
+        logs: bool,
+        cancelled: Arc<AtomicBool>,
+    ) -> Event {
+        let mut buf = [0; 16384];
+        let mut bytes = Vec::new();
+        let mut lines = Logs::default();
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Event::Failed(Problem::Broken);
+            }
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if budget
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                            left.checked_sub(n)
+                        })
+                        .is_err()
+                    {
+                        return Event::Failed(Problem::TooMuchData);
+                    }
+                    if logs {
+                        lines.append(&buf[..n])
+                    } else {
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Event::Failed(Problem::Broken),
+            }
+        }
+        if logs {
+            if !lines.line.is_empty() {
+                lines.flush(false)
+            }
+            Event::Logs(lines)
+        } else {
+            Event::Output(bytes)
+        }
+    }
+
+    fn start_io(
+        threads: &mut Vec<thread::JoinHandle<()>>,
+        cancelled: Arc<AtomicBool>,
+        input: impl Write + Send + 'static,
+        output: impl Read + Send + 'static,
+        logs: impl Read + Send + 'static,
+        bytes: Vec<u8>,
+    ) -> io::Result<mpsc::Receiver<Event>> {
+        let (tx, rx) = mpsc::channel();
+        let budget = Arc::new(AtomicUsize::new(MAX_DATA_BYTES));
+        let out = tx.clone();
+        let stop_output = cancelled.clone();
+        let stop_logs = cancelled.clone();
+        let available = budget.clone();
+        threads.push(thread::Builder::new().spawn(move || {
+            let _ = out.send(read(output, available, false, stop_output));
+        })?);
+        let err = tx.clone();
+        threads.push(thread::Builder::new().spawn(move || {
+            let _ = err.send(read(logs, budget, true, stop_logs));
+        })?);
+        threads.push(thread::Builder::new().spawn(move || {
+            let mut pipe = input;
+            let event = if bytes
+                .chunks(16384)
+                .all(|chunk| !cancelled.load(Ordering::Acquire) && pipe.write_all(chunk).is_ok())
+            {
+                Event::Written
+            } else {
+                Event::Failed(Problem::Broken)
+            };
+            drop(pipe);
+            let _ = tx.send(event);
+        })?);
+        Ok(rx)
+    }
+
+    // Drain all stderr against the shared wire limit, but retain only
+    // one bounded undecoded line alongside the final display strings.
+    #[derive(Default)]
+    struct Logs {
+        line: Vec<u8>,
+        lines: Vec<String>,
+        cut: bool,
+    }
+
+    impl Logs {
+        fn append(&mut self, chunk: &[u8]) {
+            for part in chunk.split_inclusive(|&b| b == b'\n') {
+                if self.lines.len() == MAX_LOGS {
+                    self.cut = true;
+                    return;
+                }
+                let data = part.strip_suffix(b"\n").unwrap_or(part);
+                // One extra byte for CR in a CRLF pair split between reads.
+                let keep = data.len().min(4 * MAX_LOG_CHARS + 1 - self.line.len());
+                self.line.extend_from_slice(&data[..keep]);
+                self.cut |= keep < data.len();
+                if data.len() != part.len() {
+                    self.flush(true)
+                }
+            }
+        }
+
+        fn flush(&mut self, newline: bool) {
+            if newline && self.line.last() == Some(&b'\r') {
+                self.line.pop();
+            }
+            let text = String::from_utf8_lossy(&self.line);
+            let mut chars = text.chars();
+            self.lines
+                .push(chars.by_ref().take(MAX_LOG_CHARS).collect());
+            self.cut |= chars.next().is_some();
+            self.line.clear();
+        }
+    }
+
+    pub(super) fn run(
+        path: &Path,
+        script: &Script,
+        stop: impl Fn() -> bool,
+    ) -> Result<Report, Uncertain> {
+        let mut report = Report {
+            logs: vec![],
+            logs_cut: false,
+            outcome: Err(Problem::Broken),
+        };
+        if stop() {
+            report.outcome = Err(Problem::Stopped);
+            return Ok(report);
+        }
+        reap()?;
+        let deadline = Instant::now() + script.time.min(MAX_TIME);
+        if Instant::now() >= deadline {
+            report.outcome = Err(Problem::TimeLimit);
+            return Ok(report);
+        }
+        let bytes = match request(script) {
+            Ok(b) => b,
+            Err(e) => {
+                report.outcome = Err(e);
+                return Ok(report);
+            }
+        };
+        if stop() {
+            report.outcome = Err(Problem::Stopped);
+            return Ok(report);
+        }
+        if Instant::now() >= deadline {
+            report.outcome = Err(Problem::TimeLimit);
+            return Ok(report);
+        }
+        #[cfg(windows)]
+        let started = Process::launch(path, deadline, &stop)?;
+        #[cfg(not(windows))]
+        let started = Process::start(path).map_err(|_| Problem::CannotStart);
+        let (mut process, input, output, logs) = match started {
+            Ok(p) => p,
+            Err(e) => {
+                report.outcome = Err(e);
+                return Ok(report);
+            }
+        };
+        let mut threads = Vec::new();
+        let cancel_io = Arc::new(AtomicBool::new(false));
+        let events = start_io(&mut threads, cancel_io.clone(), input, output, logs, bytes);
+        let mut written = false;
+        let mut answer = None;
+        let mut logged = false;
+        let mut failure = None;
+        let mut accept = |event| match event {
+            Event::Written => written = true,
+            Event::Output(bytes) => answer = Some(bytes),
+            Event::Logs(logs) => {
+                report.logs = logs.lines;
+                report.logs_cut = logs.cut;
+                logged = true
+            }
+            Event::Failed(p) => failure = Some(p),
+        };
+        #[cfg(windows)]
+        let resume = || process.resume();
+        #[cfg(not(windows))]
+        let resume = || true;
+        let status = if stop() {
+            Err(Problem::Stopped)
+        } else if Instant::now() >= deadline {
+            Err(Problem::TimeLimit)
+        } else if events.is_err() || !resume() {
+            Err(Problem::CannotStart)
+        } else if let Ok(rx) = &events {
+            loop {
+                if stop() {
+                    break Err(Problem::Stopped);
+                }
+                if Instant::now() >= deadline {
+                    break Err(Problem::TimeLimit);
+                }
+                match process.status() {
+                    Ok(Some(true)) => break Ok(()),
+                    Ok(Some(false)) | Err(_) => break Err(Problem::Broken),
+                    Ok(None) => {}
+                }
+                match rx.recv_timeout(POLL) {
+                    Ok(Event::Failed(p)) => break Err(p),
+                    Ok(event) => accept(event),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(POLL),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        } else {
+            Err(Problem::Broken)
+        };
+        // Never wait for EOF before terminating descendants that may hold pipes.
+        let end = Instant::now() + CLEANUP;
+        let cleanup = process.finish(end);
+        // Give buffered data a chance to drain, then repeatedly interrupt
+        // any outstanding synchronous operation (including a late entry).
+        let drain = Instant::now() + Duration::from_millis(250);
+        let mut cancelled = false;
+        while threads.iter().any(|t| !signaled(t)) {
+            if Instant::now() >= drain || cleanup.is_err() {
+                cancelled = true;
+                cancel_io.store(true, Ordering::Release);
+                #[cfg(windows)]
+                for t in &threads {
+                    super::windows::cancel(t)
+                }
+            }
+            if Instant::now() >= end + Duration::from_millis(500) {
+                PENDING.lock().map_err(|_| Uncertain)?.extend(threads);
+                return Err(Uncertain);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        for t in threads {
+            t.join().map_err(|_| Uncertain)?;
+        }
+        cleanup?;
+        if cancelled {
+            return Err(Uncertain);
+        }
+        if let Ok(rx) = events {
+            for event in rx.try_iter() {
+                accept(event)
+            }
+        }
+        report.outcome = status.and_then(|()| {
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            if !written || !logged {
+                return Err(Problem::Broken);
+            }
+            if stop() {
+                return Err(Problem::Stopped);
+            }
+            let result = reply(script, &answer.ok_or(Problem::Broken)?);
+            if stop() {
+                return Err(Problem::Stopped);
+            }
+            result
+        });
+        Ok(report)
+    }
+
+    // Only synthetic protocol fixtures run without a Job.
+    #[cfg(all(test, not(windows)))]
+    struct Process(std::process::Child);
+    #[cfg(all(test, not(windows)))]
+    impl Process {
+        fn start(
+            path: &Path,
+        ) -> io::Result<(
+            Self,
+            std::process::ChildStdin,
+            std::process::ChildStdout,
+            std::process::ChildStderr,
+        )> {
+            use std::process::{Command, Stdio};
+            let mut p = Command::new(path)
+                .env_clear()
+                .args(["-I", "-X", "utf8", "-u", "-c", WORKER])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let pipes = (
+                p.stdin.take().unwrap(),
+                p.stdout.take().unwrap(),
+                p.stderr.take().unwrap(),
+            );
+            Ok((Self(p), pipes.0, pipes.1, pipes.2))
+        }
+        fn status(&mut self) -> io::Result<Option<bool>> {
+            self.0.try_wait().map(|s| s.map(|s| s.success()))
+        }
+        fn finish(&mut self, end: Instant) -> Result<(), Uncertain> {
+            let _ = self.0.kill();
+            while Instant::now() < end {
+                if let Ok(Some(_)) = self.status() {
+                    return Ok(());
+                }
+                thread::sleep(POLL);
+            }
+            Err(Uncertain)
+        }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use crate::{Cell, Data, Kind, Table, DEFAULT_TIME, MAX_CODE_BYTES, MAX_WHOLE};
+    use std::time::{Duration, Instant};
+
+    fn script(code: &str) -> Script {
+        Script {
+            code: code.into(),
+            inputs: vec![],
+            results: vec![],
+            time: DEFAULT_TIME,
+        }
+    }
+    fn run(s: &Script) -> Report {
+        Runner::new("/usr/bin/python3".into())
+            .run(s, || false)
+            .unwrap()
+    }
+
+    #[test]
+    fn cpython_round_trip_in_order() {
+        let mut s = script("output = dict(reversed(input.items()))");
+        let pairs = [
+            (Kind::Text, Data::Text("Tiếng Việt 🌍\n\0".into())),
+            (Kind::YesNo, Data::YesNo(true)),
+            (Kind::Whole, Data::Whole(-MAX_WHOLE)),
+            (Kind::Date, Data::Date("2024-02-29".into())),
+            (Kind::List, Data::List(vec!["A".into()])),
+            (Kind::Json, Data::Json(r#"{"x":[true,null,1]}"#.into())),
+            (
+                Kind::Table,
+                Data::Table(Table {
+                    columns: vec!["x".into(), "y".into(), "z".into()],
+                    rows: vec![vec![
+                        Cell::Whole(1),
+                        Cell::YesNo(false),
+                        Cell::Text("ok".into()),
+                    ]],
+                }),
+            ),
+        ];
+        for (i, (kind, value)) in pairs.into_iter().enumerate() {
+            s.results.push((i.to_string(), kind));
+            s.inputs.push((i.to_string(), value));
+        }
+        assert_eq!(
+            run(&s).outcome,
+            Ok(s.inputs.into_iter().map(|(_, v)| v).collect())
+        );
+    }
+
+    #[test]
+    fn log_limits_and_errors() {
+        let report=run(&script("import sys\nprint('a',file=sys.stderr)\nprint('🌿'*2001)\nfor i in range(110): print(i)"));
+        assert_eq!(report.outcome, Ok(vec![]));
+        assert_eq!(report.logs.len(), 100);
+        assert_eq!(report.logs[0], "a");
+        assert_eq!(report.logs[1].chars().count(), 2000);
+        assert!(report.logs_cut);
+        let report = run(&script("print('ok')\nraise ValueError('private')"));
+        assert_eq!(report.logs, ["ok"]);
+        assert_eq!(
+            report.outcome,
+            Err(Problem::Threw {
+                message: "ValueError".into(),
+                line: Some(2)
+            })
+        );
+        assert!(matches!(
+            run(&script("if :")).outcome,
+            Err(Problem::Syntax { line: Some(1), .. })
+        ));
+    }
+
+    #[test]
+    fn rejected_before_launch() {
+        let mut s = script(&"x".repeat(MAX_CODE_BYTES + 1));
+        assert_eq!(run(&s).outcome, Err(Problem::TooMuchCode));
+        s.code.clear();
+        s.inputs.push(("x".into(), Data::Whole(MAX_WHOLE + 1)));
+        assert_eq!(run(&s).outcome, Err(Problem::InexactNumber("x".into())));
+        s.inputs.clear();
+        s.results = vec![("x".into(), Kind::Text); 2];
+        assert_eq!(run(&s).outcome, Err(Problem::Broken));
+    }
+
+    #[test]
+    fn python_types_and_shape() {
+        for (kind, value) in [
+            (Kind::Whole, "True"),
+            (Kind::Whole, "2**53"),
+            (Kind::Date, "'2025-02-29'"),
+            (Kind::List, "('x',)"),
+            (Kind::Json, "float('nan')"),
+            (Kind::Json, "{1:2}"),
+            (Kind::Table, "dict(columns=['x','x'],rows=[])"),
+            (Kind::Table, "dict(columns=['x'],rows=[[]])"),
+            (Kind::Table, "dict(columns=['x'],rows=[[2**53]])"),
+        ] {
+            let mut s = script(&format!("output['x']={value}"));
+            s.results.push(("x".into(), kind));
+            assert!(
+                matches!(
+                    run(&s).outcome,
+                    Err(Problem::WrongKind(_) | Problem::InexactNumber(_) | Problem::ColumnName(_))
+                ),
+                "{value}"
+            );
+        }
+        let mut s = script("output={'other':1}");
+        assert!(matches!(
+            run(&s).outcome,
+            Err(Problem::UnknownResult { .. })
+        ));
+        s.results.push(("other".into(), Kind::Whole));
+        s.results.push(("missing".into(), Kind::Text));
+        assert_eq!(
+            run(&s).outcome,
+            Err(Problem::MissingResult("missing".into()))
+        );
+    }
+
+    #[test]
+    fn wire_and_exit_are_both_required() {
+        for (wire, status) in [
+            (r#"{"Ok":[]}"#, 0),
+            (r#"{"Ok":[["other",{"Whole":1}]]}"#, 0),
+            (r#"{"Ok":[["x",{"Text":"a"}]]}"#, 0),
+            (r#"{"Ok":[["x",{"Whole":1}],["x",{"Whole":2}]]}"#, 0),
+            (r#"{"Ok":[["x",{"Whole":1}]]}junk"#, 0),
+            (r#"{"Err":"Stopped"}"#, 0),
+            (r#"{"Ok":[["x",{"Whole":1}]]}"#, 1),
+        ] {
+            let mut s = script(&format!(
+                "import os\nos.write(1,b'{wire}')\nos._exit({status})"
+            ));
+            s.results.push(("x".into(), Kind::Whole));
+            assert!(matches!(
+                run(&s).outcome,
+                Err(Problem::Broken | Problem::WrongKind(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn duplicate_json_keys_are_not_lost() {
+        let mut s = script("pass");
+        s.inputs
+            .push(("j".into(), Data::Json(r#"[{"a":1,"a":2}]"#.into())));
+        assert_eq!(run(&s).outcome, Err(Problem::WrongKind("j".into())));
+    }
+
+    #[test]
+    fn overflow_ends_a_worker_without_waiting_for_eof() {
+        let s = script("import os\nchunk=b'x'*65536\nwhile True: os.write(1,chunk)");
+        assert_eq!(run(&s).outcome, Err(Problem::TooMuchData));
+    }
+
+    #[test]
+    fn zero_deadline_never_starts() {
+        let mut s = script("pass");
+        s.time = Duration::ZERO;
+        assert_eq!(
+            Runner::new("/missing/interpreter".into())
+                .run(&s, || false)
+                .unwrap()
+                .outcome,
+            Err(Problem::TimeLimit)
+        );
+    }
+
+    #[test]
+    fn dense_and_deep_replies_fail_before_deserialization() {
+        let wire = format!(
+            r#"{{"Ok":[["x",{{"List":[{}""]}}]]}}"#,
+            r#""","#.repeat(1_100_000)
+        );
+        assert_eq!(host::budget(wire.as_bytes(), 8), Err(Problem::TooMuchData));
+        assert_eq!(
+            host::budget(b"[[[[[[[[[0]]]]]]]]]", 8),
+            Err(Problem::Broken)
+        );
+    }
+
+    #[test]
+    fn hostile_stderr_is_truncated_before_lossy_decode() {
+        let report = run(&script(
+            r#"import os
+for _ in range(1000): os.write(2,b'\xff'*65536)
+os.write(2,b'\r\nsecond\n')"#,
+        ));
+        assert_eq!(report.outcome, Ok(vec![]));
+        assert!(report.logs_cut);
+        assert_eq!(
+            report.logs,
+            ["�".repeat(crate::MAX_LOG_CHARS), "second".into()]
+        );
+    }
+
+    #[test]
+    fn stop_on_final_slot_iteration_releases_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let busy = AtomicBool::new(true);
+        let first = AtomicBool::new(true);
+        let end = Instant::now() + Duration::from_secs(1);
+        let result = host::acquire(&busy, end, &|| {
+            if first.swap(false, Ordering::Relaxed) {
+                busy.store(false, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        assert!(matches!(result, Err(Problem::Stopped)));
+        assert!(!busy.load(Ordering::Acquire));
+        assert!(matches!(
+            host::acquire(&busy, Instant::now(), &|| false),
+            Err(Problem::TimeLimit)
+        ));
+        assert!(!busy.load(Ordering::Acquire));
+        drop(host::acquire(&busy, end, &|| false).unwrap());
+        assert!(!busy.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn delayed_creation_checks_both_revocation_and_time() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut window = host::LaunchWindow {
+            deadline: Instant::now() + Duration::from_secs(2),
+            revoked: AtomicBool::new(false),
+        };
+        assert!(window.open());
+        window.revoked.store(true, Ordering::Release);
+        assert!(!window.open());
+        window.revoked.store(false, Ordering::Release);
+        window.deadline = Instant::now();
+        assert!(!window.open());
+    }
+
+    #[test]
+    fn supervisor_requires_verified_cleanup_even_on_timeout() {
+        let mut attempts = 0;
+        let result = host::supervise(Instant::now(), || {
+            attempts += 1;
+            Ok(false)
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(result, Err(Uncertain));
+        assert_eq!(
+            host::supervise(Instant::now(), || Err(Uncertain)),
+            Err(Uncertain)
+        );
+        assert_eq!(host::supervise(Instant::now(), || Ok(true)), Ok(()));
+    }
+
+    #[test]
+    fn stop_and_timeout() {
+        let mut s = script("while True: pass");
+        let start = Instant::now();
+        let r = Runner::new("/usr/bin/python3".into())
+            .run(&s, || start.elapsed() > Duration::from_millis(100))
+            .unwrap();
+        assert_eq!(r.outcome, Err(Problem::Stopped));
+        s.time = Duration::from_millis(100);
+        assert_eq!(run(&s).outcome, Err(Problem::TimeLimit));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+}
