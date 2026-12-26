@@ -23,6 +23,9 @@ pub struct CopiedSteps {
     // replacement happened before Copy. Check only the mapped ports.
     ports: HashMap<(Id, Id), Arc<()>>,
     callers: HashMap<Id, Arc<()>>,
+    // reading() has no live document. Share the possible Call argument
+    // identities across remaps without reserving unrelated declarations.
+    argument_targets: Arc<HashMap<Id, Arc<()>>>,
     nodes: Vec<Node>,
     /// What the steps declare or write, as it was.
     variables: Vec<Variable>,
@@ -67,6 +70,15 @@ impl CopiedSteps {
         let mut steps = self.clone();
         for node in &mut steps.nodes {
             loop_edit::rename_copy(node, &same, &other, true)?;
+        }
+        // Writes were excluded above, so every Call binding to `from`
+        // was an argument and has now moved to `to`.
+        if steps.callers.remove(from).is_some() {
+            let token = self
+                .argument_targets
+                .get(to)
+                .ok_or(EditError::InvalidBinding)?;
+            steps.callers.insert(to.clone(), token.clone());
         }
         Ok(steps)
     }
@@ -200,6 +212,7 @@ impl EditorSession {
         let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
         let mut ports = HashMap::new();
         let mut callers = HashMap::new();
+        let mut has_arguments = false;
         {
             let mut copied = self.copied_call_variables.lock().unwrap();
             for node in all_nodes(&nodes) {
@@ -210,7 +223,9 @@ impl EditorSession {
                     ..
                 } = node
                 {
-                    for id in node.used().into_iter().chain(node.written().cloned()) {
+                    let arguments = node.used();
+                    has_arguments |= !arguments.is_empty();
+                    for id in arguments.into_iter().chain(node.written().cloned()) {
                         let token = document
                             .variables
                             .declaration_tokens
@@ -233,6 +248,14 @@ impl EditorSession {
                 }
             }
         }
+        let mut argument_targets = HashMap::new();
+        if has_arguments {
+            for variable in document.variables() {
+                let id = &variable.id;
+                let token = &document.variables.declaration_tokens[id];
+                argument_targets.insert(id.clone(), token.clone());
+            }
+        }
         let known: HashSet<_> = all_nodes(&nodes)
             .flat_map(|node| node.loop_locals().chain(node.written()))
             .collect();
@@ -242,6 +265,7 @@ impl EditorSession {
             workflow: document.id().clone(),
             ports,
             callers,
+            argument_targets: Arc::new(argument_targets),
             variables: variables.collect(),
             nodes,
             labels,
