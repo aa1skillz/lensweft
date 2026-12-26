@@ -68,8 +68,8 @@ pub use table::{
     SUMMARY_EXAMPLES,
 };
 pub use web::{
-    web_needs, WebClaim, WebHost, WebNeed, WebProblem, WebRead, WebRefusal, DEFAULT_WEB_SECONDS,
-    MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
+    web_needs, ConfirmedWeb, WebClaim, WebGet, WebHost, WebNeed, WebProblem, WebRead, WebRefusal,
+    DEFAULT_WEB_SECONDS, MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
 };
 
 const MAX_NODES: usize = 256;

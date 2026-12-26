@@ -5,6 +5,9 @@
 //!
 //! The name of the server and the connection are written in the step itself.
 //! Only the path can come from data, so data never chooses where it is sent.
+mod confirmed;
+pub use confirmed::{ConfirmedWeb, WebGet};
+
 use super::{operation::Binding, Budget, Failure, RunKey, Value, MAX_NODES};
 use lensweft_connections::{ConnectionId, Host as Server};
 use lensweft_editor::{CatalogAction, Id, Input, Node, WorkflowDocument};
