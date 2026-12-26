@@ -27,6 +27,7 @@ fn catalog_is_unique_sorted_and_versioned() {
                             | (SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
                             | (HTTP_REQUEST_ID, Some(HTTP_GET_VERSION))
                             | (SCRIPT_JAVASCRIPT_ID, Some(SCRIPT_JAVASCRIPT_PURE_VERSION))
+                            | (SCRIPT_PYTHON_ID, Some(SCRIPT_PYTHON_AUTHORING_VERSION))
                             | (FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
                             | (SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION))
                             | (
@@ -607,4 +608,25 @@ fn typed_table_steps_have_the_fields_of_version_1() {
         });
         assert!(std::ptr::eq(actions[0].fields, actions[1].fields));
     }
+}
+
+#[test]
+fn python_source_is_arbitrary_and_grants_nothing() {
+    let legacy = action(SCRIPT_PYTHON_ID);
+    assert_eq!(legacy.fields[0].ty, FieldType::ScriptRef);
+    let Kind::Action(source) = &resolve(SCRIPT_PYTHON_ID, Some(2)).unwrap().kind else {
+        panic!("expected action");
+    };
+    assert_eq!(source.version, 2);
+    for profile in [legacy, source] {
+        assert_eq!(profile.effect, Effect::Arbitrary);
+        assert_eq!(profile.capabilities, &["script.python"]);
+        assert_eq!(
+            availability(SCRIPT_PYTHON_ID, Some(profile.version)),
+            Availability::Unsupported
+        );
+    }
+    assert_eq!(source.fields.len(), 2);
+    assert_eq!(source.fields[0].ty, FieldType::JSON);
+    assert!(!source.fields[1].required);
 }

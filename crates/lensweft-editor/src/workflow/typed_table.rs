@@ -23,7 +23,7 @@ use super::{
     JsonLiteral,
 };
 use crate::formula::{formula_step, FORMULA_STEP};
-use crate::script::{script_step, SCRIPT_STEP};
+use crate::script::{is_script_step, script_step_for};
 use crate::{
     Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, Scope, Variable,
     WorkflowDocument,
@@ -1029,8 +1029,9 @@ impl CatalogAction {
             let variables = step.iter().flat_map(|(formula, _)| formula.variables());
             return variables.map(|(id, ty)| (id.clone(), ty)).collect();
         }
-        if (self.id, self.version) == SCRIPT_STEP {
-            let inputs = script_step(&self.bindings).map_or_else(Vec::new, |script| script.inputs);
+        if is_script_step((self.id, self.version)) {
+            let inputs = script_step_for((self.id, self.version), &self.bindings)
+                .map_or_else(Vec::new, |script| script.inputs);
             let variables = inputs.into_iter();
             return variables.map(|given| (given.variable, given.ty)).collect();
         }
@@ -1071,8 +1072,8 @@ impl CatalogAction {
             inputs.insert("formula".to_owned(), Input::Json(setting));
             return Ok(());
         }
-        if (self.id, self.version) == SCRIPT_STEP {
-            let script = script_step(&self.bindings);
+        if is_script_step((self.id, self.version)) {
+            let script = script_step_for((self.id, self.version), &self.bindings);
             let mut script = script.ok_or(EditError::InvalidBinding)?;
             for given in &mut script.inputs {
                 if let Some(copy) = copies.get(&given.variable) {

@@ -1060,9 +1060,7 @@ fn publish_outputs<'a>(
                 && matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
                 && bindings.outputs.contains_key(output.key)
         });
-    let script = ((action.id, action.version) == crate::script::SCRIPT_STEP)
-        .then(|| crate::script::script_step(bindings))
-        .flatten();
+    let script = crate::script::script_step_for((action.id, action.version), bindings);
     for (key, destination) in &bindings.outputs {
         // Never infer types or provenance from metadata alone.
         let producer = if let Some(script) = &script {
