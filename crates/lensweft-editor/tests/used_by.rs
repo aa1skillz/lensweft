@@ -629,7 +629,7 @@ fn paste_call(
     parent: &mut WorkflowDraft,
     steps: lensweft_editor::CopiedSteps,
 ) -> Result<(), EditError> {
-    parent.dispatch(Command::InsertSteps {
+    let command = Command::InsertSteps {
         slot: lensweft_editor::InsertionSlot {
             workflow: id("flow"),
             revision: parent.editor().document().revision(),
@@ -648,7 +648,33 @@ fn paste_call(
                 scope: Scope::Local,
             },
         )],
-    })
+    };
+    let bytes = parent.to_bytes().unwrap();
+    let undo_depth = parent.editor().undo_depth();
+    let history = parent.editor().history_state();
+    let can_redo = parent.can_redo();
+    let preview = parent.would_take(command.clone());
+    assert_eq!(parent.to_bytes().unwrap(), bytes, "preview changed bytes");
+    assert_eq!(
+        parent.editor().undo_depth(),
+        undo_depth,
+        "preview changed Undo"
+    );
+    assert_eq!(
+        parent.editor().history_state(),
+        history,
+        "preview changed history state"
+    );
+    assert_eq!(parent.can_redo(), can_redo, "preview changed Redo");
+
+    // These small fixtures are within the file-size limit, which only dispatch checks.
+    let applied = parent.dispatch(command);
+    assert_eq!(
+        preview.is_ok(),
+        applied.is_ok(),
+        "paste preview {preview:?} disagrees with dispatch {applied:?}",
+    );
+    applied
 }
 
 #[test]
@@ -921,32 +947,18 @@ fn copied_call_keeps_its_caller_input_only_on_redo() {
         draft.dispatch(Command::Undo).unwrap();
         draft.dispatch(Command::Undo).unwrap();
         let replacement = draft.dispatch(declare(draft.editor().document().revision(), "Other"));
-        let paste = draft.dispatch(Command::InsertSteps {
-            slot: lensweft_editor::InsertionSlot {
-                workflow: id("flow"),
-                revision: draft.editor().document().revision(),
-                scope: vec![],
-                left: Some(id("call")),
-                right: None,
-            },
-            steps: Box::new(steps.clone()),
-            nodes: vec![(id("call"), id("copy"))],
-            locals: vec![(
-                id("dest"),
-                Variable {
-                    id: id("copy_dest"),
-                    name: "Copy result".into(),
-                    ty: Scalar::Text,
-                    scope: Scope::Local,
-                },
-            )],
-        });
+        let paste = paste_call(&mut draft, steps.clone());
         assert!(paste.is_err(), "copied call inherited a replacement input");
         assert_eq!(replacement, Err(EditError::InvalidId));
         draft.redo().unwrap();
         draft.redo().unwrap();
         assert_eq!(content(&draft), original);
     }
+    paste_call(&mut draft, steps).unwrap();
+    assert_eq!(
+        content(&draft)["body"][1]["inputs"]["first"],
+        json!({"kind":"variable","id":"x"})
+    );
 }
 
 #[test]
