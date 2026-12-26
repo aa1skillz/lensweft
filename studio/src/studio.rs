@@ -14,7 +14,7 @@ use gpui::{
     size,
 };
 use lensweft_editor::workflow::WorkflowError;
-use lensweft_editor::{Action, Branch, Id, Node, Orientation};
+use lensweft_editor::{Action, Branch, Control, Id, Node, Orientation};
 
 use crate::{
     catalog::{Entry, Filter, LOG, Locale, MESSAGE_LABEL, MESSAGE_VI},
@@ -3877,6 +3877,11 @@ impl Studio {
                 };
                 &words
             }
+            Node::Control { kind, .. } => self.locale.label(match kind {
+                Control::Continue => Msg::Source("Next iteration", "Sang lượt tiếp theo"),
+                Control::Break => Msg::Source("Exit loop", "Thoát vòng lặp"),
+                Control::Stop => Msg::Source("End run", "Kết thúc lần chạy"),
+            }),
             _ => node_detail(node),
         };
         let named = flowchart_node_output::named(draft, node, self.locale);

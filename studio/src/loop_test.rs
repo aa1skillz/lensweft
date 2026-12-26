@@ -872,3 +872,36 @@ fn control_leaf_nested_slots_undo_reopen_and_run(app: &mut TestAppContext) {
     });
     assert_eq!(body(&studio, cx), authored);
 }
+
+#[gpui::test]
+fn control_leaf_captions_in_steps_and_flowchart(app: &mut TestAppContext) {
+    let raw = wire(
+        json!([list("parts", "Parts"), text("part", "Part")]),
+        json!([
+            each("each", "parts", "part", json!([
+                {"kind":"continue","version":1,"id":"skip"},
+                {"kind":"break","version":1,"id":"leave"}
+            ])),
+            {"kind":"stop","version":1,"id":"finish"}
+        ]),
+    );
+    for (locale, captions) in [
+        (Locale::En, ["Next iteration", "Exit loop", "End run"]),
+        (
+            Locale::Vi,
+            ["Sang lượt tiếp theo", "Thoát vòng lặp", "Kết thúc lần chạy"],
+        ),
+    ] {
+        let (_studio, cx) = mount(app, &raw, locale, (1920., 1080.), View::Steps);
+        for view in ["alt-3", "alt-1", "alt-2"] {
+            keys(cx, view);
+            let accessible = tree(cx);
+            for caption in captions {
+                assert!(
+                    accessible.contains(&format!(". {caption}. ")),
+                    "{view}: {caption}"
+                );
+            }
+        }
+    }
+}
