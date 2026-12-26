@@ -1,7 +1,7 @@
 //! Create the interpreter inside the Job. Even Python startup hooks and venv
 //! launchers run under the same limits. Only the three pipe ends are inherited.
 use super::{
-    host::{POLL, WORKER},
+    host::{LaunchWindow, POLL, WORKER},
     Uncertain,
 };
 use crate::Problem;
@@ -83,6 +83,23 @@ impl Drop for Attributes {
 
 type Started = (Process, File, File, File);
 
+// Rust can report completion while DLL thread-detach callbacks still run.
+// Only the native thread signal permits a join. Wait failures fail closed.
+pub(super) fn signaled(task: &thread::JoinHandle<()>) -> bool {
+    matches!(thread_exit(task), Ok(true))
+}
+
+fn thread_exit(task: &thread::JoinHandle<()>) -> Result<bool, Uncertain> {
+    // SAFETY: the borrowed join handle keeps this native handle live.
+    unsafe {
+        match WaitForSingleObject(task.as_raw_handle(), 0) {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(Uncertain),
+        }
+    }
+}
+
 pub(super) fn cancel(t: &thread::JoinHandle<()>) {
     // SAFETY: the join handle owns this thread handle until joined.
     unsafe {
@@ -145,7 +162,7 @@ fn stop_launcher(
 ) -> Result<(), Uncertain> {
     super::host::supervise(end, || {
         terminate(job);
-        if !task.is_finished() {
+        if !signaled(task) {
             cancel(task);
             return Ok(false);
         }
@@ -176,54 +193,73 @@ impl Process {
         if !allowed(path) {
             return Ok(Err(Problem::CannotStart));
         }
-        while STARTING.swap(true, Ordering::AcqRel) {
-            if stop() {
-                return Ok(Err(Problem::Stopped));
-            }
-            if Instant::now() >= deadline {
-                return Ok(Err(Problem::TimeLimit));
-            }
-            thread::sleep(POLL);
-        }
+        let _slot = match super::host::acquire(&STARTING, deadline, stop) {
+            Ok(slot) => slot,
+            Err(e) => return Ok(Err(e)),
+        };
+        // A previous launcher can have entered quarantine while we waited.
+        super::host::reap()?;
         let Ok((job, pipes, [input, output, logs])) = prepare() else {
-            STARTING.store(false, Ordering::Release);
             return Ok(Err(Problem::CannotStart));
         };
         let worker_job = job.clone();
-        let revoked = Arc::new(AtomicBool::new(false));
-        let worker_revoked = revoked.clone();
+        let window = Arc::new(LaunchWindow {
+            deadline,
+            revoked: AtomicBool::new(false),
+        });
+        let worker_window = window.clone();
         let path = path.to_owned();
         let (tx, rx) = mpsc::channel();
+        if stop() {
+            return Ok(Err(Problem::Stopped));
+        }
+        if !window.open() {
+            return Ok(Err(Problem::TimeLimit));
+        }
         let Ok(task) = thread::Builder::new().spawn(move || {
-            let result = Self::start(&path, worker_job, pipes, &worker_revoked);
-            STARTING.store(false, Ordering::Release);
+            let result = Self::start(&path, worker_job, pipes, &worker_window);
             let _ = tx.send(result);
         }) else {
-            STARTING.store(false, Ordering::Release);
             return Ok(Err(Problem::CannotStart));
         };
         let reason = loop {
             if stop() {
-                break Problem::Stopped;
+                break Ok(Problem::Stopped);
             }
             if Instant::now() >= deadline {
-                break Problem::TimeLimit;
+                break Ok(Problem::TimeLimit);
             }
-            match rx.recv_timeout(POLL) {
-                Ok(Ok(process)) => return Ok(Ok((process, input, output, logs))),
-                Ok(Err(StartFailure::Refused)) => break Problem::CannotStart,
-                Ok(Err(StartFailure::Unverified)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    terminate(&job);
-                    return Err(Uncertain);
+            match thread_exit(&task) {
+                Err(e) => break Err(e),
+                Ok(false) => thread::sleep(POLL),
+                Ok(true) => {
+                    // Even successful startup must wait for native thread exit.
+                    task.join().map_err(|_| Uncertain)?;
+                    return match rx.try_recv() {
+                        Ok(Ok(process)) => Ok(Ok((process, input, output, logs))),
+                        Ok(Err(StartFailure::Refused)) => {
+                            super::host::supervise(
+                                Instant::now() + Duration::from_secs(2),
+                                || {
+                                    terminate(&job);
+                                    empty(&job)
+                                },
+                            )?;
+                            Ok(Err(Problem::CannotStart))
+                        }
+                        _ => {
+                            terminate(&job);
+                            Err(Uncertain)
+                        }
+                    };
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
             }
         };
-        revoked.store(true, Ordering::Release);
+        window.revoked.store(true, Ordering::Release);
         drop((input, output, logs));
         let end = Instant::now() + Duration::from_secs(2);
         let cleanup = stop_launcher(&job, &task, end);
-        if !task.is_finished() {
+        if !signaled(&task) {
             super::host::retain(task)?;
             return Err(Uncertain);
         }
@@ -233,7 +269,7 @@ impl Process {
         if matches!(rx.try_recv(), Ok(Err(StartFailure::Unverified))) {
             return Err(Uncertain);
         }
-        Ok(Err(reason))
+        Ok(Err(reason?))
     }
 
     pub(super) fn resume(&self) -> bool {
@@ -245,7 +281,7 @@ impl Process {
         path: &Path,
         job: Arc<OwnedHandle>,
         ends: [File; 3],
-        revoked: &AtomicBool,
+        window: &LaunchWindow,
     ) -> Result<Self, StartFailure> {
         let mut exe: Vec<_> = path.as_os_str().encode_wide().collect();
         if exe.contains(&0)
@@ -280,6 +316,7 @@ impl Process {
         let (parent, _thread) = suspended(
             &exe,
             &mut parent_cmd,
+            window,
             &env,
             PROC_THREAD_ATTRIBUTE_JOB_LIST,
             job.as_raw_handle(),
@@ -287,7 +324,7 @@ impl Process {
         )?;
         // A delayed first creation may return after the supervisor's last
         // termination request. Never advance that parent to a second launch.
-        if revoked.load(Ordering::Acquire) {
+        if !window.open() {
             terminate(&job);
             return Err(StartFailure::Refused);
         }
@@ -313,6 +350,7 @@ impl Process {
         let (root, primary) = suspended(
             &exe,
             &mut cmd,
+            window,
             &env,
             PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
             parent.as_raw_handle(),
@@ -367,6 +405,7 @@ impl Process {
 fn suspended(
     exe: &[u16],
     cmd: &mut [u16],
+    window: &LaunchWindow,
     env: &[u16],
     key: u32,
     value: HANDLE,
@@ -407,6 +446,9 @@ fn suspended(
             startup.StartupInfo.hStdError = logs;
         }
         let mut info = PROCESS_INFORMATION::default();
+        if !window.open() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         check(CreateProcessW(
             exe.as_ptr(),
             cmd.as_mut_ptr(),
@@ -445,6 +487,10 @@ mod tests {
         let (parent, _primary) = suspended(
             &exe,
             &mut exe.clone(),
+            &LaunchWindow {
+                deadline: Instant::now() + Duration::from_secs(5),
+                revoked: AtomicBool::new(false),
+            },
             &[0, 0],
             PROC_THREAD_ATTRIBUTE_JOB_LIST,
             job.as_raw_handle(),
@@ -466,10 +512,44 @@ mod tests {
             unsafe { WaitForSingleObject(parent.as_raw_handle(), 1500) },
             WAIT_OBJECT_0
         );
-        assert!(!task.is_finished());
+        assert!(!signaled(&task));
         release.send(()).unwrap();
+        assert!(
+            super::super::host::supervise(Instant::now() + Duration::from_secs(2), || Ok(
+                signaled(&task)
+            ))
+            .is_ok()
+        );
         task.join().unwrap();
         assert!(matches!(empty(&job), Ok(true)));
+    }
+
+    #[test]
+    #[ignore = "requires an approved Windows session"]
+    fn native_exit_waits_for_thread_local_destruction() {
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        struct Delay;
+        impl Drop for Delay {
+            fn drop(&mut self) {
+                let end = Instant::now() + Duration::from_secs(2);
+                ENTERED.store(true, Ordering::Release);
+                while !RELEASE.load(Ordering::Acquire) && Instant::now() < end {
+                    thread::sleep(POLL);
+                }
+            }
+        }
+        thread_local! {static DELAY:Delay=const{Delay};}
+        let task = thread::spawn(|| DELAY.with(|_| ()));
+        let end = Instant::now() + Duration::from_secs(3);
+        while !ENTERED.load(Ordering::Acquire) && Instant::now() < end {
+            thread::sleep(POLL);
+        }
+        let blocked = matches!(thread_exit(&task), Ok(false));
+        RELEASE.store(true, Ordering::Release);
+        assert!(ENTERED.load(Ordering::Acquire) && blocked);
+        assert!(super::super::host::supervise(end, || thread_exit(&task)).is_ok());
+        task.join().unwrap();
     }
 
     #[test]
@@ -499,11 +579,11 @@ mod tests {
         }
         let t = thread::spawn(move || assert!(reader.read_exact(&mut [0]).is_err()));
         let end = Instant::now() + Duration::from_secs(2);
-        while !t.is_finished() && Instant::now() < end {
+        while !signaled(&t) && Instant::now() < end {
             cancel(&t);
             thread::sleep(POLL);
         }
-        assert!(t.is_finished());
+        assert!(signaled(&t));
         t.join().unwrap();
         drop(writer);
     }

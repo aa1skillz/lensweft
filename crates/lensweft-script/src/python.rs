@@ -334,9 +334,58 @@ mod host {
         }
     }
 
-    fn reap() -> Result<(), Uncertain> {
+    #[cfg(windows)]
+    use super::windows::signaled;
+
+    #[cfg(not(windows))]
+    fn signaled(task: &thread::JoinHandle<()>) -> bool {
+        task.is_finished()
+    }
+
+    pub(super) struct Slot<'a>(&'a AtomicBool);
+
+    impl Drop for Slot<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    pub(super) fn acquire<'a>(
+        busy: &'a AtomicBool,
+        deadline: Instant,
+        stop: &impl Fn() -> bool,
+    ) -> Result<Slot<'a>, Problem> {
+        loop {
+            let slot = (!busy.swap(true, Ordering::AcqRel)).then(|| Slot(busy));
+            // Check again on the successful iteration, including after a
+            // sleep. The guard releases the slot on every early return.
+            if stop() {
+                return Err(Problem::Stopped);
+            }
+            if Instant::now() >= deadline {
+                return Err(Problem::TimeLimit);
+            }
+            if let Some(slot) = slot {
+                return Ok(slot);
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    pub(super) struct LaunchWindow {
+        pub(super) deadline: Instant,
+        pub(super) revoked: AtomicBool,
+    }
+
+    impl LaunchWindow {
+        pub(super) fn open(&self) -> bool {
+            !self.revoked.load(Ordering::Acquire) && Instant::now() < self.deadline
+        }
+    }
+
+    pub(super) fn reap() -> Result<(), Uncertain> {
         let mut pending = PENDING.lock().map_err(|_| Uncertain)?;
-        if pending.iter().any(|t| !t.is_finished()) {
+        if pending.iter().any(|t| !signaled(t)) {
             #[cfg(windows)]
             for t in pending.iter() {
                 super::windows::cancel(t)
@@ -574,7 +623,7 @@ mod host {
         // any outstanding synchronous operation (including a late entry).
         let drain = Instant::now() + Duration::from_millis(250);
         let mut cancelled = false;
-        while threads.iter().any(|t| !t.is_finished()) {
+        while threads.iter().any(|t| !signaled(t)) {
             if Instant::now() >= drain || cleanup.is_err() {
                 cancelled = true;
                 cancel_io.store(true, Ordering::Release);
@@ -862,6 +911,46 @@ os.write(2,b'\r\nsecond\n')"#,
             report.logs,
             ["�".repeat(crate::MAX_LOG_CHARS), "second".into()]
         );
+    }
+
+    #[test]
+    fn stop_on_final_slot_iteration_releases_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let busy = AtomicBool::new(true);
+        let first = AtomicBool::new(true);
+        let end = Instant::now() + Duration::from_secs(1);
+        let result = host::acquire(&busy, end, &|| {
+            if first.swap(false, Ordering::Relaxed) {
+                busy.store(false, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        assert!(matches!(result, Err(Problem::Stopped)));
+        assert!(!busy.load(Ordering::Acquire));
+        assert!(matches!(
+            host::acquire(&busy, Instant::now(), &|| false),
+            Err(Problem::TimeLimit)
+        ));
+        assert!(!busy.load(Ordering::Acquire));
+        drop(host::acquire(&busy, end, &|| false).unwrap());
+        assert!(!busy.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn delayed_creation_checks_both_revocation_and_time() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut window = host::LaunchWindow {
+            deadline: Instant::now() + Duration::from_secs(2),
+            revoked: AtomicBool::new(false),
+        };
+        assert!(window.open());
+        window.revoked.store(true, Ordering::Release);
+        assert!(!window.open());
+        window.revoked.store(false, Ordering::Release);
+        window.deadline = Instant::now();
+        assert!(!window.open());
     }
 
     #[test]
