@@ -24,6 +24,7 @@ mod name;
 pub(super) mod saved;
 #[path = "data_page_view.rs"]
 mod view;
+pub(super) use view::type_words;
 
 pub(super) const TITLE: Msg = Msg::Source("Data", "Dữ liệu");
 
@@ -488,6 +489,27 @@ impl Studio {
         self.show_detail(true, window, cx);
     }
 
+    // Rebuild focus handles before selecting the committed ID. A search
+    // from before creation must not hide the new row.
+    pub(super) fn reveal_created_data(
+        &mut self,
+        id: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.data_open() {
+            return;
+        }
+        let cleared = search(self.theme(), self.locale, "", cx);
+        if let Some(page) = &mut self.data.0 {
+            (page.find, page._find) = cleared;
+            page.detail = false;
+        }
+        self.fill_data(window, cx);
+        self.choose_data(id, window, cx);
+        self.focus_saved_field(window, cx);
+    }
+
     /// Follow the workflow and its last run while the page is open.
     pub(super) fn refresh_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.data.0 else {
@@ -725,6 +747,21 @@ impl Studio {
 
     /// In a narrow window the list and the chosen one take turns.
     fn show_detail(&mut self, detail: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A link or a refused edit can request a specific detail while
+        // the search hides that row. Keep a matching search intact.
+        if detail
+            && let (Some(page), Some(draft)) = (&self.data.0, self.document.editable())
+            && let Some(chosen) = &page.chosen
+            && !page.find.read(cx).value().is_empty()
+            && !found(draft, &page.find, cx)
+                .iter()
+                .any(|row| row.id == *chosen)
+        {
+            let cleared = search(self.theme(), self.locale, "", cx);
+            if let Some(page) = &mut self.data.0 {
+                (page.find, page._find) = cleared;
+            }
+        }
         if let Some(page) = &mut self.data.0 {
             page.detail = detail && page.narrow;
             self.data_takes_keys(window, cx);

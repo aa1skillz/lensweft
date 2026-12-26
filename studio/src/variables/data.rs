@@ -33,6 +33,16 @@ impl Studio {
             "References in this workflow",
             "Tham chiếu trong quy trình",
         ));
+        let kind = type_label(variable.ty);
+        let kind = match variable.ty {
+            Scalar::Boolean | Scalar::Integer | Scalar::DataTable => {
+                format!(
+                    "{kind} ({})",
+                    crate::studio::data_page::type_words(variable.ty, locale)
+                )
+            }
+            _ => kind.to_owned(),
+        };
         let details = div().flex().flex_col().gap_3().min_h_0().child(
             div()
                 .flex()
@@ -45,11 +55,7 @@ impl Studio {
                         .min_w_0()
                         .flex_1()
                         .child(p.heading(variable.name.clone()).truncate())
-                        .child(p.caption(format!(
-                            "{}  ·  {}",
-                            type_label(variable.ty),
-                            variable.id.as_str()
-                        ))),
+                        .child(p.caption(format!("{}  ·  {}", kind, variable.id.as_str()))),
                 ),
         );
         let Some(draft) = self.document.editable().filter(|draft| {

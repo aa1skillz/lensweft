@@ -768,24 +768,10 @@ impl Studio {
             return;
         }
 
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        let previous = draft
-            .document()
-            .variables()
-            .iter()
-            .map(|declaration| declaration.id.clone())
-            .collect::<HashSet<_>>();
-        self.commit_variable(Some(&previous), window, cx);
+        self.commit_variable(true, window, cx);
     }
 
-    fn inspect_created_variable(
-        &mut self,
-        previous: &HashSet<Id>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
+    fn created_variable_id(&self, previous: &HashSet<Id>, cx: &gpui::App) -> Option<Id> {
         let form = self.variables.as_ref()?;
         let draft = self.document.editable()?;
         let document = draft.document();
@@ -806,11 +792,24 @@ impl Studio {
         {
             return None;
         }
+        Some(declaration.id.clone())
+    }
+
+    fn inspect_created_variable(
+        &mut self,
+        id: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let form = self.variables.as_ref()?;
+        let draft = self.document.editable()?;
+        let document = draft.document();
+        let declarations = document.variables();
         let index = declarations
             .iter()
             .filter(|row| row.scope == form.scope)
-            .position(|row| row.id == declaration.id)?;
-        let lens = inspect_declaration(draft, &declaration.id)?;
+            .position(|row| &row.id == id)?;
+        let lens = inspect_declaration(draft, id)?;
         let revision = document.revision();
         let (name, name_changed) = self.new_variable_name(cx);
         let form = self.variables.as_mut()?;
@@ -831,15 +830,11 @@ impl Studio {
     }
 
     fn add_variable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_variable(None, window, cx);
+        self.commit_variable(false, window, cx);
     }
 
-    fn commit_variable(
-        &mut self,
-        inspect: Option<&HashSet<Id>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn commit_variable(&mut self, inspect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let track = inspect || self.data_open();
         let Some(form) = &mut self.variables else {
             return;
         };
@@ -849,6 +844,14 @@ impl Studio {
         }
         let name = input.value();
         let workflow_input = form.scope == Scope::Input;
+        let previous = self.document.editable().filter(|_| track).map(|draft| {
+            draft
+                .document()
+                .variables()
+                .iter()
+                .map(|v| v.id.clone())
+                .collect()
+        });
         let result = self
             .document
             .editable_mut()
@@ -875,13 +878,19 @@ impl Studio {
                     Msg::VariableAdded
                 };
                 self.set_notice(notice, false);
-                if inspect.is_some_and(|previous| {
-                    self.inspect_created_variable(previous, window, cx)
-                        .is_some()
-                }) {
+                let added = previous
+                    .as_ref()
+                    .and_then(|ids| self.created_variable_id(ids, cx));
+                if inspect
+                    && let Some(id) = &added
+                    && self.inspect_created_variable(id, window, cx).is_some()
+                {
                     return;
                 }
                 self.close_variables(window, cx);
+                if let Some(id) = added {
+                    self.reveal_created_data(&id, window, cx);
+                }
                 return;
             }
             Err(DraftEditError::WireTooLarge) => TOO_LARGE,
@@ -2679,7 +2688,7 @@ impl Studio {
         let cancel = locale.label(if parked.is_some() {
             Msg::Source("Back to configuration", "Quay lại cấu hình")
         } else {
-            Msg::Cancel
+            Msg::Source("Close", "Đóng")
         });
         let add = locale.label(if workflow_input {
             Msg::VariableInputAdd

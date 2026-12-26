@@ -18,7 +18,7 @@ pub(super) fn say(locale: Locale, en: &'static str, vi: &'static str) -> &'stati
     locale.label(Msg::Source(en, vi))
 }
 
-pub(super) fn type_words(ty: Scalar, locale: Locale) -> &'static str {
+pub(in crate::studio) fn type_words(ty: Scalar, locale: Locale) -> &'static str {
     match ty {
         Scalar::DataTable => say(locale, "Table", "Bảng"),
         Scalar::Text => say(locale, "Text", "Văn bản"),
@@ -39,6 +39,9 @@ pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
         Scalar::FilePath | Scalar::FolderPath => (Icon::File, Family::File),
         Scalar::Date => (Icon::Calendar, Family::Neutral),
         Scalar::Integer => (Icon::Hash, Family::Number),
+        Scalar::Boolean => (Icon::Branch, Family::Logic),
+        Scalar::List => (Icon::List, Family::Logic),
+        Scalar::Json | Scalar::Record => (Icon::Json, Family::Text),
         _ => (Icon::FormatText, Family::Text),
     }
 }
@@ -173,11 +176,13 @@ impl Studio {
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll[at])
         };
-        let shown = page.chosen.as_ref();
-        let shown = shown.and_then(|id| {
-            let mut all = draft.document().variables().iter();
-            all.find(|variable| variable.id == *id)
-        });
+        // Retain the stable selection for clearing the search, but only
+        // render details for a row that is still in the filtered list.
+        let all = found(draft, &page.find, cx);
+        let shown = all
+            .iter()
+            .copied()
+            .find(|variable| Some(&variable.id) == page.chosen.as_ref());
         let list = (!narrow || !page.detail || shown.is_none()).then(|| {
             div()
                 .flex()
@@ -197,7 +202,7 @@ impl Studio {
                 })
                 .child(self.data_head(page, theme, cx))
                 .children(self.data_new_line(page, theme, cx))
-                .child(self.data_list(page, draft, pane(0, "data-list"), theme, cx))
+                .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
         });
         let one = shown.filter(|_| !narrow || page.detail).map(|variable| {
             let around = self.data_around(page, draft, variable, theme, cx);
@@ -300,12 +305,12 @@ impl Studio {
         &self,
         page: &Page,
         draft: &Draft,
+        all: Vec<&Variable>,
         list: Stateful<Div>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let all = found(draft, &page.find, cx);
         let order: Rc<[Id]> = all.iter().map(|variable| variable.id.clone()).collect();
         let mut list = list
             .role(Role::List)
@@ -500,7 +505,19 @@ impl Studio {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let (icon, family) = type_tile(variable.ty);
-        let words = self.data_words(page, variable);
+        let words = if page
+            .saved
+            .as_ref()
+            .is_some_and(|field| field.is_of(&variable.id) && field.pending(cx))
+        {
+            format!(
+                "{}, {}",
+                type_words(variable.ty, locale),
+                say(locale, "unsaved changes", "chưa lưu thay đổi")
+            )
+        } else {
+            self.data_words(page, variable)
+        };
         // The columns have something to say only where the whole table is there.
         let table = page.rows.is_some() && self.data_is_whole(&variable.id);
         let back = narrow.then(|| {
@@ -782,8 +799,8 @@ impl Studio {
                     let words = match variable.ty {
                         _ if self.last_run().is_some() => say(
                             locale,
-                            "The last run did not keep what was in it.",
-                            "Lượt chạy vừa rồi không giữ lại giá trị này.",
+                            "The last run did not keep what was in it. It may still have had a value.",
+                            "Lượt chạy vừa rồi không giữ lại giá trị này. Điều này không có nghĩa là giá trị trống.",
                         ),
                         Scalar::DataTable => say(
                             locale,

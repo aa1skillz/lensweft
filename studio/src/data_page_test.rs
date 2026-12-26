@@ -118,6 +118,71 @@ fn data_more_counts_loop_and_log_references(app: &mut TestAppContext) {
     assert!(!says(cx, "No matching references."));
 }
 
+#[gpui::test]
+fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    let before = named(&studio, cx);
+    click(cx, "data-find");
+    cx.simulate_input("Orders");
+    settle(cx);
+    click(cx, "data-new");
+    assert!(says(cx, "Manage data…"));
+    click(cx, "data-name-more");
+    cx.simulate_input("Approved");
+    settle(cx);
+    click(cx, "variable-type-0");
+    click(cx, "add-variable");
+    assert!(says(cx, "Approved, Yes or no"));
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let added = draft
+            .document()
+            .variables()
+            .iter()
+            .find(|v| v.name == "Approved")
+            .unwrap();
+        let page = s.data.0.as_ref().unwrap();
+        assert_eq!(page.chosen.as_ref(), Some(&added.id));
+        assert!(page.find.read(c).value().is_empty());
+        assert!(
+            page.items
+                .iter()
+                .any(|(id, focus)| id == &added.id && focus.is_focused(w))
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let list = &page.scroll[0];
+        // Three section headings precede the last row.
+        let row = list.bounds_for_item(page.items.len() + 2).unwrap();
+        assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
+fn saved_value_marks_pending_edits_until_applied(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    keys(cx, "down down");
+    click(cx, "data-saved");
+    cx.simulate_input("Draft");
+    settle(cx);
+    assert!(says(cx, "Unsaved changes."));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.document().saved_value(&id("note")).is_none());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    keys(cx, "enter");
+    assert!(!says(cx, "Unsaved changes."));
+    assert!(says(cx, "Config: saved values"));
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1)
+    });
+}
+
 const ORDERS: &str = "Order,Customer,Amount,Due\n\
     A-1,An,1500,2026-12-02\n\
     A-2,Binh ,20,2026-12-31\n\
@@ -276,6 +341,8 @@ fn the_page_follows_the_language(app: &mut TestAppContext) {
         page.find.read(c).value().to_owned()
     };
     assert_eq!(studio.read_with(cx, find), "orders");
+    click(cx, "data-new");
+    assert!(says(cx, "Quản lý dữ liệu…"));
 }
 
 /// Only the first columns are listed and counted, and the arrows stay in sight.
@@ -429,6 +496,11 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     cx.simulate_input("zzz");
     settle(cx);
     assert!(says(cx, "Nothing has this name."));
+    assert!(cx.debug_bounds("data-main").is_none());
+    assert!(cx.debug_bounds("data-from-0").is_none());
+    keys(cx, "ctrl-a backspace");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert!(cx.debug_bounds("data-from-0").is_some());
 }
 
 #[gpui::test]
