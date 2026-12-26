@@ -176,7 +176,18 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
     }
     let mut later = HashSet::new();
     let mut last = HashMap::new();
-    for event in report.events.iter().rev() {
+    let mut events = report.events.iter().rev();
+    while let Some(event) = events.next() {
+        // Catch and retry roll back all preceding attempts of this Try.
+        // Skip their writes and iterations, including those in nested steps.
+        if matches!(event.phase, Phase::Selected(lensweft_editor::Branch::Catch))
+            || matches!(event.phase, Phase::Attempt { number, .. } if number > 1)
+        {
+            let _ = events.find(|start| {
+                start.node == event.node && matches!(start.phase, Phase::Attempt { number: 1, .. })
+            });
+            continue;
+        }
         let wrote = matches!(event.phase, Phase::Completed | Phase::Iteration { .. });
         if let Some((loops, made)) = steps.get(&event.node).filter(|_| wrote) {
             let earlier = loops.iter().any(|id| later.contains(*id));
