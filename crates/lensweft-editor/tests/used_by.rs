@@ -948,3 +948,72 @@ fn copied_call_keeps_its_caller_input_only_on_redo() {
         assert_eq!(content(&draft), original);
     }
 }
+
+#[test]
+fn copied_output_can_replay_but_not_replace_a_restored_local() {
+    let mut parent = call_draft();
+    let map = |parent: &mut WorkflowDraft, mapped: bool| {
+        parent
+            .dispatch(Command::SetCall {
+                workflow: id("flow"),
+                revision: parent.editor().document().revision(),
+                node_id: id("call"),
+                inputs: [
+                    (id("first"), Input::Variable(id("source"))),
+                    (id("second"), Input::Variable(id("source"))),
+                ]
+                .into(),
+                outputs: if mapped {
+                    [(id("out"), id("dest"))].into()
+                } else {
+                    Default::default()
+                },
+            })
+            .unwrap();
+    };
+    map(&mut parent, false);
+    let retained = parent.open_subflow(&id("tidy")).unwrap();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child
+        .dispatch(remove_output(
+            "tidy",
+            child.editor().document().revision(),
+            "out",
+        ))
+        .unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    let local = content(&parent);
+    assert_eq!(local["subflows"][0]["variables"][2]["scope"], "local");
+
+    // Before copying, the same ID can become an output again in one Apply.
+    apply_subflow(&mut parent, &retained).unwrap();
+    map(&mut parent, true);
+    let steps = parent.copy_steps(&[], &[id("call")]).unwrap();
+    let mapped = content(&parent);
+    for _ in 0..2 {
+        parent.dispatch(Command::Undo).unwrap();
+        parent.dispatch(Command::Undo).unwrap();
+        assert_eq!(content(&parent), local);
+        let before = parent.to_bytes().unwrap();
+        let history = parent.editor().history_state();
+        assert!(parent
+            .would_take(Command::SetSubflows {
+                workflow: id("flow"),
+                revision: parent.editor().document().revision(),
+                subflows: vec![retained.as_subflow()],
+            })
+            .is_err());
+        assert_eq!(
+            apply_subflow(&mut parent, &retained),
+            Err(EditError::InvalidId)
+        );
+        assert!(paste_call(&mut parent, steps.clone()).is_err());
+        assert_eq!(parent.to_bytes().unwrap(), before);
+        assert_eq!(parent.editor().history_state(), history);
+        parent.redo().unwrap();
+        parent.redo().unwrap();
+        assert_eq!(content(&parent), mapped);
+    }
+    paste_call(&mut parent, steps).unwrap();
+    assert_eq!(content(&parent)["body"][1]["outputs"]["out"], "copy_dest");
+}
