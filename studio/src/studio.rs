@@ -2576,7 +2576,7 @@ impl Studio {
                             let stack = self.stacked_footer(shell);
                             let bottom = if stack { bar * 2. } else { bar };
                             let height = (reserve + bar - bottom).max(0.);
-                            let open = self.lower_tab().filter(|_| layout.drawer.is_none());
+                            let open = self.lower_tab().filter(|_| full || layout.drawer.is_none());
                             let mut column = div()
                                 .relative()
                                 .flex()
@@ -2635,7 +2635,9 @@ impl Studio {
                             cx,
                         )))
                     })
-                    .children(self.closed_panel_toggles(layout, theme, cx))
+                    .when(!self.page_open(), |body| {
+                        body.children(self.closed_panel_toggles(layout, theme, cx))
+                    })
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.

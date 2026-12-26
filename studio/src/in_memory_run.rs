@@ -594,7 +594,7 @@ impl Studio {
             return self.workbench_body(shell.clone(), window, theme, c);
         }
         let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        body.child(self.editor_body_above(shell, theme, reserve, c))
+        body.child(self.editor_body_above(shell, theme, reserve, window, c))
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
