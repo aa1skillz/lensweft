@@ -350,5 +350,57 @@ fn a_replacement_input_cannot_inherit_a_call_binding_by_reusing_a_removed_id() {
         content(&parent)["body"][0]["inputs"],
         json!({"first":{"kind":"variable","id":"source"}})
     );
-    assert!(result.is_err());
+    assert_eq!(result, Err(EditError::InvalidId));
+}
+
+#[test]
+fn removed_port_ids_stay_reserved_across_redo_and_allow_fresh_declarations() {
+    for scope in [Scope::Input, Scope::Output] {
+        let mut draft = call_draft();
+        let declare = |key: &str, revision| {
+            let workflow = id("flow");
+            let variable = Variable {
+                id: id(key),
+                name: "Extra".into(),
+                ty: Scalar::Text,
+                scope,
+            };
+            if scope == Scope::Input {
+                Command::DeclareWorkflowInput {
+                    workflow,
+                    revision,
+                    variable,
+                }
+            } else {
+                Command::DeclareWorkflowOutput {
+                    workflow,
+                    revision,
+                    variable,
+                }
+            }
+        };
+        draft.dispatch(declare("extra", 1)).unwrap();
+        let removal = if scope == Scope::Input {
+            remove("flow", 2, "extra")
+        } else {
+            remove_output("flow", 2, "extra")
+        };
+        draft.dispatch(removal).unwrap();
+        draft.dispatch(Command::Undo).unwrap();
+        draft.dispatch(Command::Undo).unwrap();
+        draft.redo().unwrap();
+        draft.redo().unwrap();
+        let before = draft.to_bytes().unwrap();
+        let revision = draft.editor().document().revision();
+        assert!(!draft.editor().can_allocate_declaration_id(&id("extra")));
+        assert!(draft.would_take(declare("extra", revision)).is_err());
+        assert_eq!(
+            draft.dispatch(declare("extra", revision)),
+            Err(EditError::InvalidId)
+        );
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().undo_depth(), 2);
+        assert!(draft.editor().can_allocate_declaration_id(&id("fresh")));
+        draft.dispatch(declare("fresh", revision)).unwrap();
+    }
 }

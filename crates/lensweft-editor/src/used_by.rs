@@ -70,6 +70,7 @@ impl EditorSession {
         let variable = variables.ordered.remove(index);
         let saved = variables.saved.remove(id);
         variables.reindex();
+        self.removed_declarations.insert(id.clone());
         self.record_edit(
             revision,
             state,

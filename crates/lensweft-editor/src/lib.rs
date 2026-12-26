@@ -949,6 +949,9 @@ pub struct EditorSession {
     orientation: Orientation,
     // Undo pops the current state but never rewinds the allocator.
     last_issued: HistoryStateId,
+    // A caller can still bind these IDs until the edited subflow is applied.
+    // Keep reservations out of the wire document and its equality checks.
+    removed_declarations: HashSet<Id>,
     undo: Vec<(HistoryStateId, UndoEntry)>,
 }
 
@@ -1045,6 +1048,7 @@ impl EditorSession {
             document,
             orientation: Orientation::default(),
             last_issued: HistoryStateId::ROOT,
+            removed_declarations: HashSet::new(),
             undo: Vec::new(),
         }
     }
@@ -1444,6 +1448,7 @@ impl EditorSession {
             document: self.document.clone(),
             orientation: self.orientation,
             last_issued: self.last_issued,
+            removed_declarations: self.removed_declarations.clone(),
             undo: Vec::new(),
         }
     }
@@ -1479,6 +1484,7 @@ impl EditorSession {
         if_v2::validate(&candidate.document)?;
         validate_wire(&candidate)?;
         self.document = candidate.document;
+        self.removed_declarations = candidate.removed_declarations;
         self.last_issued = candidate.last_issued;
         self.undo.append(&mut candidate.undo);
         Ok(())
@@ -2276,17 +2282,14 @@ impl EditorSession {
         // Replay only one history entry on a detached candidate, not the
         // existing stack. A refusal must preserve both bytes and history.
         let entry = self.undo.last().ok_or(EditError::NothingToUndo)?.clone();
-        let mut candidate = Self {
-            document: self.document.clone(),
-            orientation: self.orientation,
-            last_issued: self.last_issued,
-            undo: vec![entry],
-        };
+        let mut candidate = self.detached();
+        candidate.undo.push(entry);
         candidate.undo_valid_history_entry()?;
         workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
         self.document = candidate.document;
+        self.removed_declarations = candidate.removed_declarations;
         self.undo.pop();
         Ok(())
     }
@@ -2304,6 +2307,7 @@ impl EditorSession {
                 saved,
             } => {
                 let variables = &mut self.document.variables;
+                self.removed_declarations.remove(&variable.id);
                 variables.ordered.insert(*index, variable.clone());
                 variables.reindex();
                 variables.keep(&variable.id, saved.clone());
@@ -2454,8 +2458,15 @@ impl EditorSession {
         Ok(())
     }
 
+    /// An allocator must also skip declarations removed in this editing session.
+    pub fn can_allocate_declaration_id(&self, id: &Id) -> bool {
+        id != self.document.id()
+            && !self.removed_declarations.contains(id)
+            && !self.document.uses_id(id)
+    }
+
     fn validate_declaration(&self, id: &Id, display_name: &str) -> Result<(), EditError> {
-        if id == &self.document.id || self.document.uses_id(id) {
+        if !self.can_allocate_declaration_id(id) {
             return Err(EditError::InvalidId);
         }
         self.validate_variable_name(display_name, None)
