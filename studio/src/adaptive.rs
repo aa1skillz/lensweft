@@ -119,6 +119,7 @@ impl Studio {
             }
             _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
             Some(Node::If { .. }) => &self.condition_focus,
+            Some(Node::Call { .. }) => &self.edit_all_focus,
             _ => &self.properties_trigger,
         };
         window.focus(first, cx);

@@ -100,10 +100,11 @@ use camera::Camera;
 
 // Final release reopens and reads the resource. Keep this entire command out
 // of interactive builds until delivery can validate without blocking the UI.
+#[path = "file_form.rs"]
+mod call_form;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "csv_step.rs"]
 pub(crate) mod csv_step;
-#[path = "file_form.rs"]
 mod file_form;
 #[path = "file_info_properties.rs"]
 mod file_info_properties;
@@ -787,6 +788,7 @@ enum Phase {
     Bindings(Box<BindingForm>),
     Configure(&'static Entry, Entity<TextInput>),
     Loop(Box<loop_form::LoopForm>),
+    Call(Box<call_form::CallForm>),
 }
 
 impl Phase {
@@ -853,6 +855,7 @@ impl Focusable for Phase {
             Self::Bindings(form) => form.controls(cx)[0].clone(),
             Self::Configure(_, input) => input.focus_handle(cx),
             Self::Loop(form) => form.first_focus(cx),
+            Self::Call(form) => form.first_focus(),
         }
     }
 }
@@ -874,7 +877,7 @@ impl Picker {
     fn value<'a>(&self, cx: &'a App) -> &'a str {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
-            Phase::Bindings(_) | Phase::Loop(_) => "",
+            Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => "",
             Phase::Configure(_, input) => input.read(cx).value(),
         }
     }
@@ -891,12 +894,13 @@ impl Picker {
             Phase::Bindings(form) => form.composing(cx),
             Phase::Configure(_, input) => input.read(cx).is_composing(),
             Phase::Loop(form) => form.is_composing(cx),
+            Phase::Call(form) => form.is_composing(cx),
         }
     }
 
     fn field(&self, theme: Theme) -> AnyElement {
         match &self.phase {
-            Phase::Bindings(_) | Phase::Loop(_) => {
+            Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => {
                 unreachable!("binding fields render together")
             }
             Phase::Search(search) => search
@@ -2100,6 +2104,14 @@ impl Studio {
             self.submit_loop(window, cx);
             return;
         }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| matches!(picker.phase, Phase::Call(_)))
+        {
+            self.submit_call(window, cx);
+            return;
+        }
         let recheck = self.picker.as_ref().and_then(|picker| {
             picker
                 .standalone_repair
@@ -2366,6 +2378,7 @@ impl Studio {
                 Phase::Configure(_, input) => vec![input.focus_handle(cx)],
                 Phase::Bindings(form) => form.controls(cx),
                 Phase::Loop(form) => form.controls(cx),
+                Phase::Call(form) => form.controls(cx),
             };
             if let Some(focus) = self.configuration_back_focus(window, cx) {
                 controls.push(focus);
@@ -2391,6 +2404,9 @@ impl Studio {
                 cx.notify();
             } else if let Phase::Loop(form) = &picker.phase {
                 form.reveal_focus(window);
+                cx.notify();
+            } else if let Phase::Call(form) = &picker.phase {
+                form.reveal_focus(window, cx);
                 cx.notify();
             }
             return;
@@ -3433,8 +3449,7 @@ impl Studio {
                 ),
                 Node::Call { .. } => (
                     locale.label(Msg::Source("Subflow", "Quy trình con")),
-                    Self::property_value(&crate::model::call_words(draft, node, locale), theme)
-                        .into_any_element(),
+                    self.call_properties(draft, node, theme, cx),
                 ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(match condition {
@@ -5223,6 +5238,7 @@ impl Studio {
                     .to_owned(),
             ),
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
+            Phase::Call(_) => Some(locale.label(call_form::TITLE).to_owned()),
             Phase::Loop(form) if form.editing() => Some(
                 locale
                     .label(Msg::Source("Edit loop", "Sửa vòng lặp"))
@@ -5255,6 +5271,7 @@ impl Studio {
         let viewport = window_frame::dialog_size(window);
         let edit_all_width = match &picker.phase {
             Phase::Bindings(form) => form.edit_all_sheet_width(),
+            Phase::Call(_) => Some(px(picker_list::FORM)),
             _ => None,
         };
         let wide_sheet =
@@ -5407,6 +5424,7 @@ impl Studio {
                     form.child(self.binding_fields(bindings, field_cap, locale, theme, cx))
                 }
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
+                Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
                 _ => form,
             })
             .when(matches!(picker.phase, Phase::Configure(..)), |form| {
@@ -5558,7 +5576,17 @@ impl Studio {
                         .justify_center()
                         .child(
                             div()
-                                .debug_selector(|| "r4-edit-all-sheet".into())
+                                .debug_selector({
+                                    let call = matches!(picker.phase, Phase::Call(_));
+                                    move || {
+                                        if call {
+                                            "call-input-sheet"
+                                        } else {
+                                            "r4-edit-all-sheet"
+                                        }
+                                        .into()
+                                    }
+                                })
                                 .child(form),
                         )
                         .into_any_element()
