@@ -653,6 +653,11 @@ impl Studio {
                     }))
                     .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
             });
+        let narrow = width < WITH_ROWS;
+        let retention = say(
+            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
+            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
+        );
         let head = div()
             .flex()
             .flex_none()
@@ -662,10 +667,11 @@ impl Studio {
             .gap_y_2()
             .px_4()
             .py_3()
+            .when(narrow, |head| head.py_1().px_2())
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(220.))
+                    .min_w(px(if narrow { 0. } else { 220. }))
                     .child(
                         div()
                             .id("run-list-title")
@@ -676,13 +682,7 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(small(
-                        say(
-                            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
-                            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
-                        )
-                        .into(),
-                    )),
+                    .when(!narrow, |column| column.child(small(retention.into()))),
             )
             .when(!list.runs.is_empty(), |head| {
                 head.child(
@@ -742,6 +742,9 @@ impl Studio {
             .min_h_0()
             .min_w_0()
             .child(head)
+            .when(narrow, |main| {
+                main.child(small(retention.into()).px_2().flex_none())
+            })
             .child(body)
             .children(why.map(|why| {
                 small(why.clone().into())
@@ -752,10 +755,14 @@ impl Studio {
                     .flex_none()
                     .px_4()
                     .py_2()
+                    .when(narrow, |line| line.px_2().py_1())
                     .border_t_1()
                     .border_color(rgb(theme.border))
             }))
-            .child(self.run_list_foot(list, theme, cx));
+            .child(
+                self.run_list_foot(list, theme, cx)
+                    .when(narrow, |foot| foot.px_2().py_1()),
+            );
         page.child(main)
             .when(beside, |page| {
                 page.child(self.run_details(list, &shown, &clock, theme))
