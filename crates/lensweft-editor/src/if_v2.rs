@@ -176,7 +176,7 @@ fn publish_outputs<'a>(
     action: &'a super::CatalogAction,
     available: &mut HashSet<&'a Id>,
 ) -> Result<(), EditError> {
-    let approved: Vec<_> = if (action.id, action.version) == crate::script::SCRIPT_STEP {
+    let approved: Vec<_> = if crate::script::is_script_step((action.id, action.version)) {
         // Same as the formula: admission proved the types.
         let outputs = action.bindings().outputs.values();
         let yes_no = |id: &&Id| declared(document, id).is_some_and(|it| it.ty == Scalar::Boolean);

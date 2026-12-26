@@ -1,9 +1,9 @@
-//! JavaScript that a person writes into a step.
+//! JavaScript and Python source snapshots saved in a step.
 //!
-//! The code reads `input.name` and ends with `return { name: value }`. These
+//! JavaScript reads `input.name` and ends with `return { name: value }`. These
 //! names belong to the code: a variable can get another name, or be another one,
-//! and the code stays as it is. What the code may do is not said here; version 2
-//! of the step has no rights at all.
+//! and the code stays as it is. Python uses dictionaries and may have no results.
+//! Neither setting conveys permission to run.
 use crate::{
     workflow::{
         column_identity::MAX_SAVED_NAME_BYTES, typed_table::closed, JsonError, JsonLiteral,
@@ -40,7 +40,16 @@ pub const SCRIPT_STEP: (&str, u32) = (
     lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
 );
 
-/// `input.name` in the code.
+pub const PYTHON_STEP: (&str, u32) = (
+    lensweft_catalog::SCRIPT_PYTHON_ID,
+    lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION,
+);
+
+pub fn is_script_step(step: (&str, u32)) -> bool {
+    matches!(step, SCRIPT_STEP | PYTHON_STEP)
+}
+
+/// A named input in the code.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Given {
     pub name: String,
@@ -48,7 +57,7 @@ pub struct Given {
     pub ty: Scalar,
 }
 
-/// `return { name: value }` in the code. The step has an output with this name.
+/// A named result in the code. The step has an output with this name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Returned {
     pub name: String,
@@ -60,6 +69,7 @@ pub struct Returned {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScriptSetting {
+    /// Source text, including the contents of any imported file.
     pub code: String,
     pub inputs: Vec<Given>,
     pub results: Vec<Returned>,
@@ -89,12 +99,17 @@ fn are_names<'a>(mut names: impl Iterator<Item = &'a String>) -> bool {
 }
 
 impl ScriptSetting {
-    /// Whether a step can be saved with it. The code is not read here.
+    /// Whether a JavaScript step can be saved with it.
     pub fn is_valid(&self) -> bool {
-        !self.code.trim().is_empty()
+        self.is_valid_for(SCRIPT_STEP)
+    }
+
+    pub fn is_valid_for(&self, step: (&str, u32)) -> bool {
+        is_script_step(step)
+            && !self.code.trim().is_empty()
             && self.code.len() <= MAX_CODE_BYTES
             && (1..=MAX_SECONDS).contains(&self.seconds)
-            && !self.results.is_empty()
+            && (step == PYTHON_STEP || !self.results.is_empty())
             && are_names(self.inputs.iter().map(|given| &given.name))
             && are_names(self.results.iter().map(|result| &result.name))
             && self.inputs.iter().all(|given| can_pass(given.ty))
@@ -137,6 +152,10 @@ impl ScriptSetting {
     }
 
     pub fn from_setting(setting: &JsonLiteral) -> Option<Self> {
+        Self::from_setting_for(SCRIPT_STEP, setting)
+    }
+
+    pub fn from_setting_for(step: (&str, u32), setting: &JsonLiteral) -> Option<Self> {
         let fields = closed(
             setting.as_value(),
             &["code", "inputs", "results", "seconds"],
@@ -170,7 +189,7 @@ impl ScriptSetting {
             results: results.collect::<Option<_>>()?,
             seconds: fields["seconds"].as_u64()?.try_into().ok()?,
         };
-        script.is_valid().then_some(script)
+        script.is_valid_for(step).then_some(script)
     }
 }
 
@@ -200,11 +219,19 @@ fn tagged(value: &Value) -> Option<Scalar> {
 /// The script of such a step. It has one output for each result, each with a
 /// variable of its own that the code does not also read.
 pub fn script_step(bindings: &Bindings) -> Option<ScriptSetting> {
+    script_step_for(SCRIPT_STEP, bindings)
+}
+
+/// Decode only an exact supported script identity and its matching bindings.
+pub fn script_step_for(step: (&str, u32), bindings: &Bindings) -> Option<ScriptSetting> {
+    if !is_script_step(step) {
+        return None;
+    }
     let (inputs, outputs) = (&bindings.inputs, &bindings.outputs);
     let (Some(Input::Json(setting)), 1) = (inputs.get("script"), inputs.len()) else {
         return None;
     };
-    let script = ScriptSetting::from_setting(setting)?;
+    let script = ScriptSetting::from_setting_for(step, setting)?;
     let mut taken: HashSet<_> = script.inputs.iter().map(|given| &given.variable).collect();
     let fits = outputs.len() == script.results.len()
         && script.results.iter().all(|result| {

@@ -2053,12 +2053,12 @@ impl Action {
             })));
         }
         if (id, version) == crate::formula::FORMULA_STEP
-            || (id, version) == crate::script::SCRIPT_STEP
+            || crate::script::is_script_step((id, version))
         {
             if id == SET_VARIABLE_ID {
                 crate::formula::formula_step(&bindings).ok_or(InvalidBinding)?;
             } else {
-                crate::script::script_step(&bindings).ok_or(InvalidBinding)?;
+                crate::script::script_step_for((id, version), &bindings).ok_or(InvalidBinding)?;
             }
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
@@ -2504,8 +2504,9 @@ impl Action {
                 .then_some(())
                 .ok_or(InvalidBinding);
         }
-        if (node.id, node.version) == crate::script::SCRIPT_STEP {
-            let script = crate::script::script_step(&node.bindings).ok_or(InvalidBinding)?;
+        if crate::script::is_script_step((node.id, node.version)) {
+            let script = crate::script::script_step_for((node.id, node.version), &node.bindings)
+                .ok_or(InvalidBinding)?;
             let declared = |id: &Id| {
                 let index = variables.by_id.get(id).ok_or(EditError::InvalidScope)?;
                 Ok::<_, EditError>(&variables.ordered[*index])
