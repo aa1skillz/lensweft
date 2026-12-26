@@ -480,6 +480,9 @@ pub struct StepTable {
     pub node: Id,
     /// The variable that got the table.
     pub output: Id,
+    /// A later writer supplied the current value in an earlier loop round.
+    /// Its own step preview expired, so this step can only show its own rows.
+    pub overwritten_in_loop: bool,
     /// Without the header.
     pub rows: usize,
     pub columns: usize,
@@ -1200,6 +1203,8 @@ struct Trace<'a> {
     cells: &'a mut Vec<StepCells>,
     tables: &'a mut Vec<StepTable>,
     first_rows: &'a mut FirstRows,
+    // Outputs whose most recent write no longer has a step in tables.
+    expired_writers: HashSet<Id>,
     log: &'a mut RunLog,
     business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
@@ -1223,6 +1228,7 @@ struct Mark {
     cells: Vec<StepCells>,
     tables: usize,
     first_rows: usize,
+    expired_writers: HashSet<Id>,
 }
 
 impl Trace<'_> {
@@ -1231,6 +1237,7 @@ impl Trace<'_> {
             cells: self.cells.clone(),
             tables: self.tables.len(),
             first_rows: self.first_rows.len(),
+            expired_writers: self.expired_writers.clone(),
         }
     }
 
@@ -1240,6 +1247,7 @@ impl Trace<'_> {
         self.cells.clone_from(&before.cells);
         self.tables.truncate(before.tables);
         self.first_rows.truncate(before.first_rows);
+        self.expired_writers.clone_from(&before.expired_writers);
         let last = self.events.iter().rev();
         let step = last.clone().find(|event| event.phase == Phase::Started);
         let step = step.map_or(node, |event| &event.node).clone();
@@ -1449,10 +1457,12 @@ fn execute(
                 let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     if let Value::Table(table) = &value {
+                        trace.expired_writers.remove(destination);
                         trace.first_rows.add(id, destination, table);
                         trace.tables.push(StepTable {
                             node: (*id).clone(),
                             output: destination.clone(),
+                            overwritten_in_loop: false,
                             rows: table.rows().len(),
                             columns: table.columns().len(),
                             source_rows: source_rows.clone(),
@@ -1508,7 +1518,9 @@ fn execute(
                     trace.step(Some(id))?;
                     // The new round has begun. Everything after `before` comes
                     // from this loop.
-                    trace.tables.truncate(before.0);
+                    for table in trace.tables.drain(before.0..) {
+                        trace.expired_writers.insert(table.output);
+                    }
                     trace.first_rows.truncate(before.1);
                     trace.emit(
                         id,
@@ -2462,6 +2474,7 @@ fn run_inner(
             generation: request.generation,
             events: &mut report.events,
             cells: &mut report.cells,
+            expired_writers: HashSet::new(),
             tables: &mut report.tables,
             first_rows: &mut report.first_rows,
             log: &mut report.log,
@@ -2506,6 +2519,9 @@ fn run_inner(
             )
             .map(|flow| (flow, values))
         };
+        for table in trace.tables.iter_mut() {
+            table.overwritten_in_loop = trace.expired_writers.contains(&table.output);
+        }
         let mut values = match ran {
             Ok((Flow::Next | Flow::Skipped, values)) => values,
             Ok((Flow::Jump(Control::Stop), _)) => {
@@ -2685,6 +2701,7 @@ mod tests {
             generation: 12,
             events: &mut events,
             cells: &mut Vec::new(),
+            expired_writers: HashSet::new(),
             tables: &mut Vec::new(),
             first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),

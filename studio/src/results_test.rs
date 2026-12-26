@@ -674,6 +674,7 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
                 columns: 2,
                 source_rows: vec![],
                 right_alone: None,
+                overwritten_in_loop: false,
             }],
             first_rows: Default::default(),
             events: Vec::new(),
@@ -741,4 +742,17 @@ fn a_check_from_the_results_goes_back_to_the_workflow(app: &mut TestAppContext) 
     settle(cx);
     studio.read_with(cx, |s, _| assert!(s.check_open() && !s.results_full()));
     assert!(cx.debug_bounds("results-page").is_none());
+}
+
+#[test]
+fn an_output_from_an_earlier_loop_round_is_not_the_first_writers_result() {
+    let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+    assert_eq!(item_at(&report, 0), Some(Item::Output(0)));
+    report.tables[0].overwritten_in_loop = true;
+    report.outputs[0].1 = table(3, 2);
+    assert_eq!(item_at(&report, 0), Some(Item::Rows(0)));
+    assert!(first_cells(&report, &id("table")).is_none());
+    assert!(run_results::shared_table(&report.tables, &id("table")));
+    report.first_rows = Default::default();
+    assert_eq!(item_at(&report, 0), None);
 }

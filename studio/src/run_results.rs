@@ -21,9 +21,9 @@ pub(super) fn shared_table(
     output: &lensweft_editor::Id,
 ) -> bool {
     let mut writers = tables.iter().filter(|table| &table.output == output);
-    writers
-        .next()
-        .is_some_and(|first| writers.any(|other| other.node != first.node))
+    writers.next().is_some_and(|first| {
+        first.overwritten_in_loop || writers.any(|other| other.node != first.node)
+    })
 }
 
 const TEXT_CHARACTER_LIMIT: usize = 160;
@@ -744,6 +744,7 @@ mod tests {
             columns: 1,
             source_rows: vec![],
             right_alone: None,
+            overwritten_in_loop: false,
         };
         let output = Id::new("result").unwrap();
         let mut tables = vec![

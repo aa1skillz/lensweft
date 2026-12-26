@@ -177,7 +177,7 @@ fn last_round(draft: &Draft, report: &RunReport) -> HashSet<Id> {
     // An attempt that failed took back its tables, and these are the ones left.
     for table in &report.tables {
         if let Some((repeated, _)) = steps.get(&table.node) {
-            last.insert(&table.output, *repeated);
+            last.insert(&table.output, *repeated || table.overwritten_in_loop);
         }
     }
     let last = last.into_iter().filter(|(_, repeated)| *repeated);
@@ -522,7 +522,8 @@ fn item_at(report: &RunReport, at: usize) -> Option<Item> {
     let id = &table.output;
     // Another step can have written the same variable after this one.
     let mut writers = report.tables.iter();
-    let last = writers.rposition(|table| table.output == *id) == Some(at);
+    let last =
+        !table.overwritten_in_loop && writers.rposition(|table| table.output == *id) == Some(at);
     let whole = |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
     match report.outputs.iter().position(whole).filter(|_| last) {
         Some(at) => Some(Item::Output(at)),
@@ -549,7 +550,10 @@ fn few_cells(report: &RunReport, table: &StepTable) -> Option<Cells> {
 /// The first rows that the last step gave to this variable.
 pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
     let mut tables = report.tables.iter().rev();
-    few_cells(report, tables.find(|table| table.output == *id)?)
+    few_cells(
+        report,
+        tables.find(|table| table.output == *id && !table.overwritten_in_loop)?,
+    )
 }
 
 /// Names can repeat. Only then the place that a name has in the workflow says
