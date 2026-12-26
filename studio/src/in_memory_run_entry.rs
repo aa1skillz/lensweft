@@ -89,7 +89,7 @@ fn end(terminal: Terminal) -> (End, Option<Error>) {
         Terminal::Rejected(failure) | Terminal::Failed(failure) => {
             (End::Failed, Some(error(failure)))
         }
-        Terminal::Stopped | Terminal::Cancelled => (End::Stopped, None),
+        Terminal::WorkflowStopped | Terminal::Stopped | Terminal::Cancelled => (End::Stopped, None),
         Terminal::TimedOut => (End::Failed, Some(Error::Time)),
     }
 }

@@ -158,7 +158,7 @@ impl ExecutionStatus {
                 Self::BusinessException
             }
             runtime_v1::Terminal::Failed(_) => Self::Failed,
-            runtime_v1::Terminal::Stopped => Self::Stopped,
+            runtime_v1::Terminal::WorkflowStopped | runtime_v1::Terminal::Stopped => Self::Stopped,
             runtime_v1::Terminal::Cancelled => Self::Cancelled,
             runtime_v1::Terminal::TimedOut => Self::TimedOut,
         }
@@ -406,7 +406,9 @@ pub(super) fn reads(node: &Node) -> Vec<Id> {
             });
             read.collect()
         }
-        Node::Action { .. } | Node::If { .. } | Node::Try { .. } => Vec::new(),
+        Node::Control { .. } | Node::Action { .. } | Node::If { .. } | Node::Try { .. } => {
+            Vec::new()
+        }
     }
 }
 
