@@ -107,15 +107,16 @@ pub(super) struct Navigation {
     local_fit_feedback: RefCell<Option<LocalFitFeedback>>,
     focus_camera_return: RefCell<Option<Rc<FocusCameraReturn>>>,
     retired_fit_return: RefCell<Option<FocusHandle>>,
+    fit: OnceCell<FocusHandle>,
     zoom_out: OnceCell<FocusHandle>,
     zoom_reset: OnceCell<FocusHandle>,
     compact_continuation: OnceCell<FocusHandle>,
     zoom_in: OnceCell<FocusHandle>,
     /// How wide the rows are, as painted last. None: the steps are not in rows.
     pub(super) rows: Cell<Option<f32>>,
-    /// The part of the canvas behind its floating buttons.
+    /// The part of the canvas behind its footer.
     pub(super) under: Cell<f32>,
-    /// Where they are, as painted last.
+    /// The bounds of that footer, as painted last.
     pub(super) buttons: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -465,8 +466,7 @@ impl Studio {
 }
 
 impl Studio {
-    /// Where a step has to be to be seen: the canvas without the part behind
-    /// its floating buttons, or the list.
+    /// Where a step has to be to be seen, clear of the footer.
     pub(super) fn clear_view(&self) -> Bounds<Pixels> {
         let mut bounds = self.scroll.bounds();
         bounds.size.height = (bounds.size.height - px(self.navigation.under.get())).max(px(0.));
@@ -520,6 +520,7 @@ impl Studio {
     fn navigable(&self, cx: &App) -> bool {
         // The pointer listeners sit on the window, above any dialog's occlusion.
         !self.blocked(cx)
+            && !self.page_open()
             && !self.variables_over_workbench()
             && self.workbench.drawer.is_none()
             && self.workbench.drag.is_none()
@@ -2140,7 +2141,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // Inside the outline of a pill.
+        // Leave a small gap for the focus ring.
         let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE - 2.);
         let canvas_width = shell.layout.canvas.w as f32;
         let fit_feedback = self.current_fit_feedback(scale, shell, cx);
@@ -2149,7 +2150,12 @@ impl Studio {
         let return_label = self
             .locale
             .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
-        let footer = footer::Footer::measure(canvas_width, shell.percent);
+        let room = if self.stacked_footer(shell) {
+            canvas_width
+        } else {
+            canvas_width - 292.
+        };
+        let footer = footer::Footer::measure(room, shell.percent);
         let overview = self.overview_hud(
             scale.is_some(),
             shell.graph_viewport(),
@@ -2164,13 +2170,12 @@ impl Studio {
                 + usize::from(overview.is_some()),
         );
         let parent = self.flow_parent_button(
-            scale.is_some() && parent_reveal::has_room(canvas_width, used),
+            scale.is_some() && parent_reveal::has_room(room, used + metrics::BUTTON),
             height,
             theme,
             cx,
         );
         let layout = self.locale.label(Msg::Layout);
-        let measured = self.navigation.buttons.clone();
         div()
             .id("camera-footer")
             .debug_selector(|| "camera-footer".into())
@@ -2178,14 +2183,6 @@ impl Studio {
             .track_focus(&self.camera_focus)
             // Nothing between the two groups reaches the canvas either.
             .occlude()
-            .child(
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
             .child(Self::pinch_events(cx))
             .child(self.restore_retired_camera_focus(scale, cx))
             .flex()
@@ -2196,8 +2193,29 @@ impl Studio {
             .line_height(px(shell.line))
             .when_some(scale, |bar, z| {
                 bar.child(
-                    footer::pill(theme)
+                    footer::group()
                         .children(parent)
+                        .when(room >= used + metrics::BUTTON, |bar| {
+                            let words = self.locale.label(Msg::FitWorkflow);
+                            let fit = button(theme, "canvas-fit")
+                                .debug_selector(|| "canvas-fit".into())
+                                .track_focus(
+                                    self.navigation
+                                        .fit
+                                        .get_or_init(|| cx.focus_handle().tab_stop(true)),
+                                )
+                                .aria_label(words)
+                                .tooltip(commands::tip(theme, &format!("{words} · F")))
+                                .h(height)
+                                .w(px(footer.cell))
+                                .justify_center()
+                                .text_size(px(metrics::BODY))
+                                .text_color(rgb(theme.muted))
+                                .child(self.locale.label(Msg::Source("Fit", "Vừa")));
+                            bar.child(in_memory_run::pressed(fit, cx, |s, w, c| {
+                                s.execute(palette::Command::Fit, w, c)
+                            }))
+                        })
                         .when_some(partial, |bar, (message, _)| {
                             bar.child(
                                 div()
@@ -2270,7 +2288,14 @@ impl Studio {
                             d.child(self.choice_menu(Menu::Layout, shell, theme, cx))
                         }),
                 )
-                .child(self.zoom_pill(
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(metrics::GLYPH))
+                        .bg(rgb(theme.border)),
+                )
+                .child(self.zoom_group(
                     z,
                     fit_feedback,
                     height,
@@ -2363,7 +2388,7 @@ impl Studio {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn zoom_pill(
+    fn zoom_group(
         &self,
         z: f32,
         fit_feedback: Option<(&'static str, bool)>,
@@ -2402,7 +2427,7 @@ impl Studio {
         }
         let label = self.locale.label(ZOOM);
         let open = self.menu == Some(Menu::Zoom);
-        footer::pill(theme)
+        footer::group()
             .child(self.zoom_step(false, z, height, footer.cell, theme, cx))
             .child(
                 button(theme, "zoom-reset")
@@ -3414,7 +3439,7 @@ mod selection_fit_tests {
     }
 
     #[gpui::test]
-    fn ctrl_wheel_beside_the_buttons_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    fn ctrl_wheel_above_the_footer_zooms_around_the_pointer(cx: &mut TestAppContext) {
         let (studio, cx) = mount_block(cx, false);
         cx.simulate_resize(size(px(1024.), px(620.)));
         draw(cx);
@@ -3451,7 +3476,7 @@ mod selection_fit_tests {
             });
             draw(cx);
         };
-        let beside = point(bar.left() - px(60.), bar.center().y);
+        let beside = point(bar.left() - px(60.), bar.top() - px(20.));
         let before = world(cx, beside);
         turn(cx, beside);
         let after = world(cx, beside);
@@ -3487,9 +3512,11 @@ mod selection_fit_tests {
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();
                 // One row under everything that can be scrolled to.
-                assert_eq!(bar.top(), pane.bottom(), "{width}: {bar:?}");
-                assert_eq!(canvas.bottom() - bar.bottom(), px(metrics::SPACE_8));
-                assert_eq!(canvas.right() - bar.right(), px(metrics::SPACE_8));
+                let footer = cx.debug_bounds("lower-bar").unwrap();
+                assert_eq!(footer.top(), pane.bottom(), "{width}: {bar:?}");
+                assert!(footer.contains(&bar.center()));
+                assert!(bar.right() <= canvas.right() - px(metrics::SPACE_8));
+                assert!(bar.bottom() <= footer.bottom());
                 assert!(bar.left() >= pane.left(), "{width}: {bar:?} / {pane:?}");
                 let mut last = bar.left();
                 for selector in [
@@ -3607,7 +3634,7 @@ mod selection_fit_tests {
                 s.scroll_to(point(-max.x, -max.y), w);
             });
             draw(cx);
-            let bar = cx.debug_bounds("camera-footer").unwrap();
+            let bar = cx.debug_bounds("lower-bar").unwrap();
             studio.read_with(cx, |s, _| {
                 let end = s.world_to_screen(s.navigation.extent.get()).unwrap();
                 assert!((end.y - bar.top()).abs() <= px(1.), "{end:?} / {bar:?}");

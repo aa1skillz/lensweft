@@ -76,8 +76,8 @@ impl BarWidths {
         let run = in_memory_run::EXECUTION_SLOT_WIDTH;
         let around = 2. * EDGE + 10. * GAP + 2. * 12. + end;
         let name = HOME + GAP + NAME_FRAME;
-        let history = 2. * ICON;
-        let views = text.views + 2. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 2. + 4.;
+        let history = 2. * ICON + GAP + 1.;
+        let views = text.views + 2. * CAPTION_ROOM + 2. + 4.;
         let exit = text.exit.map_or(0., |label| label + CAPTION_ROOM + GAP);
         let exit_icon = if exit > 0. { ICON + GAP } else { 0. };
         // Search, then Run or Stop.
@@ -309,7 +309,7 @@ impl Studio {
             .ml(px(TOGGLE_INSET))
             .justify_center()
             .aria_label(name)
-            .child(Icon::Home.glyph(theme.ink));
+            .child(bird(metrics::SPACE_24, theme));
         if self.in_memory.is_some() && !self.can_leave_run() {
             let reason = self.locale.label(STOP_FIRST);
             return home
@@ -372,7 +372,7 @@ impl Studio {
             .h(px(shell.control()))
             .flex_initial()
             .min_w(px(NAME_LEAST + NAME_FRAME))
-            .max_w(px(280.))
+            .max_w(px(if shell.centred { 480. } else { 280. }))
             .key_context("FileTrigger")
             .track_focus(&self.file_trigger)
             .aria_label(menu_name)
@@ -455,12 +455,14 @@ impl Studio {
             .gap(px(GAP))
             .when(named, |place| place.min_w(px(shell.save_slot)))
             .when(can_save && room > StateRoom::None, |place| {
-                let caption = named.then(|| locale.label(SAVE));
+                let saved = !self.has_unsaved(cx) && trouble.is_none();
+                let caption = named.then(|| locale.label(if saved { SAVED } else { SAVE }));
+                let icon = if saved { Icon::Check } else { Icon::Save };
                 place.child(
-                    self.bar_command((Cmd::Save, Icon::Save, None), shell, theme, cx)
+                    self.bar_command((Cmd::Save, icon, None), shell, theme, cx)
                         .aria_keyshortcuts("Control+S")
                         .when_some(caption, |save, caption| {
-                            save.w_auto().px(px(8.)).child(caption)
+                            save.w(px(shell.save_slot)).gap(px(6.)).child(caption)
                         }),
                 )
             })
@@ -584,14 +586,10 @@ impl Studio {
                     .flex_none()
                     .justify_center()
                     .text_color(rgb(ink))
-                    .when(named, |d| d.px(px(14.)).child(name))
-                    .when(!named, |d| {
-                        d.w(px(ICON)).child(
-                            icon.glyph(ink)
-                                .when(!enabled && !selected && !brief, |glyph| glyph.opacity(0.55)),
-                        )
-                    })
-                    .when(!enabled && !selected && named && !brief, |d| d.opacity(0.7))
+                    .child(icon.glyph(ink))
+                    .when(named, |d| d.px(px(9.)).gap(px(6.)).child(name))
+                    .when(!named, |d| d.w(px(ICON)))
+                    .when(!enabled && !selected && !brief, |d| d.opacity(0.65))
                     .when(selected, |d| {
                         d.bg(rgb(theme.workspace))
                             .shadow_sm()
@@ -892,6 +890,13 @@ impl Studio {
             .child(self.bar_saved(shell, theme, cx))
             .when(detail > Detail::Slim, |left| {
                 left.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(metrics::RAIL_GLYPH))
+                        .bg(rgb(theme.border)),
+                )
+                .child(
                     self.bar_command((Cmd::Undo, Icon::Undo, None), shell, theme, cx)
                         .aria_keyshortcuts("Control+Z"),
                 )
@@ -940,7 +945,41 @@ impl Studio {
                 .children(self.check_badge(theme)),
             )
             .when(running, |tools| {
-                tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
+                // Keep Search and Check's measured space so a tick never
+                // moves the view tabs or Stop. These commands are locked.
+                let clock = self.toolbar_run_time().filter(|_| detail > Detail::Tiny);
+                tools.child(cover("runtime-v1-toolbar-authoring-scrim").when_some(
+                    clock,
+                    |cover, time| {
+                        let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
+                        let status = self
+                            .in_memory
+                            .as_ref()
+                            .and_then(|p| p.execution_status(self));
+                        cover
+                            .debug_selector(|| "toolbar-run-time".into())
+                            .role(Role::Label)
+                            .aria_label(format!("{label} {time}"))
+                            .bg(rgb(theme.titlebar))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(6.))
+                            .pr_1()
+                            .text_size(px(shell.caption))
+                            .text_color(rgb(theme.muted))
+                            .when_some(status.filter(|_| full), |d, status| {
+                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.ink))
+                                    .child(time),
+                            )
+                    },
+                ))
             });
         let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()
@@ -1018,6 +1057,7 @@ pub(super) const DATA_HINT: Msg = Msg::Source(
     "Mọi bảng và giá trị của quy trình, đến từ đâu và bước nào dùng. Kết quả cho xem lượt chạy gần nhất.",
 );
 pub(super) const CHECK: Msg = Msg::Source("Check", "Kiểm tra");
+pub(super) const SAVED: Msg = Msg::Source("Saved", "Đã lưu");
 pub(super) const SAVE: Msg = Msg::Source("Save", "Lưu");
 pub(super) const RUN_MENU: Msg = Msg::Source("More ways to run", "Cách chạy khác");
 pub(super) const WORKFLOW_MENU: Msg = Msg::Source("Workflow menu", "Trình đơn quy trình");

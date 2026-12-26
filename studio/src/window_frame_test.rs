@@ -66,7 +66,7 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
             c.notify();
         });
         let mut shown = 0;
-        for width in [640., 720., 800., 960., 1100., 1280., 1440., 1920.] {
+        for width in [640., 720., 800., 960., 1024., 1100., 1280., 1440., 1920.] {
             show(cx, width, 700.);
             let at = format!("{locale:?} {width}");
             let bar = bounds(cx, "studio-document-titlebar");
@@ -89,6 +89,10 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
                 bounds(cx, "active-document-title").size.width >= px(40.),
                 "{at}: the name stays readable"
             );
+            if width >= 1280. {
+                let views = bounds(cx, "designer-canvas-view-tabs");
+                assert!((views.center().x - bar.center().x).abs() <= px(1.), "{at}");
+            }
             // Nothing on the bar lies over its neighbour.
             let order = [
                 "file-trigger",
@@ -243,6 +247,8 @@ fn the_window_is_named_after_the_file_and_never_its_folder(app: &mut TestAppCont
     studio.read_with(cx, |s, _| {
         assert_eq!(s.painted_title, "Intake review - Lensweft Studio");
     });
+    let save = bounds(cx, "file.save");
+    assert!(studio.read_with(cx, |s, c| s.has_unsaved(c)));
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("Weekly orders.lwflow");
     std::fs::write(&path, Draft::sample().workflow_bytes()).unwrap();
@@ -252,6 +258,8 @@ fn the_window_is_named_after_the_file_and_never_its_folder(app: &mut TestAppCont
         assert_eq!(s.painted_title, "Weekly orders - Lensweft Studio");
         assert_eq!(s.document.title(), "Weekly orders.lwflow");
     });
+    assert!(!studio.read_with(cx, |s, c| s.has_unsaved(c)));
+    assert_eq!(save.size, bounds(cx, "file.save").size);
 }
 
 #[gpui::test]

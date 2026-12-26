@@ -1524,8 +1524,8 @@ impl Studio {
         self.step_name = None;
         self.in_memory = None;
         self.results = None;
-        self.sheet.results = false;
-        self.close_data();
+        self.sheet = results_sheet::Sheet::new(cx);
+        self.data = Default::default();
         self.run_list = None;
         self.last_answers.clear();
         self.own_runs = Default::default();
@@ -2512,8 +2512,8 @@ impl Studio {
         }
     }
 
-    /// The flowchart or the steps with the panels, and Data or Results under them
-    /// or over all of it.
+    /// The footer stays at the bottom of the middle column. Opening the
+    /// sheet borrows height from the workflow only, including when enlarged.
     fn workbench_body(
         &self,
         mut shell: Shell,
@@ -2521,47 +2521,18 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let gap = shell.layout.chrome.status;
-        let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        if let Some(tab) = self.lower_tab().filter(|_| self.page_open()) {
-            let width = f32::from(window_frame::screen_size(window).width);
-            return body
-                .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .px(px(gap as f32))
-                        .pb(px(gap as f32))
-                        .child(TabPlace::Below.wrap(self.lower_view(tab, width, theme, cx))),
-                );
-        }
-        let (left, width) = (shell.layout.canvas.x, shell.layout.canvas.w);
-        let below = div()
-            .absolute()
-            .bottom(px(gap as f32))
-            .left(px(left as f32));
-        let Some(tab) = self.lower_split() else {
-            let corner = self.lower_corner(theme, cx);
-            // Beside the buttons of the canvas, or above them in a narrow one.
-            let flow = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
-            let above = flow && width < lower_panel::BESIDE_BUTTONS;
-            let lift = if above { shell.canvas_bar() } else { 0. } + 8.;
-            return body
-                .child(self.editor_body_above(&shell, theme, 0., cx))
-                .children(corner.map(|names| below.ml_2().mb(px(lift)).child(names)));
-        };
-        let height = self.lower_height(window);
-        shell.layout.canvas.h = (shell.layout.canvas.h - height as i32 - gap).max(0);
-        body.child(self.editor_body_above(&shell, theme, height + gap as f32, cx))
-            .child(
-                below
-                    .w(px(width as f32))
-                    .h(px(height))
-                    .child(TabPlace::Below.wrap(self.lower_view(tab, width as f32, theme, cx)))
-                    .children(self.sheet_edge(height, window, cx)),
-            )
+        let split = self.lower_split();
+        let height = split.map_or(0., |_| self.lower_height(window));
+        let stacked = self.stacked_footer(&shell);
+        let reserve = height + if stacked { shell.canvas_bar() } else { 0. };
+        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(self.editor_body_above(&shell, theme, reserve, window, cx))
     }
 
     /// The same body with `reserve` DIP kept free below the Canvas only, so what
@@ -2571,6 +2542,7 @@ impl Studio {
         shell: &Shell,
         theme: Theme,
         reserve: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let layout = &shell.layout;
@@ -2597,17 +2569,53 @@ impl Studio {
                         (layout.side_strip_width(Side::Right) + shell.beside) as f32
                     ))
                     .child(match &self.document {
-                        Document::Editable(draft) if reserve > 0. => div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .child(self.designer(draft, shell, theme, cx))
-                            .child(div().flex_none().h(px(reserve)))
-                            .into_any_element(),
                         Document::Editable(draft) => {
-                            self.designer(draft, shell, theme, cx).into_any_element()
+                            let width = layout.canvas.w as f32;
+                            let full = self.page_open();
+                            let bar = shell.canvas_bar();
+                            let stack = self.stacked_footer(shell);
+                            let bottom = if stack { bar * 2. } else { bar };
+                            let height = (reserve + bar - bottom).max(0.);
+                            let open = self.lower_tab().filter(|_| full || layout.drawer.is_none());
+                            let mut column = div()
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0();
+                            if !full {
+                                column = column
+                                    .child(self.designer(draft, shell, theme, cx))
+                                    .child(div().flex_none().h(px(reserve)));
+                            }
+                            if let Some(tab) = open {
+                                column = column.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom(px(bottom))
+                                        .flex()
+                                        .map(|sheet| {
+                                            if full {
+                                                sheet.top_0()
+                                            } else {
+                                                sheet.h(px(height))
+                                            }
+                                        })
+                                        .child(
+                                            TabPlace::Below
+                                                .wrap(self.lower_view(tab, width, theme, cx)),
+                                        )
+                                        .when(!full, |sheet| {
+                                            sheet.children(self.sheet_edge(height, window, cx))
+                                        }),
+                                );
+                            }
+                            column
+                                .child(self.lower_bar(draft, shell, theme, cx))
+                                .into_any_element()
                         }
                         Document::ReadOnly { path, workflow } => self
                             .read_only_view(
@@ -2627,7 +2635,9 @@ impl Studio {
                             cx,
                         )))
                     })
-                    .children(self.closed_panel_toggles(layout, theme, cx))
+                    .when(!self.page_open(), |body| {
+                        body.children(self.closed_panel_toggles(layout, theme, cx))
+                    })
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.
@@ -4888,8 +4898,8 @@ impl Studio {
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
-                // The canvas goes on behind the floating buttons, and its end
-                // scrolls clear of them.
+                // The canvas extends behind the footer. Leave enough room
+                // to scroll its end fully into view.
                 let height = px(graph.size.1 * z + under);
                 Some(
                     self.flowchart(draft, graph, z, theme, cx)
@@ -4923,7 +4933,7 @@ impl Studio {
                         div()
                             .px(px(steps_indent::Indent::SIDE_INSET))
                             .pt_3()
-                            .pb(px(self.under_steps()))
+                            .pb_3()
                             .flex()
                             .flex_col()
                             .w_full()
@@ -4952,7 +4962,7 @@ impl Studio {
         let scroll_height = if draft.view == View::Flowchart {
             self.graph_viewport_with_overview(shell).1
         } else {
-            pane_height - head
+            (pane_height - head - shell.canvas_bar()).max(0.)
         };
         let scroll = div()
             .id("designer-scroll")
@@ -4976,18 +4986,14 @@ impl Studio {
                     .child(div().flex_none().h(px(12.)))
                     .children(rows)
                     .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .h(px(self.under_steps()))
-                            .child(
-                                // GPUI records direct child bounds before prepainting
-                                // its children. This sentinel certifies their exact
-                                // current row projection, including same-count edits.
-                                canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
-                                    .absolute()
-                                    .size(px(0.)),
-                            ),
+                        div().relative().flex_none().h(px(metrics::SPACE_12)).child(
+                            // GPUI records direct child bounds before prepainting
+                            // its children. This sentinel certifies their exact
+                            // current row projection, including same-count edits.
+                            canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
+                                .absolute()
+                                .size(px(0.)),
+                        ),
                     )
             });
         let scroll = if draft.view == View::Flowchart {
@@ -5030,6 +5036,7 @@ impl Studio {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
             .pt(px(head))
+            .when(draft.view == View::Steps, |d| d.pb(px(shell.canvas_bar())))
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
@@ -5047,17 +5054,6 @@ impl Studio {
             .child(TabPlace::Steps.wrap(scroll))
             // After the steps, so the dots of the ground stay below it.
             .children(self.canvas_tools(draft, shell, theme, cx))
-            .when(draft.view == View::Flowchart, |designer| {
-                designer.child(
-                    div()
-                        .id("designer-camera-strip")
-                        .debug_selector(|| "designer-camera-strip".into())
-                        .absolute()
-                        .bottom(px(metrics::SPACE_8))
-                        .right(px(metrics::SPACE_8))
-                        .child(self.canvas_layout(zoom, shell, theme, cx)),
-                )
-            })
             .children(self.empty_workflow_hint(draft, shell, theme, cx))
             .children(self.step_box_view(theme))
     }

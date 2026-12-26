@@ -232,8 +232,10 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert_eq!(draft.selected, Some(id("trim")));
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    // Escape closes it.
+    // The active tab collapses it. Reopen and close with Escape.
     click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-page").is_none());
+    click(cx, "lower-reopen");
     assert!(cx.debug_bounds("data-page").is_some());
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-page").is_none());
@@ -803,3 +805,118 @@ fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
 
 #[path = "data_saved_test.rs"]
 mod saved_values;
+
+#[gpui::test]
+fn dock_keeps_tabs_and_navigation_when_resized_and_switched(app: &mut TestAppContext) {
+    for (extent, view, dark) in [
+        ((1024., 700.), View::Flowchart, false),
+        ((1920., 1080.), View::Steps, true),
+    ] {
+        let (studio, cx) = mount(app, extent);
+        studio.update_in(cx, |s, w, c| {
+            s.document.editable_mut().unwrap().view = view;
+            s.apply_theme(dark, c);
+            w.focus(&s.sheet.tabs[1], c);
+            c.notify();
+        });
+        settle(cx);
+        let snapshot = |s: &Studio, _: &App| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.camera,
+                s.scroll.offset(),
+            )
+        };
+        let before = studio.read_with(cx, snapshot);
+        let tabs = cx.debug_bounds("lower-tabs").unwrap();
+        let bar = cx.debug_bounds("lower-bar").unwrap();
+        assert_eq!(
+            cx.debug_bounds("camera-footer").is_some(),
+            view == View::Flowchart
+        );
+        keys(cx, "left enter");
+        let area = |cx: &mut VisualTestContext| cx.debug_bounds("lower-panel").expect("panel");
+        let opened = area(cx);
+        assert_eq!(opened.bottom(), bar.top());
+        assert_eq!((opened.left(), opened.right()), (bar.left(), bar.right()));
+        let grip = cx.debug_bounds("results-edge").unwrap().center();
+        cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        let moved = grip - point(px(0.), px(32.));
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(area(cx).size.height, opened.size.height + px(32.));
+        keys(cx, "up");
+        let sized = area(cx);
+        assert!(sized.size.height > opened.size.height + px(32.));
+        click(cx, "data-find");
+        cx.simulate_input("foo");
+        settle(cx);
+        click(cx, "data-item-footer");
+        click(cx, "lower-enlarge");
+        assert!(area(cx).size.height > sized.size.height);
+        assert_eq!(area(cx).right(), bar.right());
+        assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
+        click(cx, "lower-results");
+        assert!(cx.debug_bounds("results-none").is_some());
+        click(cx, "lower-data");
+        click(cx, "lower-enlarge");
+        assert_eq!(area(cx), sized);
+        click(cx, "lower-data");
+        assert!(cx.debug_bounds("lower-panel").is_none());
+        click(cx, "lower-reopen");
+        assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+        assert!(cx.debug_bounds("data-item-orders").is_none());
+        assert_eq!(area(cx), sized);
+        assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("lower-panel").is_none());
+        assert!(before == studio.read_with(cx, snapshot));
+    }
+}
+
+#[gpui::test]
+fn dock_announces_a_fresh_result_until_inspected(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("results-mark").is_some());
+    assert!(says(cx, "New results"));
+    let tabs = cx.debug_bounds("lower-tabs").unwrap();
+    click(cx, "lower-results");
+    assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
+    assert!(cx.debug_bounds("results-mark").is_none());
+    click(cx, "results-tab-steps");
+    click(cx, "lower-close");
+    assert!(cx.debug_bounds("results-mark").is_none());
+    click(cx, "lower-reopen");
+    assert!(cx.debug_bounds("run-summary-step-trim").is_some());
+}
+
+#[gpui::test]
+fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-item-orders");
+    click(cx, "lower-results");
+    click(cx, "lower-data");
+    studio.update_in(cx, |s, w, c| s.follow_step(&id("trim"), w, c));
+    settle(cx);
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    let pin = cx.debug_bounds("lower-follow").unwrap();
+    assert!(pin.bottom() <= cx.debug_bounds("lower-panel").unwrap().bottom());
+    assert!(says(cx, "Unpin to follow the selected step"));
+    studio.update_in(cx, |s, w, c| w.focus(&s.sheet.chip, c));
+    keys(cx, "space");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert!(says(cx, "Keep this selection when changing steps"));
+}

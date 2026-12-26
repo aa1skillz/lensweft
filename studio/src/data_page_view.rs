@@ -5,11 +5,11 @@ use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::{Modifiers, relative};
 
-const LIST: f32 = 264.;
+const LIST: f32 = 248.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
-const ITEM: f32 = 40.;
+const ITEM: f32 = metrics::BUTTON;
 pub(super) const COLUMN: f32 = 52.;
 /// How wide the bar of a column stands, with its heading above it.
 const FILLED: f32 = 130.;
@@ -194,25 +194,60 @@ impl Studio {
                     if narrow {
                         list.w_full()
                     } else {
-                        list.w(px(LIST))
+                        list.w(px(if wide { LIST + metrics::SPACE_16 } else { LIST }))
                     }
                 })
                 .when(!narrow, |list| {
-                    list.border_r_1().border_color(rgb(theme.border))
+                    list.bg(rgb(theme.panel))
+                        .border_r_1()
+                        .border_color(rgb(theme.border))
                 })
                 .child(self.data_head(page, theme, cx))
                 .children(self.data_new_line(page, theme, cx))
                 .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
+                .when(page.naming.is_none(), |list| {
+                    let manage = Parts::new(theme, Density::Compact)
+                        .button(
+                            "data-manage",
+                            Button::Quiet,
+                            say(locale, "Manage data…", "Quản lý dữ liệu…"),
+                            Some(Icon::Settings),
+                        )
+                        .debug_selector(|| "data-manage".into())
+                        .track_focus(&page.manage)
+                        .text_color(rgb(theme.muted));
+                    list.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .px_2()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(rgb(theme.border))
+                            .child(in_memory_run::pressed(manage, cx, |s, w, c| {
+                                if !s.saved_value_holds(w, c) {
+                                    s.open_variables(w, c);
+                                }
+                            })),
+                    )
+                })
         });
         let one = shown.filter(|_| !narrow || page.detail).map(|variable| {
             let around = self.data_around(page, draft, variable, theme, cx);
             let side = wide && around.is_some();
+            let before = !side && page.rows.is_none() && page.saved.is_none();
+            let (before, after) = if before {
+                (around, None)
+            } else {
+                (None, around)
+            };
             let main = pane(1, "data-main")
                 .flex_1()
                 .child(self.data_title(page, variable, narrow, theme, cx))
                 .children(self.saved_value_view(page, variable, theme, cx))
+                .children(before)
                 .child(self.data_body(page, variable, theme, cx))
-                .when(!side, |main| main.children(around.map(|part| part.pb_4())));
+                .when(!side, |main| main.children(after.map(|part| part.pb_4())));
             // Shown once: beside the table, or below it.
             let beside = side.then(|| {
                 let around = self.data_around(page, draft, variable, theme, cx);
@@ -247,7 +282,6 @@ impl Studio {
                 .overflow_hidden()
                 .bg(rgb(theme.workspace))
                 .text_color(rgb(theme.ink))
-                .rounded(px(metrics::CARD_RADIUS))
                 .children(list)
                 .children(one),
         )
@@ -320,7 +354,6 @@ impl Studio {
                 "Bảng và mục dữ liệu của quy trình",
             ))
             .flex_1()
-            .gap(px(2.))
             .px_2()
             .pb_3();
         if all.is_empty() {
@@ -349,7 +382,7 @@ impl Studio {
             );
         }
         let mut before = None;
-        for (at, variable) in all.into_iter().enumerate() {
+        for (at, &variable) in all.iter().enumerate() {
             let part = part(draft.document(), variable);
             if before != Some(part) {
                 before = Some(part);
@@ -361,7 +394,20 @@ impl Studio {
                     }
                     Part::Variables => say(locale, "Data", "Dữ liệu"),
                 };
-                list = list.child(heading(words, theme).px_2().pt_3());
+                let count = all[at..]
+                    .iter()
+                    .take_while(|entry| super::part(draft.document(), entry) == part)
+                    .count();
+                list = list.child(
+                    heading(words, theme)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .h(px(metrics::ROW_COMPACT))
+                        .child(locale.quantity(count)),
+                );
             }
             list = list.child(self.data_item(page, variable, at, &order, theme, cx));
         }
@@ -442,24 +488,31 @@ impl Studio {
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
+            .tooltip(rail::status_tip(theme, &read))
             .aria_label(read)
             .aria_selected(on)
             .when_some(focus, |item, focus| item.track_focus(&focus))
-            .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
-            .when(on, |row| row.bg(rgb(theme.selection)))
+            .hover(move |row| {
+                row.bg(rgb(if on {
+                    theme.tone(Family::Table).fill
+                } else {
+                    theme.hover
+                }))
+            })
+            .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
             .h_auto()
             .min_h(px(ITEM))
             .w_full()
             .flex_none()
             .px_2()
             .gap(px(10.))
-            .child(Parts::new(theme, Density::Compact).tile(icon, family))
+            .child(icon.glyph(theme.tone(family).ink).flex_none())
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
+                    .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                     .child(variable.name.clone()),
             )
             .child(
@@ -574,6 +627,7 @@ impl Studio {
                 .child(in_memory_run::pressed(rename, cx, move |s, w, c| {
                     s.start_data_name(Some(id.clone()), w, c);
                 }))
+                .children(self.selection_pin(theme, cx))
         });
         div()
             .flex()
@@ -582,16 +636,14 @@ impl Studio {
             .gap_1()
             .px_4()
             .py(px(10.))
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .children(back)
+            .children(comes)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_3()
-                    .children(comes)
+                    .gap_2()
                     .child(parts.tile(icon, family))
                     .child(
                         div().flex_1().min_w(px(150.)).child(name).child(
@@ -618,7 +670,7 @@ impl Studio {
             )
     }
 
-    /// "Orders 1,284 → Keep overdue →" before the name of a table that one step
+    /// "Orders · 1,284 rows → Keep overdue" before the name of a table that one step
     /// makes out of another one.
     fn data_comes(&self, variable: &Variable, theme: Theme, cx: &Context<Self>) -> Option<Div> {
         let locale = self.locale;
@@ -639,24 +691,33 @@ impl Studio {
                 .debug_selector(move || id.into())
                 .aria_label(says)
                 .px_2()
-                .max_w(px(170.))
+                .max_w(px(200.))
+                .min_w_0()
+                .flex_initial()
                 .rounded(px(metrics::CHIP_RADIUS))
-                .bg(rgb(theme.hover))
+                .bg(rgb(theme.panel))
+                .hover(move |link| link.bg(rgb(theme.selection)))
                 .text_size(px(metrics::CAPTION))
                 .child(div().min_w_0().truncate().child(words))
         };
         let table = match self.data_rows(&from.id) {
-            Some(rows) => format!("{} {}", from.name, locale.quantity(rows)),
+            Some(rows) => format!("{} · {}", from.name, results::row_words(rows, locale)),
             None => from.name.clone(),
         };
         let title = draft.localized_title(step, locale).to_owned();
         let (from, step) = (from.id.clone(), step.id().clone());
         let arrow = || Icon::Right.glyph(theme.muted).flex_none();
         let show = |words: &str| format!("{}: {words}", say(locale, "Show", "Hiện"));
-        let table = link("data-comes-table", show(&table), table)
-            .on_click(cx.listener(move |s, _, w, c| s.choose_data(&from, w, c)));
-        let step = link("data-comes-step", show(&title), title)
-            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&step, w, c)));
+        let table = in_memory_run::pressed(
+            link("data-comes-table", show(&table), table),
+            cx,
+            move |s, w, c| s.choose_data(&from, w, c),
+        );
+        let step = in_memory_run::pressed(
+            link("data-comes-step", show(&title), title),
+            cx,
+            move |s, w, c| s.show_run_step(&step, w, c),
+        );
         Some(
             div()
                 .flex()
@@ -665,8 +726,7 @@ impl Studio {
                 .gap_1()
                 .child(table)
                 .child(arrow())
-                .child(step)
-                .child(arrow()),
+                .child(step),
         )
     }
 
@@ -867,7 +927,9 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h(px(metrics::ROW_COMPACT * 7.))
+                .min_h(px(metrics::ROW_COMPACT * 5.))
+                .px_3()
+                .pb_3()
                 .children(few)
                 .child(
                     div()
@@ -1036,7 +1098,7 @@ impl Studio {
             .flex_col()
             .gap_1()
             .px_4()
-            .pt_3()
+            .pt_1()
             .children(column);
         let parts = [
             (
@@ -1097,10 +1159,12 @@ impl Studio {
             Locale::Vi => format!("Bước {number}"),
         };
         // The same picture as on the flowchart.
-        let tile = Parts::new(theme, Density::Compact).tile(node_icon(node), node_family(node));
+        let tile = node_icon(node)
+            .glyph(theme.tone(node_family(node)).ink)
+            .flex_none();
         let go = say(locale, "Show the step", "Hiện bước này");
         let step = node.id().clone();
-        button_base(theme, (part, at))
+        let row = button_base(theme, (part, at))
             .debug_selector(move || format!("{part}-{at}"))
             .aria_label(format!("{go}: {name}, {caption}"))
             .h_auto()
@@ -1113,19 +1177,21 @@ impl Studio {
             .child(tile)
             .child(
                 div()
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(caption),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(
-                        div()
-                            .text_size(px(metrics::CAPTION))
-                            .line_height(px(metrics::CAPTION_LINE))
-                            .text_color(rgb(theme.muted))
-                            .child(caption),
-                    ),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
             )
-            .child(Icon::Right.glyph(theme.muted).flex_none())
-            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&step, w, c)))
+            .child(Icon::Right.glyph(theme.muted).flex_none());
+        in_memory_run::pressed(row, cx, move |s, w, c| s.show_run_step(&step, w, c))
     }
 
     fn data_chosen_column(

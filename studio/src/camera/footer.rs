@@ -1,4 +1,4 @@
-//! The buttons that float over a corner of the canvas. No camera or document
+//! The camera controls in the canvas footer. No camera or document
 //! mutations.
 use super::*;
 
@@ -43,19 +43,9 @@ impl Footer {
     }
 }
 
-/// One group of buttons on its own ground, so that it reads over a step.
-pub(super) fn pill(theme: Theme) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .rounded(px(metrics::DIALOG_RADIUS))
-        .border_1()
-        .border_color(rgb(theme.border))
-        .bg(rgb(theme.workspace))
-        .shadow_sm()
-        .occlude()
+/// The footer provides the surface for both groups.
+pub(super) fn group() -> Div {
+    div().relative().flex().flex_none().items_center().occlude()
 }
 
 pub(super) fn tooltip_with_keys(
