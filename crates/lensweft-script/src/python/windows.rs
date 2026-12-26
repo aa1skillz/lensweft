@@ -18,7 +18,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     thread,
     time::{Duration, Instant},
@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 
 pub(super) struct Process {
     root: OwnedHandle,
-    job: OwnedHandle,
+    job: Arc<OwnedHandle>,
     primary: OwnedHandle,
 }
 
@@ -103,6 +103,52 @@ fn allowed(path: &Path) -> bool {
             .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"))
 }
 
+enum StartFailure {
+    Refused,
+    Unverified,
+}
+
+impl From<io::Error> for StartFailure {
+    fn from(_: io::Error) -> Self {
+        Self::Refused
+    }
+}
+
+// Cleanup is owned by the supervisor even while CreateProcessW is blocked.
+fn terminate(job: &OwnedHandle) {
+    // SAFETY: supervisor retains the Job independently of the launcher.
+    unsafe {
+        TerminateJobObject(job.as_raw_handle(), 1);
+    }
+}
+
+fn empty(job: &OwnedHandle) -> Result<bool, Uncertain> {
+    let mut stats = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: the buffer matches the requested accounting class.
+    unsafe {
+        check(QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            (&raw mut stats).cast(),
+            size_of_val(&stats) as u32,
+            null_mut(),
+        ))
+        .map_err(|_| Uncertain)?;
+    }
+    Ok(stats.ActiveProcesses == 0)
+}
+
+fn prepare() -> io::Result<(Arc<OwnedHandle>, [File; 3], [File; 3])> {
+    let (stdin, input) = pipe()?;
+    let (output, stdout) = pipe()?;
+    let (logs, stderr) = pipe()?;
+    Ok((
+        Arc::new(job()?),
+        [stdin, stdout, stderr],
+        [input, output, logs],
+    ))
+}
+
 impl Process {
     pub(super) fn launch(
         path: &Path,
@@ -124,43 +170,62 @@ impl Process {
             }
             thread::sleep(POLL);
         }
+        let Ok((job, pipes, [input, output, logs])) = prepare() else {
+            STARTING.store(false, Ordering::Release);
+            return Ok(Err(Problem::CannotStart));
+        };
+        let worker_job = job.clone();
+        let revoked = Arc::new(AtomicBool::new(false));
+        let worker_revoked = revoked.clone();
         let path = path.to_owned();
         let (tx, rx) = mpsc::channel();
         let Ok(task) = thread::Builder::new().spawn(move || {
-            let result = Self::start(&path);
+            let result = Self::start(&path, worker_job, pipes, &worker_revoked);
             STARTING.store(false, Ordering::Release);
             let _ = tx.send(result);
         }) else {
             STARTING.store(false, Ordering::Release);
             return Ok(Err(Problem::CannotStart));
         };
-        loop {
-            if stop() || Instant::now() >= deadline {
-                let reason = if Instant::now() >= deadline {
-                    Problem::TimeLimit
-                } else {
-                    Problem::Stopped
-                };
-                let end = Instant::now() + Duration::from_secs(2);
-                while !task.is_finished() {
-                    cancel(&task);
-                    if Instant::now() >= end {
-                        return Err(Uncertain);
-                    }
-                    thread::sleep(POLL);
-                }
-                task.join().map_err(|_| Uncertain)?;
-                if let Ok(Ok((mut process, ..))) = rx.try_recv() {
-                    process.finish(end)?
-                }
-                return Ok(Err(reason));
+        let reason = loop {
+            if stop() {
+                break Problem::Stopped;
+            }
+            if Instant::now() >= deadline {
+                break Problem::TimeLimit;
             }
             match rx.recv_timeout(POLL) {
-                Ok(result) => return Ok(result.map_err(|_| Problem::CannotStart)),
+                Ok(Ok(process)) => return Ok(Ok((process, input, output, logs))),
+                Ok(Err(StartFailure::Refused)) => break Problem::CannotStart,
+                Ok(Err(StartFailure::Unverified)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    terminate(&job);
+                    return Err(Uncertain);
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(_) => return Err(Uncertain),
             }
+        };
+        revoked.store(true, Ordering::Release);
+        drop((input, output, logs));
+        let end = Instant::now() + Duration::from_secs(2);
+        let cleanup = super::host::supervise(end, || {
+            terminate(&job);
+            if !task.is_finished() {
+                cancel(&task);
+                return Ok(false);
+            }
+            empty(&job)
+        });
+        if !task.is_finished() {
+            super::host::retain(task)?;
+            return Err(Uncertain);
         }
+        task.join().map_err(|_| Uncertain)?;
+        cleanup?;
+        // A late membership failure can leave a process outside the Job.
+        if matches!(rx.try_recv(), Ok(Err(StartFailure::Unverified))) {
+            return Err(Uncertain);
+        }
+        Ok(Err(reason))
     }
 
     pub(super) fn resume(&self) -> bool {
@@ -168,7 +233,12 @@ impl Process {
         unsafe { ResumeThread(self.primary.as_raw_handle()) == 1 }
     }
 
-    fn start(path: &Path) -> io::Result<Started> {
+    fn start(
+        path: &Path,
+        job: Arc<OwnedHandle>,
+        ends: [File; 3],
+        revoked: &AtomicBool,
+    ) -> Result<Self, StartFailure> {
         let mut exe: Vec<_> = path.as_os_str().encode_wide().collect();
         if exe.contains(&0)
             || exe.contains(&34)
@@ -176,7 +246,7 @@ impl Process {
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"))
         {
-            return Err(io::ErrorKind::InvalidInput.into());
+            return Err(StartFailure::Refused);
         }
         let mut cmd = vec![34];
         cmd.extend_from_slice(&exe);
@@ -194,15 +264,7 @@ impl Process {
             .chain(root.encode_wide())
             .chain([0, 0])
             .collect();
-        let job = job()?;
-        let (stdin, input) = pipe()?;
-        let (output, stdout) = pipe()?;
-        let (logs, stderr) = pipe()?;
-        let pipes = [
-            stdin.as_raw_handle(),
-            stdout.as_raw_handle(),
-            stderr.as_raw_handle(),
-        ];
+        let pipes = ends.each_ref().map(AsRawHandle::as_raw_handle);
         // A private, never-resumed parent is the only process with
         // inheritable pipe handles. Even broad inheritance by an unrelated
         // concurrent spawn in the host cannot copy them.
@@ -215,6 +277,12 @@ impl Process {
             job.as_raw_handle(),
             None,
         )?;
+        // A delayed first creation may return after the supervisor's last
+        // termination request. Never advance that parent to a second launch.
+        if revoked.load(Ordering::Acquire) {
+            terminate(&job);
+            return Err(StartFailure::Refused);
+        }
         let mut remote = [null_mut(); 3];
         // SAFETY: source and destination processes remain live. Remote
         // handles belong only to parent, which is killed on every exit.
@@ -231,6 +299,9 @@ impl Process {
                 ))?;
             }
         }
+        // No local pipe handles remain in the launcher during the second
+        // creation. Killing the private parent closes its remote copies.
+        drop(ends);
         let (root, primary) = suspended(
             &exe,
             &mut cmd,
@@ -245,12 +316,20 @@ impl Process {
             if IsProcessInJob(root.as_raw_handle(), job.as_raw_handle(), &mut inside) == 0
                 || inside == 0
             {
+                // The Job cannot establish termination of a nonmember.
+                // A failed termination request can also mean it already exited.
                 TerminateProcess(root.as_raw_handle(), 1);
-                return Err(io::ErrorKind::PermissionDenied.into());
+                return Err(
+                    if WaitForSingleObject(root.as_raw_handle(), 1500) == WAIT_OBJECT_0 {
+                        StartFailure::Refused
+                    } else {
+                        StartFailure::Unverified
+                    },
+                );
             }
             check(TerminateProcess(parent.as_raw_handle(), 0))?;
         }
-        Ok((Self { root, primary, job }, input, output, logs))
+        Ok(Self { root, primary, job })
     }
 
     pub(super) fn status(&mut self) -> io::Result<Option<bool>> {
@@ -270,30 +349,10 @@ impl Process {
     }
 
     pub(super) fn finish(&mut self, end: Instant) -> Result<(), Uncertain> {
-        let job = self.job.as_raw_handle();
-        // SAFETY: job remains live through termination and accounting. A
-        // termination request alone is never proof of an empty Job.
-        unsafe {
-            TerminateJobObject(job, 1);
-            while Instant::now() < end {
-                let mut stats = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-                if QueryInformationJobObject(
-                    job,
-                    JobObjectBasicAccountingInformation,
-                    (&raw mut stats).cast(),
-                    size_of_val(&stats) as u32,
-                    null_mut(),
-                ) == 0
-                {
-                    return Err(Uncertain);
-                }
-                if stats.ActiveProcesses == 0 && matches!(self.status(), Ok(Some(_))) {
-                    return Ok(());
-                }
-                thread::sleep(POLL);
-            }
-        }
-        Err(Uncertain)
+        super::host::supervise(end, || {
+            terminate(&self.job);
+            Ok(empty(&self.job)? && matches!(self.status(), Ok(Some(_))))
+        })
     }
 }
 

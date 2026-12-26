@@ -303,13 +303,36 @@ mod host {
     enum Event {
         Written,
         Output(Vec<u8>),
-        Logs(Vec<u8>),
+        Logs(Logs),
         Failed(Problem),
     }
 
     // If the OS does not complete cancellation in time, retain ownership
     // and refuse another launch until all outstanding I/O has been reaped.
     static PENDING: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+    #[cfg(windows)]
+    pub(super) fn retain(task: thread::JoinHandle<()>) -> Result<(), Uncertain> {
+        PENDING.lock().map_err(|_| Uncertain)?.push(task);
+        Ok(())
+    }
+
+    // Always issue the first cleanup request, even at an expired deadline.
+    #[cfg(any(windows, test))]
+    pub(super) fn supervise(
+        end: Instant,
+        mut terminate_and_verify: impl FnMut() -> Result<bool, Uncertain>,
+    ) -> Result<(), Uncertain> {
+        loop {
+            if terminate_and_verify()? {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err(Uncertain);
+            }
+            thread::sleep(POLL);
+        }
+    }
 
     fn reap() -> Result<(), Uncertain> {
         let mut pending = PENDING.lock().map_err(|_| Uncertain)?;
@@ -334,6 +357,7 @@ mod host {
     ) -> Event {
         let mut buf = [0; 16384];
         let mut bytes = Vec::new();
+        let mut lines = Logs::default();
         loop {
             if cancelled.load(Ordering::Acquire) {
                 return Event::Failed(Problem::Broken);
@@ -349,7 +373,11 @@ mod host {
                     {
                         return Event::Failed(Problem::TooMuchData);
                     }
-                    bytes.extend_from_slice(&buf[..n]);
+                    if logs {
+                        lines.append(&buf[..n])
+                    } else {
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -357,7 +385,10 @@ mod host {
             }
         }
         if logs {
-            Event::Logs(bytes)
+            if !lines.line.is_empty() {
+                lines.flush(false)
+            }
+            Event::Logs(lines)
         } else {
             Event::Output(bytes)
         }
@@ -400,17 +431,43 @@ mod host {
         Ok(rx)
     }
 
-    fn capture(report: &mut Report, bytes: &[u8]) {
-        for line in String::from_utf8_lossy(bytes).lines() {
-            if report.logs.len() == MAX_LOGS {
-                report.logs_cut = true;
-                break;
+    // Drain all stderr against the shared wire limit, but retain only
+    // one bounded undecoded line alongside the final display strings.
+    #[derive(Default)]
+    struct Logs {
+        line: Vec<u8>,
+        lines: Vec<String>,
+        cut: bool,
+    }
+
+    impl Logs {
+        fn append(&mut self, chunk: &[u8]) {
+            for part in chunk.split_inclusive(|&b| b == b'\n') {
+                if self.lines.len() == MAX_LOGS {
+                    self.cut = true;
+                    return;
+                }
+                let data = part.strip_suffix(b"\n").unwrap_or(part);
+                // One extra byte for CR in a CRLF pair split between reads.
+                let keep = data.len().min(4 * MAX_LOG_CHARS + 1 - self.line.len());
+                self.line.extend_from_slice(&data[..keep]);
+                self.cut |= keep < data.len();
+                if data.len() != part.len() {
+                    self.flush(true)
+                }
             }
-            let mut chars = line.chars();
-            report
-                .logs
+        }
+
+        fn flush(&mut self, newline: bool) {
+            if newline && self.line.last() == Some(&b'\r') {
+                self.line.pop();
+            }
+            let text = String::from_utf8_lossy(&self.line);
+            let mut chars = text.chars();
+            self.lines
                 .push(chars.by_ref().take(MAX_LOG_CHARS).collect());
-            report.logs_cut |= chars.next().is_some();
+            self.cut |= chars.next().is_some();
+            self.line.clear();
         }
     }
 
@@ -470,8 +527,9 @@ mod host {
         let mut accept = |event| match event {
             Event::Written => written = true,
             Event::Output(bytes) => answer = Some(bytes),
-            Event::Logs(bytes) => {
-                capture(&mut report, &bytes);
+            Event::Logs(logs) => {
+                report.logs = logs.lines;
+                report.logs_cut = logs.cut;
                 logged = true
             }
             Event::Failed(p) => failure = Some(p),
@@ -789,6 +847,37 @@ mod tests {
             host::budget(b"[[[[[[[[[0]]]]]]]]]", 8),
             Err(Problem::Broken)
         );
+    }
+
+    #[test]
+    fn hostile_stderr_is_truncated_before_lossy_decode() {
+        let report = run(&script(
+            r#"import os
+for _ in range(1000): os.write(2,b'\xff'*65536)
+os.write(2,b'\r\nsecond\n')"#,
+        ));
+        assert_eq!(report.outcome, Ok(vec![]));
+        assert!(report.logs_cut);
+        assert_eq!(
+            report.logs,
+            ["�".repeat(crate::MAX_LOG_CHARS), "second".into()]
+        );
+    }
+
+    #[test]
+    fn supervisor_requires_verified_cleanup_even_on_timeout() {
+        let mut attempts = 0;
+        let result = host::supervise(Instant::now(), || {
+            attempts += 1;
+            Ok(false)
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(result, Err(Uncertain));
+        assert_eq!(
+            host::supervise(Instant::now(), || Err(Uncertain)),
+            Err(Uncertain)
+        );
+        assert_eq!(host::supervise(Instant::now(), || Ok(true)), Ok(()));
     }
 
     #[test]
