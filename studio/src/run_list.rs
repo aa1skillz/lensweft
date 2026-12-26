@@ -340,6 +340,35 @@ impl RunList {
         )
     }
 
+    // Compare against the last complete success in the unfiltered history.
+    fn row_counts(
+        &self,
+        place: usize,
+        locale: Locale,
+    ) -> Vec<(&'static str, String, Option<String>)> {
+        let run = &self.runs[place];
+        let before = self.runs[place + 1..]
+            .iter()
+            .find(|run| run.end == End::Finished);
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let counts = [
+            (
+                say("Rows read", "Số hàng đọc"),
+                run.rows_read,
+                before.and_then(|run| run.rows_read),
+            ),
+            (
+                say("Rows made", "Số hàng tạo ra"),
+                run.rows_made,
+                before.and_then(|run| run.rows_made),
+            ),
+        ];
+        let counts = counts.into_iter().filter_map(|(title, now, before)| {
+            Some((title, rows_words(now, locale)?, change(now, before, locale)))
+        });
+        counts.collect()
+    }
+
     /// The places in `runs` of those that are shown.
     fn shown(&self) -> Vec<usize> {
         let runs = self.runs.iter().enumerate();
@@ -667,7 +696,16 @@ impl Studio {
         // Without room for the details, at least why the chosen run failed.
         let chosen = shown.get(list.chosen).filter(|_| !beside);
         let why = chosen.and_then(|&at| where_and_why(&list.runs[at], locale));
-        let why = why.map(|lines| lines.join(". "));
+        // With the side panels docked, even a large window can have a
+        // narrow results column. Keep comparisons available below the list.
+        let why = why.map(|lines| lines.join(". ")).or_else(|| {
+            let counts = list.row_counts(*chosen?, locale);
+            let changes = counts
+                .into_iter()
+                .filter_map(|(title, rows, delta)| Some(format!("{title}: {rows} ({})", delta?)))
+                .collect::<Vec<_>>();
+            (!changes.is_empty()).then(|| changes.join(" · "))
+        });
         let room = if beside { width - DETAILS } else { width };
         let body = if shown.is_empty() {
             // The keyboard has a place here before the first run is listed.
@@ -1005,11 +1043,6 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let place = shown.get(list.chosen).copied().unwrap_or_default();
         let run = &list.runs[place];
-        // Rows are known of a run that came to its end, so ask the last such one
-        // that did all of its work.
-        let before = list.runs[place + 1..]
-            .iter()
-            .find(|run| run.end == End::Finished);
         let (day, time) = clock.words(run.started, locale);
         let (icon, tone, words) = ended(run, locale, theme);
         let took = took_words(run.duration, locale);
@@ -1024,22 +1057,7 @@ impl Studio {
                 .gap_1()
                 .child(parts.caption(title).font_weight(FontWeight::SEMIBOLD))
         };
-        let counts = [
-            (
-                say("Rows read", "Số hàng đọc"),
-                run.rows_read,
-                before.and_then(|run| run.rows_read),
-            ),
-            (
-                say("Rows made", "Số hàng tạo ra"),
-                run.rows_made,
-                before.and_then(|run| run.rows_made),
-            ),
-        ];
-        let counts = counts.into_iter().filter_map(|(title, now, before)| {
-            Some((title, rows_words(now, locale)?, change(now, before, locale)))
-        });
-        let counts: Vec<_> = counts.collect();
+        let counts = list.row_counts(place, locale);
         let files = &run.files;
         let more = (files.more > 0).then(|| {
             let more = locale.quantity(files.more as usize);
