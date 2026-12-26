@@ -637,3 +637,64 @@ fn undoing_subflow_apply_reserves_ports_before_reopening_for_a_paste() {
     });
     assert!(paste.is_err());
 }
+
+#[test]
+fn copied_call_keeps_its_caller_input_only_on_redo() {
+    let mut draft = call_draft();
+    let declare = |revision, name: &str| Command::DeclareWorkflowInput {
+        workflow: id("flow"),
+        revision,
+        variable: Variable {
+            id: id("x"),
+            name: name.into(),
+            ty: Scalar::Text,
+            scope: Scope::Input,
+        },
+    };
+    draft.dispatch(declare(1, "Original")).unwrap();
+    draft
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: draft.editor().document().revision(),
+            node_id: id("call"),
+            inputs: [
+                (id("first"), Input::Variable(id("x"))),
+                (id("second"), Input::Variable(id("source"))),
+            ]
+            .into(),
+            outputs: [(id("out"), id("dest"))].into(),
+        })
+        .unwrap();
+    let steps = draft.copy_steps(&[], &[id("call")]).unwrap();
+    let original = content(&draft);
+    for _ in 0..2 {
+        draft.dispatch(Command::Undo).unwrap();
+        draft.dispatch(Command::Undo).unwrap();
+        let replacement = draft.dispatch(declare(draft.editor().document().revision(), "Other"));
+        let paste = draft.dispatch(Command::InsertSteps {
+            slot: lensweft_editor::InsertionSlot {
+                workflow: id("flow"),
+                revision: draft.editor().document().revision(),
+                scope: vec![],
+                left: Some(id("call")),
+                right: None,
+            },
+            steps: Box::new(steps.clone()),
+            nodes: vec![(id("call"), id("copy"))],
+            locals: vec![(
+                id("dest"),
+                Variable {
+                    id: id("copy_dest"),
+                    name: "Copy result".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Local,
+                },
+            )],
+        });
+        assert!(paste.is_err(), "copied call inherited a replacement input");
+        assert_eq!(replacement, Err(EditError::InvalidId));
+        draft.redo().unwrap();
+        draft.redo().unwrap();
+        assert_eq!(content(&draft), original);
+    }
+}
