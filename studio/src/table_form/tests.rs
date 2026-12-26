@@ -624,13 +624,14 @@ fn with_file<'a>(
     app: &'a mut TestAppContext,
     path: &std::path::Path,
 ) -> (Entity<Studio>, &'a mut VisualTestContext) {
-    with_file_and(app, path, None)
+    with_file_and(app, path, None, None)
 }
 
 fn with_file_and<'a>(
     app: &'a mut TestAppContext,
     path: &std::path::Path,
     more: Option<Value>,
+    before_read: Option<Value>,
 ) -> (Entity<Studio>, &'a mut VisualTestContext) {
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = fixture(app, Locale::En);
@@ -644,6 +645,9 @@ fn with_file_and<'a>(
     wire["body"] = json!([{"id":"read","kind":"action","action":"csv.read","version":1,
         "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
         "outputs":{"table":"source"}}]);
+    if let Some(step) = before_read {
+        wire["body"].as_array_mut().unwrap().insert(0, step);
+    }
     studio.update_in(cx, |s, w, c| {
         let document = fresh_document(&serde_json::to_vec(&wire).unwrap());
         s.replace_document(document, "Orders", w, c);
@@ -686,6 +690,26 @@ fn first_row(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String>
     form(studio, cx, |form, c| {
         form.preview.rows().unwrap().cells(0, c)
     })
+}
+
+#[gpui::test]
+fn a_workflow_stop_before_filter_settles_the_preview(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order,Amount\nA-1,1500\n").unwrap();
+    let stop = json!({"id":"finish","kind":"stop","version":1});
+    let (studio, cx) = with_file_and(app, &path, None, Some(stop));
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    picker(cx);
+    click(cx, "picker-filter-authorized");
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        let preview = &form.preview;
+        assert!(matches!(&preview.state, preview::State::None(words)
+            if words.contains("did not come to it")));
+        assert!(preview.since.is_none() && preview.shown.is_none());
+    });
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
 
 #[gpui::test]
@@ -807,7 +831,7 @@ fn the_rows_follow_a_rule_that_uses_a_saved_value(cx: &mut TestAppContext) {
     std::fs::write(&path, "Order,Amount\nA-1,1500\nA-2,20\nA-3,none\n").unwrap();
     let one = json!({"id":"one","name":"One order","type":"Text","scope":"input",
         "default":{"type":"Text","value":"A-2"}});
-    let (studio, cx) = with_file_and(cx, &path, Some(one));
+    let (studio, cx) = with_file_and(cx, &path, Some(one), None);
     picker(cx);
     click(cx, "picker-filter-authorized");
     choose(&studio, cx, part(0, Part::Column), 0);

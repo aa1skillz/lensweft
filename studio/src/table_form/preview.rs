@@ -306,9 +306,8 @@ impl Job {
             }
             match run.report.terminal {
                 Terminal::Succeeded => {}
-                Terminal::WorkflowStopped | Terminal::Stopped | Terminal::Cancelled => {
-                    return Ending::Stopped;
-                }
+                Terminal::WorkflowStopped => return Ending::NotReached,
+                Terminal::Stopped | Terminal::Cancelled => return Ending::Stopped,
                 Terminal::TimedOut => {
                     return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
                 }
