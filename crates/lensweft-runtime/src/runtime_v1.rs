@@ -1734,25 +1734,29 @@ fn pause(length: Duration, budget: &mut Budget<'_>) -> Result<(), Failure> {
     waited.map_err(Failure::Wait)
 }
 
-/// The waits that every run of these steps must pass, added to `before`, or the
-/// wait that reaches `MAX_RUN_TIME`. A loop counts as nothing: its items are
-/// not known yet.
-fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a Id> {
+/// The minimum fixed time on paths that reach the next step. None means
+/// control leaves this sequence. Planning and grants still cover every step.
+fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Option<Duration>, &'a Id> {
     let mut total = before;
     for step in steps {
-        total = match step {
+        let next = match step {
             Step::Action {
                 id,
                 operation: Operation::Wait(pause),
-            } => match total.saturating_add(*pause) {
-                total if total < MAX_RUN_TIME => total,
-                _ => return Err(id),
-            },
-            // The body of a Try can fail before it comes to a wait.
-            Step::Control { .. }
-            | Step::Action { .. }
-            | Step::ForEach { .. }
-            | Step::Try { .. } => total,
+            } => {
+                total = total.saturating_add(*pause);
+                if total >= MAX_RUN_TIME {
+                    return Err(id);
+                }
+                continue;
+            }
+            Step::Control { .. } => return Ok(None),
+            // A loop may be empty. A Try may fail before its first wait,
+            // and only a jump on both paths rules out its successor.
+            Step::Try {
+                body, catch_steps, ..
+            } if !falls_through(body) && !falls_through(catch_steps) => return Ok(None),
+            Step::Action { .. } | Step::ForEach { .. } | Step::Try { .. } => continue,
             Step::Call { body, .. } => fixed_waits(body, total)?,
             Step::If {
                 condition,
@@ -1767,15 +1771,18 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
                         fixed_waits(then_steps, total),
                         fixed_waits(else_steps, total),
                     ) {
-                        (Ok(one), Ok(other)) => one.min(other),
+                        (Ok(Some(one)), Ok(Some(other))) => Some(one.min(other)),
+                        (Ok(None), other) | (other, Ok(None)) => other?,
                         (Ok(one), Err(_)) | (Err(_), Ok(one)) => one,
                         (Err(id), Err(_)) => return Err(id),
                     }
                 }
             },
         };
+        let Some(next) = next else { return Ok(None) };
+        total = next;
     }
-    Ok(total)
+    Ok(Some(total))
 }
 
 /// The first read step, in either branch of an If, that the host does not
