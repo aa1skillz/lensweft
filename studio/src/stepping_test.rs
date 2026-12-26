@@ -230,6 +230,8 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     press(cx, "f10");
     waits_for(&studio, cx, "first");
     assert!(says(cx, "Waiting before Trim first. Step 1"));
+    assert!(says(cx, "Inputs: Typed text"));
+    assert!(cx.debug_bounds("library-add-text.trim").is_none());
     assert!(says(cx, "Paused"));
     assert!(studio.read_with(cx, |s, _| s.toolbar_run_time()).is_none());
     assert!(cx.debug_bounds("toolbar-paused").is_some());
@@ -279,6 +281,7 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
         Some("each".into())
     );
     assert!(says(cx, "item 2 of 2"));
+    assert!(cx.debug_bounds("flowchart-next-each").is_some());
     let now = studio.read_with(cx, |s, _| fresh(s));
     assert!(now.contains(&("Two".into(), "x".into(), None)), "{now:?}");
     press(cx, "f10");

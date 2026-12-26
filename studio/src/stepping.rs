@@ -676,14 +676,21 @@ impl Studio {
         let inputs = stepping
             .waits_before()
             .filter(|_| matches!(stepping.behind, Behind::Nothing))
-            .and_then(|id| self.document.editable()?.node(id))
-            .map(reads)
-            .unwrap_or_default();
-        let names = inputs
-            .iter()
-            .filter_map(|id| stepping.names.get(id).map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .and_then(|id| {
+                let draft = self.document.editable()?;
+                let node = draft.node(id)?;
+                // Use the spoken form, which omits even the file name.
+                let names = flowchart_node_output::uses(draft, node, locale)
+                    .map(|(_, spoken)| spoken)
+                    .unwrap_or_else(|| {
+                        reads(node)
+                            .iter()
+                            .filter_map(|id| stepping.names.get(id).map(String::as_str))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                (!names.is_empty()).then(|| format!("{}: {names}", say("Inputs", "Đầu vào")))
+            });
         let heading = |words: String| {
             div()
                 .flex()
@@ -731,9 +738,12 @@ impl Studio {
                     c.stop_propagation();
                 }
             }))
-            .when(!names.is_empty(), |list| {
-                list.child(heading(format!("{}: {names}", say("Inputs", "Đầu vào"))))
-            })
+            .children(inputs.map(|words| {
+                heading(words.clone())
+                    .id("run-step-inputs")
+                    .role(Role::Label)
+                    .aria_label(words)
+            }))
             .children(behind.map(heading))
             .children(empty.map(|empty| {
                 parts

@@ -173,6 +173,12 @@ impl Studio {
             limit.map(|_| EDIT_ONLY)
         };
         let meaning = match entry.id {
+            "text.format" if entry.version == lensweft_catalog::TEXT_FORMAT_PIECES_VERSION => {
+                Some(locale.label(Msg::Source(
+                    "Combine words and individual values into one text.",
+                    "Ghép từ và từng giá trị thành một văn bản.",
+                )))
+            }
             "text.format" => Some(locale.label(Msg::Source(
                 "Combine values using a text template.",
                 "Ghép các giá trị theo mẫu văn bản.",

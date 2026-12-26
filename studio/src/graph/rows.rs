@@ -255,8 +255,10 @@ impl<'a> Graph<'a> {
                 // Above the body to leave, below it to repeat.
                 let exit = turn + ASIDE;
                 let above = at.c - HALF - BACK;
-                self.line(middle, at.c - HALF, middle, above);
-                self.line(middle, above, exit, above);
+                // The line from the preceding row enters the top centre.
+                let out = middle + CARD / 4.;
+                self.line(out, at.c - HALF, out, above);
+                self.line(out, above, exit, above);
                 self.line(exit, above, exit, inner.c);
                 self.branch_label(exit, inner.c, LOOP_EXIT_CAPTION);
                 at = End {
