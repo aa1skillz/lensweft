@@ -174,3 +174,137 @@ fn refused_input_removals_preserve_bytes_and_redo() {
     }
     draft.redo().unwrap();
 }
+
+fn remove_output(workflow: &str, revision: u64, variable: &str) -> Command {
+    Command::RemoveWorkflowOutput {
+        workflow: id(workflow),
+        revision,
+        variable: id(variable),
+    }
+}
+
+fn content(draft: &WorkflowDraft) -> serde_json::Value {
+    let mut saved: serde_json::Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("revision");
+    saved
+}
+
+#[test]
+fn withdrawing_outputs_preserves_call_and_reader_and_removes_only_unused_declarations() {
+    let mut flow = content(&call_draft());
+    flow["revision"] = json!(1);
+    flow["variables"][2]["scope"] = json!("output");
+    flow["variables"].as_array_mut().unwrap().insert(
+        1,
+        json!({"id":"empty","name":"Empty","type":"Integer","scope":"output"}),
+    );
+    flow["variables"].as_array_mut().unwrap().push(
+        json!({"id":"next","name":"Next","type":"Text","scope":"local"}),
+    );
+    flow["body"].as_array_mut().unwrap().push(json!({
+        "id":"read","kind":"action","action":"text.trim","version":1,
+        "inputs":{"text":{"kind":"variable","id":"dest"}},"outputs":{"text":"next"}
+    }));
+    for key in ["dest", "empty"] {
+        let OpenedWorkflow::Editable(mut draft) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+        else {
+            panic!("editable workflow")
+        };
+        let before = content(&draft);
+        let mut after = before.clone();
+        if key == "dest" {
+            after["variables"][3]["scope"] = json!("local");
+        } else {
+            after["variables"].as_array_mut().unwrap().remove(1);
+        }
+        draft.dispatch(remove_output("flow", 1, key)).unwrap();
+        assert_eq!(draft.editor().document().revision(), 2);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_eq!(content(&draft), after);
+        let OpenedWorkflow::Editable(back) = decode(&draft.to_bytes().unwrap()).unwrap() else {
+            panic!("editable workflow")
+        };
+        assert_eq!(back.editor().document(), draft.editor().document());
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert_eq!(content(&draft), before);
+        draft.redo().unwrap();
+        assert!(!draft.can_redo());
+        assert_eq!(content(&draft), after);
+    }
+}
+
+#[test]
+fn output_removal_checks_document_revision_and_scope_without_consuming_redo() {
+    let mut draft = call_draft().open_subflow(&id("tidy")).unwrap();
+    let old = draft.editor().document().revision();
+    draft.dispatch(remove_output("tidy", old, "out")).unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    let before = draft.to_bytes().unwrap();
+    let actual = draft.editor().document().revision();
+    for (command, error) in [
+        (remove_output("flow", actual, "out"), EditError::WrongWorkflow),
+        (
+            remove_output("tidy", old, "out"),
+            EditError::StaleRevision {
+                expected: old,
+                actual,
+            },
+        ),
+        (remove_output("tidy", actual, "first"), EditError::InvalidScope),
+        (remove_output("tidy", actual, "absent"), EditError::InvalidScope),
+    ] {
+        assert_eq!(draft.dispatch(command), Err(error));
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(draft.can_redo());
+    }
+    draft.redo().unwrap();
+    let revision = draft.editor().document().revision();
+    assert_eq!(
+        draft.dispatch(remove_output("tidy", revision, "out")),
+        Err(EditError::InvalidScope)
+    );
+}
+
+#[test]
+fn a_same_named_replacement_output_does_not_inherit_a_call_mapping() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    let revision = child.editor().document().revision();
+    child.dispatch(remove_output("tidy", revision, "out")).unwrap();
+    child
+        .dispatch(Command::RenameVariable {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: id("out"),
+            name: "Internal".into(),
+        })
+        .unwrap();
+    child
+        .dispatch(Command::DeclareWorkflowOutput {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: Variable {
+                id: id("replacement"),
+                name: "Out".into(),
+                ty: Scalar::Text,
+                scope: Scope::Output,
+            },
+        })
+        .unwrap();
+    parent
+        .dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: 1,
+            subflows: vec![child.as_subflow()],
+        })
+        .unwrap();
+    let saved = content(&parent);
+    assert_eq!(saved["body"][0]["outputs"], json!({}));
+    assert_eq!(saved["subflows"][0]["body"][0]["outputs"]["text"], "out");
+    let OpenedWorkflow::Editable(back) = decode(&parent.to_bytes().unwrap()).unwrap() else {
+        panic!("editable workflow")
+    };
+    assert_eq!(content(&back), saved);
+}
