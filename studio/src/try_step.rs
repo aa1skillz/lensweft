@@ -23,8 +23,13 @@ const REPEATS: Msg = Msg::Source(
 pub(super) type TryFocus = [FocusHandle; ATTEMPTS.len() + WAITS.len() + 1];
 
 impl Studio {
-    /// Put an empty Try at the place that the open popup was asked for.
-    pub(super) fn insert_try(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Try and the three control leaves need no setup before insertion.
+    pub(super) fn insert_control(
+        &mut self,
+        entry: &Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.file_busy || self.in_memory.is_some() {
             return;
         }
@@ -37,19 +42,35 @@ impl Studio {
         };
         let target = picker.target.clone();
         let locale = picker.filter.locale;
+        if entry.needs_loop() && !target.in_loop() {
+            self.picker.as_mut().unwrap().error = Some(locale.label(crate::catalog::CHOOSE_LOOP));
+            cx.notify();
+            return;
+        }
         let edit_point = self.capture_insert_edit_point(&target, window);
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        let node_id = draft.fresh_authored_id("try", draft.document().revision());
-        let command = Command::InsertTry {
-            slot: target.slot,
-            node_id: node_id.clone(),
-            retry: Retry::ONCE,
+        let Some(prefix) = entry.id.strip_prefix("control.") else {
+            return;
         };
-        if draft.workflow_draft_mut().dispatch(command).is_err() {
+        let node_id = draft.fresh_authored_id(prefix, draft.document().revision());
+        let command = match entry.control_leaf() {
+            Some(kind) => Command::InsertControl {
+                slot: target.slot,
+                node_id: node_id.clone(),
+                kind,
+            },
+            None if entry.id == crate::catalog::TRY_ID => Command::InsertTry {
+                slot: target.slot,
+                node_id: node_id.clone(),
+                retry: Retry::ONCE,
+            },
+            None => return,
+        };
+        if let Err(error) = draft.workflow_draft_mut().dispatch_with_diagnostic(command) {
             let picker = self.picker.as_mut().expect("the popup is open");
-            picker.error = Some(locale.label(Msg::FormStale));
+            picker.error = Some(locale.label(crate::model::bounded_authoring_error(error)));
             cx.notify();
             return;
         }

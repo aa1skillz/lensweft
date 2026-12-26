@@ -2013,8 +2013,7 @@ impl Studio {
                     picker.configuration_return = returning;
                 }
             }
-            crate::catalog::TRY_ID => self.insert_try(w, c),
-            _ => {
+            crate::catalog::LOOP_ID => {
                 let returning = self.configuration_search_return(entry, w, c);
                 // A table that is ready here is what a loop is mostly for.
                 if !self.open_row_loop_form(w, c) {
@@ -2023,6 +2022,7 @@ impl Studio {
                     picker.configuration_return = returning;
                 }
             }
+            _ => self.insert_control(entry, w, c),
         }
     }
 
@@ -3352,7 +3352,14 @@ impl Studio {
                     locale.label(try_step::TIMES),
                     self.try_properties(draft, id, *retry, theme, cx),
                 ),
-                Node::Control { .. } => ("", gpui::Empty.into_any_element()),
+                Node::Control { kind, .. } => (
+                    locale.label(Msg::Source("What it does", "Tác dụng")),
+                    Self::property_value(
+                        locale.label(crate::catalog::control_description(*kind)),
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
                 Node::Call { .. } => (
                     locale.label(Msg::Source("Subflow", "Quy trình con")),
                     Self::property_value(&crate::model::call_words(draft, node, locale), theme)

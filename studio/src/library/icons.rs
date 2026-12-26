@@ -14,6 +14,8 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "text.sanitize_filename" => Icon::RenameFile,
         "control.if" => Icon::Branch,
         "control.try" => Icon::Shield,
+        "control.stop" | "control.break" => Icon::Stop,
+        "control.continue" => Icon::Right,
         "control.for_each" => Icon::Refresh,
         "script.javascript" | "script.python" => Icon::Code,
         _ if id.starts_with("number.") => Icon::Calculator,

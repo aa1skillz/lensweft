@@ -6,8 +6,8 @@ use lensweft_catalog::{
     SYSTEM_CONFIRM_ID, SYSTEM_WAIT_ID, SYSTEM_WAIT_MILLISECONDS_VERSION,
 };
 pub(crate) use lensweft_catalog::{SYSTEM_REQUEST_INPUT_ID, SYSTEM_REQUEST_INPUT_VERSION};
-use lensweft_editor::Action;
 pub(crate) use lensweft_editor::SET_VARIABLE_ID;
+use lensweft_editor::{Action, Control};
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 
@@ -192,6 +192,34 @@ const TRY: Entry = control(
     &["try catch error exception retry again fail thử lại bắt lỗi"],
 );
 
+fn control_entry(kind: Control) -> Entry {
+    let row = resolve(kind.catalog_id(), None).expect("catalog control");
+    control(row.id, Msg::Source(row.title.en, row.title.vi), row.aliases)
+}
+
+pub(crate) const LOOP_ONLY: Msg = Msg::Source("Inside a loop only", "Chỉ trong vòng lặp");
+pub(crate) const CHOOSE_LOOP: Msg = Msg::Source(
+    "Choose a + inside a For each loop.",
+    "Chọn dấu + bên trong vòng lặp Lặp từng phần tử.",
+);
+
+pub(crate) fn control_description(kind: Control) -> Msg {
+    match kind {
+        Control::Stop => Msg::Source(
+            "When this step runs, it ends the entire workflow, even from a subflow.",
+            "Khi chạy đến bước này, toàn bộ quy trình kết thúc, kể cả khi bước này ở trong quy trình con.",
+        ),
+        Control::Break => Msg::Source(
+            "Leave the innermost loop and run the step after it.",
+            "Thoát vòng lặp trong cùng và chạy bước sau vòng lặp đó.",
+        ),
+        Control::Continue => Msg::Source(
+            "Skip the rest of this item and move to the next item in the innermost loop.",
+            "Bỏ qua các bước còn lại của phần tử này và chuyển sang phần tử tiếp theo trong vòng lặp trong cùng.",
+        ),
+    }
+}
+
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
 const NAVIGATION: Entry = Entry {
     id: "browser.navigate",
@@ -373,7 +401,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 97]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 100]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -562,6 +590,9 @@ static ENTRIES: std::sync::LazyLock<[Entry; 97]> = std::sync::LazyLock::new(|| {
         IF,
         LOOP,
         TRY,
+        control_entry(Control::Stop),
+        control_entry(Control::Break),
+        control_entry(Control::Continue),
         form_entry(CLIPBOARD_READ_ID, Group::Clipboard, true),
         form_entry(CLIPBOARD_WRITE_ID, Group::Clipboard, true),
     ]
@@ -2407,7 +2438,19 @@ impl Entry {
         ) && fields.next().is_none()
     }
 
-    /// A row of the flow group, which holds steps and opens a form of its own.
+    pub(crate) fn control_leaf(&self) -> Option<Control> {
+        [Control::Stop, Control::Break, Control::Continue]
+            .into_iter()
+            .find(|kind| self.version == 1 && self.id == kind.catalog_id())
+    }
+
+    pub(crate) fn needs_loop(&self) -> bool {
+        matches!(
+            self.control_leaf(),
+            Some(Control::Break | Control::Continue)
+        )
+    }
+
     pub(crate) fn is_control(&self) -> bool {
         self.group == Group::Flow
     }
@@ -2935,13 +2978,16 @@ mod tests {
             IF_ID,
             LOOP_ID,
             TRY_ID,
+            "control.stop",
+            "control.break",
+            "control.continue",
             CLIPBOARD_READ_ID,
             CLIPBOARD_WRITE_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
             if entry.is_control() {
-                // A container row: the contract lists it as control flow, not as an action.
+                // A control row: the contract lists it as control flow, not as an action.
                 let control = resolve(entry.id, None).unwrap();
                 assert_eq!(control.id, entry.id);
                 assert!(!matches!(control.kind, Kind::Action(_)));

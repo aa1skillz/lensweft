@@ -1042,6 +1042,9 @@ mod tests {
         for (id, version) in [
             (crate::catalog::CLIPBOARD_WRITE_ID, 1),
             (crate::catalog::CLIPBOARD_READ_ID, 1),
+            ("control.continue", 1),
+            ("control.break", 1),
+            ("control.stop", 1),
             (crate::catalog::TRY_ID, 1),
             (crate::catalog::LOOP_ID, 1),
             (crate::catalog::IF_ID, 1),
@@ -1304,6 +1307,9 @@ mod tests {
             "library-clipboard.read",
         );
         for (id, selector) in [
+            ("control.continue", "library-control.continue"),
+            ("control.break", "library-control.break"),
+            ("control.stop", "library-control.stop"),
             (crate::catalog::TRY_ID, "library-control.try"),
             (crate::catalog::LOOP_ID, "library-control.for_each"),
             (crate::catalog::IF_ID, "library-control.if"),
