@@ -581,3 +581,22 @@ fn a_preview_after_a_call_is_made_again_when_the_subflow_changes() {
     assert_eq!(show(&double("[n] * 2")), (Some(7), false), "kept");
     assert_eq!(show(&double("[n] * 5")), (Some(16), true));
 }
+
+#[test]
+fn stop_in_a_subflow_ends_the_workflow_without_returning_any_output() {
+    let child = subflow(
+        "child",
+        &[("made", "Integer", "output")],
+        json!([set("give","5","made"),{"id":"halt","kind":"stop","version":1}]),
+    );
+    let steps = vec![
+        call("visit", "child", json!({}), json!({"made":"out"})),
+        set("late", "9", "out"),
+    ];
+    let wire = flow(json!([child]), &[("out", "Integer", "output")], steps);
+    let report = run(&wire, &NoFiles);
+    assert_eq!(report.terminal, Terminal::WorkflowStopped);
+    assert!(report.outputs.is_empty());
+    assert_eq!(report.events.last().unwrap().node, id("halt"));
+    assert_eq!(report.events.last().unwrap().phase, Phase::Completed);
+}

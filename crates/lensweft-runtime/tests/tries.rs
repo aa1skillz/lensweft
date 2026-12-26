@@ -375,3 +375,108 @@ fn a_business_exception_ends_the_run_also_without_a_good_reason() {
         assert!(report.caught.is_empty());
     }
 }
+
+fn jump(kind: &str) -> Json {
+    json!({"id":"jump","kind":kind,"version":1})
+}
+
+#[test]
+fn a_jump_in_the_body_never_retries_and_a_stopping_catch_does_not_require_outputs() {
+    let body = vec![set("make", "7", "count")];
+    let caught = vec![jump("stop")];
+    let after = set("after", "[count] + 1", "sum");
+    let report = run(
+        vec![tried("try", 2, 0, body, caught), after],
+        &Files::default(),
+    );
+    assert_eq!(number(&report, "sum"), Some(8));
+
+    let stop = StopSignal::default();
+    let content = workflow(vec![
+        tried(
+            "try",
+            3,
+            0,
+            vec![set("before", "1", "count"), jump("stop")],
+            vec![set("catch", "2", "count")],
+        ),
+        set("late", "3", "sum"),
+    ]);
+    let request = Run {
+        wire: &content,
+        columns: &[],
+        files: &NoFiles,
+        stop: &stop,
+        inputs: HashMap::new(),
+    };
+    let report = request.report();
+    assert_eq!(report.terminal, Terminal::WorkflowStopped);
+    assert!(report.caught.is_empty() && report.outputs.is_empty());
+    let started: Vec<_> = report
+        .events
+        .iter()
+        .filter(|e| e.phase == Phase::Started)
+        .map(|e| e.node.as_str())
+        .collect();
+    assert_eq!(started, ["try", "before", "jump"]);
+    assert_eq!(stop.control().check(), Ok(()));
+    let interrupted = request.watched(&|update| {
+        if update.event.node.as_str() == "jump" && update.event.phase == Phase::Completed {
+            stop.stop();
+        }
+    });
+    assert_eq!(interrupted.terminal, Terminal::Stopped);
+}
+
+#[test]
+fn catch_can_continue_or_break_after_rollback() {
+    for (kind, rounds) in [("continue", 3), ("break", 1)] {
+        let split = step(
+            "split",
+            "text.split",
+            json!({"text":literal("Text",json!("a,b,c")),"delimiter":literal("Text",json!(","))}),
+            json!({"parts":"parts"}),
+        );
+        let body = vec![
+            set("change", "9", "count"),
+            read("bad", "orders.csv", "orders"),
+        ];
+        let catch = vec![
+            set("plus", "[count] + 1", "other"),
+            set("save", "[other] + 0", "count"),
+            jump(kind),
+        ];
+        let repeat = vec![tried("try", 2, 0, body, catch), set("late", "7", "count")];
+        let files = fails(&[ReadError::InUse; 6]);
+        let report = run(
+            vec![
+                split,
+                set("zero", "0", "count"),
+                each("loop", "parts", "item", repeat),
+            ],
+            &files,
+        );
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        assert_eq!(number(&report, "count"), Some(rounds));
+        assert_eq!(*files.reads.borrow() as i64, 2 * rounds);
+        assert!(!report.events.iter().any(|e| e.node.as_str() == "late"));
+    }
+}
+
+#[test]
+fn even_a_file_after_stop_needs_its_grant() {
+    let content = workflow(vec![jump("stop"), read("read", "orders.csv", "orders")]);
+    let report = Run {
+        wire: &content,
+        columns: &[],
+        files: &NoFiles,
+        stop: &StopSignal::default(),
+        inputs: HashMap::new(),
+    }
+    .report();
+    assert_eq!(
+        report.terminal,
+        Terminal::Rejected(Failure::File(ReadError::Denied))
+    );
+    assert!(report.events.is_empty());
+}

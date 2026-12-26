@@ -44,8 +44,8 @@ use lensweft_editor::{
         typed_table::{CellCompare, RuleValue},
         JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
-    Action, Branch, Date, Id, IfV2Condition, Input, Node, Retry, Scalar, Scope, Subflow, Variable,
-    WorkflowDocument,
+    Action, Branch, Control, Date, Id, IfV2Condition, Input, Node, Retry, Scalar, Scope, Subflow,
+    Variable, WorkflowDocument,
 };
 pub use lensweft_script::{Problem as ScriptProblem, Runner as ScriptRunner};
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
@@ -354,6 +354,8 @@ impl Failure {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Terminal {
+    /// An authored Stop ended this workflow. No external stop was issued.
+    WorkflowStopped,
     Succeeded,
     Rejected(Failure),
     Failed(Failure),
@@ -691,6 +693,10 @@ impl Rounds {
 }
 
 enum Step<'a> {
+    Control {
+        id: &'a Id,
+        kind: Control,
+    },
     Action {
         id: &'a Id,
         operation: Operation<'a>,
@@ -731,12 +737,41 @@ enum Step<'a> {
 impl<'a> Step<'a> {
     fn id(&self) -> &'a Id {
         match self {
-            Self::Action { id, .. }
+            Self::Control { id, .. }
+            | Self::Action { id, .. }
             | Self::ForEach { id, .. }
             | Self::If { id, .. }
             | Self::Try { id, .. }
             | Self::Call { id, .. } => id,
         }
+    }
+}
+
+// Both arms are planned in full. Only the ones that can reach the next
+// step contribute facts there. A loop can always have zero rounds.
+fn falls_through(steps: &[Step<'_>]) -> bool {
+    steps.iter().all(|step| match step {
+        Step::Action { .. } | Step::ForEach { .. } => true,
+        Step::Control { .. } => false,
+        Step::Call { body, .. } => falls_through(body),
+        Step::If {
+            then_steps: left,
+            else_steps: right,
+            ..
+        }
+        | Step::Try {
+            body: left,
+            catch_steps: right,
+            ..
+        } => falls_through(left) || falls_through(right),
+    })
+}
+
+fn join_arms(left: &[Step<'_>], right: &[Step<'_>], first: &mut HashSet<Id>, second: HashSet<Id>) {
+    match (falls_through(left), falls_through(right)) {
+        (false, true) => *first = second,
+        (true, false) => (),
+        _ => first.retain(|id| second.contains(id)),
     }
 }
 
@@ -785,6 +820,7 @@ fn made<'a>(steps: &[Step<'a>], into: &mut HashSet<&'a Id>) {
             Step::Action { operation, .. } => {
                 into.extend(operation.outputs().into_iter().map(|(id, _)| id));
             }
+            Step::Control { .. } => (),
             Step::ForEach { body, .. } => made(body, into),
             // Also what a call inside had left when it failed.
             Step::Call {
@@ -919,6 +955,7 @@ impl<'a> Planner<'a, '_> {
                 return Err(Failure::Limit);
             }
             match node {
+                Node::Control { id, kind } => plan.push(Step::Control { id, kind: *kind }),
                 Node::Action { id, action } => {
                     let admitted = Operation::admit(
                         action,
@@ -1069,7 +1106,7 @@ impl<'a> Planner<'a, '_> {
                     let mut caught = known.clone();
                     let body = self.body(body, known, depth + 1)?;
                     let catch_steps = self.body(catch_body, &mut caught, depth + 1)?;
-                    known.retain(|id| caught.contains(id));
+                    join_arms(&body, &catch_steps, known, caught);
                     let mut written = HashSet::new();
                     made(&body, &mut written);
                     plan.push(Step::Try {
@@ -1095,7 +1132,8 @@ impl<'a> Planner<'a, '_> {
                     let condition = match node {
                         Node::If { condition, .. } => IfV2Condition::Literal(*condition),
                         Node::IfV2 { condition, .. } => condition.clone(),
-                        Node::Action { .. }
+                        Node::Control { .. }
+                        | Node::Action { .. }
                         | Node::ForEach { .. }
                         | Node::Try { .. }
                         | Node::Call { .. } => {
@@ -1132,7 +1170,7 @@ impl<'a> Planner<'a, '_> {
                     let then_steps = self.body(then_body, &mut then_known, depth + 1)?;
                     let else_steps = self.body(else_body, &mut else_known, depth + 1)?;
                     // Both syntactic arms are admitted before selecting either.
-                    then_known.retain(|id| else_known.contains(id));
+                    join_arms(&then_steps, &else_steps, &mut then_known, else_known);
                     *known = then_known;
                     plan.push(Step::If {
                         id,
@@ -1268,6 +1306,14 @@ impl Trace<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Next,
+    Jump(Control),
+    /// An early jump skipped the target in the first round of a cut loop.
+    Skipped,
+}
+
 fn execute(
     steps: &[Step<'_>],
     host: &HashMap<Id, Value>,
@@ -1276,7 +1322,7 @@ fn execute(
     trace: &mut Trace<'_>,
     budget: &mut Budget<'_>,
     iteration: Option<(&Id, usize)>,
-) -> Result<(), Failure> {
+) -> Result<Flow, Failure> {
     let active_loop = iteration.map(|(id, _)| id);
     for step in steps {
         budget.check()?;
@@ -1293,6 +1339,13 @@ fn execute(
         }
         trace.step(active_loop)?;
         match step {
+            Step::Control { id, kind } => {
+                trace.emit(id, Phase::Started);
+                budget.check()?;
+                trace.emit(id, Phase::Completed);
+                budget.check()?;
+                return Ok(Flow::Jump(*kind));
+            }
             Step::Action { id, operation } => {
                 trace.emit(id, Phase::Started);
                 budget.check()?;
@@ -1472,15 +1525,22 @@ fn execute(
                         budget,
                         Some((id, index + 1)),
                     );
-                    if trace.around.contains(id) {
-                        // The step after which the run ends can use the item.
-                        result?;
+                    let cut = trace.around.contains(id);
+                    if cut && matches!(result, Ok(Flow::Next)) {
+                        // The target can use the item in this first round.
                         break;
                     }
                     for local in &locals {
                         values.remove(*local);
                     }
-                    result?;
+                    match result? {
+                        Flow::Jump(Control::Break | Control::Continue) if cut => {
+                            return Ok(Flow::Skipped)
+                        }
+                        Flow::Next | Flow::Jump(Control::Continue) => (),
+                        Flow::Jump(Control::Break) => break,
+                        flow => return Ok(flow),
+                    }
                 }
                 budget.check()?;
                 trace.completed(id);
@@ -1517,7 +1577,10 @@ fn execute(
                     (Branch::Else, else_steps)
                 };
                 trace.emit(id, Phase::Selected(branch));
-                execute(selected, host, files, values, trace, budget, iteration)?;
+                let flow = execute(selected, host, files, values, trace, budget, iteration)?;
+                if flow != Flow::Next {
+                    return Ok(flow);
+                }
                 budget.check()?;
                 trace.completed(id);
             }
@@ -1551,7 +1614,15 @@ fn execute(
                 };
                 let result = execute(body, &given, &files, values, trace, budget, iteration);
                 budget.calls.pop();
-                result?;
+                if !matches!(result, Ok(Flow::Next)) {
+                    for variable in own {
+                        values.remove(&variable.id);
+                    }
+                    return match result? {
+                        Flow::Jump(Control::Stop) => Ok(Flow::Jump(Control::Stop)),
+                        _ => Err(Failure::InvalidWorkflow),
+                    };
+                }
                 budget.check()?;
                 for (output, destination) in *outputs {
                     match values.remove(output) {
@@ -1592,7 +1663,11 @@ fn execute(
                         pause(Duration::from_secs(retry.wait_seconds().into()), budget)?;
                     }
                     let result = execute(body, host, files, values, trace, budget, iteration);
-                    let Err(failure) = result else { break false };
+                    let failure = match result {
+                        Ok(Flow::Next) => break false,
+                        Ok(flow) => return Ok(flow),
+                        Err(failure) => failure,
+                    };
                     // A run that ends at a step inside shows how that step fails.
                     if budget.last || !failure.can_be_caught() || trace.around.contains(id) {
                         return Err(failure);
@@ -1613,14 +1688,17 @@ fn execute(
                         caught.gave_up += 1;
                     }
                     trace.emit(id, Phase::Selected(Branch::Catch));
-                    execute(catch_steps, host, files, values, trace, budget, iteration)?;
+                    let flow = execute(catch_steps, host, files, values, trace, budget, iteration)?;
+                    if flow != Flow::Next {
+                        return Ok(flow);
+                    }
                 }
                 budget.check()?;
                 trace.completed(id);
             }
         }
     }
-    Ok(())
+    Ok(Flow::Next)
 }
 
 /// What a call puts in one input of its subflow.
@@ -1671,7 +1749,10 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
                 _ => return Err(id),
             },
             // The body of a Try can fail before it comes to a wait.
-            Step::Action { .. } | Step::ForEach { .. } | Step::Try { .. } => total,
+            Step::Control { .. }
+            | Step::Action { .. }
+            | Step::ForEach { .. }
+            | Step::Try { .. } => total,
             Step::Call { body, .. } => fixed_waits(body, total)?,
             Step::If {
                 condition,
@@ -1719,6 +1800,7 @@ fn ungranted(
                 }
                 [&[], &[]]
             }
+            Step::Control { .. } => [&[], &[]],
             Step::ForEach { body, .. } => [body, &[]],
             Step::If {
                 then_steps,
@@ -1777,7 +1859,7 @@ fn unconfirmed(
                 .ok_or(WebRefusal::NotConfirmed)
                 .and_then(|web| web.grants(run, step.claim(calls, id)))
                 .map_err(|refusal| ((*id).clone(), refusal))?,
-            Step::Action { .. } => {}
+            Step::Control { .. } | Step::Action { .. } => {}
             Step::ForEach { body, .. } => unconfirmed(body, run, web, calls)?,
             Step::If {
                 then_steps: one,
@@ -2040,7 +2122,10 @@ pub struct PartialRun {
 impl PartialRun {
     fn new(report: RunReport, step: &Id, around: &[Id]) -> Self {
         Self {
-            reached: report.terminal == Terminal::Succeeded && completed(&report.events, step),
+            reached: matches!(
+                report.terminal,
+                Terminal::Succeeded | Terminal::WorkflowStopped
+            ) && completed(&report.events, step),
             rounds: rounds(&report.events, around),
             report,
         }
@@ -2203,6 +2288,7 @@ fn unread_tables<'a>(plan: &'a [Step<'a>]) -> HashSet<&'a Id> {
                     set.extend(tables.map(|(id, _)| id));
                     used.extend(operation.references().into_iter().map(|(id, _)| id));
                 }
+                Step::Control { .. } => (),
                 Step::ForEach { items, body, .. } => {
                     used.insert(items);
                     walk(body, true, made, used);
@@ -2402,10 +2488,16 @@ fn run_inner(
                 &mut budget,
                 None,
             )
-            .map(|()| values)
+            .map(|flow| (flow, values))
         };
         let mut values = match ran {
-            Ok(values) => values,
+            Ok((Flow::Next | Flow::Skipped, values)) => values,
+            Ok((Flow::Jump(Control::Stop), _)) => {
+                budget.check()?;
+                report.terminal = Terminal::WorkflowStopped;
+                return Ok(());
+            }
+            Ok((Flow::Jump(_), _)) => return Err(Failure::InvalidWorkflow),
             Err(err) => {
                 report.refused_file = trace.refused_file;
                 report.refused_column = trace.refused_column;
