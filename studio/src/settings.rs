@@ -251,7 +251,14 @@ impl Settings {
             .text_color(rgb(theme.ink))
             .text_size(px(metrics::BODY))
             .child(icon.glyph(theme.accent))
-            .child(div().min_w_0().truncate().child(caption))
+            .child(
+                div()
+                    .id("appearance-sample-caption")
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(super::commands::tip(theme, &caption))
+                    .child(caption),
+            )
     }
 
     pub(super) fn close_focus(&self, fallback: &FocusHandle, window: &Window) -> FocusHandle {

@@ -2943,6 +2943,10 @@ impl Studio {
             ));
             summary.push_str(&format!(" · {heading}: {names}"));
         }
+        if example == Example::Review {
+            summary.push_str(" · ");
+            summary.push_str(label(Msg::StartReviewHint));
+        }
         let mut declarations = metadata
             .declarations
             .iter()
@@ -3244,6 +3248,9 @@ impl Studio {
             })
             .collect();
         dialog_shell("workspace-dialog", title, theme)
+            .when(matches!(page, Page::Resources | Page::Templates | Page::Welcome), |d| {
+                d.w(px(680.))
+            })
             .when_some(keyboard_back, |dialog, to| {
                 let paint = state.controls[last - 1].clone();
                 dialog.capture_key_down(cx.listener(move |s, event, w, cx| {
@@ -3666,7 +3673,7 @@ impl Studio {
                                     .child(
                                         div()
                                             .w_full()
-                                            .text_ellipsis()
+                                            .when(page == Page::Manager, |d| d.text_ellipsis())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(item.label.clone()),
                                     )
@@ -3808,6 +3815,27 @@ impl Studio {
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_workspace_control(i, &painted, Some(&intent), w, c)
                             }));
+                        // Keep one scroll item per focus target, even when Home omits
+                        // Commands and Manager. Headings never enter the tab order.
+                        if page == Page::Resources {
+                            let heading = match item.intent {
+                                Intent::Example(Example::Review) => Some(Msg::Source("Open an example", "Mở quy trình mẫu")),
+                                Intent::Commands => Some(Msg::Source("Commands and settings", "Lệnh và cài đặt")),
+                                Intent::Settings if self.home.is_some() => Some(Msg::NavSettings),
+                                Intent::About => Some(Msg::Source("About and navigation", "Thông tin và điều hướng")),
+                                _ => None,
+                            };
+                            if let Some(heading) = heading {
+                                let label = self.locale.label(heading);
+                                return div().flex_none().w_full()
+                                    .child(div().id(("resource-heading", i))
+                                        .role(gpui::Role::Heading).aria_label(label)
+                                        .when(i > 0, |d| d.mt_2())
+                                        .mb_1().px_1().font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.ink)).child(label))
+                                    .child(row).into_any_element();
+                            }
+                        }
                         if !recent && !clear { return row.into_any_element(); }
                         let button = |action| self.recent_button(action, state.controls[i].clone(), i, theme, cx);
                         div().id(("manager-actions", i)).w_full().flex().flex_none().items_center().gap_2()
