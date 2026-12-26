@@ -568,14 +568,28 @@ mod tests {
             };
             assert!(caption(LOOP_CAPTION).arm.is_some());
             assert!(caption(LOOP_EXIT_CAPTION).arm.is_none());
-            assert_eq!(graph.returns.len() + graph.rises.len(), 1);
-            assert!(
-                graph
-                    .returns
-                    .iter()
-                    .chain(&graph.rises)
-                    .all(|tip| tip.arm.is_some())
-            );
+            // In wrapped rows, returns also contains downward row entries.
+            // Only the arrow from this loop's own body may return to its card.
+            let tips: Vec<_> = graph
+                .returns
+                .iter()
+                .chain(&graph.rises)
+                .filter(|tip| {
+                    tip.source.is_some_and(|n| n.id().as_str() == "each")
+                        && tip.arm == caption(LOOP_CAPTION).arm
+                })
+                .collect();
+            assert_eq!(tips.len(), 1);
+            let card = graph
+                .items
+                .iter()
+                .find(
+                    |item| matches!(item.kind, Kind::Node(node, _) if node.id().as_str() == "each"),
+                )
+                .unwrap();
+            let ((x, y), (w, h)) = (card.origin, card.size);
+            let (tx, ty) = tips[0].tip;
+            assert!((x - 1. ..=x + w + 1.).contains(&tx) && (y - 1. ..=y + h + 1.).contains(&ty));
         }
     }
 
