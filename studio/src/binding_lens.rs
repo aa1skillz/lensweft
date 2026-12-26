@@ -319,11 +319,26 @@ impl Panel {
         })
     }
 
+    fn scroll_to_use(&self, index: usize) {
+        let earlier_steps = if self.legacy_variable_list {
+            self.lens.uses.get(index).map_or(0, |usage| {
+                self.lens
+                    .steps
+                    .partition_point(|step| step.ordinal < usage.ordinal)
+            })
+        } else {
+            0
+        };
+        self.scroll.scroll_to_item(index + earlier_steps);
+    }
+
     fn has_paging_focus(&self, w: &Window) -> bool {
-        self.rows
-            .iter()
-            .chain([&self.previous_page, &self.next_page])
-            .any(|handle| handle.is_focused(w) && handle.is_rendered(w))
+        (self.rows.is_empty() && self.close.is_focused(w) && self.close.is_rendered(w))
+            || self
+                .rows
+                .iter()
+                .chain([&self.previous_page, &self.next_page])
+                .any(|handle| handle.is_focused(w) && handle.is_rendered(w))
     }
 }
 
@@ -831,7 +846,7 @@ impl Studio {
                 && focus.is_focused(w)
                 && this.binding_lens_current(panel)
             {
-                panel.scroll.scroll_to_item(selected);
+                panel.scroll_to_use(selected);
                 c.notify();
             }
         });
@@ -1518,7 +1533,7 @@ impl Studio {
                         "Nơi dùng trong quy trình, chỉ xem"
                     )),
                     table.shown,
-                    panel.lens.total,
+                    panel.lens.field_total,
                 );
                 if panel.lens.page() > 0
                     || table.first > 0
@@ -1526,8 +1541,7 @@ impl Studio {
                         .adjacent_segment(true, panel.lens.uses.len())
                         .is_some()
                 {
-                    let (start, _) = panel.lens.shown_range();
-                    let start = start + table.first;
+                    let start = panel.lens.fields_before_page + table.first + 1;
                     let end = start + table.shown.saturating_sub(1);
                     let label = self
                         .locale
@@ -2076,14 +2090,14 @@ impl Studio {
                 let target = stops[(index + step) % stops.len()];
                 w.focus(target, c);
                 if target == first {
-                    panel.scroll.scroll_to_item(panel.selected);
+                    panel.scroll_to_use(panel.selected);
                 }
                 c.notify();
             }
             "tab" if default || key.modifiers == Modifiers::shift() => {
                 if current && panel.close.is_focused(w) && !panel.rows.is_empty() {
                     w.focus(&panel.rows[panel.selected], c);
-                    panel.scroll.scroll_to_item(panel.selected);
+                    panel.scroll_to_use(panel.selected);
                 } else {
                     w.focus(&panel.close, c);
                 }
@@ -2209,7 +2223,7 @@ impl Studio {
                         "up" => panel.selected.saturating_sub(1),
                         _ => (panel.selected + 1).min(last),
                     };
-                    panel.scroll.scroll_to_item(panel.selected);
+                    panel.scroll_to_use(panel.selected);
                     w.focus(&panel.rows[panel.selected], c);
                     c.notify();
                 }
@@ -2223,26 +2237,11 @@ impl Studio {
     /// The steps that use it with a form of their own.
     fn lens_steps(&self, lens: &Lens, theme: Theme) -> Stateful<Div> {
         let locale = self.locale;
-        let draft = self.document.editable();
-        let lines = lens.steps.iter().enumerate().map(|(at, step)| {
-            let title = draft.and_then(|draft| {
-                let node = draft.node(&step.node)?;
-                Some(draft.localized_title(node, locale).to_owned())
-            });
-            let how = locale.label(match (step.reads, step.writes) {
-                (true, true) => Msg::Source("uses it and fills it", "dùng và điền mục dữ liệu này"),
-                (true, false) => Msg::Source("uses it", "dùng mục dữ liệu này"),
-                _ => Msg::Source("fills it", "điền mục dữ liệu này"),
-            });
-            let words = format!("#{} · {}: {how}", step.ordinal, title.unwrap_or_default());
-            div()
-                .id(("binding-lens-step", at))
-                .debug_selector(move || format!("binding-lens-step-{at}"))
-                .role(Role::ListItem)
-                .aria_label(words.clone())
-                .whitespace_normal()
-                .child(words)
-        });
+        let lines = lens
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(at, step)| self.lens_step_row(at, step));
         let more = (lens.more_steps > 0).then(|| {
             let more = locale.quantity(lens.more_steps);
             match locale {
@@ -2260,6 +2259,29 @@ impl Studio {
             .overflow_y_scroll()
             .children(lines)
             .children(more.map(|more| div().text_color(rgb(theme.muted)).child(more)))
+    }
+
+    fn lens_step_row(&self, at: usize, step: &super::binding_lens_query::StepUse) -> Stateful<Div> {
+        let locale = self.locale;
+        let draft = self.document.editable();
+        let title = draft.and_then(|draft| {
+            let node = draft.node(&step.node)?;
+            Some(draft.localized_title(node, locale).to_owned())
+        });
+        let how = locale.label(match (step.reads, step.writes) {
+            (true, true) => Msg::Source("uses it and fills it", "dùng và điền mục dữ liệu này"),
+            (true, false) => Msg::Source("uses it", "dùng mục dữ liệu này"),
+            _ => Msg::Source("fills it", "điền mục dữ liệu này"),
+        });
+        let words = format!("#{} · {}: {how}", step.ordinal, title.unwrap_or_default());
+        div()
+            .id(format!("binding-lens-step-{}", step.node.as_str()))
+            .debug_selector(move || format!("binding-lens-step-{at}"))
+            .role(Role::ListItem)
+            .aria_label(words.clone())
+            .flex_none()
+            .whitespace_normal()
+            .child(words)
     }
 
     fn binding_lens_dock_available(&self, panel: &Panel, window: &Window) -> bool {
@@ -2332,7 +2354,7 @@ impl Studio {
         // Presentation is not a new Lens visit. Keep the actual authored row,
         // its painted identity, scope and parent Properties opener.
         if let Some(row) = panel.rows.get(panel.selected) {
-            panel.scroll.scroll_to_item(panel.selected);
+            panel.scroll_to_use(panel.selected);
             window.focus(row, cx);
         } else {
             window.focus(&panel.close, cx);
@@ -2817,7 +2839,10 @@ impl Studio {
             "{title} · {}",
             declaration.as_deref().unwrap_or(unavailable)
         );
-        let caption = self.locale.label(if lens.branch_only() {
+        let declaration_origin = matches!(&lens.origin, Origin::Variables);
+        let caption = self.locale.label(if declaration_origin {
+            Msg::Source("References · All branches", "Tham chiếu · Mọi nhánh")
+        } else if lens.branch_only() {
             Msg::Source(
                 "Fields that use it · This branch",
                 "Trường đang dùng · Nhánh này",
@@ -2839,7 +2864,7 @@ impl Studio {
                 lens.pages()
             )
         } else {
-            format!("{caption} · {}/{}", lens.uses.len(), lens.total)
+            format!("{caption} · {}/{}", lens.shown_count(), lens.total)
         };
         let compact_rows = window_frame::screen_size(window).width < px(960.)
             || window_frame::screen_size(window).height < px(640.);
@@ -2888,7 +2913,7 @@ impl Studio {
                 } else {
                     ("binding-use", i).into()
                 };
-                button(theme, id)
+                let row = button(theme, id)
                     .debug_selector(move || format!("binding-use-{i}"))
                     .aria_label(aria)
                     .aria_description(self.locale.label(if passive_find {
@@ -2953,8 +2978,18 @@ impl Studio {
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.activate_binding_lens_row(i, &painted, w, c);
                             }))
-                    })
+                    });
+                (usage.ordinal, row.into_any_element())
             });
+        let mut rows: Vec<_> = rows.collect();
+        if current && panel.legacy_variable_list {
+            rows.extend(
+                lens.steps.iter().enumerate().map(|(i, step)| {
+                    (step.ordinal, self.lens_step_row(i, step).into_any_element())
+                }),
+            );
+            rows.sort_by_key(|(ordinal, _)| *ordinal);
+        }
         let short = window_frame::screen_size(window).height < px(400.);
         let dialog = div()
             .id("binding-lens-dialog")
@@ -3162,7 +3197,7 @@ impl Studio {
                         .child(label),
                 )
             })
-            .when(current && lens.loops > 0, |dialog| {
+            .when(current && lens.loops > 0 && (!declaration_origin || lens.variable.ty != Scalar::List), |dialog| {
                 let caption = self.locale.label(if lens.variable.ty == Scalar::List {
                     Msg::Source("Loops over this list", "Số vòng lặp qua danh sách này")
                 } else {
@@ -3202,7 +3237,7 @@ impl Studio {
                         .child(label),
                 )
             })
-            .when(current && !lens.steps.is_empty(), |dialog| {
+            .when(current && !panel.legacy_variable_list && !lens.steps.is_empty(), |dialog| {
                 dialog.child(self.lens_steps(lens, theme))
             })
             .when(
@@ -3231,7 +3266,7 @@ impl Studio {
                     .when(!contextual,|list|list.max_h(px(320.)))
                     .overflow_y_scroll()
                     .track_scroll(&panel.scroll)
-                    .children(rows),
+                    .children(rows.into_iter().map(|(_, row)| row)),
             )
             .child(
                 crate::ui::dialog::footer()
@@ -3856,7 +3891,7 @@ mod use_table_tests {
                 assert_eq!(table.shown, 3);
                 assert_eq!(
                     rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(),
-                    vec![8, 9, 10]
+                    vec![9, 11, 12]
                 );
                 assert!(table.table.focus_handle(app).is_focused(w));
                 assert_eq!(table.table.selected_id(app), Some(rows[2].id));
@@ -5241,9 +5276,9 @@ mod lens_branch_scope_test {
         assert_eq!(
             rows,
             [
-                ("origin", 67, 1),
-                ("nested_then", 68, 2),
-                ("nested_else", 69, 2)
+                ("origin", 68, 1),
+                ("nested_then", 70, 2),
+                ("nested_else", 71, 2)
             ]
         );
         let nested = branch.uses[1].branch.unwrap();
@@ -5285,11 +5320,11 @@ mod lens_branch_scope_test {
             seen,
             [
                 (65, "main_64"),
-                (66, "opposite"),
-                (67, "origin"),
-                (68, "nested_then"),
-                (69, "nested_else"),
-                (70, "trailing")
+                (67, "opposite"),
+                (68, "origin"),
+                (70, "nested_then"),
+                (71, "nested_else"),
+                (72, "trailing")
             ]
         );
         assert!(
@@ -5307,7 +5342,7 @@ mod lens_branch_scope_test {
                 .iter()
                 .map(|usage| usage.ordinal)
                 .collect::<Vec<_>>(),
-            [67, 68, 69],
+            [68, 70, 71],
         );
         draft.selected = Some(Id::new("opposite").unwrap());
         assert!(inspect_lens_page(&draft, &last, 0).is_none());
@@ -5440,7 +5475,7 @@ mod lens_branch_scope_test {
                 let panel = s.binding_lens.as_ref().unwrap();
                 assert_eq!((panel.lens.page(), panel.rows.len()), (1, 6));
                 assert_eq!(panel.lens.uses[0].ordinal, 65);
-                assert_eq!(panel.lens.uses[5].ordinal, 70);
+                assert_eq!(panel.lens.uses[5].ordinal, 72);
                 assert!(panel.rows[0].is_focused(w));
                 assert_ne!(panel.rows[0], first_row);
                 assert!(!first_row.is_rendered(w));
@@ -5512,7 +5547,7 @@ mod lens_branch_scope_test {
         let (restored, row) = ticket.restore(&draft, &first).unwrap();
         assert_eq!((restored.page(), row), (1, 5));
         assert_eq!(restored.uses[row].node.as_str(), "trailing");
-        assert_eq!(restored.uses[row].ordinal, 70);
+        assert_eq!(restored.uses[row].ordinal, 72);
         let vars = inspect_declaration(&draft, &first.variable.id).unwrap();
         assert!(paired_field(&draft, &vars).is_none());
         assert!(vars.bookmark_field_use(0).is_none());
@@ -6694,7 +6729,7 @@ mod lens_branch_scope_test {
                 let usage = &panel.lens.uses[panel.selected];
                 assert_eq!(
                     (usage.node.as_str(), usage.ordinal, usage.field_index),
-                    ("nested_then", 68, 0)
+                    ("nested_then", 70, 0)
                 );
                 assert!(panel.rows[panel.selected].is_focused(w));
                 assert_eq!(state(s), before);
@@ -7162,7 +7197,7 @@ mod lens_branch_scope_test {
                 let usage = &panel.lens.uses[panel.selected];
                 assert_eq!(
                     (usage.node.as_str(), usage.ordinal, usage.field_index),
-                    ("nested_then", 68, 0)
+                    ("nested_then", 70, 0)
                 );
                 assert!(panel.rows[panel.selected].is_focused(w));
                 assert_eq!(state(s), before);

@@ -30,8 +30,8 @@ impl Studio {
         let locale = self.locale;
         let tile = tile(variable.ty);
         let title = locale.label(Msg::Source(
-            "Fields in this workflow",
-            "Trường trong quy trình",
+            "References in this workflow",
+            "Tham chiếu trong quy trình",
         ));
         let details = div().flex().flex_col().gap_3().min_h_0().child(
             div()
@@ -52,27 +52,25 @@ impl Studio {
                         ))),
                 ),
         );
-        let Some(lens) = self
-            .document
-            .editable()
-            .filter(|draft| {
-                Rc::ptr_eq(&form.session, &self.document_session)
-                    && draft.document().id() == &form.workflow
-                    && draft.document().revision() == form.revision
-            })
-            .and_then(|draft| inspect_declaration(draft, &variable.id))
-        else {
+        let Some(draft) = self.document.editable().filter(|draft| {
+            Rc::ptr_eq(&form.session, &self.document_session)
+                && draft.document().id() == &form.workflow
+                && draft.document().revision() == form.revision
+        }) else {
+            return details;
+        };
+        let Some(lens) = inspect_declaration(draft, &variable.id) else {
             return details;
         };
         let details = details.child(
             p.section("usage", title)
                 .child(p.badge("total", lens.total.to_string())),
         );
-        if lens.uses.is_empty() {
+        if lens.total == 0 {
             return details.child(
                 p.caption(locale.label(Msg::Source(
-                    "No matching action fields.",
-                    "Không có trường hành động nào khớp.",
+                    "No matching references.",
+                    "Không có tham chiếu nào khớp.",
                 )))
                 .p_3()
                 .bg(rgb(p.theme.panel))
@@ -96,28 +94,49 @@ impl Studio {
                 locale.label(Msg::Source("Role", "Vai trò")),
             ],
         );
-        let rows = lens
+        let mut references = lens
             .uses
             .iter()
-            .enumerate()
-            .filter_map(|(i, usage)| {
+            .filter_map(|usage| {
                 let field = usage.entry.fields().nth(usage.field_index)?;
                 let role = if field.role == lensweft_catalog::Role::Input {
                     Msg::Source("Reads", "Đọc")
                 } else {
                     Msg::Source("Writes", "Ghi")
                 };
-                Some(row(
-                    i + 1,
-                    [
-                        &usage.ordinal.to_string(),
-                        locale.label(usage.entry.title),
-                        locale.label(crate::catalog::binding_label(field)?),
-                        locale.label(role),
-                    ],
+                Some((
+                    usage.ordinal,
+                    locale.label(usage.entry.title),
+                    locale.label(crate::catalog::binding_label(field)?),
+                    locale.label(role),
                 ))
             })
             .collect::<Vec<_>>();
+        references.extend(lens.steps.iter().filter_map(|step| {
+            let node = draft.node(&step.node)?;
+            let field = match node {
+                lensweft_editor::Node::ForEach { .. } => Msg::Source("Items", "Danh sách"),
+                _ => Msg::Source("—", "—"),
+            };
+            let role = match (step.reads, step.writes) {
+                (true, true) => Msg::Source("Reads and writes", "Đọc và ghi"),
+                (true, false) => Msg::Source("Reads", "Đọc"),
+                _ => Msg::Source("Writes", "Ghi"),
+            };
+            Some((
+                step.ordinal,
+                draft.localized_title(node, locale),
+                locale.label(field),
+                locale.label(role),
+            ))
+        }));
+        references.sort_by_key(|reference| reference.0);
+        let rows = references
+            .into_iter()
+            .enumerate()
+            .map(|(i, (ordinal, action, field, role))| {
+                row(i + 1, [&ordinal.to_string(), action, field, role])
+            });
         details.child(
             p.table(
                 format!("data-uses-{}", variable.id.as_str()),

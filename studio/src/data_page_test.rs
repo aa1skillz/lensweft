@@ -86,6 +86,38 @@ fn table(csv: &str) -> Value {
     Value::Table(result_export::tests::read_table(csv.as_bytes()))
 }
 
+#[gpui::test]
+fn data_more_counts_loop_and_log_references(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1200., 850.));
+    let OpenedWorkflow::Editable(example) =
+        decode(include_bytes!("../samples/start-list.lwflow")).unwrap()
+    else {
+        panic!("list example must be editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::En;
+        s.replace_document(Document::Editable(Box::new(Draft::new(example))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    click(cx, "data-name-more");
+    assert!(says(cx, "References in this workflow"));
+    assert!(says(cx, "For each item"));
+    click(cx, "variable-lens-0");
+    assert!(says(cx, "References · All branches · 2/2"));
+    assert!(says(cx, "#1 · Split text"));
+    assert!(says(cx, "#2 · For each item: uses it"));
+    keys(cx, "escape");
+    click(cx, "variable-lens-1");
+    assert!(says(cx, "References · All branches · 1/1"));
+    assert!(says(cx, "#3 · Log message: uses it"));
+    assert!(cx.debug_bounds("binding-use-0").is_none());
+    keys(cx, "escape");
+    assert!(says(cx, "Log message"));
+    assert!(!says(cx, "No matching references."));
+}
+
 const ORDERS: &str = "Order,Customer,Amount,Due\n\
     A-1,An,1500,2026-12-02\n\
     A-2,Binh ,20,2026-12-31\n\
