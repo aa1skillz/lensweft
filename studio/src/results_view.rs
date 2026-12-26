@@ -977,7 +977,7 @@ impl Studio {
             ),
             (
                 "run-results-refused-variable",
-                Msg::Source("Variable", "Biến"),
+                Msg::Source("Data item", "Mục dữ liệu"),
                 &refused_variable,
             ),
         ];
@@ -1047,7 +1047,7 @@ impl Studio {
             let refused = [
                 (say("File", "Tệp"), &caught.refused_file),
                 (say("Column", "Cột"), &caught.refused_column),
-                (say("Variable", "Biến"), &variable),
+                (say("Data item", "Mục dữ liệu"), &variable),
             ];
             lines.extend(refused.into_iter().filter_map(|(caption, name)| {
                 let name = run_results::readable(name.as_ref()?);

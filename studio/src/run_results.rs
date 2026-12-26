@@ -671,13 +671,13 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::UnsupportedOption("sheet") => label(
             locale,
-            "Type the sheet name in the step. This version does not take it from a variable.",
-            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ biến.",
+            "Type the sheet name in the step. This version does not take it from a data item.",
+            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ mục dữ liệu.",
         ),
         Failure::UnsupportedOption("range") => label(
             locale,
-            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a variable.",
-            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ biến.",
+            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a data item.",
+            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ mục dữ liệu.",
         ),
         _ => return None,
     };

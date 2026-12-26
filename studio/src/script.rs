@@ -147,10 +147,10 @@ pub(crate) fn words(problem: &Problem, locale: Locale) -> String {
             let name = readable(name);
             say(
                 format!(
-                    "\"{name}\" is longer than a variable can hold. Give back a table for a lot of data."
+                    "\"{name}\" is longer than a data item can hold. Return a table for a lot of data."
                 ),
                 format!(
-                    "\"{name}\" dài hơn mức một biến chứa được. Nếu có nhiều dữ liệu, hãy trả về bảng."
+                    "\"{name}\" dài hơn mức một mục dữ liệu có thể chứa. Nếu có nhiều dữ liệu, hãy trả về bảng."
                 ),
             )
         }
