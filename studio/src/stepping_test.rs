@@ -230,6 +230,8 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     press(cx, "f10");
     waits_for(&studio, cx, "first");
     assert!(says(cx, "Waiting before Trim first. Step 1"));
+    assert!(says(cx, "Paused"));
+    assert!(studio.read_with(cx, |s, _| s.toolbar_run_time()).is_none());
     assert!(says(cx, "No step has run yet") || cx.debug_bounds("run-step-values").is_some());
     studio.update_in(cx, |s, w, _| {
         let stepping = active(s).unwrap().stepping.as_ref().unwrap();
