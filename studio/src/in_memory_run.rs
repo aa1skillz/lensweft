@@ -2522,7 +2522,19 @@ mod tests {
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // What the run before gave keeps its place under the workflow.
+            // Revealing a step restores the sheet without leaving its log.
+            // Return to Output before checking that a rerun keeps it visible.
+            assert!(
+                test.debug_bounds("run-summary-step-replace_order")
+                    .is_some()
+            );
+            let output = test.debug_bounds("results-tab-results").unwrap();
+            test.simulate_click(output.center(), Modifiers::default());
+            draw(test);
+            assert!(
+                test.debug_bounds("run-results-output-normalized_label")
+                    .is_some()
+            );
             open_run_setup(&studio, test);
             draw(test);
             // The run that was stopped above is the first.

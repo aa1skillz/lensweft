@@ -4890,8 +4890,8 @@ impl Studio {
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
-                // The canvas goes on behind the floating buttons, and its end
-                // scrolls clear of them.
+                // The canvas extends behind the footer. Leave enough room
+                // to scroll its end fully into view.
                 let height = px(graph.size.1 * z + under);
                 Some(
                     self.flowchart(draft, graph, z, theme, cx)

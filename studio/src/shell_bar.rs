@@ -372,7 +372,7 @@ impl Studio {
             .h(px(shell.control()))
             .flex_initial()
             .min_w(px(NAME_LEAST + NAME_FRAME))
-            .max_w(px(280.))
+            .max_w(px(if shell.centred { 480. } else { 280. }))
             .key_context("FileTrigger")
             .track_focus(&self.file_trigger)
             .aria_label(menu_name)

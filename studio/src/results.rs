@@ -1,6 +1,6 @@
 //! What a finished run gave. It stays while the user goes on editing, until the
-//! next run starts or another workflow opens. After a run from the flowchart a
-//! sheet lies over the lower part of it; the view Results has the whole width.
+//! next report arrives or another workflow opens. Both the sheet and its
+//! expanded view stay within the workflow column.
 use super::*;
 use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};

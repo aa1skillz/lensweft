@@ -208,7 +208,9 @@ impl Studio {
                 }))
                 .child(icon.glyph(ink))
                 .child(name)
-                .when(waits, |tab| tab.cursor_default())
+                .when(waits, |tab| {
+                    tab.cursor_default().tab_stop(false).opacity(0.65)
+                })
                 .when(!waits, |face| {
                     let other = self.sheet.tabs[1 - tab as usize].clone();
                     let face = face.on_key_down(cx.listener(move |_, e: &KeyDownEvent, w, c| {
@@ -395,7 +397,7 @@ impl Studio {
                     .flex()
                     .h(px(bar))
                     .items_center()
-                    .when(active, |line| {
+                    .when(active || self.run_goes_on(), |line| {
                         line.child(TabPlace::Below.wrap(self.lower_tabs(width < 350, theme, cx)))
                     })
                     .child(div().flex_1().min_w_0())

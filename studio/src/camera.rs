@@ -114,9 +114,9 @@ pub(super) struct Navigation {
     zoom_in: OnceCell<FocusHandle>,
     /// How wide the rows are, as painted last. None: the steps are not in rows.
     pub(super) rows: Cell<Option<f32>>,
-    /// The part of the canvas behind its floating buttons.
+    /// The part of the canvas behind its footer.
     pub(super) under: Cell<f32>,
-    /// Where they are, as painted last.
+    /// The bounds of that footer, as painted last.
     pub(super) buttons: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
