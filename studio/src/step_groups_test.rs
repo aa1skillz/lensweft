@@ -960,3 +960,63 @@ fn placement_hints_follow_the_focused_slot_and_cancel_mode(app: &mut TestAppCont
     assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
     assert_eq!(undos(&studio, cx), 0);
 }
+
+#[gpui::test]
+fn copied_call_survives_escape_but_cannot_read_a_replacement_loop_item(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    let text = |s: &str| json!({"kind":"literal","value":{"type":"Text","value":s}});
+    let wire = json!({
+        "schema_version":1,"workflow_id":"steps","name":"Steps","revision":1,
+        "resources":[],"layout":{"positions":{}},
+        "variables":[{"id":"parts","name":"Parts","type":"List","scope":"local"},
+                     {"id":"input_2","name":"Item","type":"Text","scope":"local"}],
+        "body":[{"kind":"action","id":"split","action":"text.split","version":1,
+                 "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}},
+                {"kind":"for_each","id":"each","items":"parts","item":"input_2","body":[
+                    {"kind":"call","version":1,"id":"call","subflow":"tidy",
+                     "inputs":{"first":{"kind":"variable","id":"input_2"}},"outputs":{}}]}],
+        "subflows":[{"id":"tidy","name":"Tidy","layout":{"positions":{}},
+            "variables":[{"id":"first","name":"First","type":"Text","scope":"input"}],"body":[]}]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable loop")
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(flow);
+        draft.view = View::Flowchart;
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "call", Modifiers::default());
+    keys(cx, "ctrl-c escape");
+    assert!(!placing(&studio, cx));
+    press(&studio, cx, "each", Modifiers::default());
+    keys(cx, "delete");
+    assert_eq!(body(&studio, cx), ["split"]);
+    studio.update_in(cx, |s, _, c| {
+        assert!(s.group_reason(Cmd::PasteSteps).is_none());
+        let draft = s.document.editable_mut().unwrap();
+        assert_eq!(draft.document().revision(), 2);
+        draft
+            .add_workflow_input_with_diagnostic(
+                draft.document().id().clone(),
+                2,
+                "Replacement",
+                lensweft_editor::Scalar::Text,
+            )
+            .unwrap();
+        assert_eq!(
+            draft.document().variables().last().unwrap().id.as_str(),
+            "input_2_1"
+        );
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "split", Modifiers::default());
+    keys(cx, "ctrl-v");
+    assert_eq!(body(&studio, cx), ["split"]);
+    assert_eq!(undos(&studio, cx), 2);
+}
