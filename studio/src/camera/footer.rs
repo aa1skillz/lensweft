@@ -10,6 +10,7 @@ pub(super) const GAP: f32 = 8.;
 pub(super) struct Footer {
     pub(super) cell: f32,
     pub(super) percent: f32,
+    pub(super) chevron: bool,
     /// How much of the text size is left for the percentage.
     pub(super) text: f32,
 }
@@ -28,11 +29,19 @@ impl Footer {
         let mut footer = Self {
             cell,
             percent: 0.,
+            chevron: false,
             text: 1.,
         };
         let most = (pane - footer.width(Self::EXTRA)).max(least);
-        footer.percent = (text + Self::ROOM).clamp(least, most);
-        footer.text = ((footer.percent - Self::ROOM) / text).min(1.);
+        // Prefer the full number to a chevron on a narrow canvas.
+        let with_chevron = text + Self::ROOM + metrics::GLYPH + metrics::SPACE_4;
+        footer.chevron = with_chevron <= most;
+        if footer.chevron {
+            footer.percent = with_chevron.max(least);
+        } else {
+            footer.percent = (text + Self::ROOM).clamp(least, most);
+            footer.text = ((footer.percent - Self::ROOM) / text).min(1.);
+        }
         footer
     }
 

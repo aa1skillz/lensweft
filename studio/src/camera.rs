@@ -107,7 +107,6 @@ pub(super) struct Navigation {
     local_fit_feedback: RefCell<Option<LocalFitFeedback>>,
     focus_camera_return: RefCell<Option<Rc<FocusCameraReturn>>>,
     retired_fit_return: RefCell<Option<FocusHandle>>,
-    fit: OnceCell<FocusHandle>,
     zoom_out: OnceCell<FocusHandle>,
     zoom_reset: OnceCell<FocusHandle>,
     compact_continuation: OnceCell<FocusHandle>,
@@ -2170,7 +2169,7 @@ impl Studio {
                 + usize::from(overview.is_some()),
         );
         let parent = self.flow_parent_button(
-            scale.is_some() && parent_reveal::has_room(room, used + metrics::BUTTON),
+            scale.is_some() && parent_reveal::has_room(room, used),
             height,
             theme,
             cx,
@@ -2195,27 +2194,6 @@ impl Studio {
                 bar.child(
                     footer::group()
                         .children(parent)
-                        .when(room >= used + metrics::BUTTON, |bar| {
-                            let words = self.locale.label(Msg::FitWorkflow);
-                            let fit = button(theme, "canvas-fit")
-                                .debug_selector(|| "canvas-fit".into())
-                                .track_focus(
-                                    self.navigation
-                                        .fit
-                                        .get_or_init(|| cx.focus_handle().tab_stop(true)),
-                                )
-                                .aria_label(words)
-                                .tooltip(commands::tip(theme, &format!("{words} · F")))
-                                .h(height)
-                                .w(px(footer.cell))
-                                .justify_center()
-                                .text_size(px(metrics::BODY))
-                                .text_color(rgb(theme.muted))
-                                .child(self.locale.label(Msg::Source("Fit", "Vừa")));
-                            bar.child(in_memory_run::pressed(fit, cx, |s, w, c| {
-                                s.execute(palette::Command::Fit, w, c)
-                            }))
-                        })
                         .when_some(partial, |bar, (message, _)| {
                             bar.child(
                                 div()
@@ -2449,6 +2427,8 @@ impl Studio {
                     .aria_label(label)
                     .aria_description(description)
                     .aria_expanded(open)
+                    .gap_1()
+                    .when(open, |button| button.bg(rgb(theme.selection)))
                     .when(shortcut_available, |button| {
                         button.aria_keyshortcuts("Control+Enter")
                     })
@@ -2461,7 +2441,10 @@ impl Studio {
                             .text_size(px(shell.font * footer.text))
                             .whitespace_nowrap()
                             .child(format!("{:.0}%", z * 100.)),
-                    ),
+                    )
+                    .when(footer.chevron, |button| {
+                        button.child(Icon::Expanded.glyph(theme.muted))
+                    }),
             )
             .child(self.zoom_step(true, z, height, footer.cell, theme, cx))
             .when(open, |pill| {
@@ -3549,6 +3532,8 @@ mod selection_fit_tests {
                     available,
                     "{width}"
                 );
+                // Fit lives in the percentage menu only.
+                assert!(cx.debug_bounds("canvas-fit").is_none());
                 // Every choice of the menu is in the window and works.
                 for id in [
                     "view.fit",
