@@ -285,6 +285,8 @@ fn a_secret_that_comes_back_is_hidden() {
     let answer = "c2VjcmV0MTo=";
     assert_eq!(hide(Method::BasicKey, "secret1", answer), "***");
     // A very short one would be found in words.
-    assert_eq!(hide(bearer(), "order", "orders"), "orders");
-    assert_eq!(MIN_HIDDEN_BYTES, 6);
+    assert_eq!(hide(bearer(), "order", "orders"), "***s");
+    assert_eq!(hide(bearer(), "x", r"x \u0078 eA=="), "*** *** ***");
+    assert_eq!(hide(Method::BasicKey, "x", "eDo="), "***");
+    assert_eq!(hide(bearer(), r"\u005c", r"\u005c"), "***");
 }
