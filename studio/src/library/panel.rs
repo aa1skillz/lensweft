@@ -337,8 +337,8 @@ impl Studio {
             )
         } else {
             Msg::Source(
-                "Editing is temporarily unavailable.",
-                "Tạm thời không thể chỉnh sửa.",
+                "Editing is temporarily unavailable. It returns when the run ends.",
+                "Tạm thời không thể chỉnh sửa. Có thể sửa lại khi lượt chạy kết thúc.",
             )
         });
         div()

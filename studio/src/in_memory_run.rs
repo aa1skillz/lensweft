@@ -269,10 +269,7 @@ impl Panel {
             Disconnected
         } else if active.requested_stop {
             Stopping
-        } else if active
-            .stepping
-            .as_ref()
-            .is_some_and(|_| active.shows_stop())
+        } else if active.shows_stop()
         {
             Paused
         } else if active.waiting.is_some() {
@@ -467,10 +464,7 @@ impl Studio {
         let active = panel.active.as_ref()?;
         (active.progress.shown
             && !active.disconnected
-            && !active
-                .stepping
-                .as_ref()
-                .is_some_and(|_| active.shows_stop()))
+            && !active.shows_stop())
         .then(|| active.progress.time())
     }
 

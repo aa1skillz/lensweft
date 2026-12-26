@@ -655,10 +655,16 @@ impl Studio {
         };
         let empty = match stepping.behind {
             _ if fresh > 0 => None,
-            Behind::Nothing => Some(say(
-                "No step has run yet, so there is nothing to see here.",
-                "Chưa có bước nào chạy nên ở đây chưa có gì.",
-            )),
+            Behind::Nothing => Some(match locale {
+                Locale::En => format!(
+                    "Press Next step to run {0} first. Its result will show here.",
+                    stepping.title
+                ),
+                Locale::Vi => format!(
+                    "Nhấn Bước tiếp để chạy {0} trước. Kết quả sẽ hiện ở đây.",
+                    stepping.title
+                ),
+            }),
             Behind::Done(_) => Some(say("It gave no value.", "Bước này không trả về giá trị.")),
             Behind::Into(_) | Behind::Failed(_) => None,
         };

@@ -92,6 +92,19 @@ pub(super) fn state(
     let detailed = flowchart_paint::show_detail(zoom);
     card.when(selected, |card| card.child(selection(step, zoom, theme)))
         .when_some(mark, |card, mark| {
+            let card = card.when(matches!(mark.glyph.0, Icon::Pause), |card| {
+                let selector = format!("flowchart-next-{step}");
+                card.child(
+                    div()
+                        .debug_selector(move || selector)
+                        .absolute()
+                        .inset(px(-RING))
+                        .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1.))
+                        .border(px(RING))
+                        .border_color(rgb(theme.accent))
+                        .border_style(gpui::BorderStyle::Dashed),
+                )
+            });
             card.when(mark.ended, |card| {
                 card.child(ended(step, mark.glyph.1, zoom))
             })
