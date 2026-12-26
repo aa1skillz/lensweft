@@ -328,16 +328,22 @@ mod log_and_wait {
             (Locale::En, "Some messages were omitted from the run log."),
             (Locale::Vi, "Nhật ký lần chạy đã lược bớt một số thông báo."),
         ] {
+            // Properties shows the selected step's authored input alongside
+            // Results. Use a runtime value so a leak can only come from the run.
             let items = ["x"; 128].join(",");
             let draft = review3_editable(&json!({
                 "schema_version":1,"workflow_id":"full_log","name":"Synthetic","revision":1,
                 "resources":[],"subflows":[],"layout":{"positions":{}},
                 "variables":[
+                    {"id":"payload","name":"Payload","type":"Text","scope":"local"},
                     {"id":"files","name":"Files","type":"List","scope":"local"},
                     {"id":"file","name":"File","type":"Text","scope":"local"}],
-                "body":[loop_split("split","files",&items),
+                "body":[{"kind":"action","id":"prepare","action":"text.trim","version":1,
+                    "inputs":{"text":text(" omitted_payload ")},"outputs":{"text":"payload"}},
+                    loop_split("split","files",&items),
                     {"kind":"for_each","id":"each","items":"files","item":"file",
-                     "body":[log("fill","retained")]},log("last","omitted_payload")]
+                     "body":[log("fill","retained")]},step("last","system.log",1,
+                         json!({"message":{"kind":"variable","id":"payload"}}))]
             }));
             let (studio, cx) = loop_mount(app, draft, locale, (1440., 900.));
             cx.simulate_keystrokes("ctrl-f5");
@@ -355,6 +361,7 @@ mod log_and_wait {
             let tree = loop_tree(cx);
             assert!(tree.contains(notice));
             assert!(!tree.contains("omitted_payload"));
+            assert!(cx.debug_bounds("run-log-entry-1").is_none());
             assert!(cx.debug_bounds("result-reading").is_none());
             click_on(cx, "run-summary-step-fill");
             loop_draw(cx);
