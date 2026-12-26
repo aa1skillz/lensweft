@@ -18,7 +18,7 @@ impl Runner {
         Self { program }
     }
 
-    /// Call off the UI thread. Logs can contain private data.
+    /// Call off the UI thread. All logs and error fields are untrusted local data. Never send them to telemetry.
     pub fn run(&self, script: &Script, stop: impl Fn() -> bool) -> Result<Report, Uncertain> {
         #[cfg(any(windows, test))]
         if self.program.is_absolute() {
@@ -151,7 +151,13 @@ mod host {
                 Kind::Whole
             }
             Data::Date(s) if day(s) => Kind::Date,
-            Data::Json(s) if serde_json::from_str::<Json>(s).is_ok() => Kind::Json,
+            Data::Json(s) => {
+                budget(s.as_bytes(), 128)?;
+                if serde_json::from_str::<Json>(s).is_err() {
+                    return Err(Problem::WrongKind(name.into()));
+                }
+                Kind::Json
+            }
             Data::Table(t) => {
                 if !distinct(t.columns.iter()) || t.columns.iter().any(|c| c.len() > 80) {
                     return Err(Problem::ColumnName(name.into()));
@@ -201,7 +207,50 @@ mod host {
         Ok(bytes.0)
     }
 
+    // The wire has shallow fixed containers. JSON payloads are quoted
+    // strings here. Count every possible element before serde reserves any
+    // Vec, including empty values and containers. Charge 128 bytes per
+    // slot for Vec growth, tags and owned strings, plus the wire itself.
+    pub(super) fn budget(bytes: &[u8], max_depth: usize) -> Result<(), Problem> {
+        let mut left = (128 * 1024 * 1024usize)
+            .checked_sub(bytes.len())
+            .ok_or(Problem::TooMuchData)?;
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut escaped = false;
+        for &byte in bytes {
+            if quoted {
+                if escaped {
+                    escaped = false
+                } else if byte == b'\\' {
+                    escaped = true
+                } else if byte == b'"' {
+                    quoted = false
+                }
+                continue;
+            }
+            match byte {
+                b'"' => quoted = true,
+                b'[' | b'{' => {
+                    depth += 1;
+                    if depth > max_depth {
+                        return Err(Problem::Broken);
+                    }
+                    left = left.checked_sub(128).ok_or(Problem::TooMuchData)?;
+                }
+                b',' => left = left.checked_sub(128).ok_or(Problem::TooMuchData)?,
+                b']' | b'}' => depth = depth.checked_sub(1).ok_or(Problem::Broken)?,
+                _ => (),
+            }
+        }
+        if quoted || depth != 0 {
+            return Err(Problem::Broken);
+        }
+        Ok(())
+    }
+
     fn reply(script: &Script, bytes: &[u8]) -> Result<Vec<Data>, Problem> {
+        budget(bytes, 8)?;
         let answer: Result<Vec<(String, Data)>, Problem> =
             serde_json::from_slice(bytes).map_err(|_| Problem::Broken)?;
         // Require the exact compact shape, including object fields, even for
@@ -288,6 +337,7 @@ mod host {
     }
 
     fn start_io(
+        threads: &mut Vec<thread::JoinHandle<()>>,
         input: impl Write + Send + 'static,
         output: impl Read + Send + 'static,
         logs: impl Read + Send + 'static,
@@ -297,14 +347,14 @@ mod host {
         let budget = Arc::new(AtomicUsize::new(MAX_DATA_BYTES));
         let out = tx.clone();
         let available = budget.clone();
-        thread::Builder::new().spawn(move || {
+        threads.push(thread::Builder::new().spawn(move || {
             let _ = out.send(read(output, available, false));
-        })?;
+        })?);
         let err = tx.clone();
-        thread::Builder::new().spawn(move || {
+        threads.push(thread::Builder::new().spawn(move || {
             let _ = err.send(read(logs, budget, true));
-        })?;
-        thread::Builder::new().spawn(move || {
+        })?);
+        threads.push(thread::Builder::new().spawn(move || {
             let mut pipe = input;
             let event = if pipe.write_all(&bytes).is_ok() {
                 Event::Written
@@ -313,7 +363,7 @@ mod host {
             };
             drop(pipe);
             let _ = tx.send(event);
-        })?;
+        })?);
         Ok(rx)
     }
 
@@ -345,6 +395,11 @@ mod host {
             report.outcome = Err(Problem::Stopped);
             return Ok(report);
         }
+        let deadline = Instant::now() + script.time.min(MAX_TIME);
+        if Instant::now() >= deadline {
+            report.outcome = Err(Problem::TimeLimit);
+            return Ok(report);
+        }
         let bytes = match request(script) {
             Ok(b) => b,
             Err(e) => {
@@ -356,12 +411,23 @@ mod host {
             report.outcome = Err(Problem::Stopped);
             return Ok(report);
         }
-        let deadline = Instant::now() + script.time.min(MAX_TIME);
-        let Ok((mut process, input, output, logs)) = Process::start(path) else {
-            report.outcome = Err(Problem::CannotStart);
+        if Instant::now() >= deadline {
+            report.outcome = Err(Problem::TimeLimit);
             return Ok(report);
+        }
+        #[cfg(windows)]
+        let started = Process::launch(path, deadline, &stop)?;
+        #[cfg(not(windows))]
+        let started = Process::start(path).map_err(|_| Problem::CannotStart);
+        let (mut process, input, output, logs) = match started {
+            Ok(p) => p,
+            Err(e) => {
+                report.outcome = Err(e);
+                return Ok(report);
+            }
         };
-        let events = start_io(input, output, logs, bytes);
+        let mut threads = Vec::new();
+        let events = start_io(&mut threads, input, output, logs, bytes);
         let mut written = false;
         let mut answer = None;
         let mut logged = false;
@@ -375,7 +441,17 @@ mod host {
             }
             Event::Failed(p) => failure = Some(p),
         };
-        let status = if let Ok(rx) = &events {
+        #[cfg(windows)]
+        let resume = || process.resume();
+        #[cfg(not(windows))]
+        let resume = || true;
+        let status = if stop() {
+            Err(Problem::Stopped)
+        } else if Instant::now() >= deadline {
+            Err(Problem::TimeLimit)
+        } else if events.is_err() || !resume() {
+            Err(Problem::CannotStart)
+        } else if let Ok(rx) = &events {
             loop {
                 if stop() {
                     break Err(Problem::Stopped);
@@ -400,14 +476,34 @@ mod host {
         };
         // Never wait for EOF before terminating descendants that may hold pipes.
         let end = Instant::now() + CLEANUP;
-        process.finish(end)?;
-        if let Ok(rx) = events {
-            loop {
-                match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                    Ok(event) => accept(event),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => return Err(Uncertain),
+        let cleanup = process.finish(end);
+        // Give buffered data a chance to drain, then repeatedly interrupt
+        // any outstanding synchronous operation (including a late entry).
+        let drain = Instant::now() + Duration::from_millis(250);
+        let mut cancelled = false;
+        while threads.iter().any(|t| !t.is_finished()) {
+            if Instant::now() >= drain || cleanup.is_err() {
+                cancelled = true;
+                #[cfg(windows)]
+                for t in &threads {
+                    super::windows::cancel(t)
                 }
+            }
+            if Instant::now() >= end + Duration::from_millis(500) {
+                return Err(Uncertain);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        for t in threads {
+            t.join().map_err(|_| Uncertain)?;
+        }
+        cleanup?;
+        if cancelled {
+            return Err(Uncertain);
+        }
+        if let Ok(rx) = events {
+            for event in rx.try_iter() {
+                accept(event)
             }
         }
         report.outcome = status.and_then(|()| {
@@ -630,6 +726,32 @@ mod tests {
     fn overflow_ends_a_worker_without_waiting_for_eof() {
         let s = script("import os\nchunk=b'x'*65536\nwhile True: os.write(1,chunk)");
         assert_eq!(run(&s).outcome, Err(Problem::TooMuchData));
+    }
+
+    #[test]
+    fn zero_deadline_never_starts() {
+        let mut s = script("pass");
+        s.time = Duration::ZERO;
+        assert_eq!(
+            Runner::new("/missing/interpreter".into())
+                .run(&s, || false)
+                .unwrap()
+                .outcome,
+            Err(Problem::TimeLimit)
+        );
+    }
+
+    #[test]
+    fn dense_and_deep_replies_fail_before_deserialization() {
+        let wire = format!(
+            r#"{{"Ok":[["x",{{"List":[{}""]}}]]}}"#,
+            r#""","#.repeat(1_100_000)
+        );
+        assert_eq!(host::budget(wire.as_bytes(), 8), Err(Problem::TooMuchData));
+        assert_eq!(
+            host::budget(b"[[[[[[[[[0]]]]]]]]]", 8),
+            Err(Problem::Broken)
+        );
     }
 
     #[test]

@@ -35,7 +35,9 @@ mod windows {
     use super::*;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+        Foundation::{
+            CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        },
         System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
     };
 
@@ -58,10 +60,48 @@ mod windows {
             if mode == 1 {
                 s.time = Duration::from_secs(2)
             }
+            let marker =
+                std::env::temp_dir().join(format!("lensweft-child-{}.pid", std::process::id()));
+            if mode == 2 {
+                s.inputs.push((
+                    "marker".into(),
+                    lensweft_script::Data::Text(marker.to_str().unwrap().into()),
+                ));
+                s.code = s.code.replace(
+                    "print(p.pid)",
+                    "print(p.pid)\nwith open(input['marker'],'x') as f: f.write(str(p.pid))",
+                );
+            }
+            let alive = std::cell::Cell::new(false);
             let start = Instant::now();
             let report = runner()
-                .run(&s, || mode == 2 && start.elapsed() > Duration::from_secs(2))
+                .run(&s, || {
+                    if mode != 2 {
+                        return false;
+                    }
+                    let Some(pid) = std::fs::read_to_string(&marker)
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                    else {
+                        return false;
+                    };
+                    // SAFETY: query only the fixture process, closing the query handle.
+                    unsafe {
+                        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                        if h.is_null() {
+                            return false;
+                        }
+                        alive.set(WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+                        CloseHandle(h);
+                    }
+                    alive.get()
+                })
                 .unwrap();
+            if mode == 2 {
+                assert!(alive.get());
+                std::fs::remove_file(marker).unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(6));
             assert_eq!(
                 report.outcome,
                 match mode {
