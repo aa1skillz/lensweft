@@ -269,8 +269,7 @@ impl Panel {
             Disconnected
         } else if active.requested_stop {
             Stopping
-        } else if active.shows_stop()
-        {
+        } else if active.waits_before().is_some() {
             Paused
         } else if active.waiting.is_some() {
             Waiting
@@ -462,10 +461,8 @@ impl Studio {
     pub(super) fn toolbar_run_time(&self) -> Option<String> {
         let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
         let active = panel.active.as_ref()?;
-        (active.progress.shown
-            && !active.disconnected
-            && !active.shows_stop())
-        .then(|| active.progress.time())
+        (active.progress.shown && !active.disconnected && active.waits_before().is_none())
+            .then(|| active.progress.time())
     }
 
     pub(super) fn toolbar_stop_control(

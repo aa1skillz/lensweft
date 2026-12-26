@@ -657,15 +657,17 @@ impl Studio {
             _ if fresh > 0 => None,
             Behind::Nothing => Some(match locale {
                 Locale::En => format!(
-                    "Press Next step to run {0} first. Its result will show here.",
+                    "Press Next step to run {0}. Its result will show here.",
                     stepping.title
                 ),
                 Locale::Vi => format!(
-                    "Nhấn Bước tiếp để chạy {0} trước. Kết quả sẽ hiện ở đây.",
+                    "Nhấn Bước tiếp để chạy {0}. Kết quả sẽ hiện ở đây.",
                     stepping.title
                 ),
-            }.to_owned()),
-            Behind::Done(_) => Some(say("It gave no value.", "Bước này không trả về giá trị.").to_owned()),
+            }),
+            Behind::Done(_) => {
+                Some(say("It gave no value.", "Bước này không trả về giá trị.").to_owned())
+            }
             Behind::Into(_) | Behind::Failed(_) => None,
         };
         let heading = |words: String| {
@@ -716,7 +718,15 @@ impl Studio {
                 }
             }))
             .children(behind.map(heading))
-            .children(empty.map(|empty| parts.note(empty).flex_none().px_2().pb_2()))
+            .children(empty.map(|empty| {
+                parts
+                    .note(empty.clone())
+                    .role(Role::Label)
+                    .aria_label(empty)
+                    .flex_none()
+                    .px_2()
+                    .pb_2()
+            }))
             .children(new)
             .children(rest)
             .children(rows)
@@ -856,7 +866,7 @@ impl Studio {
 
 impl Active {
     /// The run waits, or it will again after this step.
-    pub(super) fn shows_stop(&self) -> bool {
+    fn shows_stop(&self) -> bool {
         !self.requested_stop
             && !self.disconnected
             && self.stepping.as_ref().is_some_and(Stepping::shows)
