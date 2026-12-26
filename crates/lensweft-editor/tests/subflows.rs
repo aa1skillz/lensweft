@@ -1,5 +1,7 @@
 //! A subflow is saved in the workflow that calls it, and opened only when every
 //! call fits what goes in and comes out.
+use std::collections::BTreeMap;
+
 use lensweft_editor::{
     workflow::{OpenedWorkflow, WorkflowDraft},
     Branch, BranchStep, Command, EditError, Id, IfV2Target, Input, InsertionSlot, Node, Scalar,
@@ -432,6 +434,88 @@ fn a_call_is_added_changed_moved_and_taken_away() {
     draft.redo().unwrap();
     draft.redo().unwrap();
     assert_eq!(content(&draft), filled);
+}
+
+#[test]
+fn set_call_keeps_explicit_literals_over_workflow_input_defaults() {
+    let mut subflow = tidy();
+    subflow["variables"] = json!([
+        var("call-enabled", "Boolean", "input"),
+        var("call-count", "Integer", "input"),
+        var("call-empty", "Text", "input"),
+        var("call-message", "Text", "input"),
+    ]);
+    subflow["body"] = json!([]);
+    let mut enabled = var("enabled", "Boolean", "input");
+    enabled["default"] = json!({"type": "Boolean", "value": true});
+    let mut count = var("count", "Integer", "input");
+    count["default"] = json!({"type": "Integer", "value": 7});
+    let mut message = var("message", "Text", "input");
+    message["default"] = json!({"type": "Text", "value": "Default message"});
+    let document = flow(
+        json!([subflow]),
+        json!([enabled, count, message]),
+        json!([call(
+            "call",
+            "tidy",
+            json!({
+                "call-enabled": from("enabled"),
+                "call-count": from("count"),
+                "call-empty": from("message"),
+                "call-message": from("message"),
+            }),
+            json!({}),
+        )]),
+    );
+    let mut draft = open(&document).unwrap();
+    let before = content(&draft);
+    let set_call = |draft: &WorkflowDraft, inputs| Command::SetCall {
+        workflow: id("flow"),
+        revision: draft.editor().document().revision(),
+        node_id: id("call"),
+        inputs,
+        outputs: [].into(),
+    };
+    let literals = BTreeMap::from([
+        (id("call-enabled"), Input::Boolean(false)),
+        (id("call-count"), Input::Integer(0)),
+        (id("call-empty"), Input::Text(String::new())),
+        (id("call-message"), Input::Text("{{message}}".into())),
+    ]);
+    let command = set_call(&draft, literals.clone());
+    draft.dispatch(command).unwrap();
+
+    let applied = draft.to_bytes().unwrap();
+    let mut wrong = literals.clone();
+    wrong.insert(id("call-count"), Input::Text("0".into()));
+    let command = set_call(&draft, wrong);
+    assert_eq!(draft.dispatch(command), Err(EditError::InvalidBinding));
+    assert_eq!(draft.to_bytes().unwrap(), applied);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("call.lwflow");
+    draft.save_as(&path).unwrap();
+    let OpenedWorkflow::Editable(reopened) = lensweft_editor::workflow::open(&path).unwrap() else {
+        panic!("the saved Call must reopen for editing");
+    };
+    let [Node::Call { inputs, .. }] = reopened.editor().document().body() else {
+        panic!("expected one Call");
+    };
+    assert_eq!(inputs, &literals);
+    let mut expected = document;
+    expected["revision"] = json!(2);
+    expected["body"][0]["inputs"] = json!({
+        "call-enabled": {"kind": "literal", "value": {"type": "Boolean", "value": false}},
+        "call-count": {"kind": "literal", "value": {"type": "Integer", "value": 0}},
+        "call-empty": text(""),
+        "call-message": text("{{message}}"),
+    });
+    let wire: Value = serde_json::from_slice(reopened.source_bytes().unwrap()).unwrap();
+    assert_eq!(wire, expected);
+
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+    assert_eq!(draft.dispatch(Command::Undo), Err(EditError::NothingToUndo));
 }
 
 #[test]
