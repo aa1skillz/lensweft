@@ -155,6 +155,8 @@ impl Studio {
                 .whitespace_normal()
                 .child(words)
         };
+        // A drawer covers the Data tab. Only there is the shortcut needed.
+        let drawer = self.workbench.drawer.is_some();
         div().p_3().child(
             div()
                 .id("r4-flow-summary")
@@ -189,18 +191,23 @@ impl Studio {
                         ),
                 )
                 .children(press_next.map(|(words, icon, go)| {
-                    press("flow-next", Button::Secondary, words, icon, go)
+                    press("flow-next", Button::Secondary, words, icon, go).when(!drawer, |button| {
+                        button.track_focus(&self.flow_summary_focus)
+                    })
                 }))
-                .child(
-                    press(
-                        "flow-data",
-                        Button::Quiet,
-                        say("Tables and values", "Bảng và giá trị"),
-                        Icon::Table,
-                        |s, w, c| s.toggle_data(w, c),
+                .when(drawer, |panel| {
+                    panel.child(
+                        press(
+                            "flow-data",
+                            Button::Quiet,
+                            say("Tables and values", "Bảng và giá trị"),
+                            Icon::Table,
+                            |s, w, c| s.toggle_data(w, c),
+                        )
+                        .justify_start()
+                        .track_focus(&self.flow_summary_focus),
                     )
-                    .track_focus(&self.flow_summary_focus),
-                ),
+                }),
         )
     }
 }
@@ -323,7 +330,12 @@ mod tests {
                 test.debug_bounds("flow-next").is_none(),
                 "Run is on the bar"
             );
-            let data = test.debug_bounds("flow-data").unwrap().center();
+            let shortcut = test.debug_bounds("flow-data");
+            assert_eq!(shortcut.is_some(), viewport.width == px(640.));
+            let data = shortcut
+                .or_else(|| test.debug_bounds("lower-data"))
+                .unwrap()
+                .center();
             test.simulate_click(data, gpui::Modifiers::default());
             draw(test);
             studio.read_with(test, |s, _| {

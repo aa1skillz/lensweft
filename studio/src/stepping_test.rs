@@ -6,6 +6,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{OpenedWorkflow, decode};
 use lensweft_runtime::runtime_v1::Terminal;
 use serde_json::{Value as Json, json};
+use std::collections::HashSet;
 
 fn said(kind: &str, value: Json) -> Json {
     json!({"kind":"literal","value":{"type":kind,"value":value}})
@@ -58,6 +59,15 @@ fn quiet() -> Vec<u8> {
     serde_json::to_vec(&wire).unwrap()
 }
 
+fn with_tail() -> Json {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    wire["body"]
+        .as_array_mut()
+        .unwrap()
+        .extend((0..20).map(|at| trim(&format!("tail-{at}"), from("one"), "four")));
+    wire
+}
+
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.executor().advance_clock(Duration::from_millis(20));
@@ -107,6 +117,15 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, Default::default());
+    settle(cx);
+}
+
+fn scroll_to_end(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, w, _| {
+        let end = s.scroll.max_offset();
+        s.scroll.set_offset(point(-end.x, -end.y));
+        w.refresh();
+    });
     settle(cx);
 }
 
@@ -194,6 +213,74 @@ fn ran(s: &Studio) -> Vec<String> {
     nodes
 }
 
+#[std::prelude::v1::test]
+fn list_preview_distinguishes_whitespace_literals_and_controls() {
+    let items = vec![
+        " x x\r\n\t ".to_owned(),
+        r#"\n\u{a}""#.to_owned(),
+        "·↵␍⇥…\0\u{202e}\u{2028}\u{206a}".to_owned(),
+        String::new(),
+    ];
+    let preview = list_preview(&items, LIST_LETTERS);
+    assert_eq!(
+        preview,
+        r#"["·x x␍↵⇥·", "\\n\\u{a}\"", "\u{b7}\u{21b5}\u{240d}\u{21e5}\u{2026}\u{0}\u{202e}\u{2028}\u{206a}", ""]"#
+    );
+    assert!(!preview.chars().any(crate::value_preview::unsafe_format));
+    assert_eq!(list_preview(&[], LINE_LETTERS), "[]");
+    assert_eq!(list_preview(&["  ".to_owned()], LINE_LETTERS), r#"["··"]"#);
+}
+
+#[std::prelude::v1::test]
+fn list_preview_bounds_many_items_and_long_multibyte_text() {
+    for limit in [LINE_LETTERS, LIST_LETTERS] {
+        let long = ["ắ".repeat(limit * 2)];
+        assert_eq!(
+            list_preview(&long, limit),
+            format!("[\"{}…", "ắ".repeat(limit - 2))
+        );
+        let many = vec![String::new(); limit * 2];
+        let shown = list_preview(&many, limit);
+        assert!(shown.starts_with(r#"["", """#));
+        assert!(shown.ends_with('…'));
+        assert!(shown.chars().count() <= limit + 1);
+        let long_escape = [format!("{}\\", "a".repeat(limit - 3))];
+        assert_eq!(
+            list_preview(&long_escape, limit),
+            format!("[\"{}…", "a".repeat(limit - 3))
+        );
+    }
+}
+
+#[gpui::test]
+fn stepping_list_preview_is_compact_and_keeps_the_result_bytes(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    wire["variables"][3]["scope"] = json!("output");
+    let input = "x\n,y\t,\\n,";
+    wire["body"][1]["inputs"]["text"] = said("Text", json!(input));
+    let (studio, cx) = mount(app, (520., 430.), serde_json::to_vec(&wire).unwrap());
+    for step in ["first", "split", "every"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+    let expected = r#"["x↵", "y⇥", "\\n", ""]"#;
+    assert_eq!(
+        studio.read_with(cx, |s, _| fresh(s)),
+        vec![("Parts".to_owned(), expected.to_owned(), None)]
+    );
+    let label = serde_json::to_string(&format!("Parts. {expected}. New")).unwrap();
+    assert!(says(cx, &label));
+    click(cx, "run-go-on");
+    assert_eq!(ends(&studio, cx), Terminal::Succeeded);
+    studio.read_with(cx, |s, _| {
+        let outputs = &s.last_report().unwrap().outputs;
+        assert!(outputs.iter().any(|(id, value)| {
+            id.as_str() == "parts"
+                && matches!(value, Value::ListText(items) if items == &["x\n", "y\t", "\\n", ""])
+        }));
+    });
+}
+
 #[gpui::test]
 fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.), quiet());
@@ -223,6 +310,173 @@ fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestApp
 }
 
 #[gpui::test]
+fn stepping_into_a_folded_loop_reveals_the_paused_card(app: &mut TestAppContext) {
+    // Leave enough canvas after the loop to scroll it out of sight.
+    let (studio, cx) = mount(
+        app,
+        (1440., 900.),
+        serde_json::to_vec(&with_tail()).unwrap(),
+    );
+    let loop_id = Id::new("every").unwrap();
+    studio.update(cx, |s, c| {
+        s.document
+            .editable_mut()
+            .unwrap()
+            .folded
+            .insert(loop_id.clone());
+        c.notify();
+    });
+    settle(cx);
+    for step in ["first", "split", "every"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+
+    scroll_to_end(&studio, cx);
+    studio.read_with(cx, |s, _| {
+        let card = s.canvas_controls.borrow()["node-every"].bounds.get();
+        assert!(!card.intersects(&s.clear_view()), "{card:?}");
+    });
+
+    press(cx, "f10");
+    waits_for(&studio, cx, "each");
+    let paused = cx
+        .debug_bounds("flowchart-next-every")
+        .expect("paused loop");
+    studio.update_in(cx, |s, w, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.folded.contains(&loop_id));
+        let controls = s.canvas_controls.borrow();
+        assert!(
+            !controls
+                .get("node-each")
+                .is_some_and(|card| card.drawn && card.focus.is_rendered(w))
+        );
+        let clear = s.clear_view();
+        assert!(clear.contains(&paused.center()), "{paused:?} {clear:?}");
+    });
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
+fn stepping_in_steps_reveals_the_child_of_a_folded_loop(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    // The untaken arm puts the next executable row far below the loop header
+    // and makes Steps use indexed row layout.
+    let body = wire["body"].as_array_mut().unwrap();
+    let mut gate = body.pop().unwrap();
+    gate["condition"] = said("Boolean", json!(false));
+    gate["then"] = Json::Array(
+        (0..48)
+            .map(|at| trim(&format!("skipped-{at}"), from("part"), "two"))
+            .collect(),
+    );
+    gate["else"] = body[2]["body"].take();
+    body[2]["body"] = json!([gate]);
+
+    let (studio, cx) = mount(app, (1440., 520.), serde_json::to_vec(&wire).unwrap());
+    let loop_id = Id::new("every").unwrap();
+    let selected = Id::new("first").unwrap();
+    let also_selected = Id::new("split").unwrap();
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.select_view(View::Steps);
+        draft.folded.insert(loop_id.clone());
+        draft.selected = Some(selected.clone());
+        draft.additional_steps.insert(also_selected.clone());
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("steps-row-node-each").is_none());
+    for step in ["first", "split", "every", "gate"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+    let child = cx.debug_bounds("steps-row-node-each").expect("open row");
+    assert!(studio.read_with(cx, |s, _| child.top() >= s.scroll.bounds().bottom()));
+
+    press(cx, "f10");
+    waits_for(&studio, cx, "each");
+    let child = cx.debug_bounds("steps-row-node-each").expect("paused row");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(&selected));
+        assert_eq!(draft.additional_steps, HashSet::from([also_selected]));
+        assert_eq!(draft.folded, HashSet::from([loop_id]));
+        let viewport = s.scroll.bounds();
+        assert!(viewport.contains(&child.center()), "{child:?} {viewport:?}");
+    });
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
+fn stepping_inside_the_first_if_of_a_folded_block_reveals_its_card(app: &mut TestAppContext) {
+    let mut wire = with_tail();
+    wire["layout"]["groups"] = json!([{
+        "id": "checks", "name": "Checks", "members": ["gate", "tail-0"]
+    }]);
+    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    let block = Id::new("checks").unwrap();
+    let selected = Id::new("first").unwrap();
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        assert_eq!(draft.folded_blocks, HashSet::from([block.clone()]));
+        draft.selected = Some(selected.clone());
+        c.notify();
+    });
+    settle(cx);
+    for step in ["first", "split", "every", "each", "each", "gate"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+
+    scroll_to_end(&studio, cx);
+    studio.read_with(cx, |s, _| {
+        let card = s.canvas_controls.borrow()["node-gate"].bounds.get();
+        assert!(!card.intersects(&s.clear_view()), "{card:?}");
+    });
+
+    press(cx, "f10");
+    waits_for(&studio, cx, "yes");
+    let paused = cx
+        .debug_bounds("flowchart-next-gate")
+        .expect("paused block card");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(&selected));
+        assert!(draft.additional_steps.is_empty());
+        assert!(draft.folded.is_empty());
+        assert_eq!(draft.folded_blocks, HashSet::from([block]));
+        let clear = s.clear_view();
+        assert!(clear.contains(&paused.center()), "{paused:?} {clear:?}");
+    });
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
+fn first_step_hint_is_only_shown_while_held(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    wire["body"] = json!([{
+        "id":"wait","kind":"action","action":"system.wait","version":2,"label":"Wait first",
+        "inputs":{"duration":said("Duration", json!(5_000))},"outputs":{}
+    }]);
+    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    let hint = "Press Next step to run Wait first. Its result will show here.";
+    press(cx, "f10");
+    waits_for(&studio, cx, "wait");
+    assert!(says(cx, hint));
+
+    press(cx, "f10");
+    assert!(says(cx, "Running Wait first. Step 1"));
+    assert!(!says(cx, hint));
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
 fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.), quiet());
     let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
@@ -230,7 +484,15 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     press(cx, "f10");
     waits_for(&studio, cx, "first");
     assert!(says(cx, "Waiting before Trim first. Step 1"));
-    assert!(says(cx, "No step has run yet") || cx.debug_bounds("run-step-values").is_some());
+    assert!(says(cx, "Inputs: Typed text"));
+    assert!(cx.debug_bounds("library-add-text.trim").is_none());
+    assert!(says(cx, "Paused"));
+    assert!(studio.read_with(cx, |s, _| s.toolbar_run_time()).is_none());
+    assert!(cx.debug_bounds("toolbar-paused").is_some());
+    assert!(says(
+        cx,
+        "Press Next step to run Trim first. Its result will show here."
+    ));
     studio.update_in(cx, |s, w, _| {
         let stepping = active(s).unwrap().stepping.as_ref().unwrap();
         assert!(stepping.next.is_focused(w), "Enter goes on");
@@ -247,6 +509,8 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
 
     press(cx, "f10");
     waits_for(&studio, cx, "split");
+    assert!(says(cx, "Paused"));
+    assert!(cx.debug_bounds("toolbar-paused").is_some());
     let gave = |name: &str, now: &str, old: Option<&str>| {
         vec![(name.to_owned(), now.to_owned(), old.map(str::to_owned))]
     };
@@ -271,6 +535,15 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
         Some("each".into())
     );
     assert!(says(cx, "item 2 of 2"));
+    assert!(cx.debug_bounds("flowchart-next-each").is_some());
+    cx.simulate_resize(size(px(520.), px(430.)));
+    settle(cx);
+    let visible = |cx: &mut VisualTestContext, id: &'static str| {
+        let card = cx.debug_bounds(id).unwrap();
+        let clear = studio.read_with(cx, |s, _| s.clear_view());
+        assert!(clear.contains(&card.center()), "{id} {card:?} {clear:?}");
+    };
+    visible(cx, "flowchart-next-each");
     let now = studio.read_with(cx, |s, _| fresh(s));
     assert!(now.contains(&("Two".into(), "x".into(), None)), "{now:?}");
     press(cx, "f10");
@@ -282,6 +555,7 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     );
     press(cx, "f10");
     waits_for(&studio, cx, "yes");
+    visible(cx, "flowchart-next-yes");
     press(cx, "f10");
     assert_eq!(ends(&studio, cx), Terminal::Succeeded);
     assert_eq!(studio.read_with(cx, bytes), before);
@@ -428,10 +702,11 @@ fn the_buttons_are_in_sight_in_every_window(app: &mut TestAppContext) {
         (1024., 700.),
         (800., 600.),
         (640., 480.),
+        (520., 430.),
     ] {
         cx.simulate_resize(size(px(wide), px(high)));
         settle(cx);
-        for button in ["run-next-step", "run-go-on"] {
+        for button in ["toolbar-paused", "run-next-step", "run-go-on"] {
             let at = cx
                 .debug_bounds(button)
                 .unwrap_or_else(|| panic!("{button} {wide}"));
@@ -454,6 +729,7 @@ fn a_screen_reader_never_gets_the_name_of_a_file() {
     let file = Seen::Text {
         icon: Icon::File,
         text: "salaries.csv".into(),
+        list_line: None,
         path: true,
     };
     assert_eq!(file.said(Locale::En), "");

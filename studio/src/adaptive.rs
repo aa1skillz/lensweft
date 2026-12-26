@@ -246,6 +246,9 @@ impl Studio {
         self.finish_resize_focus(resize_focus, window, cx);
         if dimensions_changed {
             self.reveal_only_compact_library_match(window, cx);
+            if self.stepping_shows() {
+                camera::after_designer_layout(window, cx, |s, w, _| s.reveal_held_step(w));
+            }
         }
         cx.notify();
     }
@@ -705,7 +708,11 @@ impl Studio {
             .relative()
             .flex_none()
             .w(px(solved.size as f32))
-            .bg(rgb(theme.workspace))
+            // The progress surface paints only its measured rows. The
+            // underlying Properties column still reserves its original width.
+            .when(panel != Panel::Properties || !self.progress_beside(), |d| {
+                d.bg(rgb(theme.workspace))
+            })
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))

@@ -38,7 +38,7 @@ mod sideways;
 
 // GPUI delivers the first callback before layout. The following
 // frame can consume geometry measured for the new aperture.
-fn after_designer_layout(
+pub(super) fn after_designer_layout(
     w: &mut Window,
     cx: &Context<Studio>,
     action: impl FnOnce(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,
@@ -2152,7 +2152,7 @@ impl Studio {
         let room = if self.stacked_footer(shell) {
             canvas_width
         } else {
-            canvas_width - 292.
+            canvas_width - self.footer_controls_width(shell)
         };
         let footer = footer::Footer::measure(room, shell.percent);
         let overview = self.overview_hud(

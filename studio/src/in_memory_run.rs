@@ -136,6 +136,7 @@ pub(super) enum ExecutionStatus {
     Checking,
     Running,
     Waiting,
+    Paused,
     AwaitingReport,
     Stopping,
     Disconnected,
@@ -173,6 +174,7 @@ impl ExecutionStatus {
             Self::Checking => ("Checking…", "Đang kiểm tra…"),
             Self::Running => ("Running", "Đang chạy"),
             Self::Waiting => ("Waiting", "Đang chờ"),
+            Self::Paused => ("Paused", "Đã tạm dừng"),
             Self::AwaitingReport => ("Waiting for final report", "Đang chờ kết quả cuối"),
             Self::Stopping => ("Stopping…", "Đang dừng…"),
             Self::Disconnected => ("No final report received", "Chưa nhận kết quả cuối"),
@@ -198,6 +200,7 @@ impl ExecutionStatus {
             | Self::Disconnected
             | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
+            Self::Paused => theme.accent,
             Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
@@ -212,6 +215,7 @@ impl ExecutionStatus {
             Self::WorkflowStopped | Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => Icon::Clock,
+            Self::Paused => Icon::Pause,
         }
     }
     /// What to know while the run is prepared or goes on.
@@ -221,7 +225,11 @@ impl ExecutionStatus {
                 "The run ends as soon as it can.",
                 "Lượt chạy sẽ kết thúc sớm nhất có thể.",
             ),
-            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => (
+            Self::Checking
+            | Self::Running
+            | Self::Waiting
+            | Self::AwaitingReport
+            | Self::Paused => (
                 "You can edit again when the run ends.",
                 "Bạn sửa tiếp được khi lượt chạy kết thúc.",
             ),
@@ -261,6 +269,8 @@ impl Panel {
             Disconnected
         } else if active.requested_stop {
             Stopping
+        } else if active.waits_before().is_some() {
+            Paused
         } else if active.waiting.is_some() {
             Waiting
         } else if active.progress.ended() {
@@ -451,7 +461,8 @@ impl Studio {
     pub(super) fn toolbar_run_time(&self) -> Option<String> {
         let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
         let active = panel.active.as_ref()?;
-        (active.progress.shown && !active.disconnected).then(|| active.progress.time())
+        (active.progress.shown && !active.disconnected && active.waits_before().is_none())
+            .then(|| active.progress.time())
     }
 
     pub(super) fn toolbar_stop_control(
@@ -2296,7 +2307,19 @@ mod tests {
                         assert!(view.left() >= px(0.), "{at}");
                         let steps = test.debug_bounds("run-progress-steps");
                         assert_eq!(steps.is_some(), list, "{at}");
-                        assert!(test.debug_bounds("run-progress-time").is_some());
+                        // One visible elapsed time, wherever this width puts it.
+                        let clock = test.debug_bounds("toolbar-run-time");
+                        let local = test.debug_bounds("run-progress-time");
+                        match (clock, local) {
+                            (Some(time), None) => {
+                                assert!(
+                                    bar.contains(&time.center()) && time.right() <= stop.left(),
+                                    "{at}"
+                                );
+                            }
+                            (None, Some(time)) => assert!(view.contains(&time.center()), "{at}"),
+                            _ => panic!("expected exactly one elapsed time at {at}"),
+                        }
                         assert!(test.debug_bounds("runtime-v1-dialog").is_none());
                         if list {
                             let row = test.debug_bounds("run-progress-step-trim_order");
