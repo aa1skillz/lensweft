@@ -198,15 +198,17 @@ fn withdrawing_outputs_preserves_call_and_reader_and_removes_only_unused_declara
         1,
         json!({"id":"empty","name":"Empty","type":"Integer","scope":"output"}),
     );
-    flow["variables"].as_array_mut().unwrap().push(
-        json!({"id":"next","name":"Next","type":"Text","scope":"local"}),
-    );
+    flow["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"next","name":"Next","type":"Text","scope":"local"}));
     flow["body"].as_array_mut().unwrap().push(json!({
         "id":"read","kind":"action","action":"text.trim","version":1,
         "inputs":{"text":{"kind":"variable","id":"dest"}},"outputs":{"text":"next"}
     }));
     for key in ["dest", "empty"] {
-        let OpenedWorkflow::Editable(mut draft) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+        let OpenedWorkflow::Editable(mut draft) =
+            decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
         else {
             panic!("editable workflow")
         };
@@ -243,7 +245,10 @@ fn output_removal_checks_document_revision_and_scope_without_consuming_redo() {
     let before = draft.to_bytes().unwrap();
     let actual = draft.editor().document().revision();
     for (command, error) in [
-        (remove_output("flow", actual, "out"), EditError::WrongWorkflow),
+        (
+            remove_output("flow", actual, "out"),
+            EditError::WrongWorkflow,
+        ),
         (
             remove_output("tidy", old, "out"),
             EditError::StaleRevision {
@@ -251,8 +256,14 @@ fn output_removal_checks_document_revision_and_scope_without_consuming_redo() {
                 actual,
             },
         ),
-        (remove_output("tidy", actual, "first"), EditError::InvalidScope),
-        (remove_output("tidy", actual, "absent"), EditError::InvalidScope),
+        (
+            remove_output("tidy", actual, "first"),
+            EditError::InvalidScope,
+        ),
+        (
+            remove_output("tidy", actual, "absent"),
+            EditError::InvalidScope,
+        ),
     ] {
         assert_eq!(draft.dispatch(command), Err(error));
         assert_eq!(draft.to_bytes().unwrap(), before);
@@ -272,7 +283,9 @@ fn a_same_named_replacement_output_does_not_inherit_a_call_mapping() {
     let mut parent = call_draft();
     let mut child = parent.open_subflow(&id("tidy")).unwrap();
     let revision = child.editor().document().revision();
-    child.dispatch(remove_output("tidy", revision, "out")).unwrap();
+    child
+        .dispatch(remove_output("tidy", revision, "out"))
+        .unwrap();
     child
         .dispatch(Command::RenameVariable {
             workflow: id("tidy"),
