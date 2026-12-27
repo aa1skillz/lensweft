@@ -944,7 +944,9 @@ impl Studio {
         theme: Theme,
     ) -> Div {
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
-        if !log.chips.is_empty() {
+        // A query is still being composed. Keep that temporary text out of
+        // the preview and give its choices room above Cancel and Apply.
+        if !log.chips.is_empty() && !log.has_query(field) {
             let stamp = if self.last_run_is_old() {
                 say("Last run · Out of date", "Lần chạy trước · Đã cũ")
             } else if self.last_run().is_none() {
@@ -984,7 +986,7 @@ fn reveal_log_field(
     requested: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     gpui::canvas(
-        move |field, window, cx| {
+        move |field, window, _| {
             let visible = window.content_mask().bounds;
             if requested.replace(false)
                 && (field.top() < visible.top() || field.bottom() > visible.bottom())

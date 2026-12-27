@@ -143,7 +143,15 @@ fn assert_picker_below(cx: &mut VisualTestContext, body: &'static str, controls:
     let viewport = cx.update(|w, _| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
     for &key in controls {
         let control = cx.debug_bounds(key).expect(key);
-        assert!(viewport.contains(&control.center()), "{key} at {control:?}");
+        let clip = if matches!(key, "cancel-insert" | "commit-insert") {
+            viewport
+        } else {
+            body
+        };
+        assert!(
+            control.is_contained_within(&clip),
+            "{key} at {control:?} clipped by {clip:?}"
+        );
         assert!(
             !list.intersects(&control),
             "picker {list:?} covers {key} at {control:?}"
