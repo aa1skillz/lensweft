@@ -732,4 +732,23 @@ mod r4_closed_panel_tests {
         let compact = state.solve_r4(352, 320);
         assert_eq!(compact.canvas.w, 352 - compact.rail - 2 * m::GUTTER);
     }
+
+    #[test]
+    fn transient_right_dock_resizes_canvas_at_compact_widths() {
+        let state = State::default().with_right_dock(414);
+        let layout = state.solve_r4(640, 480);
+        assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
+        assert_eq!(layout.drawer, None);
+        assert_eq!(layout.panel(Side::Right).size, Side::Right.range().0);
+        assert!(layout.canvas.w >= m::CANVAS_MIN_W);
+    }
+
+    #[test]
+    fn transient_right_dock_keeps_data_wider_than_properties() {
+        let properties = State::default().solve_r4(1366, 768);
+        let data = State::default().with_right_dock(414).solve_r4(1366, 768);
+        assert_eq!(properties.panel(Side::Right).size, 310);
+        assert_eq!(data.panel(Side::Right).size, 414);
+        assert!(data.canvas.w < properties.canvas.w);
+    }
 }
