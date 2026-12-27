@@ -387,7 +387,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert!(!draft(studio, cx).editor().can_undo());
 
     // Generic Wait now also offers the distinct typed System authoring action.
-    // Keep the reference-only refusal journey on the shared element query.
+    // The shared element query finds an offline Browser form and a passive Desktop row.
     press(window, cx, &["a", "w", "a", "i", "t"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
     let search = picker.phase.focus_handle(cx);
@@ -422,10 +422,25 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, false)]
+        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
     );
-    press(window, cx, &["enter"]);
-    assert!(studio.read(cx).picker.as_ref().unwrap().searching());
+    let browser = picker.available(cx).expect("authorable Browser Wait");
+    assert_eq!(browser.id, "browser.wait");
+    assert_eq!(
+        super::library::RunSupport::of(browser),
+        super::library::RunSupport::EditOnly
+    );
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "d", "e", "s", "k", "t", "o", "p", ".", "w", "a", "i", "t", "enter",
+        ],
+    );
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(picker.searching() && search.is_focused(window));
+    assert_eq!(picker.value(cx), "desktop.wait");
+    assert!(picker.available(cx).is_none());
     press(window, cx, &["escape"]);
     assert!(studio.read(cx).picker.is_none());
     assert_eq!(draft(studio, cx).document(), &original);
@@ -1161,7 +1176,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     let path = studio.read(cx).document.path().map(ToOwned::to_owned);
     window.focus(&focus, cx);
     // Generic Wait also offers the typed System action. Keep the passive
-    // Library Enter control on the exact shared desktop/browser element query.
+    // Library Enter control on the exact Desktop identity after checking both matches.
     press(window, cx, &["w", "a", "i", "t"]);
     let system = studio
         .read(cx)
@@ -1176,7 +1191,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
         cx,
         &[
             "ctrl-a", "w", "a", "i", "t", "space", "f", "o", "r", "space", "e", "l", "e", "m", "e",
-            "n", "t", "enter",
+            "n", "t",
         ],
     );
     let s = studio.read(cx);
@@ -1188,8 +1203,29 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, false)]
+        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
     );
+    let browser = s
+        .library_results(cx)
+        .into_iter()
+        .find(|entry| entry.id == "browser.wait")
+        .unwrap();
+    assert_eq!(
+        super::library::RunSupport::of(browser),
+        super::library::RunSupport::EditOnly
+    );
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "d", "e", "s", "k", "t", "o", "p", ".", "w", "a", "i", "t", "enter",
+        ],
+    );
+    let s = studio.read(cx);
+    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert_eq!(s.library_search.value(cx), "desktop.wait");
+    assert!(matches!(s.library_results(cx).as_slice(), [entry]
+        if entry.id == "desktop.wait" && !entry.can_insert()));
     assert_eq!(s.document.path(), path.as_deref());
     assert_eq!(draft(studio, cx).selected, selected);
     assert_eq!(draft(studio, cx).document().revision(), revision);
