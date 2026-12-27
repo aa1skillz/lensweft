@@ -368,15 +368,23 @@ impl Studio {
     fn resize_state(&self, side: Side) -> State {
         if self.sizing_right_sheet(side) {
             self.workbench.with_right_sheet()
+        } else if side == Side::Right && self.workbench.right_dock_in_focus {
+            self.presentation()
         } else {
             self.workbench.clone()
         }
     }
 
-    fn accept_panel_resize(&mut self, side: Side, next: State) {
+    fn accept_panel_resize(&mut self, side: Side, mut next: State) {
         if self.sizing_right_sheet(side) {
             self.workbench.keep_right_sheet_resize(next);
         } else {
+            if side == Side::Right && self.workbench.right_dock_in_focus {
+                // Keep the new width, with the Workspace's visibility intact.
+                next.right_dock = self.workbench.right_dock;
+                next.prefs[Side::Right as usize].open = self.workbench.pref(Side::Right).open;
+                next.drawer = self.workbench.drawer;
+            }
             self.accept_layout(next);
         }
     }

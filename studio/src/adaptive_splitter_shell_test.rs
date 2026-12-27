@@ -11,6 +11,67 @@ fn draw(test: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn focus_properties_splitter_resizes_the_dock_and_preserves_workspace_visibility(
+    app: &mut TestAppContext,
+) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for open in [false, true] {
+        let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(1440.), px(900.)));
+        studio.update_in(test, |s, w, c| {
+            w.activate_window();
+            w.focus(&s.focus, c);
+            if !open {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            assert_eq!(s.workbench.pref(Side::Right).open, open);
+            s.toggle_focus(w, c);
+            // A completed run reveals this dock even in Focus Mode.
+            s.workbench.right_dock_in_focus = true;
+            s.open_results(w, c);
+        });
+        draw(test);
+        let properties = test.debug_bounds("right-properties-tab").unwrap();
+        test.simulate_click(properties.center(), Default::default());
+        draw(test);
+        let (before, canvas) = test.update(|w, c| {
+            let s = studio.read(c);
+            let splitter = s.separators[Side::Right as usize].clone();
+            assert!(s.workbench.focus && s.lower_tab().is_none());
+            assert!(splitter.is_rendered(w));
+            w.focus(&splitter, c);
+            (s.workbench.clone(), s.clear_view().size.width)
+        });
+        test.simulate_keystrokes("left");
+        draw(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let width = before.pref(Side::Right).size + crate::workbench::m::KEY_STEP;
+            let layout = s.measure_shell(w, c.text_scale_factor()).layout;
+            assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
+            assert_eq!(layout.panel(Side::Right).size, width);
+            assert!(s.clear_view().size.width < canvas);
+            assert!(s.separators[Side::Right as usize].is_focused(w));
+            let mut expected = before;
+            expected.prefs[Side::Right as usize].size = width;
+            expected.persisted += 1;
+            assert_eq!(s.workbench, expected);
+        });
+        test.simulate_keystrokes("ctrl-alt-f");
+        draw(test);
+        test.update(|w, c| {
+            let s = studio.read(c);
+            assert!(!s.workbench.focus);
+            assert_eq!(s.show_panel(Panel::Properties, w), open);
+        });
+    }
+}
+
+#[gpui::test]
 fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
     cx: &mut TestAppContext,
 ) {
