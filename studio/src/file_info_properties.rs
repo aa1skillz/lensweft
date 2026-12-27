@@ -401,6 +401,7 @@ impl Studio {
         };
         window.focus(&focus, cx);
         self.property = Some(MessageEdit {
+            log: None,
             json: None,
             file_info: Some(state),
             standalone_repair: None,

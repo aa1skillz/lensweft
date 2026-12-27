@@ -766,7 +766,11 @@ struct JsonEditorNavigation {
     input_scroll: gpui::ScrollAnchor,
 }
 
+#[path = "log_parts.rs"]
+mod log_parts;
+
 struct MessageEdit {
+    log: Option<log_parts::Editor>,
     // The existing Log route has no Parse JSON binding pin.
     json: Option<JsonTextEditPin>,
     file_info: Option<file_info_properties::Edit>,
@@ -2285,6 +2289,9 @@ impl Studio {
                 .file_info
                 .as_ref()
                 .map_or_else(|| vec![&input], |edit| edit.focus_controls(&input, window));
+            if let Some(log) = &edit.log {
+                controls.extend(log.focus_order(window));
+            }
             controls.extend([&edit.cancel, &edit.apply]);
             let navigation =
                 edit.json.as_ref().map(|pin| &pin.navigation).filter(|nav| {
@@ -2746,8 +2753,25 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
+        let tail;
         let (target, value, json_output) = if let Some((target, value)) = draft.message_target() {
             (target, value, None)
+        } else if let Some(parts) = log_parts::saved(draft)
+            && let Some(target) = draft.binding_target()
+        {
+            let start = parts
+                .iter()
+                .rposition(|p| p.reference().is_some())
+                .map_or(0, |i| i + 1);
+            let text = parts[start..]
+                .iter()
+                .filter_map(|p| match p {
+                    lensweft_editor::MessagePart::Literal(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            tail = text;
+            (target, tail.as_str(), None)
         } else if let Some(node) = draft.selected_node()
             && let Some((value, output)) =
                 portable_json_draft::editable_text(node, draft.document().variables())
@@ -2776,13 +2800,15 @@ impl Studio {
             })
         } else {
             cx.new(|cx| {
-                TextInput::multiline(
+                let mut input = TextInput::multiline(
                     self.theme(),
                     value,
                     self.locale.label(Msg::EnterMessage),
                     self.locale.label(Msg::MessageRequired),
                     cx,
-                )
+                );
+                input.set_inline_slot(log_parts::saved(draft).is_some());
+                input
             })
         };
         let json = json_output.map(|output| JsonTextEditPin {
@@ -2805,6 +2831,15 @@ impl Studio {
         });
         window.focus(&input.focus_handle(cx), cx);
         self.property = Some(MessageEdit {
+            log: json.is_none().then(|| {
+                log_parts::Editor::new(
+                    draft,
+                    Rc::clone(&self.document_session),
+                    &input,
+                    self.locale,
+                    cx,
+                )
+            }),
             json,
             file_info: None,
             standalone_repair: None,
@@ -2869,6 +2904,14 @@ impl Studio {
                 // The field is Text. JSON syntax is advisory, never an
                 // Apply gate or a substitute for the existing Editor check.
                 draft.set_saved_parse_json_literal(&edit.target, value, self.locale)
+            } else if let Some(log) = &edit.log {
+                log.apply(
+                    draft,
+                    &self.document_session,
+                    &edit.target,
+                    value,
+                    self.locale,
+                )
             } else {
                 draft.set_message(&edit.target, value)
             };
@@ -3071,6 +3114,8 @@ impl Studio {
                         .anchor_scroll(Some(pin.navigation.input_scroll.clone()))
                         .child(edit.input.clone())
                         .into_any_element()
+                } else if let Some(editor) = self.log_controls(edit, draft, theme, cx) {
+                    editor.into_any_element()
                 } else {
                     edit.input.clone().into_any_element()
                 })
@@ -3098,9 +3143,9 @@ impl Studio {
                                 .key_context("PickerCancel")
                                 .px_2()
                                 .child(self.locale.label(Msg::Cancel))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(Dismiss), cx)
-                                }),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.finish_message(false, window, cx)
+                                })),
                         )
                         .child(
                             crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
@@ -3109,9 +3154,9 @@ impl Studio {
                                 .key_context("MessageApply")
                                 .px_2()
                                 .child(self.locale.label(Msg::Apply))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(ApplyMessage), cx)
-                                }),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.finish_message(true, window, cx)
+                                })),
                         ),
                 )
                 .when_some(edit.json.as_ref(), |body, pin| {
@@ -3181,7 +3226,10 @@ impl Studio {
                         .on_click(cx.listener(|this, _, window, cx| this.edit_message(window, cx))),
                 )
                 .children(
-                    self.log_source_button(draft, theme, cx)
+                    log_parts::saved(draft)
+                        .is_none()
+                        .then(|| self.log_source_button(draft, theme, cx))
+                        .flatten()
                         .map(|insert| div().absolute().top(px(2.)).right(px(2.)).child(insert)),
                 )
                 .into_any_element()
@@ -3274,7 +3322,18 @@ impl Studio {
                 .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
-        let content = if let Some(Node::Action {
+        let content = if let Some(parts) = log_parts::saved(draft) {
+            div()
+                .p_3()
+                .child(self.step_heading(draft, &LOG, theme, cx))
+                .child(self.message_field(
+                    &log_parts::summary(draft, parts, self.locale),
+                    theme,
+                    draft,
+                    false,
+                    cx,
+                ))
+        } else if let Some(Node::Action {
             action: action @ Action::Catalog(node),
             ..
         }) = draft.selected_node()
@@ -3850,6 +3909,17 @@ impl Studio {
         let words;
         let mut aloud = None;
         let detail = match node {
+            Node::Action {
+                action: Action::Catalog(step),
+                ..
+            } if step.message_parts().is_some() => {
+                words = log_parts::summary(
+                    draft,
+                    step.message_parts().unwrap_or_default(),
+                    self.locale,
+                );
+                &words
+            }
             // Never the id of an action: a step without a line of its own says
             // what it uses, or that it does not run.
             Node::Action {
@@ -5802,7 +5872,9 @@ impl Studio {
                 cx.listener(|this, _: &EditMessage, window, cx| this.edit_message(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ApplyMessage, window, cx| {
-                this.finish_message(true, window, cx)
+                if !this.log_picker_key(true, window, cx) {
+                    this.finish_message(true, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &SearchCommands, window, cx| {
                 this.open_palette(None, window, cx)
@@ -5814,6 +5886,9 @@ impl Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.log_picker_key(false, window, cx) {
+                    return;
+                }
                 if this.step_box_cancel(cx) {
                     return;
                 }
