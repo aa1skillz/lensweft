@@ -4147,7 +4147,7 @@ impl DPermit {
         if file_identity(target).map_err(|_| ClaimError::TargetUnavailable)? != self.target_id {
             return Err(ClaimError::TargetUnavailable);
         }
-        let tx = write_tx(db)?;
+        let tx = c.wtx(db)?;
         c.require_active(&tx, &self.lease)?;
         let spent = tx.execute(
             "UPDATE employee_save_v1 SET permit_spent_at=CURRENT_TIMESTAMP
@@ -4162,7 +4162,8 @@ impl DPermit {
         let save = writer
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| ClaimError::TargetUnavailable)?;
-        let tx = write_tx(db)?;
+        // Another writer may have committed an intent while we waited for the target.
+        let tx = c.wtx(db)?;
         c.require_active(&tx, &self.lease)?;
         tx.commit()?;
         if file_identity(target).map_err(|_| ClaimError::TargetUnavailable)? != self.target_id {
