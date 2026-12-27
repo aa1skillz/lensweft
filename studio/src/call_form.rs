@@ -1,7 +1,7 @@
 //! Edit the arguments of a saved Call as one Editor transaction.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
-use lensweft_editor::{Date, Input, MessagePart, Scalar, Scope};
+use lensweft_editor::{Date, Input, MessagePart, Scalar};
 use std::collections::BTreeMap;
 
 pub(super) const TITLE: Msg = Msg::Source("Edit subflow inputs", "Sửa đầu vào quy trình con");
@@ -157,7 +157,7 @@ impl CallForm {
             id,
             subflow,
             inputs,
-            outputs,
+            ..
         }) = draft.selected_node()
         else {
             return Err(Msg::FormStale);
@@ -180,19 +180,11 @@ impl CallForm {
             .iter()
             .any(|port| port.ty == Scalar::Text)
         {
-            let known: std::collections::HashSet<_> =
-                sources.iter().map(|source| &source.id).collect();
-            let tables = draft.editor().tables_before(id).unwrap_or_default();
-            let destinations: std::collections::HashSet<_> = outputs.values().collect();
-            document
-                .variables()
-                .iter()
-                .filter(|source| {
-                    !destinations.contains(&source.id)
-                        && (source.scope == Scope::Input
-                            || known.contains(&source.id)
-                            || tables.contains(&&source.id))
-                })
+            draft
+                .editor()
+                .saved_call_text_piece_sources(document.id(), document.revision(), id)
+                .map_err(|_| Msg::BindingUnavailable)?
+                .into_iter()
                 .filter_map(|source| log_parts::choice(draft, source, locale))
                 .collect()
         } else {

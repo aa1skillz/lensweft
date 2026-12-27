@@ -44,7 +44,11 @@ fn fixture() -> Draft {
             {"id":"other","kind":"call","version":1,"subflow":"review","inputs":{},"outputs":{}}
         ]
     });
-    let opened = decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    draft_from_bytes(&serde_json::to_vec(&wire).unwrap())
+}
+
+fn draft_from_bytes(bytes: &[u8]) -> Draft {
+    let opened = decode(bytes).unwrap();
     let OpenedWorkflow::Editable(workflow) = opened else {
         panic!("editable Call fixture")
     };
@@ -117,7 +121,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     draw(cx);
 }
 
-fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+fn mount(app: &mut TestAppContext, draft: Draft) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(|cx| {
         crate::ui::init_studio_kit(cx);
         bind_keys(cx);
@@ -127,7 +131,7 @@ fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.simulate_accessibility_activation();
     studio.update_in(cx, |studio, window, cx| {
-        studio.replace_document(Document::Editable(Box::new(fixture())), "", window, cx);
+        studio.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
         studio.document.editable_mut().unwrap().selected = Some(id("call"));
         window.activate_window();
         cx.notify();
@@ -139,7 +143,7 @@ fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
 
 #[gpui::test]
 fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppContext) {
-    let (studio, cx) = mount(app);
+    let (studio, cx) = mount(app, fixture());
     let original = call(&fixture());
 
     click(cx, "edit-call-inputs");
@@ -216,7 +220,7 @@ fn field(studio: &Studio, port: &str) -> Entity<TextInput> {
 fn call_form_composes_two_text_ports_and_applies_and_undoes_once(app: &mut TestAppContext) {
     use MessagePart::{Literal, Text};
 
-    let (studio, cx) = mount(app);
+    let (studio, cx) = mount(app, fixture());
     let original = call(&fixture());
     click(cx, "edit-call-inputs");
     assert!(cx.debug_bounds("call-text-in-mixed-chip-1").is_some());
@@ -311,8 +315,112 @@ fn call_form_composes_two_text_ports_and_applies_and_undoes_once(app: &mut TestA
 }
 
 #[gpui::test]
+fn call_form_composes_prior_scalars_with_only_a_text_input(app: &mut TestAppContext) {
+    use MessagePart::{Boolean, Date, Integer, Literal};
+
+    let set = |step, destination, ty, value: Value| {
+        json!({"id":step,"kind":"action","action":"var.set","version":2,
+            "inputs":{"value":{"kind":"literal","value":{"type":ty,"value":value}}},
+            "outputs":{"value":destination}})
+    };
+    let wire = json!({
+        "schema_version":1,"workflow_id":"flow","name":"Review","revision":1,
+        "layout":{"positions":{}},"resources":[],
+        "variables":[
+            {"id":"count","name":"Count","type":"Integer","scope":"local"},
+            {"id":"flag","name":"Flag","type":"Boolean","scope":"output"},
+            {"id":"day","name":"Day","type":"Date","scope":"local"},
+            {"id":"later","name":"Later","type":"Integer","scope":"local"},
+            {"id":"conditional","name":"Conditional","type":"Boolean","scope":"local"},
+            {"id":"own","name":"Own destination","type":"Integer","scope":"local"},
+            {"id":"path","name":"Path","type":"FilePath","scope":"input"}
+        ],
+        "subflows":[{
+            "id":"review","name":"Review queue","layout":{"positions":{}},
+            "variables":[
+                {"id":"in-text","name":"Message","type":"Text","scope":"input"},
+                {"id":"out-count","name":"Output","type":"Integer","scope":"output"}
+            ],
+            "body":[set("set-out","out-count","Integer",json!(9))]
+        }],
+        "body":[
+            set("set-count","count","Integer",json!(7)),
+            set("set-flag","flag","Boolean",json!(true)),
+            {"id":"parse-day","kind":"action","action":"date.parse","version":1,
+                "inputs":{
+                    "text":{"kind":"literal","value":{"type":"Text","value":"2024-02-29"}},
+                    "format":{"kind":"literal","value":{"type":"Text","value":"yyyy-MM-dd"}}
+                },"outputs":{"date":"day"}},
+            {"id":"branch","kind":"if","version":2,
+                "condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+                "then":[set("set-conditional","conditional","Boolean",json!(true))],"else":[]},
+            set("set-own","own","Integer",json!(8)),
+            {"id":"call","kind":"call","version":1,"subflow":"review",
+                "inputs":{},"outputs":{"out-count":"own"}},
+            set("set-later","later","Integer",json!(10))
+        ]
+    });
+    let draft = draft_from_bytes(&serde_json::to_vec(&wire).unwrap());
+    let outputs = call(&draft).1;
+    let (studio, cx) = mount(app, draft);
+
+    click(cx, "edit-call-inputs");
+    assert!(cx.debug_bounds("call-control-in-text-variable").is_none());
+    click(cx, "call-control-in-text-fixed");
+    cx.simulate_input("Review ");
+    for choice in [
+        "call-text-in-text-choice-0",
+        "call-text-in-text-choice-1",
+        "call-text-in-text-choice-2",
+        "call-text-in-text-choice-0",
+    ] {
+        click(cx, "call-text-in-text-insert-0");
+        assert!(cx.debug_bounds("call-text-in-text-choice-3").is_none());
+        click(cx, choice);
+    }
+    assert!(cx.debug_bounds("call-text-in-text-chip-3").is_some());
+    click(cx, "commit-insert");
+    let expected = (
+        BTreeMap::from([(
+            id("in-text"),
+            Input::TextParts(vec![
+                Literal("Review ".into()),
+                Integer(id("count")),
+                Boolean(id("flag")),
+                Date(id("day")),
+                Integer(id("count")),
+            ]),
+        )]),
+        outputs,
+    );
+    let saved = studio.read_with(cx, |studio, _| {
+        assert!(studio.picker.is_none());
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), expected);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        draft.workflow_bytes()
+    });
+    let reopened = draft_from_bytes(&saved);
+    assert_eq!(call(&reopened), expected);
+    studio.update_in(cx, |studio, window, cx| {
+        studio.replace_document(Document::Editable(Box::new(reopened)), "", window, cx);
+        studio.document.editable_mut().unwrap().selected = Some(id("call"));
+        cx.notify();
+    });
+    draw(cx);
+    click(cx, "edit-call-inputs");
+    assert!(cx.debug_bounds("call-text-in-text-chip-3").is_some());
+    click(cx, "commit-insert");
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), expected);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+}
+
+#[gpui::test]
 fn call_form_retires_stale_text_query_and_ime_then_can_cancel(app: &mut TestAppContext) {
-    let (studio, cx) = mount(app);
+    let (studio, cx) = mount(app, fixture());
     let original = call(&fixture());
     click(cx, "edit-call-inputs");
     click(cx, "call-control-in-text-fixed");

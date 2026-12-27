@@ -11,6 +11,14 @@ use lensweft_catalog::{
 };
 use std::collections::HashSet;
 
+const LOG_SOURCE_TYPES: &[Scalar] = &[
+    Scalar::Text,
+    Scalar::Integer,
+    Scalar::Boolean,
+    Scalar::Date,
+    Scalar::DataTable,
+];
+
 /// Exact editor coordinate for the prior-produced Text source Picker.
 /// Studio must also keep its current document-instance and form-visit pin.
 #[derive(Clone, Copy, Debug)]
@@ -474,16 +482,7 @@ impl EditorSession {
         if (action.id(), action.version()) != ("system.log", 1) {
             return Err(EditError::InvalidBinding);
         }
-        self.known_before(
-            Cursor::Before(id),
-            &[
-                Scalar::Text,
-                Scalar::Integer,
-                Scalar::Boolean,
-                Scalar::Date,
-                Scalar::DataTable,
-            ],
-        )
+        self.known_before(Cursor::Before(id), LOG_SOURCE_TYPES)
     }
 
     /// The variables that a text put together from pieces can hold at this
@@ -560,6 +559,43 @@ impl EditorSession {
             .collect())
     }
 
+    /// Log-compatible pieces for a saved Call with a Text input. A piece may
+    /// use a type absent from the signature. The Call's destinations are excluded.
+    pub fn saved_call_text_piece_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Variable>, EditError> {
+        self.check_target(workflow, revision)?;
+        let document = self.document();
+        let Some(Node::Call {
+            id,
+            subflow,
+            outputs,
+            ..
+        }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        let signature = document
+            .signature(subflow)
+            .ok_or(EditError::InvalidBinding)?;
+        if !signature
+            .inputs()
+            .iter()
+            .any(|port| port.ty == Scalar::Text)
+        {
+            return Err(EditError::InvalidBinding);
+        }
+        let destinations: HashSet<_> = outputs.values().collect();
+        Ok(self
+            .known_variables_before(Cursor::Before(id), LOG_SOURCE_TYPES)?
+            .into_iter()
+            .filter(|variable| !destinations.contains(&variable.id))
+            .collect())
+    }
+
     /// The variables that a script or a formula, `step`, can get at this place:
     /// the inputs of the workflow, and what earlier steps certainly made. In the
     /// order of the declarations. Dispatch checks them again.
@@ -600,17 +636,27 @@ impl EditorSession {
     }
 
     fn known_before(&self, cursor: Cursor<'_>, kinds: &[Scalar]) -> Result<Vec<&Id>, EditError> {
-        let document = self.document();
-        let mut found = HashSet::new();
-        for kind in kinds {
-            found.extend(self.available_sources(cursor, *kind, None)?);
-        }
-        let given =
-            |variable: &Variable| variable.scope == Scope::Input && kinds.contains(&variable.ty);
-        let variables = document.variables().iter();
-        Ok(variables
-            .filter(|variable| given(variable) || found.contains(&variable.id))
+        Ok(self
+            .known_variables_before(cursor, kinds)?
+            .into_iter()
             .map(|variable| &variable.id)
+            .collect())
+    }
+
+    fn known_variables_before(
+        &self,
+        cursor: Cursor<'_>,
+        kinds: &[Scalar],
+    ) -> Result<Vec<&Variable>, EditError> {
+        let available = self.available_at(cursor)?;
+        Ok(self
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| {
+                kinds.contains(&variable.ty)
+                    && (variable.scope == Scope::Input || available.contains(&variable.id))
+            })
             .collect())
     }
 
