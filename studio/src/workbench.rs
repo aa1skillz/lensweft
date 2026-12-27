@@ -126,7 +126,7 @@ pub struct Drag {
 pub struct State {
     pub prefs: [Pref; 3],
     pub focus: bool,
-    /// A transient right-side dock requested by Data or Results. It keeps the
+    /// A transient right-side dock requested by the right panel. It keeps the
     /// workflow visible at compact widths instead of turning the panel into an
     /// overlay. The preference itself remains the user's Properties width.
     pub right_dock: bool,
@@ -204,14 +204,16 @@ impl State {
         self.prefs[s.idx()]
     }
 
-    /// Request a transient right dock for the wide Data and Results sheets.
+    /// Request a transient right dock at the supplied tab width.
     /// This does not persist a dock preference or open a drawer.
     pub fn with_right_dock(&self, size: i32) -> State {
         let mut n = self.clone();
         n.right_dock = true;
         n.prefs[Side::Right.idx()].open = true;
         n.prefs[Side::Right.idx()].size = size.clamp(Side::Right.range().0, Side::Right.range().1);
-        n.drawer = None;
+        if n.drawer == Some(Side::Right) {
+            n.drawer = None;
+        }
         n
     }
     fn size(&self, s: Side) -> i32 {
@@ -351,17 +353,32 @@ impl State {
                 p[l].size = (p[l].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
                     .max(Side::Left.range().0);
             }
-            if dock_r && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
-                p[r].size = (p[r].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
+            let canvas_min = if self.right_dock {
+                (avail / 2).min(280)
+            } else {
+                m::CANVAS_MIN_W
+            };
+            if dock_r && avail - used(&p, dock_l, dock_r) < canvas_min {
+                p[r].size = (p[r].size - (canvas_min - (avail - used(&p, dock_l, dock_r))))
                     .max(Side::Right.range().0);
             }
             if dock_l && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
                 dock_l = false;
                 p[l].size = self.size(Side::Left);
+                if self.right_dock {
+                    p[r].size = self.size(Side::Right).min(
+                        (avail - side_strip - 2 * gutter - canvas_min).max(Side::Right.range().0),
+                    );
+                }
             }
-            if dock_r && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
-                dock_r = false;
-                p[r].size = self.size(Side::Right);
+            if dock_r && avail - used(&p, dock_l, dock_r) < canvas_min {
+                if self.right_dock {
+                    p[r].size = (avail - side_strip - 2 * gutter - canvas_min).max(0);
+                    dock_r = p[r].size >= 140;
+                } else {
+                    dock_r = false;
+                    p[r].size = self.size(Side::Right);
+                }
             }
             if dock_l {
                 p[l].mode = Mode::Docked;
@@ -739,8 +756,8 @@ mod r4_closed_panel_tests {
         let layout = state.solve_r4(640, 480);
         assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
         assert_eq!(layout.drawer, None);
-        assert_eq!(layout.panel(Side::Right).size, Side::Right.range().0);
-        assert!(layout.canvas.w >= m::CANVAS_MIN_W);
+        assert_eq!(layout.panel(Side::Right).size, 336);
+        assert!(layout.canvas.w >= 280);
     }
 
     #[test]

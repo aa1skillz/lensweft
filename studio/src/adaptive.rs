@@ -85,25 +85,31 @@ impl Studio {
         if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
         }
-        if panel == Panel::Properties
-            && self.lower_tab().is_some()
-            && self.show_panel(panel, window)
-        {
-            // Data and Results use the same right-panel entry. Closing that
-            // entry closes the current sheet before the normal dock toggle.
-            self.close_lower(window, cx);
-            let mut next = self.workbench.clone();
-            next.prefs[Side::Right as usize].open = false;
-            next.drawer = None;
-            next.persisted += 1;
-            self.accept_layout(next);
-            window.focus(&self.focus, cx);
-            cx.notify();
-            return;
-        }
         let (w, h) = viewport(window);
-        self.cancel_resize();
-        self.accept_layout(self.workbench.toggle_panel(panel.side(), w, h));
+        let mut next = self.workbench.clone();
+        if panel == Panel::Properties
+            && !next.focus
+            && self.document.editable().is_some()
+            && (w >= 520 || self.lower_tab().is_some())
+        {
+            let open = !self.show_panel(panel, window);
+            self.close_lower(window, cx);
+            if self.lower_tab().is_some() {
+                return;
+            }
+            self.cancel_resize();
+            next = self.workbench.clone();
+            next.right_dock = open;
+            next.prefs[Side::Right as usize].open = open;
+            if open || next.drawer == Some(Side::Right) {
+                next.drawer = None;
+            }
+            next.persisted += 1;
+        } else {
+            self.cancel_resize();
+            next = self.workbench.toggle_panel(panel.side(), w, h);
+        }
+        self.accept_layout(next);
         self.drawer_from = None;
         if panel == Panel::Actions && self.show_panel(panel, window) {
             window.focus(&self.library_search.focus_handle(cx), cx);
@@ -710,14 +716,14 @@ impl Studio {
             (Panel::Actions, _) => self
                 .actions_panel(self.document.editable(), theme, cx)
                 .into_any_element(),
+            // The list of the run lies here, above the locked workbench.
+            (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
             (Panel::Properties, _) if self.lower_tab().is_some() => self
                 .dock_panel_content(solved.size as f32, theme, cx)
                 .into_any_element(),
-            // The list of the run lies here, above the locked workbench.
-            (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
-            (Panel::Properties, Document::Editable(draft)) => {
-                self.properties_panel(draft, theme, cx).into_any_element()
-            }
+            (Panel::Properties, Document::Editable(draft)) => self
+                .properties_panel(draft, solved.size as f32, theme, cx)
+                .into_any_element(),
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .child(self.panel_header(
@@ -1695,9 +1701,9 @@ mod tests {
                     .filter_map(|n| n["aria"]["label"].as_str())
                     .collect::<Vec<_>>();
                 let expected = if locale == Locale::En {
-                    ["Show Actions panel", "Show Properties panel"]
+                    ["Show Actions panel", "Show right panel"]
                 } else {
-                    ["Hiện bảng hành động", "Hiện bảng thuộc tính"]
+                    ["Hiện bảng hành động", "Hiện bảng bên phải"]
                 };
                 for name in expected {
                     assert!(names.contains(&name));
@@ -1709,9 +1715,7 @@ mod tests {
             test.simulate_resize(size(px(640.), px(480.)));
             draw_condition_designer(test);
             click(test, "toggle-properties");
-            studio.read_with(test, |s, _| {
-                assert_eq!(s.workbench.drawer, Some(Side::Right))
-            });
+            studio.read_with(test, |s, _| assert!(s.workbench.drawer.is_none()));
             // The R4 title-bar command (same exact existing Focus command)
             // owns one toggle; do not create a second Focus control here.
             test.simulate_keystrokes("ctrl-alt-f");
@@ -1724,7 +1728,7 @@ mod tests {
             draw_condition_designer(test);
             studio.read_with(test, |s, _| {
                 assert!(!s.workbench.focus);
-                assert_eq!(s.workbench.drawer, Some(Side::Right));
+                assert!(s.workbench.drawer.is_none());
                 assert_eq!(s.workbench.prefs, before.2);
                 let d = s.document.editable().unwrap();
                 assert_eq!(
@@ -2352,7 +2356,7 @@ mod tests {
             studio.read_with(cx, |s, _| s.workbench.drag.unwrap().live),
             288
         );
-        resize(cx, 900);
+        resize(cx, 500);
         cx.simulate_mouse_up(pos(302.), MouseButton::Left, Default::default());
         cx.update(|w, c| {
             studio.update(c, |s, c| {

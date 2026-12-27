@@ -1,11 +1,6 @@
-//! Data and Results: two tabs of one panel under the workflow. Closed, both
-//! names stay on the bottom bar. Enlarged, the panel fills the centre column.
+//! Tabs in the right panel beside the workflow.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
-
-/// Below this width the camera takes its own row under the tabs.
-const BESIDE_BUTTONS: i32 = 432;
-const NAMED_TABS: i32 = 576;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -100,13 +95,6 @@ impl Studio {
         self.open_results(window, cx);
     }
 
-    fn enlarge_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet.full = !self.sheet.full;
-        self.workbench.drawer = None;
-        window.focus(&self.sheet.enlarge, cx);
-        cx.notify();
-    }
-
     /// Escape goes up one level. False when there is nothing to close here.
     pub(super) fn dismiss_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.dismiss_clearing(window, cx) {
@@ -135,18 +123,19 @@ impl Studio {
         if self.in_memory.is_some() {
             self.leave_run(window, cx);
         }
+        if !self.leave_inline(window, cx) {
+            return;
+        }
         match tab {
             _ if self.in_memory.is_some() => {}
-            _ if self.lower_tab() == Some(tab) && self.workbench.drawer.is_none() => {
-                self.close_lower(window, cx)
-            }
+            _ if self.lower_tab() == Some(tab) => {}
             Tab::Data => self.toggle_data(window, cx),
             Tab::Results => self.open_results(window, cx),
         }
         cx.notify();
     }
 
-    fn lower_tabs(&self, compact: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn lower_tabs(&self, icons_only: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
         let open = { self.lower_tab() }
             .filter(|_| self.lower_is_full() || self.workbench.drawer.is_none());
@@ -192,11 +181,8 @@ impl Studio {
                 .when(!on && !waits, |face| {
                     face.hover(move |face| face.bg(rgb(theme.hover)))
                 })
-                .px(px(if compact {
-                    metrics::SPACE_4
-                } else {
-                    metrics::SPACE_12
-                }))
+                .px_2()
+                .h(px(adaptive::PANEL_HEAD))
                 .text_color(rgb(ink))
                 .font_weight(FontWeight::SEMIBOLD);
             face.debug_selector(move || id.into())
@@ -208,28 +194,15 @@ impl Studio {
                 .tooltip(rail::status_tip(theme, &format!("{name} · {words}")))
                 .aria_description(words)
                 .flex_none()
-                .gap(px(if compact {
-                    metrics::SPACE_4
-                } else {
-                    metrics::SPACE_8
-                }))
-                .child(icon.glyph(ink))
-                .when(!compact, |tab| tab.child(name))
-                .when(compact, |tab| tab.w(px(34.)).justify_center())
+                .gap_2()
+                .when(icons_only, |tab| {
+                    tab.w(px(34.)).justify_center().child(icon.glyph(ink))
+                })
+                .when(!icons_only, |tab| tab.child(name))
                 .when(waits, |tab| {
                     tab.cursor_default().tab_stop(false).opacity(0.65)
                 })
                 .when(!waits, |face| {
-                    let other = self.sheet.tabs[1 - tab as usize].clone();
-                    let face = face.on_key_down(cx.listener(move |_, e: &KeyDownEvent, w, c| {
-                        if e.keystroke.modifiers == gpui::Modifiers::default()
-                            && matches!(&*e.keystroke.key, "left" | "right")
-                        {
-                            w.focus(&other, c);
-                            w.prevent_default();
-                            c.stop_propagation();
-                        }
-                    }));
                     in_memory_run::pressed(face, cx, move |s, w, c| s.show_tab(tab, w, c))
                 })
         };
@@ -252,230 +225,74 @@ impl Studio {
         div()
             .id("lower-tabs")
             .debug_selector(|| "lower-tabs".into())
-            .role(Role::TabList)
-            .aria_label(locale.label(Msg::Source("Data and results", "Dữ liệu và kết quả")))
-            .key_context("PanelHeader")
             .flex()
             .flex_none()
-            .items_center()
-            .gap_1()
             .child(tab(Tab::Data, "lower-data"))
             .child(results)
     }
 
-    pub(super) fn footer_controls_width(&self, shell: &Shell) -> f32 {
-        if shell.layout.canvas.w < NAMED_TABS {
-            176.
-        } else {
-            292.
-        }
+    pub(super) fn footer_controls_width(&self, _shell: &Shell) -> f32 {
+        0.
     }
 
-    pub(super) fn stacked_footer(&self, shell: &Shell) -> bool {
-        shell.layout.canvas.w < BESIDE_BUTTONS
-            && self
-                .document
-                .editable()
-                .is_some_and(|d| d.view == View::Flowchart)
+    pub(super) fn stacked_footer(&self, _shell: &Shell) -> bool {
+        false
     }
 
-    pub(super) fn lower_bar(
-        &self,
-        draft: &Draft,
-        shell: &Shell,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let width = shell.layout.canvas.w;
-        let bar = shell.canvas_bar();
-        let full = self.page_open();
-        let stacked = self.stacked_footer(shell);
-        let open = self.lower_tab().is_some();
-        let tools = draft.view == View::Flowchart && !full;
-        let active = self.in_memory.is_none() && self.workbench.drawer.is_none();
-        let say = |en, vi| self.locale.label(Msg::Source(en, vi));
-        let parts = Parts::new(theme, Density::Compact);
-        let push = |id: &'static str, words: &'static str, focus: &FocusHandle| {
-            parts
-                .action(id, Button::Icon, words)
-                .debug_selector(move || id.into())
-                .key_context("PanelHeader")
-                .flex_none()
-                .track_focus(focus)
-                .tooltip(commands::tip(theme, words))
-        };
-        let (larger, icon) = match full {
-            true => (say("Restore panel", "Khôi phục khung"), Icon::Reduce),
-            false => (say("Enlarge", "Phóng to"), Icon::Enlarge),
-        };
-        let toggle = if full {
-            match draft.view {
-                View::Flowchart => say("Return to Flowchart", "Quay lại Lưu đồ"),
-                View::Steps => say("Return to Steps", "Quay lại Các bước"),
-            }
-        } else if open {
-            say("Collapse panel", "Thu gọn khung")
-        } else {
-            match self.sheet.last {
-                Tab::Data => say("Open Data", "Mở Dữ liệu"),
-                Tab::Results => say("Open Results", "Mở Kết quả"),
-            }
-        };
-        let chevron = Icon::Expanded.glyph(theme.ink).when(!open, |glyph| {
-            glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))
-        });
-        let camera = tools.then(|| {
-            let zoom = self.camera.scale(
-                self.navigation.extent.get(),
-                self.graph_viewport_with_overview(shell),
-            );
-            div()
-                .id("designer-camera-strip")
-                .debug_selector(|| "designer-camera-strip".into())
-                .flex()
-                .items_center()
-                .h_full()
-                .flex_none()
-                .child(self.canvas_layout(Some(zoom), shell, theme, cx))
-        });
-        let controls = div()
-            .relative()
-            .flex()
-            .items_center()
-            .flex_none()
-            .when(!stacked && tools, |d| {
-                d.ml_2().pl_2().child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .w(px(1.))
-                        .h(px(metrics::GLYPH))
-                        .bg(rgb(theme.border)),
-                )
-            })
-            .when(open && !self.sheet.low, |buttons| {
-                buttons.child(in_memory_run::pressed(
-                    push("lower-enlarge", larger, &self.sheet.enlarge).child(icon.glyph(theme.ink)),
-                    cx,
-                    |s, w, c| s.enlarge_lower(w, c),
-                ))
-            })
-            .child(in_memory_run::pressed(
-                push(
-                    if open { "lower-close" } else { "lower-reopen" },
-                    toggle,
-                    &self.sheet.close,
-                )
-                .aria_expanded(open)
-                .child(chevron),
-                cx,
-                |s, w, c| {
-                    if s.lower_tab().is_some() {
-                        s.close_lower(w, c)
-                    } else {
-                        s.show_tab(s.sheet.last, w, c)
-                    }
-                },
-            ));
-        let (inline, below) = if stacked {
-            (None, camera)
-        } else {
-            (camera, None)
-        };
-        // The whole footer excludes canvas gestures, including the space
-        // between the tabs, camera controls and the edges of the bar.
-        let measured = self.navigation.buttons.clone();
-        div()
-            .id("lower-bar")
-            .debug_selector(|| "lower-bar".into())
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .occlude()
-            .flex()
-            .flex_col()
-            .px_2()
-            .rounded_b(px(metrics::CARD_RADIUS))
-            .bg(rgb(theme.workspace))
-            .child(
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.border)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .h(px(bar))
-                    .items_center()
-                    .when(active || self.run_goes_on(), |line| {
-                        line.child(TabPlace::Below.wrap(self.lower_tabs(
-                            width < NAMED_TABS,
-                            theme,
-                            cx,
-                        )))
-                    })
-                    .child(div().flex_1().min_w_0())
-                    .children(inline)
-                    .when(active, |line| line.child(TabPlace::Below.wrap(controls))),
-            )
-            .when(stacked, |footer| {
-                footer.child(
-                    div()
-                        .flex()
-                        .h(px(bar))
-                        .justify_end()
-                        .items_center()
-                        .children(below),
-                )
-            })
-    }
-
-    /// Header used when Data or Results lives in the right dock. The old lower
-    /// bar remains available to the focused run reader, but normal workflow
-    /// browsing keeps the Canvas and the dock on one row.
-    pub(super) fn dock_bar(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let locale = self.locale;
-        let tab = self.lower_tab();
-        let property_name = locale.label(Msg::Properties);
+    pub(super) fn dock_bar(&self, width: f32, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let active = self.lower_tab().is_none() && !self.check_open();
+        let name = self.locale.label(Msg::Properties);
+        let icons_only = width < 248.;
         let properties = button_base(theme, "right-properties-tab")
             .debug_selector(|| "right-properties-tab".into())
-            .track_focus(&self.properties_trigger)
+            .track_focus(&self.dock_properties_tab)
             .role(Role::Tab)
-            .aria_label(property_name)
-            .aria_selected(tab.is_none())
-            .when(tab.is_none(), |button| button.bg(rgb(theme.selection)))
-            .when(tab.is_none(), |button| {
-                button.font_weight(FontWeight::SEMIBOLD)
+            .aria_label(name)
+            .aria_selected(active)
+            .tooltip(rail::status_tip(theme, name))
+            .when(active, |button| {
+                button
+                    .bg(rgb(theme.selection))
+                    .font_weight(FontWeight::SEMIBOLD)
             })
-            .px(px(metrics::SPACE_12))
+            .px_2()
             .h(px(adaptive::PANEL_HEAD))
             .flex_none()
-            .child(Icon::Properties.glyph(if tab.is_none() {
-                theme.ink
-            } else {
-                theme.muted
-            }))
-            .child(property_name)
-            .on_click(cx.listener(|s, _, w, c| s.show_properties_dock(w, c)));
+            .when(icons_only, |button| {
+                button
+                    .w(px(34.))
+                    .justify_center()
+                    .child(Icon::Properties.glyph(theme.ink))
+            })
+            .when(!icons_only, |button| button.child(self.properties_title()));
+        let properties = in_memory_run::pressed(properties, cx, Self::show_properties_dock);
         div()
             .id("right-panel-tabs")
             .debug_selector(|| "right-panel-tabs".into())
             .role(Role::TabList)
-            .aria_label(locale.label(Msg::Source("Right panel", "Bảng bên phải")))
+            .aria_label(
+                self.locale
+                    .label(Msg::Source("Right panel", "Bảng bên phải")),
+            )
             .key_context("PanelHeader")
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                let key = &e.keystroke;
+                if key.modifiers != gpui::Modifiers::default() {
+                    return;
+                }
+                let tabs = [&s.dock_properties_tab, &s.sheet.tabs[0], &s.sheet.tabs[1]];
+                let Some(index) = tabs.iter().position(|tab| tab.is_focused(w)) else {
+                    return;
+                };
+                let next = match &*key.key {
+                    "left" => (index + 2) % 3,
+                    "right" => (index + 1) % 3,
+                    _ => return,
+                };
+                w.focus(tabs[next], c);
+                w.prevent_default();
+                c.stop_propagation();
+            }))
             .flex()
             .items_center()
             .h(px(adaptive::PANEL_HEAD))
@@ -483,17 +300,25 @@ impl Studio {
             .border_b_1()
             .border_color(rgb(theme.border))
             .child(properties)
-            .child(self.lower_tabs(false, theme, cx))
+            .child(self.lower_tabs(icons_only, theme, cx))
             .child(div().flex_1())
+            .pr(px(adaptive::TOGGLE_INSET))
             .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }
 
-    pub(super) fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lower_tab().is_some() {
-            self.close_lower(window, cx);
+    fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lower_tab().is_none() && !self.check_open() {
+            return;
         }
-        let size = self.workbench.pref(crate::workbench::Side::Right).size;
-        self.accept_layout(self.workbench.with_right_dock(size));
+        self.close_lower(window, cx);
+        if self.lower_tab().is_some() {
+            return;
+        }
+        self.show_properties_tab();
+        if !self.workbench.focus && self.workbench.drawer != Some(Side::Right) {
+            let size = self.workbench.pref(crate::workbench::Side::Right).size;
+            self.accept_layout(self.workbench.with_right_dock(size));
+        }
         self.focus_properties_entry(window, cx);
         cx.notify();
     }
@@ -514,7 +339,7 @@ impl Studio {
             .min_w_0()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .child(self.dock_bar(theme, cx))
+            .child(self.dock_bar(width, theme, cx))
             .children(
                 self.lower_tab()
                     .map(|tab| self.lower_view(tab, width, theme, cx)),

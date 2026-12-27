@@ -709,6 +709,7 @@ pub struct Studio {
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
     properties_trigger: FocusHandle,
+    dock_properties_tab: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
     /// The card whose step was opened in the panel that lies over the canvas.
@@ -1159,6 +1160,7 @@ impl Studio {
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
             properties_trigger: cx.focus_handle().tab_stop(true),
+            dock_properties_tab: cx.focus_handle().tab_stop(true),
             before_focus: None,
             before_focus_drawer: None,
             drawer_from: None,
@@ -2566,7 +2568,7 @@ impl Studio {
         &self,
         mut shell: Shell,
         progress: f32,
-        window: &Window,
+        _window: &Window,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -2578,7 +2580,7 @@ impl Studio {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.editor_body_above(&shell, theme, reserve, window, cx))
+            .child(self.editor_body_above(&shell, theme, reserve, cx))
     }
 
     /// The same body with `reserve` DIP kept free below the Canvas only, so what
@@ -2588,7 +2590,6 @@ impl Studio {
         shell: &Shell,
         theme: Theme,
         reserve: f32,
-        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let layout = &shell.layout;
@@ -2615,22 +2616,16 @@ impl Studio {
                         (layout.side_strip_width(Side::Right) + shell.beside) as f32
                     ))
                     .child(match &self.document {
-                        Document::Editable(draft) => {
-                            let full = self.page_open();
-                            let mut column = div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .min_w_0();
-                            if !full {
-                                column = column
-                                    .child(self.designer(draft, shell, theme, cx))
-                                    .child(div().flex_none().h(px(reserve)));
-                            }
-                            column.into_any_element()
-                        }
+                        Document::Editable(draft) => div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(self.designer(draft, shell, theme, cx))
+                            .child(div().flex_none().h(px(reserve)))
+                            .into_any_element(),
                         Document::ReadOnly { path, workflow } => self
                             .read_only_view(
                                 path,
@@ -3308,6 +3303,7 @@ impl Studio {
     fn properties_panel(
         &self,
         draft: &Draft,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -3321,7 +3317,7 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
+                .child(self.dock_bar(width, theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
         let content = if let Some(parts) = log_parts::saved(draft) {
@@ -3597,7 +3593,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
+            .child(self.dock_bar(width, theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),
@@ -4268,7 +4264,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opens_properties = Self::compact(window) && self.workbench.drawer != Some(Side::Left);
+        let opens_properties = Self::compact(window)
+            && self.workbench.drawer != Some(Side::Left)
+            && self.lower_tab().is_none()
+            && !self.show_panel(Panel::Properties, window);
         // Wide and compact cards both act on the exact visit that painted them.
         if self.blocked(cx)
             || !window.is_window_active()
@@ -5096,7 +5095,7 @@ impl Studio {
         let scroll_height = if draft.view == View::Flowchart {
             self.graph_viewport_with_overview(shell).1
         } else {
-            (pane_height - head - shell.canvas_bar()).max(0.)
+            (pane_height - head).max(0.)
         };
         let scroll = div()
             .id("designer-scroll")
@@ -5170,7 +5169,6 @@ impl Studio {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
             .pt(px(head))
-            .when(draft.view == View::Steps, |d| d.pb(px(shell.canvas_bar())))
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
@@ -5186,6 +5184,37 @@ impl Studio {
                 )
             })
             .child(TabPlace::Steps.wrap(scroll))
+            .when_some(zoom, |designer, zoom| {
+                let measured = self.navigation.buttons.clone();
+                designer.child(
+                    div()
+                        .id("designer-camera-strip")
+                        .debug_selector(|| "designer-camera-strip".into())
+                        .absolute()
+                        .bottom_0()
+                        .right_2()
+                        .h(px(shell.canvas_bar()))
+                        .flex()
+                        .items_center()
+                        .occlude()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| measured.set(Some(bounds)),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
+                            div()
+                                .rounded(px(metrics::CARD_RADIUS))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .bg(rgb(theme.workspace))
+                                .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
+                        ),
+                )
+            })
             // After the steps, so the dots of the ground stay below it.
             .children(self.canvas_tools(draft, shell, theme, cx))
             .children(self.empty_workflow_hint(draft, shell, theme, cx))
