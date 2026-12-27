@@ -1062,10 +1062,13 @@ fn data_page_port_name_history_stays_in_the_open_form(app: &mut TestAppContext) 
     ] {
         click(cx, button);
         keys(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+        });
         cx.simulate_input(name);
         settle(cx);
         assert!(says(cx, name));
-        keys(cx, "ctrl-z ctrl-z");
+        keys(cx, "ctrl-z");
         assert!(!says(cx, name));
         keys(cx, "ctrl-shift-z");
         assert!(says(cx, name));
