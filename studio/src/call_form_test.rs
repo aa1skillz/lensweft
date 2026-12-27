@@ -941,6 +941,7 @@ fn subflow_canvas_refuses_invalid_parent_data_before_close(app: &mut TestAppCont
     cx.simulate_prompt_answer("Cancel");
     draw(cx);
     assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    click(cx, "data-saved");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("25");
     draw(cx);

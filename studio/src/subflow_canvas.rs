@@ -110,6 +110,8 @@ impl Studio {
             .action("open-subflow", Button::Secondary, title)
             .debug_selector(|| "open-subflow".into())
             .track_focus(&self.open_subflow_focus)
+            // Resolve Data on activation before focus-out can advance the pinned revision.
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .child(Icon::Canvas.glyph(self.theme().accent))
             .child(title);
         in_memory_run::pressed(button, cx, move |studio, w, c| {
