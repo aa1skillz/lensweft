@@ -37,6 +37,7 @@ pub use action::{
 };
 pub use date::Date;
 pub use if_v2::{IfV2Condition, IfV2Target};
+pub use used_by::{PortCaller, SubflowPort};
 pub mod date_ops;
 pub mod formula;
 pub mod list_text;
