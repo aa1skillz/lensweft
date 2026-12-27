@@ -1772,7 +1772,11 @@ fn given_value(
             let value = values.get(id).or_else(|| host.get(id));
             value.ok_or(Failure::MissingValue)?.copy()
         }
-        Input::Duration(_) | Input::Json(_) | Input::PdfPageList(_) | Input::FilePathList(_) => {
+        Input::Duration(_)
+        | Input::Json(_)
+        | Input::PdfPageList(_)
+        | Input::FilePathList(_)
+        | Input::TargetRef(_) => {
             return Err(Failure::InvalidBinding);
         }
     })
@@ -2608,6 +2612,21 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::new(s).unwrap()
+    }
+
+    #[test]
+    fn subflow_input_rejects_browser_target_ref() {
+        let target = lensweft_editor::TargetRef::new(
+            "https://fixture.invalid".into(),
+            "tab-1".into(),
+            None,
+            lensweft_editor::BrowserLocator::TestId("heading".into()),
+        )
+        .unwrap();
+        assert!(matches!(
+            given_value(&Input::TargetRef(target), &HashMap::new(), &HashMap::new()),
+            Err(Failure::InvalidBinding)
+        ));
     }
 
     fn literal(value: &str) -> Input {
