@@ -516,6 +516,7 @@ mod tests {
             (crate::catalog::BROWSER_GET_TEXT_ID, 1),
             (crate::catalog::BROWSER_EXTRACT_TABLE_ID, 1),
             (crate::catalog::BROWSER_CLOSE_ID, 1),
+            (crate::catalog::BROWSER_NAVIGATE_ID, 1),
             ("file.checksum", 1),
             ("file.read_text", 1),
             ("file.exists", 1),

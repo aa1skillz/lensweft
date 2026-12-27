@@ -73,7 +73,17 @@ fn factory_wiring_accepts_only_exact_directed_canonical_fields() {
     }
     assert!(factory_fields(action("text.replace", 2), None).is_none());
     assert!(factory_fields(action("system.log", 1), None).is_none());
-    assert!(factory_fields(action("browser.wait", 1), None).is_none());
+    assert!(factory_fields(action("browser.back", 1), None).is_none());
+    let wait = action("browser.wait", 1);
+    let fields = factory_fields(wait, None).unwrap();
+    let canonical = lensweft_editor::workflow::browser::fields(wait.id, wait.version).unwrap();
+    assert_eq!(fields.len(), canonical.len());
+    assert!(
+        fields
+            .iter()
+            .zip(canonical)
+            .all(|(&a, b)| std::ptr::eq(a, b))
+    );
 }
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
