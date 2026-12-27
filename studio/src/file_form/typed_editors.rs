@@ -6,7 +6,7 @@ use lensweft_editor::{
     Date,
     workflow::{
         BrowserLocator, ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral,
-        PdfPageList, TargetRef,
+        PdfPageList, TargetRef, WaitDurationMillis,
     },
 };
 
@@ -191,7 +191,8 @@ impl LiteralKind {
                 .parse::<u32>()
                 .ok()
                 .filter(|ms| (1..=3_600_000).contains(ms))
-                .map(|ms| Some(Input::Duration(DurationLiteral::from_millis(ms))))
+                .and_then(|ms| WaitDurationMillis::new(ms).map(DurationLiteral::from_millis))
+                .map(|duration| Some(Input::Duration(duration)))
                 .ok_or(Msg::Source(
                     "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
                     "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",

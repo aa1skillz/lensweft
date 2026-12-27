@@ -119,6 +119,18 @@ impl ActionPresentation {
     /// Revalidate a staged choice for this exact directed Workflow Input.
     /// The ordinary declaration resolver also admits Outputs; a saved input
     /// picker must not use it without this direction fence.
+    pub(crate) fn selected_browser_session_input<'vars>(
+        &self,
+        field: &Field,
+        variables: &'vars [Variable],
+        selected: &Id,
+    ) -> Option<&'vars Variable> {
+        if field.role != Role::VariableInput || field.ty != FieldType::BrowserSession {
+            return None;
+        }
+        self.selected_declared_reference(field, variables, selected)
+    }
+
     pub(crate) fn selected_workflow_input<'vars>(
         &self,
         field: &Field,
@@ -390,7 +402,11 @@ impl ActionPresentation {
         {
             return None;
         }
-        let fields = self.fields().iter().map(|row| row.descriptor).collect::<Vec<_>>();
+        let fields = self
+            .fields()
+            .iter()
+            .map(|row| row.descriptor)
+            .collect::<Vec<_>>();
         (!fields.is_empty()).then_some(fields)
     }
 
@@ -419,20 +435,26 @@ impl ActionPresentation {
             }
             super::BROWSER_WAIT_ID => {
                 let session = bindings.inputs.get("session")?;
-                let Input::Variable(session) = session else { return None };
-                self.selected_workflow_input(expected[0], variables, session)?;
+                let Input::Variable(session) = session else {
+                    return None;
+                };
+                self.selected_browser_session_input(expected[0], variables, session)?;
             }
             super::BROWSER_GET_TEXT_ID | super::BROWSER_EXTRACT_TABLE_ID => {
                 let session = bindings.inputs.get("session")?;
-                let Input::Variable(session) = session else { return None };
-                self.selected_workflow_input(expected[0], variables, session)?;
+                let Input::Variable(session) = session else {
+                    return None;
+                };
+                self.selected_browser_session_input(expected[0], variables, session)?;
                 let output = bindings.outputs.get(expected[2].key)?;
                 self.selected_writable_destination(expected[2], variables, output)?;
             }
             super::BROWSER_CLOSE_ID => {
                 let session = bindings.inputs.get("session")?;
-                let Input::Variable(session) = session else { return None };
-                self.selected_workflow_input(expected[0], variables, session)?;
+                let Input::Variable(session) = session else {
+                    return None;
+                };
+                self.selected_browser_session_input(expected[0], variables, session)?;
             }
             _ => return None,
         }

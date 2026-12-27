@@ -1958,6 +1958,11 @@ impl Row {
             (!rename_source_field(field) && field.ty != FieldType::TargetRef)
                 .then(|| LiteralEditor::new(field, prior, theme, locale, cx))
                 .flatten()
+        } else if field.role == FieldRole::VariableInput {
+            if let Some(Input::Variable(id)) = current.and_then(|b| b.inputs.get(key)) {
+                selected = Some(id);
+            }
+            None
         } else {
             selected = current.and_then(|b| b.outputs.get(key));
             None
