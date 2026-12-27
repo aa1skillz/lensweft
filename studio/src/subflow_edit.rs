@@ -161,13 +161,21 @@ impl Studio {
             return;
         };
         let Some(edit) = &visit.edit else { return };
-        if &edit.apply != token
-            || !visit.current(self)
+        if &edit.cancel != token
             || self.file_busy
             || !w.is_window_active()
             || !token.is_rendered(w)
             || edit.input.read(c).is_composing()
         {
+            return;
+        }
+        // Recheck even for a click queued before the parent changed.
+        if !visit.current(self) {
+            if !apply {
+                self.subflow_canvas = None;
+                self.focus_selection(w, c);
+            }
+            c.notify();
             return;
         }
         if apply {
@@ -223,9 +231,14 @@ impl Studio {
             } else {
                 Msg::FieldSource
             });
+        let stale = !visit.current(self);
+        let warning = self.locale.label(Msg::Source(
+            "The parent workflow changed. Copy any text you want to keep, then choose Cancel to return. This edit can no longer be applied.",
+            "Quy trình cha đã thay đổi. Hãy sao chép nội dung cần giữ, rồi chọn Hủy để quay lại. Không thể áp dụng thay đổi này nữa.",
+        ));
         let button = |id: &'static str, kind, msg, focus, apply| {
             let text = self.locale.label(msg);
-            let token = edit.apply.clone();
+            let token = edit.cancel.clone();
             let button = Parts::new(theme, Density::Compact)
                 .action(id, kind, text)
                 .debug_selector(move || id.into())
@@ -235,7 +248,7 @@ impl Studio {
                 s.finish_child(&token, apply, w, c)
             })
         };
-        let token = edit.apply.clone();
+        let token = edit.cancel.clone();
         div()
             .id("child-editor")
             .role(Role::Dialog)
@@ -255,7 +268,15 @@ impl Studio {
                 w.focus_prev(c);
                 c.stop_propagation();
             })
-            .on_action(cx.listener(move |s, _: &Dismiss, w, c| s.finish_child(&token, false, w, c)))
+            .on_action(cx.listener(move |s, _: &Dismiss, w, c| {
+                if s.subflow_canvas
+                    .as_ref()
+                    .is_some_and(|visit| visit.current(s))
+                {
+                    s.finish_child(&token, false, w, c);
+                }
+                c.stop_propagation();
+            }))
             .child(
                 div()
                     .w_full()
@@ -271,9 +292,20 @@ impl Studio {
                             .text_size(px(metrics::TITLE))
                             .child(title),
                     )
+                    .when(stale, |d| {
+                        d.child(
+                            div()
+                                .id("child-stale")
+                                .debug_selector(|| "child-stale".into())
+                                .role(Role::Alert)
+                                .aria_label(warning)
+                                .text_color(rgb(theme.danger))
+                                .child(warning),
+                        )
+                    })
                     .child(label)
                     .child(edit.input.clone())
-                    .when_some(edit.error.clone(), |d, e| {
+                    .when_some(edit.error.clone().filter(|_| !stale), |d, e| {
                         d.child(
                             div()
                                 .id("child-error")
@@ -295,13 +327,15 @@ impl Studio {
                                 &edit.cancel,
                                 false,
                             ))
-                            .child(button(
-                                "apply-child",
-                                Button::Primary,
-                                Msg::Apply,
-                                &edit.apply,
-                                true,
-                            )),
+                            .when(!stale, |d| {
+                                d.child(button(
+                                    "apply-child",
+                                    Button::Primary,
+                                    Msg::Apply,
+                                    &edit.apply,
+                                    true,
+                                ))
+                            }),
                     ),
             )
             .into_any_element()

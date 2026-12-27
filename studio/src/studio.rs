@@ -1250,16 +1250,18 @@ impl Studio {
         self.error = error;
     }
 
+    fn editing_child(&self) -> bool {
+        self.subflow_canvas
+            .as_ref()
+            .is_some_and(subflow_canvas::Visit::editing)
+    }
+
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
         // Keep staged child text until the user explicitly applies or cancels.
-        if self
-            .subflow_canvas
-            .as_ref()
-            .is_some_and(|v| v.editing() && v.current(self))
-        {
+        if self.editing_child() {
             return false;
         }
         // Close belongs to the parent. Leave the visit before
@@ -1337,6 +1339,9 @@ impl Studio {
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         recovery: ReplacementRecovery,
     ) {
+        if self.editing_child() {
+            return;
+        }
         self.cancel_resize();
         self.file_busy = true;
         cx.notify();
@@ -1438,7 +1443,8 @@ impl Studio {
             &mut Context<Self>,
         ) + 'static,
     ) {
-        if self.file_busy
+        if self.editing_child()
+            || self.file_busy
             || self.open_file_request.is_some()
             || self.picker.is_some()
             || self.property.is_some()
@@ -1518,6 +1524,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.editing_child() {
+            return false;
+        }
         match Document::open(path) {
             Ok(document) => {
                 let title = document.title();
@@ -1550,6 +1559,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_child() {
+            return;
+        }
         self.subflow_canvas = None;
         self.home = None;
         self.nothing_open = false;
@@ -5710,7 +5722,7 @@ impl Studio {
             return self.in_memory_view(panel, window, cx);
         }
         if let Some(visit) = &self.subflow_canvas {
-            if visit.current(self) {
+            if visit.editing() || visit.current(self) {
                 return self.subflow_screen(visit, window, cx);
             }
             self.subflow_canvas = None;
