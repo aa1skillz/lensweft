@@ -287,6 +287,7 @@ impl Studio {
         let title = locale.label(data_page::TITLE);
         let heading = |name: String| {
             div()
+                .id(SharedString::from(name.clone()))
                 .role(Role::Label)
                 .aria_label(name.clone())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -297,8 +298,6 @@ impl Studio {
         let direct = locale.label(Msg::Source("Direct calls", "Bước gọi trực tiếp"));
         let muted = |text: String| {
             div()
-                .role(Role::Label)
-                .aria_label(text.clone())
                 .text_size(px(13.))
                 .text_color(rgb(theme.muted))
                 .child(text)
@@ -327,42 +326,38 @@ impl Studio {
                     Scope::Output => Msg::Source("Output", "Đầu ra"),
                     Scope::Local => Msg::Source("Local", "Cục bộ"),
                 });
+                let description = format!(
+                    "{scope} · {} · {}",
+                    data_page::type_words(v.ty, locale),
+                    v.id.as_str()
+                );
                 div()
+                    .id(SharedString::from(format!("port-{}", v.id.as_str())))
+                    .role(Role::Label)
+                    .aria_label(format!("{} · {description}", v.name))
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(theme.border))
-                    .child(
-                        div()
-                            .role(Role::Label)
-                            .aria_label(v.name.clone())
-                            .child(v.name.clone()),
-                    )
-                    .child(muted(format!(
-                        "{scope} · {} · {}",
-                        data_page::type_words(v.ty, locale),
-                        v.id.as_str()
-                    )))
+                    .child(v.name.clone())
+                    .child(muted(description))
             }))
             .child(heading(format!("{direct} · {}", calls.len())).mt_3())
-            .children(calls.iter().map(|(name, lines)| {
+            .children(calls.iter().enumerate().map(|(index, (name, lines))| {
+                let empty = locale.label(Msg::Source("No mappings", "Không có ánh xạ"));
+                let description = if lines.is_empty() {
+                    empty.to_owned()
+                } else {
+                    lines.join(", ")
+                };
                 div()
+                    .id(("direct-call", index))
+                    .role(Role::Label)
+                    .aria_label(format!("{name} · {description}"))
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(theme.border))
-                    .child(
-                        div()
-                            .role(Role::Label)
-                            .aria_label(name.clone())
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name.clone()),
-                    )
-                    .when(lines.is_empty(), |d| {
-                        d.child(muted(
-                            locale
-                                .label(Msg::Source("No mappings", "Không có ánh xạ"))
-                                .into(),
-                        ))
-                    })
+                    .child(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                    .when(lines.is_empty(), |d| d.child(muted(empty.into())))
                     .children(lines.iter().cloned().map(muted))
             }))
     }
