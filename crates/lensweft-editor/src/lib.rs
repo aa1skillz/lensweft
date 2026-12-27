@@ -386,6 +386,13 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Declare an Input and its optional saved value as one edit.
+    DeclareWorkflowInputWithDefault {
+        workflow: Id,
+        revision: u64,
+        variable: Variable,
+        value: Option<SavedValue>,
+    },
     /// Remove an unused Input. Use input_used_by to show which steps need it.
     RemoveWorkflowInput {
         workflow: Id,
@@ -702,6 +709,7 @@ impl Command {
             | Self::MoveIfV2 { slot, .. } => slot.revision = current,
             Self::AddVariable { revision, .. }
             | Self::DeclareWorkflowInput { revision, .. }
+            | Self::DeclareWorkflowInputWithDefault { revision, .. }
             | Self::RemoveWorkflowInput { revision, .. }
             | Self::RemoveWorkflowOutput { revision, .. }
             | Self::DeclareWorkflowOutput { revision, .. }
@@ -1249,6 +1257,7 @@ impl EditorSession {
             | Command::RenameVariable { .. }
             | Command::RemoveWorkflowInput { .. }
             | Command::RemoveWorkflowOutput { .. }
+            | Command::DeclareWorkflowInputWithDefault { .. }
             | Command::SetSavedValue { .. }
             | Command::SetBlock { .. } => true,
             command if command.is_of_steps() => true,
@@ -1708,7 +1717,16 @@ impl EditorSession {
                 variable,
             } => {
                 self.check_target(&workflow, revision)?;
-                self.declare_workflow_input(variable)
+                self.declare_workflow_input(variable, None)
+            }
+            Command::DeclareWorkflowInputWithDefault {
+                workflow,
+                revision,
+                variable,
+                value,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.declare_workflow_input(variable, value)
             }
             Command::RemoveWorkflowInput {
                 workflow,
@@ -1987,6 +2005,7 @@ impl EditorSession {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
+        variables.saved.remove(&variable.id);
         variables.declaration_tokens.remove(&variable.id);
         Ok(())
     }
@@ -2587,14 +2606,25 @@ impl EditorSession {
         Ok(())
     }
 
-    fn declare_workflow_input(&mut self, variable: Variable) -> Result<(), EditError> {
+    fn declare_workflow_input(
+        &mut self,
+        variable: Variable,
+        value: Option<SavedValue>,
+    ) -> Result<(), EditError> {
         if variable.scope != Scope::Input {
             return Err(EditError::InvalidScope);
         }
         if !WORKFLOW_INPUT_TYPES.contains(&variable.ty) {
             return Err(EditError::InvalidBinding);
         }
-        self.declare(variable)
+        let Some(value) = value else {
+            return self.declare(variable);
+        };
+        value.check_for(&variable)?;
+        let id = variable.id.clone();
+        self.declare(variable)?;
+        self.document.variables.saved.insert(id, value);
+        Ok(())
     }
 
     fn declare_workflow_output(&mut self, variable: Variable) -> Result<(), EditError> {
