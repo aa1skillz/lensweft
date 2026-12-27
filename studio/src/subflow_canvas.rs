@@ -1,10 +1,15 @@
-//! A read-only visit. Only the parent ever occupies Studio's document slot.
-//! No child file, history, editor controls or run results cross this boundary.
+//! A pinned visit. Only the parent ever occupies Studio's document slot.
+//! No child file, history or run results cross this boundary.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::{Input, Scope};
 
+#[path = "subflow_edit.rs"]
+mod edit;
+
 pub(super) struct Visit {
+    edit: Option<edit::Edit>,
+    cards: std::collections::HashMap<Id, FocusHandle>,
     pin: DraftPin,
     caller: Id,
     child: Draft,
@@ -16,6 +21,10 @@ pub(super) struct Visit {
 }
 
 impl Visit {
+    pub(super) fn editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
     pub(super) fn current(&self, studio: &Studio) -> bool {
         self.pin.matches(studio) && studio.document.editable().is_some_and(|parent| {
             parent.additional_steps.is_empty() && matches!(parent.selected_node(),
@@ -161,6 +170,12 @@ impl Studio {
             studio.subflow_canvas = Some(Visit {
                 pin: DraftPin::for_draft(&studio.document_session, parent),
                 caller: caller.clone(),
+                edit: None,
+                cards: subflow_steps::all(child.document().body())
+                    .into_iter()
+                    .filter(|node| edit::field(&child, node).is_some())
+                    .map(|node| (node.id().clone(), c.focus_handle().tab_stop(true)))
+                    .collect(),
                 child,
                 calls,
                 back,
@@ -176,7 +191,7 @@ impl Studio {
         if self
             .subflow_canvas
             .as_ref()
-            .is_some_and(|v| &v.back == back && v.current(self))
+            .is_some_and(|v| &v.back == back && !v.editing() && v.current(self))
         {
             self.subflow_canvas = None;
             w.focus(&self.open_subflow_focus, c);
@@ -190,6 +205,9 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        if let Some(edit) = &visit.edit {
+            return self.child_editor(visit, edit, cx);
+        }
         let parent = self.document.editable().expect("current parent");
         let child = &visit.child;
         let theme = self.theme();
@@ -203,7 +221,11 @@ impl Studio {
             .track_focus(&back)
             .child(label);
         let title = format!("{}  ›  {}", parent.authored_name(), child.authored_name());
-        let readonly = locale.label(Msg::Source("View only", "Chỉ xem"));
+        let hint = locale.label(if visit.cards.is_empty() {
+            edit::READ_ONLY
+        } else {
+            Msg::Source("Select a step to edit", "Chọn bước để sửa")
+        });
         let narrow = window_frame::screen_size(window).width < px(700.);
         let graph = visit.graph.clone();
         let data = visit.data.clone();
@@ -211,7 +233,7 @@ impl Studio {
         div()
             .id("subflow-visit")
             .role(Role::Dialog)
-            .aria_label(format!("{title} · {readonly}"))
+            .aria_label(format!("{title} · {hint}"))
             .key_context("Studio")
             .size_full()
             .flex()
@@ -267,7 +289,7 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(div().text_color(rgb(theme.muted)).child(readonly)),
+                    .child(div().text_color(rgb(theme.muted)).child(hint)),
             )
             .child(
                 div()
@@ -285,7 +307,7 @@ impl Studio {
                             .overflow_scroll()
                             .track_scroll(&visit.graph)
                             .bg(rgb(theme.canvas))
-                            .child(self.child_graph(child, theme)),
+                            .child(self.child_graph(visit, theme, cx)),
                     )
                     .child(
                         self.child_data(visit, theme)
@@ -376,7 +398,8 @@ impl Studio {
             }))
     }
 
-    fn child_graph(&self, child: &Draft, theme: Theme) -> Div {
+    fn child_graph(&self, visit: &Visit, theme: Theme, cx: &Context<Self>) -> Div {
+        let child = &visit.child;
         let orientation = child.editor().orientation();
         let graph = Graph::new(child.root(), orientation);
         let paths = Self::graph_paths(&graph, orientation, 1., |_, _| theme.meaningful_edge.into());
@@ -393,28 +416,26 @@ impl Studio {
                 }
                 Kind::Node(node, _) => {
                     let name = child.localized_title(node, self.locale).to_owned();
-                    flowchart_card::base(
-                        div().id(SharedString::from(format!("child-{}", node.id().as_str()))),
-                        1.,
-                        theme,
-                    )
-                    .role(Role::Label)
-                    .aria_label(format!("{name} · {}", node.id().as_str()))
-                    .size_full()
-                    .border_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .px_3()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(theme.muted))
-                            .text_size(px(metrics::CAPTION))
-                            .child(node.id().as_str().to_owned()),
-                    )
-                    .into_any_element()
+                    let card = self.child_card(visit, node, &name, cx);
+                    card.size_full()
+                        .border_1()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .px_3()
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(theme.muted))
+                                .text_size(px(metrics::CAPTION))
+                                .child(format!(
+                                    "{} · {}",
+                                    node.id().as_str(),
+                                    self.locale.label(edit::card_label(visit, node))
+                                )),
+                        )
+                        .into_any_element()
                 }
                 Kind::Branch(label) => flowchart_paint::branch_caption(
                     orientation,
