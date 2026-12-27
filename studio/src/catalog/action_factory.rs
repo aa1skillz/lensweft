@@ -396,7 +396,10 @@ impl ActionPresentation {
                 | super::BROWSER_EXTRACT_TABLE_ID
                 | super::BROWSER_CLOSE_ID
         ) || self.identity.version != 1
-            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+            || !matches!(
+                self.authoring,
+                CatalogAuthoring::BindingForm | CatalogAuthoring::BindingFormInsertOnly
+            )
             || !super::registered_entry(self.identity.id, self.identity.version)
                 .is_some_and(|entry| entry.browser_insert())
         {

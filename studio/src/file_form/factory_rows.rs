@@ -30,6 +30,21 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         return matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
             .then_some(vec![field]);
     }
+    if entry.browser_insert() {
+        let identity = ActionIdentity {
+            id: entry.id,
+            version: entry.version,
+        };
+        let properties = present(identity).ok()?;
+        let fields = properties.browser_insert_fields()?;
+        return match mode {
+            FormMode::Insert | FormMode::All => Some(fields),
+            FormMode::Single(requested) => fields
+                .into_iter()
+                .find(|field| std::ptr::eq(*field, requested))
+                .map(|field| vec![field]),
+        };
+    }
     if entry.factory_insert_only() {
         if !matches!(mode, FormMode::Insert) {
             return None;

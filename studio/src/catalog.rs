@@ -1841,7 +1841,9 @@ pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry>
 
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
     registered_entry(action.id(), action.version())
-        .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
+        .filter(|entry| {
+            entry.uses_binding_form() && (!entry.factory_insert_only() || entry.browser_insert())
+        })
         // Its Properties open a form of its own.
         .filter(|entry| !entry.has_own_form())
 }
@@ -2202,9 +2204,7 @@ impl Entry {
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
         }
-        if self.browser_insert() {
-            return true;
-        }
+        // Browser actions support both insertion and saved Properties edits.
         if self.id == FILE_UNZIP_ID {
             return self.file_unzip_insert();
         }
@@ -3030,9 +3030,7 @@ mod tests {
                     Input("stable_ms"),
                 ],
                 BROWSER_GET_TEXT_ID => &[Input("session"), Input("target"), Output("text")],
-                BROWSER_EXTRACT_TABLE_ID => {
-                    &[Input("session"), Input("target"), Output("table")]
-                }
+                BROWSER_EXTRACT_TABLE_ID => &[Input("session"), Input("target"), Output("table")],
                 BROWSER_CLOSE_ID => &[Input("session")],
                 "browser.back" | "browser.forward" | "browser.reload" => &[Input("session")],
                 "file.checksum" => &[Input("path"), Output("sha256")],
