@@ -596,7 +596,7 @@ impl Studio {
 
     /// Opens and closes one panel. It stands in the head of the panel, and in the
     /// same corner of the work area while the panel is closed.
-    pub(crate) fn panel_toggle(
+    pub(super) fn panel_toggle(
         &self,
         panel: Panel,
         open: bool,

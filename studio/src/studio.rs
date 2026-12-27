@@ -399,6 +399,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", BackTab, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Results")),
+        KeyBinding::new("ctrl-alt-b", ToggleProperties, Some("Results")),
         KeyBinding::new("tab", Tab, Some("Results")),
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Results")),

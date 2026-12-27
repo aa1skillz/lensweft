@@ -297,8 +297,15 @@ impl Studio {
             .items_center()
             .h(px(adaptive::PANEL_HEAD))
             .flex_none()
-            .border_b_1()
-            .border_color(rgb(theme.border))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .inset_x_0()
+                    .h(px(1.))
+                    .bg(rgb(theme.border)),
+            )
             .child(properties)
             .child(self.lower_tabs(icons_only, theme, cx))
             .child(div().flex_1())
