@@ -10,9 +10,9 @@ pub(super) fn viewport(window: &Window) -> (i32, i32) {
 }
 
 /// The head of a side panel, the button in it, and the room at its edge.
-pub(super) const PANEL_HEAD: f32 = 44.;
-pub(super) const TOGGLE: f32 = 32.;
-pub(super) const TOGGLE_INSET: f32 = 6.;
+pub(crate) const PANEL_HEAD: f32 = 44.;
+pub(crate) const TOGGLE: f32 = 32.;
+pub(crate) const TOGGLE_INSET: f32 = 6.;
 
 /// Its button stands in the corner of the work area. Focus has none.
 pub(super) fn panel_is_closed(layout: &Layout, side: Side) -> bool {
@@ -109,7 +109,7 @@ impl Studio {
         cx.notify();
     }
 
-    pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
             _ if self.check_open() => self.check_focus(),
             Some(Node::Action {
@@ -582,7 +582,7 @@ impl Studio {
 
     /// Opens and closes one panel. It stands in the head of the panel, and in the
     /// same corner of the work area while the panel is closed.
-    pub(super) fn panel_toggle(
+    pub(crate) fn panel_toggle(
         &self,
         panel: Panel,
         open: bool,
