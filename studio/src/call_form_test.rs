@@ -991,3 +991,39 @@ fn subflow_canvas_close_offers_working_parent_save(app: &mut TestAppContext) {
         assert_eq!(parent.workflow_bytes(), bytes);
     });
 }
+
+#[gpui::test]
+fn subflow_canvas_keeps_pending_call_rename_before_pinning(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    studio.update_in(cx, |s, w, c| s.focus_selection(w, c));
+    draw(cx);
+    cx.simulate_keystrokes("f2");
+    draw(cx);
+    assert!(cx.debug_bounds("step-name").is_some());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Review urgent cases");
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    click(cx, "back-to-call");
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert!(s.step_name.is_none());
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(
+            parent.node_title(parent.selected_node().unwrap()),
+            "Review urgent cases"
+        );
+        assert_eq!(parent.editor().undo_depth(), 1);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(
+            parent.node_title(parent.node(&id("call")).unwrap()),
+            "Review queue"
+        );
+        assert_eq!(parent.editor().undo_depth(), 0);
+    });
+}
