@@ -34,8 +34,9 @@ fn fixture() -> Draft {
         "body":[
             {"id":"call","kind":"call","version":1,"subflow":"review","inputs":{
                 "in-mixed":{"kind":"text_parts","parts":[
-                    {"kind":"text","id":"team"},{"kind":"literal","value":"{Team}"},
-                    {"kind":"text","id":"team"}]},
+                    {"kind":"text","id":"team"},{"kind":"literal","value":"{Te"},
+                    {"kind":"literal","value":"am}"},{"kind":"text","id":"team"},
+                    {"kind":"literal","value":""}]},
                 "in-text":{"kind":"variable","id":"team"},
                 "in-count":{"kind":"variable","id":"count"},
                 "in-flag":{"kind":"variable","id":"flag"}
@@ -344,6 +345,11 @@ fn call_form_retires_stale_text_query_and_ime_then_can_cancel(app: &mut TestAppC
         input.update(cx, |input, cx| input.unmark_text(window, cx));
     });
     draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-suggestion-3").is_some());
+    click(cx, "call-text-in-text-suggestion-3");
+    assert!(cx.debug_bounds("call-text-in-text-suggestion-3").is_none());
+    click(cx, "call-text-in-text-insert-0");
+    assert!(cx.debug_bounds("call-text-in-text-choice-3").is_some());
     click(cx, "cancel-insert");
     studio.read_with(cx, |studio, _| {
         assert!(studio.picker.is_none());
