@@ -1254,6 +1254,12 @@ impl Studio {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
+        // Close belongs to the parent. Leave the read-only visit before
+        // checking pending Data and before offering the normal Save action.
+        if self.subflow_canvas.take().is_some() {
+            window.focus(&self.open_subflow_focus, cx);
+            cx.notify();
+        }
         // A refused value stays pending, so the question below still asks.
         self.leave_inline(window, cx);
         let refused = !self.keep_saved_value(window, cx);

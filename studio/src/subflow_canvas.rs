@@ -131,10 +131,17 @@ impl Studio {
             else {
                 return;
             };
-            let Some(node @ Node::Call { subflow, .. }) = parent.selected_node() else {
+            if parent.selected.as_ref() != Some(&caller) || studio.saved_value_holds(w, c) {
+                return;
+            }
+            // Keeping a pending Data value can advance the parent revision.
+            let Some(parent) = studio.document.editable() else {
                 return;
             };
-            if node.id() != &caller {
+            let Some(Node::Call { id, subflow, .. }) = parent.selected_node() else {
+                return;
+            };
+            if id != &caller {
                 return;
             }
             let Some(child) = parent.workflow_draft().open_subflow(subflow) else {
@@ -145,7 +152,7 @@ impl Studio {
             let back = c.focus_handle().tab_stop(true);
             w.focus(&back, c);
             studio.subflow_canvas = Some(Visit {
-                pin: pin.clone(),
+                pin: DraftPin::for_draft(&studio.document_session, parent),
                 caller: caller.clone(),
                 child,
                 calls,

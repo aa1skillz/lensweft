@@ -916,3 +916,77 @@ fn subflow_canvas_retires_on_same_wire_document_replacement(app: &mut TestAppCon
     draw(cx);
     assert!(cx.debug_bounds("subflow-canvas").is_none());
 }
+
+#[gpui::test]
+fn subflow_canvas_refuses_invalid_parent_data_before_close(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    click(cx, "lower-data");
+    click(cx, "data-item-count");
+    click(cx, "data-saved");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("2 5");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    assert!(!studio.update_in(cx, |s, w, c| {
+        let parent = s.document.editable().unwrap();
+        assert!(s.subflow_canvas.is_none() && !parent.is_dirty());
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(parent.editor().undo_depth(), 0);
+        s.should_close(w, c)
+    }));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    draw(cx);
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("25");
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    click(cx, "back-to-call");
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(
+            parent.document().saved_value(&id("count")),
+            Some(&lensweft_editor::SavedValue::Integer(25))
+        );
+        assert_eq!(parent.editor().undo_depth(), 1);
+    });
+}
+
+#[gpui::test]
+fn subflow_canvas_close_offers_working_parent_save(app: &mut TestAppContext) {
+    let mut draft = fixture();
+    let target = draft.binding_target().unwrap();
+    let mut inputs = call(&draft).0;
+    inputs.insert(id("in-count"), Input::Integer(0));
+    assert_eq!(draft.set_call_inputs(&target, inputs), Ok(true));
+    let bytes = draft.workflow_bytes();
+    let (studio, cx) = mount(app, draft);
+    let pin = studio.update_in(cx, |s, _, c| {
+        s.camera = Camera::Manual(1.25);
+        c.notify();
+        DraftPin::current(s).unwrap()
+    });
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    assert!(!studio.update_in(cx, |s, w, c| s.should_close(w, c)));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.subflow_canvas.is_none() && !s.file_busy && pin.matches(s));
+        let parent = s.document.editable().unwrap();
+        assert!(parent.is_dirty() && s.camera == Camera::Manual(1.25));
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(parent.editor().undo_depth(), 1);
+        assert_eq!(parent.workflow_bytes(), bytes);
+    });
+}
