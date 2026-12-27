@@ -9,6 +9,7 @@ pub(super) enum Tab {
 }
 
 const NAMES: [Msg; 2] = [data_page::TITLE, Msg::Source("Results", "Kết quả")];
+pub(super) const COMPACT_RESULTS_WIDTH: f32 = 220.;
 
 impl Studio {
     pub(super) fn lower_tab(&self) -> Option<Tab> {
@@ -459,6 +460,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let results = self.results.as_ref().filter(|_| tab == Tab::Results);
+        let compact = width < COMPACT_RESULTS_WIDTH;
         let head = results.map(|results| {
             div()
                 .flex()
@@ -471,6 +473,7 @@ impl Studio {
                 .border_b_1()
                 .border_color(rgb(theme.border))
                 .when(width < 520., |head| head.flex_col().items_start().py_2())
+                .when(compact, |head| head.px_2().py_1().gap_1())
                 .child(
                     div()
                         .flex()
@@ -488,7 +491,7 @@ impl Studio {
                             line.children(self.selection_pin(theme, cx))
                         }),
                 )
-                .child(self.results_pages(results, theme, cx))
+                .child(self.results_pages(results, compact, theme, cx))
         });
         let body = match self.data_page_view(width, theme, cx) {
             Some(data) => data,

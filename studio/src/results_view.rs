@@ -1,6 +1,7 @@
 //! The outcome, output viewer and nested pages in the Results sheet.
 use super::*;
 use crate::studio::choices::Separator;
+use crate::studio::lower_panel::COMPACT_RESULTS_WIDTH;
 use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers, relative};
@@ -431,6 +432,7 @@ impl Studio {
     pub(in crate::studio) fn results_pages(
         &self,
         results: &Results,
+        compact: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -439,14 +441,28 @@ impl Studio {
         let pages =
             Page::ALL.map(|page| {
                 // Not the names of the views on the bar.
-                let (id, en, vi) = match page {
-                    Page::Results => ("results-tab-results", "Output", "Đầu ra"),
-                    Page::Steps => ("results-tab-steps", "Step log", "Nhật ký bước"),
-                    Page::Earlier => ("results-tab-earlier", "Earlier runs", "Lượt chạy trước"),
+                let (id, en, vi, icon) = match page {
+                    Page::Results => ("results-tab-results", "Output", "Đầu ra", Icon::File),
+                    Page::Steps => ("results-tab-steps", "Step log", "Nhật ký bước", Icon::Log),
+                    Page::Earlier => (
+                        "results-tab-earlier",
+                        "Earlier runs",
+                        "Lượt chạy trước",
+                        Icon::Clock,
+                    ),
                 };
-                parts
-                    .segment(id, locale.label(Msg::Source(en, vi)), results.page == page)
-                    .debug_selector(move || id.into())
+                let label = locale.label(Msg::Source(en, vi));
+                let selected = results.page == page;
+                let tab = if compact {
+                    parts
+                        .button(id, Button::Icon, label, Some(icon))
+                        .aria_toggled(toggled(selected))
+                        .when(selected, |tab| tab.bg(rgb(theme.workspace)).shadow_sm())
+                        .tooltip(rail::status_tip(theme, label))
+                } else {
+                    parts.segment(id, label, selected)
+                };
+                tab.debug_selector(move || id.into())
                     .flex_none()
                     .key_context("ActivateChoice")
                     .track_focus(&results.focus.pages[page as usize])
@@ -507,7 +523,8 @@ impl Studio {
             .min_w_0()
             .when(stacked, |body| body.flex_col())
             .when(list, |body| {
-                body.child(self.results_list(results, list_width, stacked, theme, cx))
+                let width = if stacked { width } else { list_width };
+                body.child(self.results_list(results, width, stacked, theme, cx))
             })
             .child(
                 viewer
@@ -527,6 +544,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
+        let compact = stacked && width < COMPACT_RESULTS_WIDTH;
         let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
         let step = |(item, _): &(Item, FocusHandle)| matches!(item, Item::Rows(_));
         let first_step = results.items.iter().position(step);
@@ -583,7 +601,7 @@ impl Studio {
                 })
                 .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
                 .h_auto()
-                .min_h(px(ITEM))
+                .min_h(px(if compact { 28. } else { ITEM }))
                 .w_full()
                 .flex_none()
                 .px_2()
@@ -597,19 +615,21 @@ impl Studio {
                         .child(
                             div()
                                 .whitespace_normal()
-                                .line_clamp(2)
+                                .line_clamp(if compact { 1 } else { 2 })
                                 .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                                 .child(name),
                         )
-                        .child(
-                            div()
-                                .whitespace_normal()
-                                .line_clamp(2)
-                                .text_size(px(metrics::CAPTION))
-                                .line_height(px(metrics::CAPTION_LINE))
-                                .text_color(rgb(theme.muted))
-                                .child(caption),
-                        ),
+                        .when(!compact, |words| {
+                            words.child(
+                                div()
+                                    .whitespace_normal()
+                                    .line_clamp(2)
+                                    .text_size(px(metrics::CAPTION))
+                                    .line_height(px(metrics::CAPTION_LINE))
+                                    .text_color(rgb(theme.muted))
+                                    .child(caption),
+                            )
+                        }),
                 )
                 .on_action(
                     cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -670,7 +690,7 @@ impl Studio {
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
             .bg(rgb(theme.panel))
-            .p_2()
+            .when_else(compact, |list| list.p_1(), |list| list.p_2())
             .gap(px(2.))
             .border_color(rgb(theme.border))
             .children(rows)
@@ -717,6 +737,9 @@ impl Studio {
                 None => {
                     let text = results.text.clone();
                     self.reading(results, theme)
+                        .when(room < COMPACT_RESULTS_WIDTH, |reading| {
+                            reading.px_2().py_1()
+                        })
                         .child(
                             div()
                                 .id("result-value")
@@ -780,6 +803,7 @@ impl Studio {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
         let compact = room < 700.;
+        let narrow = room < COMPACT_RESULTS_WIDTH;
         let action = if compact {
             Button::Icon
         } else {
@@ -890,8 +914,7 @@ impl Studio {
         };
         div()
             .flex_none()
-            .px_4()
-            .py_2()
+            .when_else(narrow, |bar| bar.px_2().py_1(), |bar| bar.px_4().py_2())
             .child(
                 // The buttons go under the name where both do not fit.
                 div()
@@ -903,7 +926,9 @@ impl Studio {
                         div()
                             .flex()
                             .flex_1()
-                            .min_w(px(if compact {
+                            .min_w(px(if narrow && table.is_none() {
+                                0.
+                            } else if compact {
                                 (room - 2. * metrics::SPACE_16).clamp(0., 148.)
                             } else {
                                 220.
@@ -911,14 +936,16 @@ impl Studio {
                             .min_h_0()
                             .items_center()
                             .gap_2()
-                            .child(
-                                icon.glyph(if icon == Icon::Table {
-                                    theme.tone(Family::Table).ink
-                                } else {
-                                    theme.muted
-                                })
-                                .flex_none(),
-                            )
+                            .when(!narrow, |heading| {
+                                heading.child(
+                                    icon.glyph(if icon == Icon::Table {
+                                        theme.tone(Family::Table).ink
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .flex_none(),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -928,14 +955,14 @@ impl Studio {
                                             .id("result-heading")
                                             .tooltip(rail::status_tip(theme, &name))
                                             .debug_selector(move || selector)
-                                            .line_clamp(3)
+                                            .line_clamp(if narrow { 1 } else { 3 })
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(name),
                                     )
                                     .child(
                                         div()
                                             .debug_selector(|| "result-size".into())
-                                            .line_clamp(2)
+                                            .line_clamp(if narrow { 1 } else { 2 })
                                             .text_color(rgb(theme.muted))
                                             .text_size(px(metrics::CAPTION))
                                             .child(caption),

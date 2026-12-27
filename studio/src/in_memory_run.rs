@@ -2537,7 +2537,11 @@ mod tests {
                         && visible.size.height >= px(18.)
                         && visible.size.width == value.size.width
                         && visible.size.width > px(0.),
-                    "{width}x{height}: expected a full result line, got {visible:?} of {value:?}; +                     reading {reading:?}, viewer {viewer:?}, dock {dock:?}"
+                    "{locale:?} {width}x{height}: expected a full result line, got {visible:?} of {value:?}; \
+                     reading {reading:?}, viewer {viewer:?}, dock {dock:?}"
+                );
+                assert!(
+                    test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
                 );
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")
