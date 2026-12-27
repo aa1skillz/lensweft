@@ -504,7 +504,10 @@ impl Studio {
                 .key_context("CallText")
                 .on_action(cx.listener(
                     move |this, _: &crate::input::AcceptTextPart, window, cx| {
-                        if !this.call_text_key(true, &enter_field, window, cx) {
+                        if enter_field.focus_handle(cx).is_focused(window)
+                            && this.call_text(&enter_field, cx).is_some()
+                            && !this.call_text_key(true, &enter_field, window, cx)
+                        {
                             this.submit(window, cx);
                         }
                     },
