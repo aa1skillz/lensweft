@@ -6,7 +6,7 @@ use lensweft_editor::{
     Date,
     workflow::{
         BrowserLocator, ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral,
-        PdfPageList, TargetRef, WaitDurationMillis,
+        PdfPageList, TargetRef,
     },
 };
 
@@ -79,6 +79,9 @@ impl LiteralKind {
             | (Self::FilePath, Some(Input::FilePath(text))) => text.clone(),
             (Self::Boolean, Some(Input::Boolean(value))) => value.to_string(),
             (Self::Date, Some(Input::Date(date))) => date.to_string(),
+            (Self::BrowserTimeout { .. }, Some(Input::Duration(duration))) => {
+                duration.as_wire().to_owned()
+            }
             // Variable drafts are managed separately by the parent row. Never
             // prefill a literal from a reference or a different stored type.
             _ => String::new(),
@@ -187,11 +190,11 @@ impl LiteralKind {
                     .map(|paths| Some(Input::FilePathList(paths)))
             }
             Self::BrowserTimeout { required: false } if value.is_empty() => Ok(None),
-            Self::BrowserTimeout { .. } => value
+            Self::BrowserTimeout { required } => value
                 .parse::<u32>()
                 .ok()
-                .filter(|ms| (1..=3_600_000).contains(ms))
-                .and_then(|ms| WaitDurationMillis::new(ms).map(DurationLiteral::from_millis))
+                .filter(|ms| (if required { 1 } else { 0 }..=3_600_000).contains(ms))
+                .and_then(|_| DurationLiteral::from_wire(value))
                 .map(|duration| Some(Input::Duration(duration)))
                 .ok_or(Msg::Source(
                     "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
