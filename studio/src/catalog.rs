@@ -2884,7 +2884,7 @@ mod tests {
                     BROWSER_GET_TEXT_ID,
                     true,
                 ),
-                ("browser/session/Đóng trình duyệt", BROWSER_CLOSE_ID, true),
+                ("browser/session/browser.close", BROWSER_CLOSE_ID, true),
                 (
                     "Browser automation / Sessions & tabs / Launch browser",
                     BROWSER_LAUNCH_ID,
@@ -2928,6 +2928,15 @@ mod tests {
             }
             assert_eq!(filter.results("browser/navigation").len(), 4);
             assert_eq!(filter.results("Wait for element").len(), 2);
+            // Broad terms can span the action title and its localized taxonomy.
+            assert_eq!(
+                filter
+                    .results("browser/session/Đóng trình duyệt")
+                    .iter()
+                    .map(|entry| (entry.id, entry.version))
+                    .collect::<Vec<_>>(),
+                [(BROWSER_LAUNCH_ID, 1), (BROWSER_CLOSE_ID, 1)]
+            );
             filter.group = Some(Group::Desktop);
             assert!(filter.results("browser/navigation/reload").is_empty());
         }
