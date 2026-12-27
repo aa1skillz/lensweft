@@ -32385,11 +32385,24 @@ fn browser_shared_wait_fixture(path: &Path) {
 }
 
 #[cfg(debug_assertions)]
-fn browser_select_wait_pair(cx: &mut VisualTestContext) {
+fn browser_select_wait_pair(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     select(cx, 1);
-    let second = cx.debug_bounds("steps-title-wait_second").unwrap();
-    cx.simulate_click(second.center(), gpui::Modifiers::control());
+    studio.update_in(cx, |s, w, c| {
+        w.activate_window();
+        w.focus(&s.canvas_controls.borrow()["node-wait_step"].focus, c);
+    });
+    cx.simulate_keystrokes("shift-down");
     cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref().map(Id::as_str), Some("wait_step"));
+        assert_eq!(draft.additional_steps.len(), 1);
+        assert!(
+            draft
+                .additional_steps
+                .contains(&Id::new("wait_second").unwrap())
+        );
+    });
     assert!(cx.debug_bounds("shared-count").is_some());
 }
 
@@ -32451,7 +32464,7 @@ fn browser_wait_mounted_shared_edit_previews_typed_changes_and_undoes_once(
         assert_eq!((undone, depth), before);
     };
 
-    browser_select_wait_pair(cx);
+    browser_select_wait_pair(&studio, cx);
     click(cx, "shared-field-1");
     let [first, second] = browser_preview_labels(cx);
     assert!(first.ends_with("Test ID · Frame set → Test ID · Frame set"));
@@ -32489,7 +32502,7 @@ fn browser_wait_mounted_shared_edit_previews_typed_changes_and_undoes_once(
         Input::TargetRef(browser_wait_target(Some("staged_frame"), "staged_locator")),
     );
 
-    browser_select_wait_pair(cx);
+    browser_select_wait_pair(&studio, cx);
     click(cx, "shared-field-2");
     let [first, second] = browser_preview_labels(cx);
     assert!(first.ends_with("1000 ms → 1000 ms"));
