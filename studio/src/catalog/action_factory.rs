@@ -2,8 +2,8 @@
 //! Catalog membership is not visibility, binding-form support, or run authority.
 
 use lensweft_catalog::{
-    Availability, Entry as Descriptor, Field, Kind, Role, SYSTEM_CONFIRM_AUTHORING_VERSION,
-    SYSTEM_CONFIRM_ID, resolve,
+    Availability, Entry as Descriptor, Field, FieldType, Kind, Role,
+    SYSTEM_CONFIRM_AUTHORING_VERSION, SYSTEM_CONFIRM_ID, resolve,
 };
 
 use lensweft_catalog::{FILE_RENAME_AUTHORING_VERSION, FILE_RENAME_ID};

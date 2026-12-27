@@ -31983,8 +31983,8 @@ fn typed_pure_v2_selectors_keep_legacy_rows_and_reject_bad_literals(cx: &mut Tes
 }
 
 #[cfg(debug_assertions)]
-fn browser_wait_target(frame: Option<&str>, locator: &str) -> lensweft_editor::workflow::TargetRef {
-    use lensweft_editor::workflow::{BrowserLocator, TargetRef};
+fn browser_wait_target(frame: Option<&str>, locator: &str) -> lensweft_editor::TargetRef {
+    use lensweft_editor::{BrowserLocator, TargetRef};
 
     TargetRef::new(
         "https://fixture.invalid".into(),
@@ -31996,7 +31996,7 @@ fn browser_wait_target(frame: Option<&str>, locator: &str) -> lensweft_editor::w
 }
 
 #[cfg(debug_assertions)]
-fn browser_wait_bindings(target: lensweft_editor::workflow::TargetRef, timeout: &str) -> Bindings {
+fn browser_wait_bindings(target: lensweft_editor::TargetRef, timeout: &str) -> Bindings {
     use lensweft_editor::workflow::DurationLiteral;
 
     let mut bindings = Bindings::default();

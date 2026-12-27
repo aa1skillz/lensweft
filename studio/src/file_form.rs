@@ -1817,7 +1817,7 @@ impl BrowserTargetDraft {
     fn new(prior: Option<&Input>, theme: Theme, locale: Locale, cx: &mut Context<Studio>) -> Self {
         let (origin, tab, frame, kind, value, role, name) = match prior {
             Some(Input::TargetRef(target)) => match &target.locator {
-                lensweft_editor::workflow::BrowserLocator::TestId(value) => (
+                lensweft_editor::BrowserLocator::TestId(value) => (
                     target.origin.clone(),
                     target.tab.clone(),
                     target.frame.clone().unwrap_or_default(),
@@ -1826,7 +1826,7 @@ impl BrowserTargetDraft {
                     String::new(),
                     String::new(),
                 ),
-                lensweft_editor::workflow::BrowserLocator::Text(value) => (
+                lensweft_editor::BrowserLocator::Text(value) => (
                     target.origin.clone(),
                     target.tab.clone(),
                     target.frame.clone().unwrap_or_default(),
@@ -1835,7 +1835,7 @@ impl BrowserTargetDraft {
                     String::new(),
                     String::new(),
                 ),
-                lensweft_editor::workflow::BrowserLocator::RoleName { role, name } => (
+                lensweft_editor::BrowserLocator::RoleName { role, name } => (
                     target.origin.clone(),
                     target.tab.clone(),
                     target.frame.clone().unwrap_or_default(),
@@ -1855,7 +1855,7 @@ impl BrowserTargetDraft {
                 String::new(),
             ),
         };
-        let input = |value: &str, label: String| {
+        let input = |value: &str, label: &'static str| {
             cx.new(|cx| TextInput::single_line(theme, value, label, cx))
         };
         Self {
@@ -1878,7 +1878,7 @@ impl BrowserTargetDraft {
             ),
             role: input(&role, locale.label(Msg::Source("Role", "Role"))),
             name: input(
-                name,
+                &name,
                 locale.label(Msg::Source("Accessible name", "Tên truy cập")),
             ),
         }
@@ -1890,22 +1890,17 @@ impl BrowserTargetDraft {
         let frame = self.frame.read(cx).value();
         let value = self.value.read(cx).value();
         let locator = match kind.as_str() {
-            "Test ID" | "test_id" => lensweft_editor::workflow::BrowserLocator::TestId(value),
-            "Visible text" | "text" => lensweft_editor::workflow::BrowserLocator::Text(value),
-            "Role and name" | "role_name" => lensweft_editor::workflow::BrowserLocator::RoleName {
+            "Test ID" | "test_id" => lensweft_editor::BrowserLocator::TestId(value),
+            "Visible text" | "text" => lensweft_editor::BrowserLocator::Text(value),
+            "Role and name" | "role_name" => lensweft_editor::BrowserLocator::RoleName {
                 role: self.role.read(cx).value(),
                 name: self.name.read(cx).value(),
             },
             _ => return Err("Choose test_id, role_name, or text as the locator kind."),
         };
-        lensweft_editor::workflow::TargetRef::new(
-            origin,
-            tab,
-            (!frame.is_empty()).then_some(frame),
-            locator,
-        )
-        .map(Input::TargetRef)
-        .ok_or("Enter a valid browser target within the supported bounds.")
+        lensweft_editor::TargetRef::new(origin, tab, (!frame.is_empty()).then_some(frame), locator)
+            .map(Input::TargetRef)
+            .ok_or("Enter a valid browser target within the supported bounds.")
     }
 }
 
@@ -10056,7 +10051,7 @@ impl Studio {
                     target.kind.clone(),
                     target.value.clone(),
                 ];
-                if matches!(kind.as_str(), "Role and name" | "role_name") {
+                if kind == "Role and name" || kind == "role_name" {
                     controls.push(target.role.clone());
                     controls.push(target.name.clone());
                 }

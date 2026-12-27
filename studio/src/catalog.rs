@@ -1806,13 +1806,17 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Input, "profile", Text, true) => Msg::Source("Browser profile", "Hồ sơ trình duyệt"),
         (Input, "headless", Boolean, true) => Msg::Source("Run headless", "Chạy không giao diện"),
         (Input, "url", Text, true) => Msg::Source("URL", "URL"),
-        (Input, "target", TargetRef, true) => Msg::Source("Web target", "Mục tiêu web"),
-        (Input, "timeout", Duration, true) => Msg::Source("Timeout", "Thời hạn"),
+        (Role::Input, "target", FieldType::TargetRef, true) => {
+            Msg::Source("Web target", "Mục tiêu web")
+        }
+        (Role::Input, "timeout", FieldType::Duration, true) => Msg::Source("Timeout", "Thời hạn"),
         (Input, "condition", Text, false) => Msg::Source("Condition", "Điều kiện"),
         (Input, "expected", Text, false) => Msg::Source("Expected text", "Văn bản mong đợi"),
-        (Input, "stable_ms", Duration, false) => Msg::Source("Stable for", "Ổn định trong"),
-        (Output, "session", BrowserSession, true)
-        | (VariableInput, "session", BrowserSession, true) => {
+        (Role::Input, "stable_ms", FieldType::Duration, false) => {
+            Msg::Source("Stable for", "Ổn định trong")
+        }
+        (Role::Output, "session", FieldType::BrowserSession, true)
+        | (Role::VariableInput, "session", FieldType::BrowserSession, true) => {
             Msg::Source("Browser session", "Phiên trình duyệt")
         }
         (Output, "record", Record, true) => Msg::Source("Record", "Bản ghi"),
