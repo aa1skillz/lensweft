@@ -438,6 +438,81 @@ fn log_brace_compact_inactive_literals_wrap_and_reopen_in_full(app: &mut TestApp
     assert_eq!(saved_snapshot(&studio, cx), before);
 }
 
+fn mount_multiline_log_edit(
+    app: &mut TestAppContext,
+) -> (Entity<Studio>, &mut VisualTestContext, String) {
+    let (studio, cx) = mount(
+        app,
+        json!([{"id":"team","name":"Team","type":"Text","scope":"input"}]),
+        json!([]),
+    );
+    drag_log_to_canvas(&studio, cx);
+    cx.simulate_input("Seed");
+    draw(cx);
+    click(cx, "commit-insert");
+    log_on_card(&studio, cx);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+
+    let literal = format!("Hello{}", "\n".repeat(20));
+    cx.update(|_, c| c.write_to_clipboard(ClipboardItem::new_string(literal.clone())));
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
+    cx.simulate_input("{Team");
+    draw(cx);
+    assert!(cx.debug_bounds("log-choice-0").is_some());
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    (studio, cx, literal)
+}
+
+#[gpui::test]
+fn log_brace_compact_multiline_literal_keeps_controls_and_exact_input(app: &mut TestAppContext) {
+    let (studio, cx, literal) = mount_multiline_log_edit(app);
+    let before = saved_snapshot(&studio, cx);
+    let word = cx.debug_bounds("log-word-0").unwrap();
+    let label = cx.debug_bounds("log-word-label-0").unwrap();
+    let field = cx.debug_bounds("mixed-log-field").unwrap();
+    assert!(label.is_contained_within(&word), "{label:?} in {word:?}");
+    assert!(word.is_contained_within(&field), "{word:?} in {field:?}");
+    assert!(
+        label.size.height <= px(3. * metrics::BODY_LINE),
+        "{label:?}"
+    );
+    assert_log_control_visible(cx, "properties-scroll", "log-text-slot");
+    cx.update(|window, app| {
+        let edit = studio.read(app).property.as_ref().unwrap();
+        assert!(edit.input.focus_handle(app).is_focused(window));
+        assert_eq!(edit.input.read(app).value(), "");
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Remove Team"));
+    });
+
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    assert_log_control_visible(cx, "properties-scroll", "log-chip-0");
+    cx.update(|window, app| {
+        let log = studio
+            .read(app)
+            .property
+            .as_ref()
+            .unwrap()
+            .log
+            .as_ref()
+            .unwrap();
+        assert!(log.control(Change::Remove(0)).is_focused(window));
+    });
+
+    cx.simulate_keystrokes("shift-tab enter");
+    draw(cx);
+    assert_log_control_visible(cx, "properties-scroll", "log-text-slot");
+    cx.update(|window, app| {
+        let edit = studio.read(app).property.as_ref().unwrap();
+        assert!(edit.input.focus_handle(app).is_focused(window));
+        assert_eq!(edit.input.read(app).value(), literal);
+    });
+    assert_eq!(saved_snapshot(&studio, cx), before);
+}
+
 fn assert_log_control_visible(
     cx: &mut VisualTestContext,
     scroll: &'static str,
