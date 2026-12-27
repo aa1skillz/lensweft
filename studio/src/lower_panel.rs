@@ -504,9 +504,6 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let Some(tab) = self.lower_tab() else {
-            return div().size_full();
-        };
         div()
             .id("right-panel-content")
             .debug_selector(|| "right-panel-content".into())
@@ -518,7 +515,10 @@ impl Studio {
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
             .child(self.dock_bar(theme, cx))
-            .child(self.lower_view(tab, width, theme, cx))
+            .children(
+                self.lower_tab()
+                    .map(|tab| self.lower_view(tab, width, theme, cx)),
+            )
     }
 
     /// Choosing a row manually pins this panel. Unpin to resume following
