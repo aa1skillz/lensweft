@@ -94,7 +94,7 @@ impl Studio {
         ]
         .map(|(port, id)| {
             let button = p
-                .button(id, Button::Quiet, port.title(self.locale), Some(Icon::Plus))
+                .button(id, Button::Quiet, port.title(self.locale), None)
                 .debug_selector(move || id.into())
                 .track_focus(&page.add_ports[port.index()]);
             in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
@@ -371,6 +371,7 @@ impl Studio {
         let button = Parts::new(theme, Density::Compact)
             .button("data-delete-port", Button::Quiet, label, None)
             .debug_selector(|| "data-delete-port".into())
+            .flex_none()
             .track_focus(&page.delete_port);
         Some(in_memory_run::pressed(button, cx, move |s, w, c| {
             s.confirm_remove_port(&id, w, c)

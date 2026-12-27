@@ -670,6 +670,7 @@ impl Studio {
                                 .child(words),
                         ),
                     )
+                    .children(self.delete_port_button(page, variable, theme, cx))
                     .when(table, |head| {
                         head.child(
                             parts
@@ -679,10 +680,6 @@ impl Studio {
                                 .child(tab(false, "data-columns", say(locale, "Columns", "Cột"))),
                         )
                     }),
-            )
-            .children(
-                self.delete_port_button(page, variable, theme, cx)
-                    .map(|button| button.self_start()),
             )
     }
 
@@ -764,7 +761,7 @@ impl Studio {
         }
         let kind = type_words(variable.ty, locale);
         let draft = self.document.editable();
-        match draft.map(|draft| super::part(draft.document(), variable)) {
+        let words = match draft.map(|draft| super::part(draft.document(), variable)) {
             Some(Part::Config) => {
                 let saved = say(locale, "saved default", "giá trị mặc định lưu sẵn");
                 format!("{kind}, {saved}")
@@ -774,6 +771,14 @@ impl Studio {
                 format!("{kind}, {asked}")
             }
             _ => kind.into(),
+        };
+        if variable.scope == Scope::Input && self.last_run().is_none() {
+            format!(
+                "{words} · {}",
+                say(locale, "No run yet.", "Chưa có lượt chạy.")
+            )
+        } else {
+            words
         }
     }
 
@@ -875,6 +880,12 @@ impl Studio {
                     )
                     .child(plain("data-value", value).pt_1())
                     .into_any_element(),
+                None if variable.scope == Scope::Input
+                    && variable.ty != Scalar::DataTable
+                    && self.last_run().is_none() =>
+                {
+                    div().into_any_element()
+                }
                 None => {
                     let words = match variable.ty {
                         _ if self.last_run().is_some() => say(
@@ -887,9 +898,6 @@ impl Studio {
                             "Run the workflow to see its columns and rows.",
                             "Hãy chạy quy trình để xem các cột và hàng.",
                         ),
-                        _ if variable.scope == Scope::Input => {
-                            say(locale, "No run yet.", "Chưa có lượt chạy.")
-                        }
                         _ => say(
                             locale,
                             "Run the workflow to see what is in it.",
@@ -1118,7 +1126,7 @@ impl Studio {
             .px_4()
             .pt_1()
             .children(column);
-        let parts = [
+        let mut parts = [
             (
                 say(locale, "Comes from", "Đến từ"),
                 uses.map(|uses| &uses.writers),
@@ -1130,18 +1138,23 @@ impl Studio {
                 "data-by",
             ),
         ];
-        for (at, (words, steps, id)) in parts.into_iter().enumerate() {
+        if variable.scope == Scope::Input {
+            parts.swap(0, 1);
+        }
+        for (words, steps, id) in parts {
             around = around.child(heading(words, theme).pt_3());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
-                let none = match (at, part(draft.document(), variable)) {
-                    (0, Part::Config) => say(locale, "The value saved here.", "Giá trị lưu ở đây."),
-                    (0, Part::Asked) => say(
+                let none = match (id, part(draft.document(), variable)) {
+                    ("data-from", Part::Config) => {
+                        say(locale, "The value saved here.", "Giá trị lưu ở đây.")
+                    }
+                    ("data-from", Part::Asked) => say(
                         locale,
                         "You give it when the workflow runs.",
                         "Bạn nhập khi quy trình chạy.",
                     ),
-                    (0, _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
+                    ("data-from", _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
                     _ => say(locale, "No step uses it.", "Chưa có bước nào dùng."),
                 };
                 around = around.child(

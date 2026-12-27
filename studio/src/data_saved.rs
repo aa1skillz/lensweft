@@ -470,7 +470,8 @@ impl Studio {
                 .flex_none()
                 .flex_col()
                 .gap_2()
-                .p_4()
+                .px_4()
+                .py_2()
                 .child(view::heading(title, theme))
                 .child(
                     div()
