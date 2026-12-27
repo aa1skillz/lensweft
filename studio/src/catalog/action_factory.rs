@@ -945,6 +945,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn browser_close_factory_requires_the_exact_session_input() {
+        use crate::catalog::BROWSER_CLOSE_ID;
+        use lensweft_editor::{Scalar, Scope};
+
+        let factory = present(v1(BROWSER_CLOSE_ID)).unwrap();
+        let rows = factory.browser_insert_fields().unwrap();
+        let [session] = rows.as_slice() else {
+            panic!("Close browser requires one canonical session field");
+        };
+        let local = Variable {
+            id: Id::new("session").unwrap(),
+            name: "Browser session".into(),
+            ty: Scalar::BrowserSession,
+            scope: Scope::Local,
+        };
+        let bind = |value| Bindings {
+            inputs: [(session.key.into(), value)].into(),
+            ..Default::default()
+        };
+        let bindings = bind(Input::Variable(local.id.clone()));
+        let prepare = |variables: &[Variable]| {
+            factory.prepare_browser_insertion(&rows, bindings.clone(), variables)
+        };
+        let variables = std::slice::from_ref(&local);
+        assert_eq!(
+            prepare(variables).unwrap(),
+            Action::catalog(BROWSER_CLOSE_ID, 1, bindings.clone()).unwrap()
+        );
+        assert!(prepare(&[]).is_none());
+        assert!(prepare(&[local.clone(), local.clone()]).is_none());
+        for wrong in [
+            Variable {
+                scope: Scope::Input,
+                ..local.clone()
+            },
+            Variable {
+                ty: Scalar::Text,
+                ..local.clone()
+            },
+        ] {
+            assert!(prepare(&[wrong]).is_none());
+        }
+        let detached = Field {
+            key: session.key,
+            role: Role::VariableInput,
+            ty: FieldType::BrowserSession,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(
+            factory
+                .prepare_browser_insertion(&[&detached], bindings, variables)
+                .is_none()
+        );
+        assert!(
+            factory
+                .prepare_browser_insertion(&rows, bind(Input::Text("session".into())), variables)
+                .is_none()
+        );
+    }
+
     fn v1(id: &str) -> ActionIdentity<'_> {
         ActionIdentity { id, version: 1 }
     }
