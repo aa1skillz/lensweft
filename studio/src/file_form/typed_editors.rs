@@ -974,6 +974,30 @@ mod tests {
     use super::*;
     use lensweft_catalog::Choices;
 
+    #[test]
+    fn browser_target_literal_stays_typed_and_rejects_unsupported_origins() {
+        let raw = r#"{"origin":"https://example.test","tab":"main","frame":null,"locator":{"kind":"role_name","role":"heading","name":"Invoices"}}"#;
+        let Input::TargetRef(target) = LiteralKind::BrowserTarget.parse(raw).unwrap().unwrap()
+        else {
+            panic!("browser target literal must remain typed")
+        };
+        assert!(target.is_valid());
+        assert!(LiteralKind::BrowserTarget
+            .parse(r#"{"origin":"http://example.test","tab":"main","frame":null,"locator":{"kind":"text","value":"Invoices"}}"#)
+            .is_err());
+    }
+
+    #[test]
+    fn browser_wait_timeout_keeps_optional_stable_ms_omittable_and_bounded() {
+        let optional = LiteralKind::BrowserTimeout { required: false };
+        assert_eq!(optional.parse(""), Ok(None));
+        assert!(optional.parse("3600001").is_err());
+        assert!(matches!(
+            LiteralKind::BrowserTimeout { required: true }.parse("1000"),
+            Ok(Some(Input::Duration(_)))
+        ));
+    }
+
     fn kind(key: &'static str, ty: FieldType, required: bool) -> LiteralKind {
         LiteralKind::for_field(&Field {
             key,
