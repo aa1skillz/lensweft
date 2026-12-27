@@ -22003,7 +22003,7 @@ fn trim_insert_existing_text_retries_at_wire_limit_and_reopens_in_memory(cx: &mu
 
 #[cfg(debug_assertions)]
 fn factory_parse_json_syntax_journey(cx: &mut TestAppContext, locale: Locale) {
-    use gpui::EntityInputHandler;
+    use gpui::{ClipboardItem, EntityInputHandler};
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
 
     let (studio, cx) = setup(cx);
@@ -22041,9 +22041,16 @@ fn factory_parse_json_syntax_journey(cx: &mut TestAppContext, locale: Locale) {
     assert_eq!(snapshot(&studio, cx), before);
 
     let fit = format!("{}null", " ".repeat(2044));
-    replace(cx, &fit);
+    cx.write_to_clipboard(ClipboardItem::new_string(fit.clone()));
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
+    cx.run_until_parked();
     status(cx, Some(locale.label(Msg::JsonLiteralNull)));
-    replace(cx, &format!(" {fit}"));
+    cx.simulate_keystrokes("home space");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, c| {
+        let input = binding_form(s).rows[0].literal().unwrap().read(c);
+        assert_eq!(input.value(), format!(" {fit}"));
+    });
     status(cx, Some(locale.label(Msg::JsonLiteralNotCheckedLarge)));
 
     replace(cx, "null");
