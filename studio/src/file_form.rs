@@ -1803,6 +1803,97 @@ fn text_literal_refusal(
     Some(required(blank, locale))
 }
 
+struct BrowserTargetDraft {
+    origin: Entity<TextInput>,
+    tab: Entity<TextInput>,
+    kind: Entity<TextInput>,
+    value: Entity<TextInput>,
+    role: Entity<TextInput>,
+    name: Entity<TextInput>,
+}
+
+impl BrowserTargetDraft {
+    fn new(prior: Option<&Input>, theme: Theme, locale: Locale, cx: &mut Context<Studio>) -> Self {
+        let (origin, tab, kind, value, role, name) = match prior {
+            Some(Input::TargetRef(target)) => match &target.locator {
+                lensweft_editor::workflow::BrowserLocator::TestId(value) => (
+                    target.origin.clone(),
+                    target.tab.clone(),
+                    "test_id".to_owned(),
+                    value.clone(),
+                    String::new(),
+                    String::new(),
+                ),
+                lensweft_editor::workflow::BrowserLocator::Text(value) => (
+                    target.origin.clone(),
+                    target.tab.clone(),
+                    "text".to_owned(),
+                    value.clone(),
+                    String::new(),
+                    String::new(),
+                ),
+                lensweft_editor::workflow::BrowserLocator::RoleName { role, name } => (
+                    target.origin.clone(),
+                    target.tab.clone(),
+                    "role_name".to_owned(),
+                    String::new(),
+                    role.clone(),
+                    name.clone(),
+                ),
+            },
+            _ => (
+                String::new(),
+                String::new(),
+                "test_id".to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
+        let input = |value: &str, label: String| {
+            cx.new(|cx| TextInput::single_line(theme, value, label, cx))
+        };
+        Self {
+            origin: input(&origin, locale.label(Msg::Source("Origin", "Nguồn"))),
+            tab: input(&tab, locale.label(Msg::Source("Tab", "Tab"))),
+            kind: input(
+                kind,
+                locale.label(Msg::Source(
+                    "Locator kind: test_id, role_name, or text",
+                    "Loại locator: test_id, role_name hoặc text",
+                )),
+            ),
+            value: input(
+                value,
+                locale.label(Msg::Source("Locator value", "Giá trị locator")),
+            ),
+            role: input(&role, locale.label(Msg::Source("Role", "Role"))),
+            name: input(
+                name,
+                locale.label(Msg::Source("Accessible name", "Tên truy cập")),
+            ),
+        }
+    }
+    fn parse(&self, cx: &App) -> Result<Input, &'static str> {
+        let origin = self.origin.read(cx).value();
+        let tab = self.tab.read(cx).value();
+        let kind = self.kind.read(cx).value();
+        let value = self.value.read(cx).value();
+        let locator = match kind.as_str() {
+            "test_id" => lensweft_editor::workflow::BrowserLocator::TestId(value),
+            "text" => lensweft_editor::workflow::BrowserLocator::Text(value),
+            "role_name" => lensweft_editor::workflow::BrowserLocator::RoleName {
+                role: self.role.read(cx).value(),
+                name: self.name.read(cx).value(),
+            },
+            _ => return Err("Choose test_id, role_name, or text as the locator kind."),
+        };
+        lensweft_editor::workflow::TargetRef::new(origin, tab, None, locator)
+            .map(Input::TargetRef)
+            .ok_or("Enter a valid browser target within the supported bounds.")
+    }
+}
+
 struct Row {
     options: &'static [&'static str],
     read_choice_original: Option<Input>,
@@ -1812,6 +1903,7 @@ struct Row {
     date_destination_scopes: Option<HashMap<Id, &'static str>>,
     lookup_destination_scopes: Option<HashMap<Id, &'static str>>,
     input: Option<LiteralEditor>,
+    browser_target: Option<BrowserTargetDraft>,
     choices: Vec<(Id, String)>,
     index: usize,
     focus: FocusHandle,
@@ -1840,12 +1932,15 @@ impl Row {
         } else {
             None
         };
+        let prior_input = current.and_then(|b| b.inputs.get(key));
+        let browser_target = (field.ty == FieldType::TargetRef && field.role == FieldRole::Input)
+            .then(|| BrowserTargetDraft::new(prior_input, theme, locale, cx));
         let input = if field.role == FieldRole::Input {
-            let prior = current.and_then(|b| b.inputs.get(key));
+            let prior = prior_input;
             if let Some(Input::Variable(id)) = prior {
                 selected = Some(id);
             }
-            (!rename_source_field(field))
+            (!rename_source_field(field) && field.ty != FieldType::TargetRef)
                 .then(|| LiteralEditor::new(field, prior, theme, locale, cx))
                 .flatten()
         } else {
@@ -1895,6 +1990,7 @@ impl Row {
             date_destination_scopes,
             lookup_destination_scopes: None,
             input,
+            browser_target,
             choices,
             index,
             focus: cx.focus_handle().tab_stop(true),
@@ -2004,6 +2100,16 @@ impl Row {
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
         let key = self.field.key;
+        if let Some(target) = &self.browser_target {
+            return Ok(Change::Input {
+                key: key.into(),
+                value: Some(
+                    target
+                        .parse(cx)
+                        .map_err(|msg| locale.label(Msg::Source(msg, msg)))?,
+                ),
+            });
+        }
         if let Some(local) = self.active_local() {
             return Ok(Change::Output {
                 key: key.into(),
@@ -9921,6 +10027,31 @@ impl Studio {
                             .child(scope),
                     );
                 }
+            } else if let Some(target) = &row.browser_target {
+                let controls = [
+                    target.origin.clone(),
+                    target.tab.clone(),
+                    target.kind.clone(),
+                    target.value.clone(),
+                    target.role.clone(),
+                    target.name.clone(),
+                ];
+                let mut editor = div()
+                    .debug_selector(|| "browser-target-structured-controls".into())
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .min_w_0();
+                for (index, control) in controls.into_iter().enumerate() {
+                    editor = editor.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .child(control)
+                            .debug_selector(move || format!("browser-target-control-{index}")),
+                    );
+                }
+                line = line.child(editor);
             } else if row.input.is_none() {
                 line = line.child(div().text_color(rgb(theme.danger)).child(
                     if form.entry.typed_pure_form() && row.field.ty == FieldType::Any {
@@ -10185,6 +10316,24 @@ impl Studio {
                         row.debug_selector(|| "wait-v2-duration".into())
                     })
                     .child(input.clone());
+                if let Some(controls) = input.read(cx).browser_controls() {
+                    let mut browser_controls = div()
+                        .debug_selector(|| "browser-target-structured-controls".into())
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .min_w_0();
+                    for (index, control) in controls.into_iter().enumerate() {
+                        browser_controls = browser_controls.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(120.))
+                                .child(control.clone())
+                                .debug_selector(move || format!("browser-target-control-{index}")),
+                        );
+                    }
+                    line = line.child(browser_controls);
+                }
                 line = match self.path_browse_button(form, i, theme, cx) {
                     Some(browse) => line
                         .child(
