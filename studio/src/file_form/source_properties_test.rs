@@ -113,11 +113,43 @@ fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
                 .is_none()
         )
     });
+    assert!(cx.debug_bounds("log-choice-0").is_none());
     cx.simulate_input("{");
     settle(cx);
     click(cx, "cancel-message");
     studio.read_with(cx, |s, _| assert!(s.property.is_none()));
     assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
+fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx, team) = log_with_team(app);
+    click(cx, "edit-message");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("A{tea");
+    settle(cx);
+    assert!(cx.debug_bounds("log-choice-0").is_some());
+
+    cx.simulate_keystrokes("home");
+    click(cx, "log-choice-0");
+    studio.read_with(cx, |s, c| {
+        let edit = s.property.as_ref().unwrap();
+        assert_eq!(edit.input.read(c).value(), "A{tea");
+        assert!(edit.log.as_ref().unwrap().chips.is_empty());
+    });
+
+    cx.simulate_input("{tea");
+    settle(cx);
+    click(cx, "log-choice-0");
+    studio.read_with(cx, |s, _| {
+        use lensweft_editor::MessagePart::{Literal, Text};
+        assert_eq!(
+            crate::studio::log_parts::saved(s.document.editable().unwrap()).unwrap(),
+            &[Literal("A{tea".into()), Text(team)]
+        );
+    });
 }
 
 #[gpui::test]

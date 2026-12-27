@@ -129,6 +129,7 @@ impl Editor {
                 Some((part, label))
             })
             .collect();
+        let watched_input = input.clone();
         Self {
             visit: Rc::new(()),
             active: chips.len(),
@@ -140,7 +141,18 @@ impl Editor {
             choices,
             session,
             open: false,
-            _watch: TextInput::observe_committed_changes(input, cx, |_, cx| cx.notify()),
+            _watch: TextInput::observe_query_changes(input, cx, move |studio, cx| {
+                if let Some(edit) = studio
+                    .property
+                    .as_mut()
+                    .filter(|edit| edit.input == watched_input)
+                {
+                    if let Some(log) = edit.log.as_mut() {
+                        log.visit = Rc::new(());
+                    }
+                }
+                cx.notify();
+            }),
         }
     }
 

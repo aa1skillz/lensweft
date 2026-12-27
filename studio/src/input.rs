@@ -348,6 +348,33 @@ impl TextInput {
         })
     }
 
+    pub(super) fn observe_query_changes<T: 'static>(
+        field: &Entity<Self>,
+        cx: &mut Context<T>,
+        mut on_change: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> gpui::Subscription {
+        let mut prior_content = field.read(cx).content.clone();
+        let mut prior_query = field
+            .read(cx)
+            .typed_query()
+            .map(|(start, query)| (start, query.to_owned()));
+        cx.observe(field, move |host, field, cx| {
+            let input = field.read(cx);
+            if input.is_composing() {
+                return;
+            }
+            let query = input
+                .typed_query()
+                .map(|(start, query)| (start, query.to_owned()));
+            if input.content == prior_content && query == prior_query {
+                return;
+            }
+            prior_content = input.content.clone();
+            prior_query = query;
+            on_change(host, cx);
+        })
+    }
+
     pub fn is_composing(&self) -> bool {
         self.marked_range.is_some()
     }
