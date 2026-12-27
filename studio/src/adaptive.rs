@@ -99,10 +99,11 @@ impl Studio {
     pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
             _ if self.check_open() => self.check_focus(),
-            Some(Node::Action {
-                action: Action::Log { .. },
-                ..
-            }) => &self.message_focus,
+            Some(Node::Action { action, .. })
+                if (action.id(), action.version()) == (LOG.id, LOG.version) =>
+            {
+                &self.message_focus
+            }
             Some(Node::Action { action, .. })
                 if self.offers_table_edit(action)
                     || self.offers_text_edit(action)
@@ -112,9 +113,8 @@ impl Studio {
             {
                 &self.edit_all_focus
             }
-            // A Log bound to a variable shows only its source button.
             Some(Node::Action { action, .. })
-                if binding_entry(action).is_some() || action.id() == crate::catalog::LOG.id =>
+                if binding_entry(action).is_some() || action.id() == LOG.id =>
             {
                 &self.file_focus[0]
             }

@@ -791,30 +791,9 @@ struct MessageEdit {
 enum Phase {
     Search(Rc<ActionSearch>),
     Bindings(Box<BindingForm>),
-    Configure(&'static Entry, Entity<TextInput>),
+    Configure(&'static Entry, Box<log_parts::Insert>),
     Loop(Box<loop_form::LoopForm>),
     Call(Box<call_form::CallForm>),
-}
-
-impl Phase {
-    fn configure(
-        entry: &'static Entry,
-        theme: Theme,
-        locale: Locale,
-        cx: &mut Context<Studio>,
-    ) -> Self {
-        Phase::Configure(
-            entry,
-            cx.new(|cx| {
-                TextInput::new(
-                    theme,
-                    locale.label(Msg::EnterMessage),
-                    locale.label(Msg::MessageRequired),
-                    cx,
-                )
-            }),
-        )
-    }
 }
 
 struct Picker {
@@ -858,7 +837,7 @@ impl Focusable for Phase {
         match self {
             Self::Search(search) => search.focus_handle(cx),
             Self::Bindings(form) => form.controls(cx)[0].clone(),
-            Self::Configure(_, input) => input.focus_handle(cx),
+            Self::Configure(_, form) => form.input.focus_handle(cx),
             Self::Loop(form) => form.first_focus(cx),
             Self::Call(form) => form.first_focus(),
         }
@@ -883,7 +862,7 @@ impl Picker {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
             Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => "",
-            Phase::Configure(_, input) => input.read(cx).value(),
+            Phase::Configure(_, form) => form.input.read(cx).value(),
         }
     }
 
@@ -897,7 +876,7 @@ impl Picker {
         match &self.phase {
             Phase::Search(search) => search.is_composing(cx),
             Phase::Bindings(form) => form.composing(cx),
-            Phase::Configure(_, input) => input.read(cx).is_composing(),
+            Phase::Configure(_, form) => form.input.read(cx).is_composing(),
             Phase::Loop(form) => form.is_composing(cx),
             Phase::Call(form) => form.is_composing(cx),
         }
@@ -905,13 +884,12 @@ impl Picker {
 
     fn field(&self, theme: Theme) -> AnyElement {
         match &self.phase {
-            Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => {
-                unreachable!("binding fields render together")
+            Phase::Bindings(_) | Phase::Configure(..) | Phase::Loop(_) | Phase::Call(_) => {
+                unreachable!("configuration fields render together")
             }
             Phase::Search(search) => search
                 .field(self.filter.locale, theme, "lensweft.action-picker.search")
                 .into_any_element(),
-            Phase::Configure(_, input) => input.clone().into_any_element(),
         }
     }
 
@@ -1831,7 +1809,17 @@ impl Studio {
         let phase = if search {
             Phase::Search(Rc::new(ActionSearch::new(cx)))
         } else {
-            Phase::configure(&LOG, theme, self.locale, cx)
+            let draft = self.document.editable().expect("editable picker target");
+            Phase::Configure(
+                &LOG,
+                Box::new(log_parts::Insert::new(
+                    draft,
+                    &target,
+                    self.document_session.clone(),
+                    (theme, self.locale),
+                    cx,
+                )),
+            )
         };
         let restore_panel = [Panel::Actions, Panel::Properties]
             .into_iter()
@@ -2100,7 +2088,19 @@ impl Studio {
         else {
             return;
         };
-        picker.phase = Phase::configure(entry, theme, picker.filter.locale, cx);
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        picker.phase = Phase::Configure(
+            entry,
+            Box::new(log_parts::Insert::new(
+                draft,
+                &picker.target,
+                self.document_session.clone(),
+                (theme, picker.filter.locale),
+                cx,
+            )),
+        );
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -2198,17 +2198,23 @@ impl Studio {
             }
             return;
         }
-        let Phase::Configure(entry, input) = &picker.phase else {
+        let Phase::Configure(entry, form) = &picker.phase else {
             return;
         };
-        let input = input.read(cx);
-        if input.is_composing() {
+        if form.input.read(cx).is_composing() {
             return;
         }
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        match draft.insert(&picker.target, entry, input.value()) {
+        match form.apply(
+            entry,
+            draft,
+            &picker.target,
+            &self.document_session,
+            picker.filter.locale,
+            cx,
+        ) {
             Ok(()) => {
                 self.set_notice(Msg::AddedLog, false);
                 self.close_picker(window, cx);
@@ -2317,13 +2323,20 @@ impl Studio {
         }
         if let Some(edit) = &self.property {
             let input = edit.input.focus_handle(cx);
-            let mut controls = edit
-                .file_info
+            let log_stops = edit
+                .log
                 .as_ref()
-                .map_or_else(|| vec![&input], |edit| edit.focus_controls(&input, window));
-            if let Some(log) = &edit.log {
-                controls.extend(log.focus_order(window));
-            }
+                .map(|log| log.field_order(&edit.input, cx));
+            let mut controls = if let Some(stops) = &log_stops {
+                stops
+                    .iter()
+                    .filter(|stop| stop.is_rendered(window))
+                    .collect()
+            } else {
+                edit.file_info
+                    .as_ref()
+                    .map_or_else(|| vec![&input], |edit| edit.focus_controls(&input, window))
+            };
             controls.extend([&edit.cancel, &edit.apply]);
             let navigation =
                 edit.json.as_ref().map(|pin| &pin.navigation).filter(|nav| {
@@ -2333,6 +2346,10 @@ impl Studio {
                 controls.push(&nav.jump);
             }
             cycle(&controls, window, cx);
+            if let Some(log) = &edit.log {
+                log.reveal_focus(&edit.input, window, cx);
+                cx.notify();
+            }
             if let Some(nav) = navigation
                 && nav.jump.is_focused(window)
             {
@@ -2395,7 +2412,7 @@ impl Studio {
                     controls.extend(picker.search_stops(window, cx));
                     controls
                 }
-                Phase::Configure(_, input) => vec![input.focus_handle(cx)],
+                Phase::Configure(_, form) => form.editor.field_order(&form.input, cx),
                 Phase::Bindings(form) => form.controls(cx),
                 Phase::Loop(form) => form.controls(cx),
                 Phase::Call(form) => form.controls(cx),
@@ -2419,6 +2436,9 @@ impl Studio {
                     self.reveal_picker_result(picker, &results, index);
                     cx.notify();
                 }
+            } else if let Phase::Configure(_, form) = &picker.phase {
+                form.editor.reveal_focus(&form.input, window, cx);
+                cx.notify();
             } else if let Phase::Bindings(form) = &picker.phase {
                 form.reveal_focus(window, cx);
                 cx.notify();
@@ -2469,7 +2489,10 @@ impl Studio {
 
     /// Bring a control of Properties into view, moving no more than needed.
     fn scroll_properties_to(&self, target: Bounds<Pixels>, window: &mut Window) {
-        let scroll = &self.binding_scroll.scroll;
+        Self::scroll_to_control(&self.binding_scroll.scroll, target, window);
+    }
+
+    fn scroll_to_control(scroll: &ScrollHandle, target: Bounds<Pixels>, window: &mut Window) {
         let viewport = scroll.bounds();
         let offset = scroll.offset();
         let dy = if target.top() < viewport.top() {
@@ -2792,7 +2815,7 @@ impl Studio {
         let tail;
         let (target, value, json_output) = if let Some((target, value)) = draft.message_target() {
             (target, value, None)
-        } else if let Some(parts) = log_parts::saved(draft)
+        } else if let Some(parts) = log_parts::editing_parts(draft)
             && let Some(target) = draft.binding_target()
         {
             let start = parts
@@ -2842,8 +2865,9 @@ impl Studio {
                     self.locale.label(Msg::EnterMessage),
                     self.locale.label(Msg::MessageRequired),
                     cx,
-                );
-                input.set_inline_slot(log_parts::saved(draft).is_some());
+                )
+                .with_log_query();
+                input.set_inline_slot(log_parts::editing_parts(draft).is_some());
                 input
             })
         };
@@ -3358,12 +3382,12 @@ impl Studio {
                 .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
-        let content = if let Some(parts) = log_parts::saved(draft) {
+        let content = if let Some(parts) = log_parts::editing_parts(draft) {
             div()
                 .p_3()
                 .child(self.step_heading(draft, &LOG, theme, cx))
                 .child(self.message_field(
-                    &log_parts::summary(draft, parts, self.locale),
+                    &log_parts::summary(draft, &parts, self.locale),
                     theme,
                     draft,
                     false,
@@ -5456,11 +5480,18 @@ impl Studio {
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
                 _ => form,
             })
-            .when(matches!(picker.phase, Phase::Configure(..)), |form| {
-                form.child(
+            .map(|body| {
+                let Phase::Configure(_, form) = &picker.phase else {
+                    return body;
+                };
+                body.child(
                     div()
+                        .id("log-add-fields")
                         .flex()
                         .flex_col()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&form.scroll)
                         .gap_2()
                         .p_3()
                         .child(
@@ -5486,7 +5517,7 @@ impl Studio {
                                     locale.label(Msg::Required)
                                 )),
                         )
-                        .child(picker.field(theme)),
+                        .child(self.log_insert_controls(form, theme, cx)),
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.
@@ -5566,11 +5597,18 @@ impl Studio {
                                     .track_focus(&picker.submit)
                                     .aria_label(commit.clone())
                                     .child(commit)
-                                    .on_click(
-                                        |_, window, cx| {
-                                            window.dispatch_action(Box::new(Submit), cx)
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            if matches!(
+                                                this.picker.as_ref().map(|picker| &picker.phase),
+                                                Some(Phase::Configure(..))
+                                            ) {
+                                                this.submit(window, cx);
+                                            } else {
+                                                window.dispatch_action(Box::new(Submit), cx);
+                                            }
                                         },
-                                    ),
+                                    )),
                                 )
                             },
                         ),
@@ -5932,7 +5970,11 @@ impl Studio {
             .on_action(
                 cx.listener(|this, _: &ChooseResult, window, cx| this.choose_result(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
+            .on_action(cx.listener(|this, _: &Submit, window, cx| {
+                if !this.log_picker_key(true, window, cx) {
+                    this.submit(window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &EditMessage, window, cx| this.edit_message(window, cx)),
             )

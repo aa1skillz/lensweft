@@ -32,6 +32,8 @@ impl Studio {
             return;
         };
         let id = node.id().clone();
+        let is_log = matches!(node, Node::Action { action, .. }
+            if (action.id(), action.version()) == (LOG.id, LOG.version));
         let is_condition = matches!(node, Node::IfV2 { .. });
         let is_loop = matches!(node, Node::ForEach { .. });
         let is_call = matches!(node, Node::Call { .. });
@@ -91,7 +93,11 @@ impl Studio {
             self.toggle_panel(Panel::Properties, w, c);
             self.drawer_from = Some(card);
         }
-        self.focus_properties_entry(w, c);
+        if is_log {
+            self.edit_message(w, c);
+        } else {
+            self.focus_properties_entry(w, c);
+        }
         c.notify();
     }
 
