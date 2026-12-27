@@ -1766,6 +1766,9 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
     if month_boundary_field(field) {
         return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
     }
+    if matches!((&field.role, field.key, &field.ty), (Role::Input, "condition", FieldType::Text)) {
+        return Some(Msg::Source("Condition", "Điều kiện"));
+    }
     if field.choices != Choices::Unspecified {
         return None;
     }
@@ -1810,7 +1813,6 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             Msg::Source("Web target", "Mục tiêu web")
         }
         (Role::Input, "timeout", FieldType::Duration, true) => Msg::Source("Timeout", "Thời hạn"),
-        (Input, "condition", Text, false) => Msg::Source("Condition", "Điều kiện"),
         (Input, "expected", Text, false) => Msg::Source("Expected text", "Văn bản mong đợi"),
         (Role::Input, "stable_ms", FieldType::Duration, false) => {
             Msg::Source("Stable for", "Ổn định trong")
