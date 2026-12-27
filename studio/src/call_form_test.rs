@@ -812,3 +812,218 @@ fn call_form_retires_stale_text_query_and_ime_then_can_cancel(app: &mut TestAppC
         assert_eq!(draft.editor().undo_depth(), 0);
     });
 }
+
+fn canvas_fixture() -> Draft {
+    let mut wire: Value = serde_json::from_slice(&fixture().workflow_bytes()).unwrap();
+    let hidden = json!({"kind":"literal","value":{"type":"Text","value":"hidden-synthetic-value"}});
+    wire["subflows"][0]["body"] = json!([
+        {"id":"prepare","kind":"action","action":"system.log","version":1,
+         "inputs":{"message":hidden},"outputs":{}},
+        {"id":"finish","kind":"action","action":"var.set","version":2,
+         "inputs":{"value":{"kind":"variable","id":"in-text"}},"outputs":{"value":"out-text"}}
+    ]);
+    wire["subflows"].as_array_mut().unwrap().push(json!({
+        "id":"sibling","name":"Fallback","layout":{"positions":{}},"variables":[],
+        "body":[{"id":"choose","kind":"if","version":2,
+            "condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+            "then":[{"id":"nested","kind":"call","version":1,"subflow":"review",
+                "inputs":{"in-mixed":hidden},"outputs":{}}],"else":[]}]
+    }));
+    wire["body"][1]["inputs"] = json!({"in-text":hidden});
+    wire["body"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"indirect","kind":"call","version":1,
+        "subflow":"sibling","inputs":{},"outputs":{}}));
+    draft_from_bytes(&serde_json::to_vec(&wire).unwrap())
+}
+
+#[gpui::test]
+fn subflow_canvas_keeps_parent_history_selection_zoom_and_hides_values(app: &mut TestAppContext) {
+    let mut draft = canvas_fixture();
+    let target = draft.binding_target().unwrap();
+    let mut inputs = call(&draft).0;
+    inputs.insert(id("in-count"), Input::Integer(0));
+    inputs.insert(id("in-flag"), Input::Boolean(false));
+    assert_eq!(draft.set_call_inputs(&target, inputs), Ok(true));
+    let (studio, cx) = mount(app, draft);
+    let (pin, bytes) = studio.update_in(cx, |s, _, c| {
+        s.camera = Camera::Manual(1.35);
+        c.notify();
+        (
+            DraftPin::current(s).unwrap(),
+            s.document.editable().unwrap().workflow_bytes(),
+        )
+    });
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    assert!(cx.debug_bounds("subflow-data").is_some());
+    assert!(cx.debug_bounds("edit-call-inputs").is_none());
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    for text in [
+        "View only",
+        "Review queue",
+        "prepare",
+        "finish",
+        "Direct calls · 3",
+        "Fixed value → Message (in-mixed)",
+        "Fixed value → Message (in-text)",
+        "Fixed value → Limit (in-count)",
+        "Fixed value → Enabled (in-flag)",
+        "Output (out-text) → result",
+        "Fallback",
+        "nested",
+    ] {
+        assert!(tree.contains(text), "missing {text}");
+    }
+    assert!(!tree.contains("hidden-synthetic-value") && !tree.contains("indirect"));
+    cx.simulate_keystrokes("ctrl-z delete ctrl-s f5");
+    draw(cx);
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.blocked(c) && !s.can_open_in_memory(c));
+        s.save_file(true, w, c);
+        s.open_in_memory(Some(&pin), w, c);
+        assert!(s.in_memory.is_none() && !s.file_busy);
+    });
+    click(cx, "back-to-call");
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let parent = s.document.editable().unwrap();
+        assert!(pin.matches(s) && s.camera == Camera::Manual(1.35));
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(parent.workflow_bytes(), bytes);
+        assert_eq!(parent.editor().undo_depth(), 1);
+        assert!(s.open_subflow_focus.is_focused(w));
+    });
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("back-to-call").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("open-subflow").is_some());
+}
+
+#[gpui::test]
+fn subflow_canvas_retires_on_same_wire_document_replacement(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(fixture())), "", w, c);
+        assert!(s.subflow_canvas.is_none());
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("subflow-canvas").is_none());
+}
+
+#[gpui::test]
+fn subflow_canvas_refuses_invalid_parent_data_before_close(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    click(cx, "lower-data");
+    click(cx, "data-item-count");
+    click(cx, "data-saved");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("2 5");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    assert!(!studio.update_in(cx, |s, w, c| {
+        let parent = s.document.editable().unwrap();
+        assert!(s.subflow_canvas.is_none() && !parent.is_dirty());
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(parent.editor().undo_depth(), 0);
+        s.should_close(w, c)
+    }));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    draw(cx);
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    click(cx, "data-saved");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("25");
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    click(cx, "back-to-call");
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(
+            parent.document().saved_value(&id("count")),
+            Some(&lensweft_editor::SavedValue::Integer(25))
+        );
+        assert_eq!(parent.editor().undo_depth(), 1);
+    });
+}
+
+#[gpui::test]
+fn subflow_canvas_close_offers_working_parent_save(app: &mut TestAppContext) {
+    let mut draft = fixture();
+    let target = draft.binding_target().unwrap();
+    let mut inputs = call(&draft).0;
+    inputs.insert(id("in-count"), Input::Integer(0));
+    assert_eq!(draft.set_call_inputs(&target, inputs), Ok(true));
+    let bytes = draft.workflow_bytes();
+    let (studio, cx) = mount(app, draft);
+    let pin = studio.update_in(cx, |s, _, c| {
+        s.camera = Camera::Manual(1.25);
+        c.notify();
+        DraftPin::current(s).unwrap()
+    });
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    assert!(!studio.update_in(cx, |s, w, c| s.should_close(w, c)));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.subflow_canvas.is_none() && !s.file_busy && pin.matches(s));
+        let parent = s.document.editable().unwrap();
+        assert!(parent.is_dirty() && s.camera == Camera::Manual(1.25));
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(parent.editor().undo_depth(), 1);
+        assert_eq!(parent.workflow_bytes(), bytes);
+    });
+}
+
+#[gpui::test]
+fn subflow_canvas_keeps_pending_call_rename_before_pinning(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    studio.update_in(cx, |s, w, c| s.focus_selection(w, c));
+    draw(cx);
+    cx.simulate_keystrokes("f2");
+    draw(cx);
+    assert!(cx.debug_bounds("step-name").is_some());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Review urgent cases");
+    draw(cx);
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    click(cx, "back-to-call");
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert!(s.step_name.is_none());
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(
+            parent.node_title(parent.selected_node().unwrap()),
+            "Review urgent cases"
+        );
+        assert_eq!(parent.editor().undo_depth(), 1);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(
+            parent.node_title(parent.node(&id("call")).unwrap()),
+            "Review queue"
+        );
+        assert_eq!(parent.editor().undo_depth(), 0);
+    });
+}

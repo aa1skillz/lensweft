@@ -695,6 +695,7 @@ impl Studio {
             ))
             .when(draft.additional_steps.is_empty(), |pane| {
                 pane.child(self.edit_step_button("edit-call-inputs", open, theme, cx))
+                    .child(self.open_subflow_button(draft, node, cx))
             })
             .into_any_element()
     }
