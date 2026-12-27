@@ -2526,6 +2526,19 @@ mod tests {
                     "{width}x{height}: dock {dock:?}, result viewer {viewer:?}"
                 );
                 assert!(viewer.size.height > px(0.) && viewer.size.width > px(0.));
+                let reading = test.debug_bounds("result-reading").unwrap();
+                let value = test.debug_bounds("result-value").unwrap();
+                let visible = value
+                    .intersect(&reading)
+                    .intersect(&viewer)
+                    .intersect(&dock);
+                assert!(
+                    visible.top() == value.top()
+                        && visible.size.height >= px(18.)
+                        && visible.size.width == value.size.width
+                        && visible.size.width > px(0.),
+                    "{width}x{height}: expected a full result line, got {visible:?} of {value:?}; +                     reading {reading:?}, viewer {viewer:?}, dock {dock:?}"
+                );
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")
                         .is_some()
