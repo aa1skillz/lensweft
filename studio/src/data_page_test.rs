@@ -510,8 +510,7 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     ] {
         let section = cx.debug_bounds(section).unwrap();
         let action = cx.debug_bounds(add).unwrap();
-        assert!(section.contains(&action.center()));
-        assert!(section.left() <= action.left() && action.right() <= section.right());
+        assert_eq!(section.intersect(&action), action);
         assert!(says(cx, label));
         let focus = studio.read_with(cx, |s, _| {
             s.data.0.as_ref().unwrap().add_ports[index].clone()
@@ -527,6 +526,40 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     keys(cx, "ctrl-a backspace");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     assert!(cx.debug_bounds("data-from-0").is_some());
+}
+
+#[gpui::test]
+fn empty_port_sections_contain_their_actions_in_a_narrow_dock(app: &mut TestAppContext) {
+    for (locale, input, output) in [
+        (Locale::En, "Add input", "Add output"),
+        (Locale::Vi, "Thêm đầu vào", "Thêm đầu ra"),
+    ] {
+        let (studio, cx) = mount(app, (520., 480.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-find");
+        cx.simulate_input("zzz");
+        settle(cx);
+
+        let list = cx.debug_bounds("data-list").unwrap();
+        let inputs = cx.debug_bounds("data-inputs-section").unwrap();
+        let outputs = cx.debug_bounds("data-outputs-section").unwrap();
+        let empty = cx.debug_bounds("data-none").unwrap();
+        assert!(inputs.bottom() <= outputs.top() && outputs.bottom() <= empty.top());
+        for (section, add, label) in [
+            (inputs, "data-add-input", input),
+            (outputs, "data-add-output", output),
+        ] {
+            let action = cx.debug_bounds(add).unwrap();
+            assert_eq!(list.intersect(&section), section);
+            assert_eq!(section.intersect(&action), action);
+            assert!(says(cx, label));
+        }
+    }
 }
 
 #[gpui::test]

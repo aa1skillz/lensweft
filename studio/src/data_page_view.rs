@@ -386,10 +386,12 @@ impl Studio {
                 .id(words)
                 .flex()
                 .flex_none()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .px_2()
-                .h(px(metrics::ROW_COMPACT))
+                .min_h(px(metrics::ROW_COMPACT))
                 .child(label)
                 .when_some(port, |section, port| {
                     let id = match port {
