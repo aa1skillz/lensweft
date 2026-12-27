@@ -94,7 +94,7 @@ impl Studio {
         let selector = format!("child-{}", step.as_str());
         let theme = self.theme();
         let card = flowchart_card::base(div().id(SharedString::from(selector.clone())), 1., theme)
-            .debug_selector(move || selector.clone().into())
+            .debug_selector(move || selector.clone())
             .aria_label(format!("{name} · {} · {label}", step.as_str()));
         let Some(focus) = visit.cards.get(&step).cloned() else {
             return card.role(Role::Label);
