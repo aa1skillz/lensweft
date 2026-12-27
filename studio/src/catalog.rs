@@ -199,7 +199,7 @@ fn control_entry(kind: Control) -> Entry {
 
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
 const NAVIGATION: Entry = Entry {
-    id: "browser.navigate",
+    id: BROWSER_NAVIGATE_ID,
     version: 1,
     group: Group::Browser,
     title: Msg::NavigateUrl,
@@ -208,6 +208,7 @@ const NAVIGATION: Entry = Entry {
     binding_form: false,
 };
 pub(crate) const BROWSER_LAUNCH_ID: &str = "browser.launch";
+pub(crate) const BROWSER_NAVIGATE_ID: &str = "browser.navigate";
 pub(crate) const BROWSER_WAIT_ID: &str = "browser.wait";
 pub(crate) const BROWSER_GET_TEXT_ID: &str = "browser.get_text";
 pub(crate) const BROWSER_EXTRACT_TABLE_ID: &str = "browser.extract_table";
@@ -415,7 +416,10 @@ static ENTRIES: std::sync::LazyLock<[Entry; 104]> = std::sync::LazyLock::new(|| 
         form_entry(BROWSER_GET_TEXT_ID, Group::Browser, true),
         form_entry(BROWSER_EXTRACT_TABLE_ID, Group::Browser, true),
         form_entry(BROWSER_CLOSE_ID, Group::Browser, true),
-        NAVIGATION,
+        Entry {
+            binding_form: true,
+            ..NAVIGATION
+        },
         Entry {
             id: "browser.back",
             title: Msg::BrowserBack,
@@ -1766,7 +1770,10 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
     if month_boundary_field(field) {
         return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
     }
-    if matches!((&field.role, field.key, &field.ty), (Role::Input, "condition", FieldType::Text)) {
+    if lensweft_editor::workflow::browser::fields(BROWSER_WAIT_ID, 1)
+        .and_then(|fields| fields.iter().find(|field| field.key == "condition"))
+        .is_some_and(|condition| std::ptr::eq(condition, field))
+    {
         return Some(Msg::Source("Condition", "Điều kiện"));
     }
     if field.choices != Choices::Unspecified {
@@ -1812,10 +1819,12 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         (Role::Input, "target", FieldType::TargetRef, true) => {
             Msg::Source("Web target", "Mục tiêu web")
         }
-        (Role::Input, "timeout", FieldType::Duration, true) => Msg::Source("Timeout", "Thời hạn"),
+        (Role::Input, "timeout", FieldType::Duration, true) => {
+            Msg::Source("Timeout (ms)", "Thời hạn (ms)")
+        }
         (Input, "expected", Text, false) => Msg::Source("Expected text", "Văn bản mong đợi"),
         (Role::Input, "stable_ms", FieldType::Duration, false) => {
-            Msg::Source("Stable for", "Ổn định trong")
+            Msg::Source("Stable for (ms)", "Ổn định trong (ms)")
         }
         (Role::Output, "session", FieldType::BrowserSession, true)
         | (Role::VariableInput, "session", FieldType::BrowserSession, true) => {
@@ -1847,9 +1856,7 @@ pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry>
 
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
     registered_entry(action.id(), action.version())
-        .filter(|entry| {
-            entry.uses_binding_form() && (!entry.factory_insert_only() || entry.browser_insert())
-        })
+        .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
         // Its Properties open a form of its own.
         .filter(|entry| !entry.has_own_form())
 }
@@ -2104,17 +2111,11 @@ impl Entry {
     }
 
     pub(crate) fn browser_insert(&self) -> bool {
-        matches!(
-            (self.id, self.version, self.group),
-            (BROWSER_LAUNCH_ID, 1, Group::Browser)
-                | (BROWSER_WAIT_ID, 1, Group::Browser)
-                | (BROWSER_GET_TEXT_ID, 1, Group::Browser)
-                | (BROWSER_EXTRACT_TABLE_ID, 1, Group::Browser)
-                | (BROWSER_CLOSE_ID, 1, Group::Browser)
-        ) && self.binding_form
+        self.group == Group::Browser
+            && self.binding_form
+            && lensweft_editor::workflow::browser::fields(self.id, self.version).is_some()
             && registered_entry(self.id, self.version)
                 .is_some_and(|entry| std::ptr::eq(self, entry))
-            && lensweft_editor::workflow::browser::fields(self.id, self.version).is_some()
     }
 
     pub(crate) fn confirm_insert(&self) -> bool {
@@ -2210,15 +2211,7 @@ impl Entry {
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
         }
-        // Browser actions support both insertion and saved Properties edits.
-        if matches!(
-            self.id,
-            BROWSER_LAUNCH_ID
-                | BROWSER_WAIT_ID
-                | BROWSER_GET_TEXT_ID
-                | BROWSER_EXTRACT_TABLE_ID
-                | BROWSER_CLOSE_ID
-        ) {
+        if self.group == Group::Browser {
             return false;
         }
         if self.id == FILE_UNZIP_ID {
@@ -2337,6 +2330,9 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
+        if self.group == Group::Browser {
+            return self.browser_insert();
+        }
         if self.has_script_form() || self.calculates_value() {
             return true;
         }
@@ -2377,33 +2373,13 @@ impl Entry {
                 | EXCEL_SESSION_CREATE_ID
                 | EXCEL_SESSION_READ_RANGE_ID
                 | EXCEL_SESSION_CLOSE_ID
-                | BROWSER_LAUNCH_ID
-                | BROWSER_WAIT_ID
-                | BROWSER_GET_TEXT_ID
-                | BROWSER_EXTRACT_TABLE_ID
-                | BROWSER_CLOSE_ID
                 | ZIP_ID
                 | PDF_MERGE_ID
                 | PDF_EXTRACT_ID
                 | PDF_SPLIT_ID
                 | FORMAT_ID
                 | REGEX_ID
-                | BROWSER_LAUNCH_ID
-                | BROWSER_WAIT_ID
-                | BROWSER_GET_TEXT_ID
-                | BROWSER_EXTRACT_TABLE_ID
-                | BROWSER_CLOSE_ID
         ) {
-            if matches!(
-                self.id,
-                BROWSER_LAUNCH_ID
-                    | BROWSER_WAIT_ID
-                    | BROWSER_GET_TEXT_ID
-                    | BROWSER_EXTRACT_TABLE_ID
-                    | BROWSER_CLOSE_ID
-            ) {
-                return self.browser_insert();
-            }
             return self.factory_insert_only();
         }
         if !self.binding_form {
@@ -2861,7 +2837,7 @@ mod tests {
                 (
                     "browser/navigation/Origin/redirect",
                     "browser.navigate",
-                    false,
+                    true,
                 ),
                 ("desktop/Wait for element", "desktop.wait", false),
                 ("browser/Wait for element", "browser.wait", true),
@@ -3345,6 +3321,12 @@ mod tests {
                         | SYSTEM_CHOOSE_FILE_ID
                         | SYSTEM_CHOOSE_FOLDER_ID
                         | SYSTEM_REQUEST_INPUT_ID
+                        | BROWSER_LAUNCH_ID
+                        | BROWSER_NAVIGATE_ID
+                        | BROWSER_WAIT_ID
+                        | BROWSER_GET_TEXT_ID
+                        | BROWSER_EXTRACT_TABLE_ID
+                        | BROWSER_CLOSE_ID
                         | FILE_RENAME_ID
                         | ZIP_ID
                         | PDF_MERGE_ID

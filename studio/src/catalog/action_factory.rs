@@ -388,29 +388,16 @@ impl ActionPresentation {
     }
 
     pub(crate) fn browser_insert_fields(&self) -> Option<Vec<&'static Field>> {
-        if !matches!(
-            self.identity.id,
-            super::BROWSER_LAUNCH_ID
-                | super::BROWSER_WAIT_ID
-                | super::BROWSER_GET_TEXT_ID
-                | super::BROWSER_EXTRACT_TABLE_ID
-                | super::BROWSER_CLOSE_ID
-        ) || self.identity.version != 1
-            || !matches!(
-                self.authoring,
-                CatalogAuthoring::BindingForm | CatalogAuthoring::BindingFormInsertOnly
-            )
-            || !super::registered_entry(self.identity.id, self.identity.version)
-                .is_some_and(|entry| entry.browser_insert())
-        {
-            return None;
-        }
-        let fields = self
-            .fields()
-            .iter()
-            .map(|row| row.descriptor)
-            .collect::<Vec<_>>();
-        (!fields.is_empty()).then_some(fields)
+        let fields =
+            lensweft_editor::workflow::browser::fields(self.identity.id, self.identity.version)?;
+        (self.authoring == CatalogAuthoring::BindingForm
+            && self.fields().len() == fields.len()
+            && self
+                .fields()
+                .iter()
+                .zip(fields)
+                .all(|(row, field)| std::ptr::eq(row.descriptor, field)))
+        .then(|| fields.iter().collect())
     }
 
     pub(crate) fn prepare_browser_insertion(
@@ -436,7 +423,7 @@ impl ActionPresentation {
                     .then_some(())?;
                 matches!(bindings.inputs.get("headless"), Some(Input::Boolean(_))).then_some(())?;
             }
-            super::BROWSER_WAIT_ID => {
+            super::BROWSER_NAVIGATE_ID | super::BROWSER_WAIT_ID | super::BROWSER_CLOSE_ID => {
                 let session = bindings.inputs.get("session")?;
                 let Input::Variable(session) = session else {
                     return None;
@@ -451,13 +438,6 @@ impl ActionPresentation {
                 self.selected_browser_session_input(expected[0], variables, session)?;
                 let output = bindings.outputs.get(expected[2].key)?;
                 self.selected_writable_destination(expected[2], variables, output)?;
-            }
-            super::BROWSER_CLOSE_ID => {
-                let session = bindings.inputs.get("session")?;
-                let Input::Variable(session) = session else {
-                    return None;
-                };
-                self.selected_browser_session_input(expected[0], variables, session)?;
             }
             _ => return None,
         }
@@ -1301,10 +1281,10 @@ Hai  ",
         assert_eq!(hidden.authoring, CatalogAuthoring::NotOffered);
         assert!(hidden.fields().is_empty());
 
-        let view_only = present(v1("browser.wait")).unwrap();
-        assert!(view_only.listed_in_studio);
-        assert_eq!(view_only.authoring, CatalogAuthoring::BindingFormInsertOnly);
-        assert!(!view_only.fields().is_empty());
+        let browser_wait = present(v1(super::super::BROWSER_WAIT_ID)).unwrap();
+        assert!(browser_wait.listed_in_studio);
+        assert_eq!(browser_wait.authoring, CatalogAuthoring::BindingForm);
+        assert_eq!(browser_wait.browser_insert_fields().unwrap().len(), 6);
 
         let log = present(v1("system.log")).unwrap();
         assert!(log.listed_in_studio);

@@ -32253,3 +32253,274 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     undone["revision"] = before.0["revision"].clone();
     assert_eq!((undone, depth), before);
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::{WorkflowDraft, browser};
+    use lensweft_editor::{EditorSession, WorkflowDocument};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("browser-destinations.lwflow");
+    let saved = dir.path().join("browser-six.lwflow");
+    let id = |value| Id::new(value).unwrap();
+    let variables = vec![
+        Variable {
+            id: id("text_out"),
+            name: "Captured text".into(),
+            ty: Scalar::Text,
+            scope: Scope::Output,
+        },
+        Variable {
+            id: id("table_out"),
+            name: "Captured table".into(),
+            ty: Scalar::DataTable,
+            scope: Scope::Output,
+        },
+    ];
+    let doc =
+        WorkflowDocument::with_variables(id("browser_authoring"), 1, vec![], variables).unwrap();
+    let flow = WorkflowDraft::new("Synthetic browser authoring", EditorSession::new(doc));
+    fs::write(&source, flow.to_bytes().unwrap()).unwrap();
+    let (studio, cx) = setup(app);
+    open(cx, &source);
+
+    let actions = [
+        (
+            browser::LAUNCH_ID,
+            "picker-browser.launch",
+            "file-edit-0",
+            "profile",
+        ),
+        (
+            browser::NAVIGATE_ID,
+            "picker-browser.navigate",
+            "file-edit-1",
+            "url",
+        ),
+        (
+            browser::WAIT_ID,
+            "picker-browser.wait",
+            "file-edit-1",
+            "target",
+        ),
+        (
+            browser::GET_TEXT_ID,
+            "picker-browser.get_text",
+            "file-edit-2",
+            "text",
+        ),
+        (
+            browser::EXTRACT_TABLE_ID,
+            "picker-browser.extract_table",
+            "file-edit-2",
+            "table",
+        ),
+        (
+            browser::CLOSE_ID,
+            "picker-browser.close",
+            "file-edit-0",
+            "session",
+        ),
+    ];
+    let mut saved_session = None;
+    let mut expected = Vec::new();
+    for (index, (action, picker, _, _)) in actions.into_iter().enumerate() {
+        if index > 0 {
+            select(cx, index - 1);
+        }
+        studio.update_in(cx, |s, w, c| {
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+        });
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(action);
+        cx.run_until_parked();
+        click(cx, picker);
+        let stage_choice = |cx: &mut VisualTestContext, key, role| {
+            studio.update_in(cx, |s, w, c| {
+                let form = binding_form(s);
+                let row = form
+                    .rows
+                    .iter()
+                    .find(|row| row.field.key == key && row.field.role == role)
+                    .unwrap();
+                w.focus(&row.focus, c);
+                form.reveal_focus(w, c);
+            });
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+        };
+        let type_literal = |cx: &mut VisualTestContext, key, text| {
+            let input = studio.read_with(cx, |s, _| {
+                binding_form(s)
+                    .rows
+                    .iter()
+                    .find(|row| row.field.key == key)
+                    .unwrap()
+                    .literal()
+                    .unwrap()
+                    .clone()
+            });
+            browser_type(&studio, cx, &input, text);
+        };
+        let mut bindings = Bindings::default();
+        if action == browser::LAUNCH_ID {
+            type_literal(cx, "profile", "synthetic");
+            type_literal(cx, "headless", "true");
+            bindings
+                .inputs
+                .insert("profile".into(), Input::Text("synthetic".into()));
+            bindings
+                .inputs
+                .insert("headless".into(), Input::Boolean(true));
+            stage_choice(cx, "session", FieldRole::Output);
+            let (session, input) = studio.read_with(cx, |s, _| {
+                let local = binding_form(s).rows[2]
+                    .active_local()
+                    .expect("staged BrowserSession");
+                assert_eq!(local.declaration.ty, Scalar::BrowserSession);
+                (local.declaration.id.clone(), local.name.clone())
+            });
+            browser_type(&studio, cx, &input, "Fixture session");
+            bindings.outputs.insert("session".into(), session.clone());
+            saved_session = Some(session);
+        } else {
+            stage_choice(cx, "session", FieldRole::VariableInput);
+            bindings.inputs.insert(
+                "session".into(),
+                Input::Variable(saved_session.clone().unwrap()),
+            );
+        }
+        if action == browser::NAVIGATE_ID {
+            let url = "https://fixture.invalid/orders";
+            type_literal(cx, "url", url);
+            bindings
+                .inputs
+                .insert("url".into(), Input::Text(url.into()));
+        }
+        if matches!(
+            action,
+            browser::WAIT_ID | browser::GET_TEXT_ID | browser::EXTRACT_TABLE_ID
+        ) {
+            let (origin, tab, frame, locator) = studio.read_with(cx, |s, _| {
+                let form = binding_form(s);
+                let target = form.rows[1].browser_target.as_ref().unwrap();
+                (
+                    target.origin.clone(),
+                    target.tab.clone(),
+                    target.frame.clone(),
+                    target.value.clone(),
+                )
+            });
+            for (input, value) in [
+                (&origin, "https://fixture.invalid"),
+                (&tab, "main_tab"),
+                (&frame, "details_frame"),
+                (&locator, "order_status"),
+            ] {
+                browser_type(&studio, cx, input, value);
+            }
+            bindings.inputs.insert(
+                "target".into(),
+                Input::TargetRef(browser_wait_target(Some("details_frame"), "order_status")),
+            );
+        }
+        if action == browser::WAIT_ID {
+            type_literal(cx, "timeout", "1000");
+            bindings.inputs.insert(
+                "timeout".into(),
+                Input::Duration(
+                    lensweft_editor::workflow::DurationLiteral::from_wire("1000").unwrap(),
+                ),
+            );
+        }
+        for (read, key, destination) in [
+            (browser::GET_TEXT_ID, "text", "text_out"),
+            (browser::EXTRACT_TABLE_ID, "table", "table_out"),
+        ] {
+            if action == read {
+                stage_choice(cx, key, FieldRole::Output);
+                bindings.outputs.insert(key.into(), id(destination));
+            }
+        }
+        expected.push(Action::catalog(action, 1, bindings).unwrap());
+        click(cx, "commit-insert");
+        studio.read_with(cx, |s, _| {
+            assert!(
+                s.picker.is_none(),
+                "{action}: {:?}",
+                s.picker.as_ref().and_then(|p| p.error)
+            );
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), index + 1);
+            let Some(Node::Action {
+                action: authored, ..
+            }) = draft.selected_node()
+            else {
+                panic!("{action}: expected a selected action");
+            };
+            assert_eq!(authored, &expected[index]);
+            assert!(
+                !library::RunSupport::of_node(draft.document(), draft.selected_node().unwrap())
+                    .runs()
+            );
+            assert!(s.in_memory.is_none() && s.results.is_none());
+        });
+    }
+
+    let (before_undo, depth) = snapshot(&studio, cx);
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let (after_undo, undo) = snapshot(&studio, cx);
+    assert_eq!(undo + 1, depth);
+    assert_eq!(
+        after_undo["body"].as_array().unwrap(),
+        &before_undo["body"].as_array().unwrap()[..5]
+    );
+    cx.simulate_keystrokes("ctrl-y");
+    cx.run_until_parked();
+    let (authored, _) = snapshot(&studio, cx);
+    assert_eq!(authored["body"], before_undo["body"]);
+    cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    open(cx, &source);
+    open(cx, &saved);
+
+    for (index, (id, _, selector, key)) in actions.into_iter().enumerate() {
+        select(cx, index);
+        click(cx, selector);
+        studio.read_with(cx, |s, c| {
+            let form = binding_form(s);
+            let [row] = form.rows.as_slice() else {
+                panic!("{id}: expected a single saved field")
+            };
+            assert!(form.editing());
+            assert_eq!((form.entry.id, row.field.key), (id, key));
+            let Some(Node::Action { action, .. }) = s.document.editable().unwrap().selected_node()
+            else {
+                panic!("{id}: missing reopened action");
+            };
+            assert_eq!(action, &expected[index]);
+            let Action::Catalog(step) = action else {
+                unreachable!()
+            };
+            if row.field.role == FieldRole::Output {
+                assert_eq!(
+                    row.selected().map(|(id, _)| id),
+                    step.bindings().outputs.get(key)
+                );
+            } else {
+                let Change::Input { value, .. } = row.change(s.locale, c).unwrap() else {
+                    unreachable!()
+                };
+                assert_eq!(value.as_ref(), step.bindings().inputs.get(key));
+            }
+        });
+        click(cx, "commit-insert");
+        studio.read_with(cx, |s, _| assert!(s.picker.is_none(), "unchanged {id}"));
+        assert_eq!(snapshot(&studio, cx), (authored.clone(), 0));
+    }
+}

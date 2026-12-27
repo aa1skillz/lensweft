@@ -1005,6 +1005,12 @@ fn choose_file_destination(entry: &Entry, field: &Field) -> bool {
 }
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
+    if entry.browser_insert() {
+        return locale.label(Msg::Source(
+            "Offline editing · Browser actions cannot run in this version.",
+            "Chỉnh sửa ngoại tuyến · Phiên bản này chưa chạy được hành động Browser.",
+        ));
+    }
     // A run reads files only after its own confirmation, never while editing.
     if library::RunSupport::of(entry).runs() {
         return locale.label(Msg::Source(
@@ -1654,6 +1660,9 @@ fn binding_display(
         return (locale.label(Msg::BindingUnavailable).to_owned(), None);
     }
     let value = match input {
+        Some(Input::Text(value)) if browser_wait_condition(field) => {
+            browser_condition_title(value, locale).to_owned()
+        }
         Some(Input::Date(date)) => date.to_string(),
         Some(Input::Integer(value)) => value.to_string(),
         Some(Input::Duration(duration)) if field.ty == FieldType::Duration => {
@@ -1813,6 +1822,28 @@ fn text_literal_refusal(
         input.read(cx).value(),
     )?;
     Some(required(blank, locale))
+}
+
+fn browser_wait_condition(field: &Field) -> bool {
+    lensweft_editor::workflow::browser::fields(crate::catalog::BROWSER_WAIT_ID, 1)
+        .and_then(|fields| fields.iter().find(|field| field.key == "condition"))
+        .is_some_and(|condition| std::ptr::eq(condition, field))
+}
+
+fn browser_condition_title(value: &str, locale: Locale) -> &'static str {
+    locale.label(match value {
+        "exists" => Msg::Source("Exists", "Tồn tại"),
+        "absent" => Msg::Source("Absent", "Không tồn tại"),
+        "visible" => Msg::Source("Visible", "Hiển thị"),
+        "hidden" => Msg::Source("Hidden", "Ẩn"),
+        "enabled" => Msg::Source("Enabled", "Được bật"),
+        "editable" => Msg::Source("Editable", "Chỉnh sửa được"),
+        "stable" => Msg::Source("Stable", "Ổn định"),
+        "receives_input" => Msg::Source("Receives input", "Nhận đầu vào"),
+        "value_equals" => Msg::Source("Value equals", "Giá trị bằng"),
+        "text_contains" => Msg::Source("Text contains", "Văn bản chứa"),
+        _ => Msg::NotSet,
+    })
 }
 
 struct BrowserTargetDraft {
@@ -2237,10 +2268,7 @@ impl Row {
                     (self.index != 0)
                         .then(|| self.read_choice_original.clone())
                         .flatten()
-                } else if !self.options.is_empty()
-                    && !self.field.required
-                    && self.field.key == "condition"
-                {
+                } else if browser_wait_condition(self.field) {
                     None
                 } else if saved_file_write_text_path::is_encoding_field(self.field) {
                     match self.index {
@@ -8166,10 +8194,7 @@ impl Studio {
             } else {
                 row.index + 1
             }
-        } else if !row.options.is_empty()
-            && form.entry.id == crate::catalog::BROWSER_WAIT_ID
-            && !row.field.required
-        {
+        } else if browser_wait_condition(row.field) {
             (row.index + 1) % (choices + 1)
         } else if !row.options.is_empty() {
             // A required token starts unset, then cycles only through valid choices.
@@ -9581,6 +9606,10 @@ impl Studio {
                         .and_then(|visit| visit.shown_choice(&form.rows, option, cx))
                         .unwrap_or(row.index);
                     option.choice_label(shown, locale).into()
+                } else if let Some(value) =
+                    row.option().filter(|_| browser_wait_condition(row.field))
+                {
+                    browser_condition_title(value, locale).into()
                 } else if let Some(value) = row.option() {
                     pure::choice_title(value, locale).into()
                 } else if !row.options.is_empty() && row.index == 0 {

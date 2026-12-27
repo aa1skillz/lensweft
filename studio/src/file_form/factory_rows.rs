@@ -122,9 +122,6 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         if entry.wait_v2_insert() {
             return Some(properties.wait_v2_insert_fields()?.to_vec());
         }
-        if entry.browser_insert() {
-            return Some(properties.browser_insert_fields()?);
-        }
         if entry.request_input_insert() {
             return Some(properties.request_input_insert_fields()?.to_vec());
         }
