@@ -144,7 +144,11 @@ impl Node {
                 let rules = action.rule_variables().into_iter().map(|(id, _)| id);
                 inputs.chain(rules).collect()
             }
-            Self::Call { inputs, .. } => inputs.values().filter_map(read).collect(),
+            Self::Call { inputs, .. } => inputs
+                .values()
+                .flat_map(super::Input::call_sources)
+                .cloned()
+                .collect(),
             Self::IfV2 { condition, .. } => condition.variables().into_iter().cloned().collect(),
             Self::ForEach { items, .. } => vec![items.clone()],
             _ => Vec::new(),

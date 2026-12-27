@@ -464,6 +464,28 @@ impl EditorSession {
         self.values_before(cursor)
     }
 
+    /// Typed values proven at this saved Log. Dispatch checks the binding again.
+    pub fn log_sources(&self, node: &Id) -> Result<Vec<&Id>, EditError> {
+        let Some(Node::Action { id, action }) =
+            all_nodes(self.document().body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        if (action.id(), action.version()) != ("system.log", 1) {
+            return Err(EditError::InvalidBinding);
+        }
+        self.known_before(
+            Cursor::Before(id),
+            &[
+                Scalar::Text,
+                Scalar::Integer,
+                Scalar::Boolean,
+                Scalar::Date,
+                Scalar::DataTable,
+            ],
+        )
+    }
+
     /// The variables that a text put together from pieces can hold at this
     /// place: the inputs of the workflow, and what earlier steps certainly
     /// made. In the order of the declarations. Dispatch checks them again.
@@ -1189,12 +1211,10 @@ fn validate_sequence<'a>(
                 inputs,
                 outputs,
             } => {
-                let missing = inputs.values().find_map(|input| match input {
-                    Input::Variable(source) if is_produced(document, source) => {
-                        (!available.contains(source)).then_some(source)
-                    }
-                    _ => None,
-                });
+                let missing = inputs
+                    .values()
+                    .flat_map(Input::call_sources)
+                    .find(|source| is_produced(document, source) && !available.contains(*source));
                 if let Some(source) = missing {
                     return Err(EditError::UnavailableBinding {
                         node: id.clone(),

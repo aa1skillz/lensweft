@@ -43,8 +43,7 @@ fn show(studio: &Entity<Studio>, cx: &mut VisualTestContext, draft: Draft, local
     settle(cx);
 }
 
-#[gpui::test]
-fn log_message_source_uses_saved_input_without_asking_and_undoes_once(app: &mut TestAppContext) {
+fn log_with_team(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext, Id) {
     let (studio, cx) = mount(app);
     let body = ["first", "second", "third", "last"].map(|id| {
         json!({
@@ -86,6 +85,172 @@ fn log_message_source_uses_saved_input_without_asking_and_undoes_once(app: &mut 
         team.id.clone()
     });
     settle(cx);
+    (studio, cx, team)
+}
+
+#[gpui::test]
+fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx, _) = log_with_team(app);
+    let before = snapshot(&studio, cx);
+    click(cx, "edit-message");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Team");
+    cx.simulate_keystrokes("home");
+    cx.simulate_input("{");
+    settle(cx);
+    cx.simulate_keystrokes("end");
+    settle(cx);
+    studio.read_with(cx, |s, c| {
+        assert!(
+            s.property
+                .as_ref()
+                .unwrap()
+                .input
+                .read(c)
+                .typed_query()
+                .is_none()
+        )
+    });
+    assert!(cx.debug_bounds("log-choice-0").is_none());
+    cx.simulate_input("{");
+    settle(cx);
+    click(cx, "cancel-message");
+    studio.read_with(cx, |s, _| assert!(s.property.is_none()));
+    assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
+fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut TestAppContext) {
+    let (studio, cx, _) = log_with_team(app);
+    click(cx, "edit-message");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("A{tea");
+    settle(cx);
+    let old_choice = cx.debug_bounds("log-choice-0").unwrap().center();
+
+    cx.simulate_keystrokes("home");
+    cx.simulate_click(old_choice, Default::default());
+    settle(cx);
+    studio.read_with(cx, |s, c| {
+        let edit = s.property.as_ref().unwrap();
+        assert_eq!(edit.input.read(c).value(), "A{tea");
+    });
+    assert!(cx.debug_bounds("log-chip-0").is_none());
+
+    studio.update_in(cx, |s, w, c| {
+        let input = s.property.as_ref().unwrap().input.clone();
+        w.focus(&input.focus_handle(c), c);
+    });
+    cx.simulate_input("{tea");
+    settle(cx);
+    click(cx, "log-choice-0");
+    assert!(cx.debug_bounds("log-chip-0").is_some());
+}
+
+#[gpui::test]
+fn log_parts_keyboard_preserves_braces_and_inserts_before_tail(app: &mut TestAppContext) {
+    let (studio, cx, team) = log_with_team(app);
+    click(cx, "edit-message");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("A");
+    cx.simulate_input("{");
+    cx.simulate_input("tea");
+    settle(cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("log-choice-0").is_none());
+    cx.simulate_input("B");
+    cx.simulate_keystrokes("left tab enter");
+    settle(cx);
+    assert!(cx.debug_bounds("log-choice-0").is_some());
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    cx.simulate_input("C");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        use lensweft_editor::MessagePart::{Literal, Text};
+        assert_eq!(
+            crate::studio::log_parts::saved(s.document.editable().unwrap()).unwrap(),
+            &[Literal("A{tea".into()), Text(team), Literal("CB".into())]
+        );
+    });
+}
+
+#[gpui::test]
+fn log_parts_keep_repeated_references_and_undo_once(app: &mut TestAppContext) {
+    let (studio, cx, team) = log_with_team(app);
+    let before = snapshot(&studio, cx);
+
+    click(cx, "edit-message");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Team ");
+    cx.simulate_input("{");
+    cx.simulate_input("tea");
+    settle(cx);
+    click(cx, "log-choice-0");
+    assert!(cx.debug_bounds("log-suggestion-0").is_none());
+    cx.simulate_input(" / ");
+    settle(cx);
+    click(cx, "log-insert-0");
+    click(cx, "log-choice-0");
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "apply-message");
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+    studio.read_with(cx, |s, _| {
+        use lensweft_editor::MessagePart::{Literal, Text};
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            crate::studio::data_page::uses(draft.document())[&team]
+                .readers
+                .len(),
+            1
+        );
+        assert_eq!(
+            crate::studio::log_parts::summary(
+                draft,
+                crate::studio::log_parts::saved(draft).unwrap(),
+                Locale::En
+            ),
+            "Team [Team] / [Team]"
+        );
+        assert_eq!(
+            crate::studio::log_parts::saved(draft).unwrap(),
+            &[
+                Literal("Team ".into()),
+                Text(team.clone()),
+                Literal(" / ".into()),
+                Text(team)
+            ]
+        );
+    });
+    click(cx, "edit-message");
+    assert!(cx.debug_bounds("log-chip-1").is_some());
+    cx.simulate_keystrokes("backspace");
+    settle(cx);
+    assert!(cx.debug_bounds("log-chip-1").is_none());
+    cx.simulate_input("Ω");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("Đội");
+    settle(cx);
+    studio.read_with(cx, |s, c| {
+        assert_eq!(
+            s.property.as_ref().unwrap().input.read(c).value(),
+            " / Ω\nĐội"
+        )
+    });
+    click(cx, "cancel-message");
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert_eq!(snapshot(&studio, cx).1, before.1);
+}
+
+#[gpui::test]
+fn log_message_source_uses_saved_input_without_asking_and_undoes_once(app: &mut TestAppContext) {
+    let (studio, cx, team) = log_with_team(app);
     let before = snapshot(&studio, cx);
     click(cx, "log-message-source");
     click(cx, "log-message-choice");
