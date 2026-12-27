@@ -630,7 +630,7 @@ fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
     let names: Vec<_> = (0..20).map(|at| format!("r{at}")).collect();
     let values = names
         .iter()
-        .map(|name| (name.as_str(), Value::Text(name.clone().into())));
+        .map(|name| (name.as_str(), Value::Text(name.clone())));
     give(&studio, cx, values.collect());
     let seen = |cx: &mut VisualTestContext, name: &str| {
         let row = format!("run-results-output-{name}").leak();

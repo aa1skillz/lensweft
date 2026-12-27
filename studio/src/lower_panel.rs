@@ -40,7 +40,7 @@ impl Studio {
         self.lower_tab().filter(|_| there)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(super) fn results_full(&self) -> bool {
         self.sheet.results && self.lower_is_full()
     }
