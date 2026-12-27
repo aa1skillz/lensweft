@@ -1855,7 +1855,7 @@ impl BrowserTargetDraft {
                 String::new(),
             ),
         };
-        let input = |value: &str, label: &'static str| {
+        let mut input = |value: &str, label: &'static str| {
             cx.new(|cx| TextInput::single_line(theme, value, label, cx))
         };
         Self {
@@ -1884,17 +1884,17 @@ impl BrowserTargetDraft {
         }
     }
     fn parse(&self, cx: &App) -> Result<Input, &'static str> {
-        let origin = self.origin.read(cx).value();
-        let tab = self.tab.read(cx).value();
-        let kind = self.kind.read(cx).value();
-        let frame = self.frame.read(cx).value();
+        let origin = self.origin.read(cx).value().to_owned();
+        let tab = self.tab.read(cx).value().to_owned();
+        let kind = self.kind.read(cx).value().to_owned();
+        let frame = self.frame.read(cx).value().to_owned();
         let value = self.value.read(cx).value();
         let locator = match kind.as_str() {
             "Test ID" | "test_id" => lensweft_editor::BrowserLocator::TestId(value),
             "Visible text" | "text" => lensweft_editor::BrowserLocator::Text(value),
             "Role and name" | "role_name" => lensweft_editor::BrowserLocator::RoleName {
-                role: self.role.read(cx).value(),
-                name: self.name.read(cx).value(),
+                role: self.role.read(cx).value().to_owned(),
+                name: self.name.read(cx).value().to_owned(),
             },
             _ => return Err("Choose test_id, role_name, or text as the locator kind."),
         };

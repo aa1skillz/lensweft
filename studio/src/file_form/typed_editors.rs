@@ -3,11 +3,8 @@
 
 use super::*;
 use lensweft_editor::{
-    Date,
-    workflow::{
-        BrowserLocator, ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral,
-        PdfPageList, TargetRef,
-    },
+    BrowserLocator, Date, TargetRef,
+    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList},
 };
 
 pub(super) fn request_input_schema_literal(value: &str) -> Result<JsonLiteral, Msg> {
