@@ -505,7 +505,7 @@ impl Studio {
                 .on_action(cx.listener(
                     move |this, _: &crate::input::AcceptTextPart, window, cx| {
                         if !this.call_text_key(true, &enter_field, window, cx) {
-                            this.submit_call(window, cx);
+                            this.submit(window, cx);
                         }
                     },
                 ))
