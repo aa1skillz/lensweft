@@ -1,7 +1,7 @@
 //! An input can keep a value in the file, so that a run does not ask for it.
 use lensweft_editor::{
     workflow::{decode, DraftEditError, OpenedWorkflow, WorkflowDraft},
-    Command, Date, EditError, Id, SavedValue, SET_VARIABLE_TEXT_MAX_BYTES,
+    Command, Date, EditError, Id, SavedValue, Scalar, Scope, Variable, SET_VARIABLE_TEXT_MAX_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -191,6 +191,171 @@ fn an_edit_of_the_subflows_keeps_the_values() {
     assert!(document.subflows().is_empty());
     assert_eq!(
         document.saved_value(&id("days")),
+        Some(&SavedValue::Integer(7))
+    );
+}
+
+fn new_input(ty: Scalar) -> Variable {
+    Variable {
+        id: id("extra"),
+        name: "Extra".into(),
+        ty,
+        scope: Scope::Input,
+    }
+}
+
+#[test]
+fn declare_and_save_is_one_edit_and_reopens_with_the_same_id_and_value() {
+    for (ty, value) in [
+        (Scalar::Text, None),
+        (Scalar::Text, Some(SavedValue::Text(String::new()))),
+        (Scalar::Boolean, Some(SavedValue::Boolean(false))),
+        (Scalar::Integer, Some(SavedValue::Integer(0))),
+        (
+            Scalar::Date,
+            Some(SavedValue::Date(Date::from_wire("2026-01-01").unwrap())),
+        ),
+        (Scalar::FilePath, None),
+    ] {
+        let mut draft = open(&wire()).unwrap();
+        let variable = new_input(ty);
+        let check = |draft: &WorkflowDraft| {
+            let doc = draft.editor().document();
+            assert_eq!(doc.variables().last(), Some(&variable));
+            assert_eq!(doc.saved_value(&variable.id), value.as_ref());
+        };
+        draft
+            .dispatch(Command::DeclareWorkflowInputWithDefault {
+                workflow: id("wf"),
+                revision: 1,
+                variable: variable.clone(),
+                value: value.clone(),
+            })
+            .unwrap();
+        check(&draft);
+        assert_eq!(draft.editor().document().revision(), 2);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let bytes = draft.to_bytes().unwrap();
+        let saved: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            saved["variables"][6].get("default").is_some(),
+            value.is_some()
+        );
+        let back = open(&saved).unwrap();
+        check(&back);
+        assert_eq!(back.to_bytes().unwrap(), bytes);
+
+        draft.dispatch(Command::Undo).unwrap();
+        let doc = draft.editor().document();
+        assert_eq!(doc.revision(), 3);
+        assert!(!doc.variables().iter().any(|v| v.id == variable.id));
+        assert_eq!(doc.saved_value(&variable.id), None);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        draft.redo().unwrap();
+        check(&draft);
+        assert_eq!(draft.editor().document().revision(), 4);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    }
+}
+
+#[test]
+fn rejected_input_and_default_leave_bytes_history_and_redo_untouched() {
+    let mut draft = open(&wire()).unwrap();
+    set(&mut draft, "days", Some(SavedValue::Integer(7))).unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    let before = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let revision = draft.editor().document().revision();
+    let input = new_input(Scalar::Text);
+    for (workflow, target, variable, value, error) in [
+        (
+            "other",
+            revision,
+            input.clone(),
+            None,
+            EditError::WrongWorkflow,
+        ),
+        (
+            "wf",
+            1,
+            input.clone(),
+            None,
+            EditError::StaleRevision {
+                expected: 1,
+                actual: revision,
+            },
+        ),
+        (
+            "wf",
+            revision,
+            input.clone(),
+            Some(SavedValue::Integer(0)),
+            EditError::InvalidBinding,
+        ),
+        (
+            "wf",
+            revision,
+            new_input(Scalar::FilePath),
+            Some(SavedValue::Text(String::new())),
+            EditError::InvalidBinding,
+        ),
+        (
+            "wf",
+            revision,
+            Variable {
+                scope: Scope::Local,
+                ..input.clone()
+            },
+            None,
+            EditError::InvalidScope,
+        ),
+        (
+            "wf",
+            revision,
+            Variable {
+                id: id("shop"),
+                ..input.clone()
+            },
+            Some(SavedValue::Text(String::new())),
+            EditError::InvalidId,
+        ),
+        (
+            "wf",
+            revision,
+            input.clone(),
+            Some(SavedValue::Text(
+                "x".repeat(SET_VARIABLE_TEXT_MAX_BYTES + 1),
+            )),
+            EditError::TextLimit {
+                max_bytes: SET_VARIABLE_TEXT_MAX_BYTES,
+            },
+        ),
+        (
+            "wf",
+            revision,
+            Variable {
+                name: "x".repeat(lensweft_editor::workflow::MAX_WORKFLOW_BYTES),
+                ..input
+            },
+            Some(SavedValue::Text(String::new())),
+            EditError::InvalidBinding,
+        ),
+    ] {
+        let command = Command::DeclareWorkflowInputWithDefault {
+            workflow: id(workflow),
+            revision: target,
+            variable,
+            value,
+        };
+        assert_eq!(draft.dispatch(command), Err(error));
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().history_state(), history);
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert!(draft.can_redo());
+    }
+    draft.redo().unwrap();
+    assert_eq!(
+        draft.editor().document().saved_value(&id("days")),
         Some(&SavedValue::Integer(7))
     );
 }
