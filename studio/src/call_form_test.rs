@@ -1101,9 +1101,18 @@ fn subflow_child_edit_cancel_invalid_noop_and_stale_parent(app: &mut TestAppCont
     assert!(cx.debug_bounds("subflow-canvas").is_some());
     click(cx, "child-prepare");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("discard me");
+    check_stale_child(studio, cx, before, "Keep this log message");
+}
+
+fn check_stale_child(
+    studio: Entity<Studio>,
+    cx: &mut VisualTestContext,
+    before: Vec<u8>,
+    text: &str,
+) {
+    cx.simulate_input(text);
     draw(cx);
-    studio.update_in(cx, |s, _, c| {
+    let changed = studio.update_in(cx, |s, w, c| {
         let parent = s.document.editable_mut().unwrap();
         assert_eq!(parent.workflow_bytes(), before);
         assert_eq!(parent.editor().undo_depth(), 0);
@@ -1113,22 +1122,41 @@ fn subflow_child_edit_cancel_invalid_noop_and_stale_parent(app: &mut TestAppCont
             parent.set_call_inputs(&parent.binding_target().unwrap(), inputs),
             Ok(true)
         );
+        let changed = parent.workflow_bytes();
+        // Close can arrive before Studio draws the stale warning.
+        assert!(!s.should_close(w, c));
         c.notify();
+        changed
     });
     draw(cx);
+    assert!(cx.debug_bounds("child-stale").is_some());
     assert!(cx.debug_bounds("apply-child").is_none());
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("The parent workflow changed"));
+    cx.simulate_keystrokes("escape ctrl-s ctrl-o f5 ctrl-a ctrl-c");
+    draw(cx);
+    studio.update_in(cx, |s, w, c| {
+        assert_eq!(c.read_from_clipboard().unwrap().text().unwrap(), text);
+        assert!(!s.should_close(w, c));
+        s.open_file(w, c);
+        s.replace_document(Document::Editable(Box::new(fixture())), "", w, c);
+        assert!(!s.file_busy && s.in_memory.is_none());
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), changed);
+    });
+    draw(cx);
+    assert!(!cx.has_pending_prompt());
+    click(cx, "cancel-child");
+    assert!(cx.debug_bounds("open-subflow").is_some());
     studio.read_with(cx, |s, _| {
         let parent = s.document.editable().unwrap();
+        assert!(s.subflow_canvas.is_none() && parent.is_dirty());
+        assert_eq!(parent.selected, Some(id("call")));
         assert_eq!(parent.editor().undo_depth(), 1);
-        assert_eq!(
-            child_wire(parent)["subflows"],
-            child_wire(&canvas_fixture())["subflows"]
-        );
+        assert_eq!(parent.workflow_bytes(), changed);
     });
 }
 
-#[gpui::test]
-fn subflow_child_json_preserves_output_and_admits_literal_text(app: &mut TestAppContext) {
+fn child_json_fixture() -> Draft {
     let mut wire = child_wire(&canvas_fixture());
     wire["revision"] = json!(1);
     wire["subflows"][0]["variables"]
@@ -1137,7 +1165,23 @@ fn subflow_child_json_preserves_output_and_admits_literal_text(app: &mut TestApp
         .push(json!({"id":"parsed","name":"Parsed","type":"JSON","scope":"local"}));
     wire["subflows"][0]["body"][0] = json!({"id":"parse","kind":"action","action":"data.parse_json","version":1,
         "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"null"}}},"outputs":{"value":"parsed"}});
-    let draft = draft_from_bytes(&serde_json::to_vec(&wire).unwrap());
+    draft_from_bytes(&serde_json::to_vec(&wire).unwrap())
+}
+
+#[gpui::test]
+fn subflow_child_json_keeps_stale_text_until_cancel(app: &mut TestAppContext) {
+    let draft = child_json_fixture();
+    let before = draft.workflow_bytes();
+    let (studio, cx) = mount(app, draft);
+    click(cx, "open-subflow");
+    click(cx, "child-parse");
+    cx.simulate_keystrokes("ctrl-a");
+    check_stale_child(studio, cx, before, r#"{"queue":42}"#);
+}
+
+#[gpui::test]
+fn subflow_child_json_preserves_output_and_admits_literal_text(app: &mut TestAppContext) {
+    let draft = child_json_fixture();
     let mut expected = child_wire(&draft);
     let (studio, cx) = mount(app, draft);
     click(cx, "open-subflow");
