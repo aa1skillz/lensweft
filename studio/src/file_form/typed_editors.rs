@@ -190,13 +190,20 @@ impl LiteralKind {
             Self::BrowserTimeout { required } => value
                 .parse::<u32>()
                 .ok()
-                .filter(|ms| (if required { 1 } else { 0 }..=3_600_000).contains(ms))
+                .filter(|ms| (1..=if required { 3_600_000 } else { 60_000 }).contains(ms))
                 .and_then(|_| DurationLiteral::from_wire(value))
                 .map(|duration| Some(Input::Duration(duration)))
-                .ok_or(Msg::Source(
-                    "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
-                    "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",
-                )),
+                .ok_or(if required {
+                    Msg::Source(
+                        "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
+                        "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",
+                    )
+                } else {
+                    Msg::Source(
+                        "Enter 1 to 60,000 milliseconds of stability, or leave it blank.",
+                        "Nhập thời gian ổn định từ 1 đến 60.000 mili giây hoặc để trống.",
+                    )
+                }),
             Self::PdfFolder if !FilePathList::valid_opaque_path_literal(value) => {
                 Err(PDF_FOLDER_REQUIRED)
             }
@@ -924,7 +931,9 @@ mod tests {
     fn browser_wait_timeout_keeps_optional_stable_ms_omittable_and_bounded() {
         let optional = LiteralKind::BrowserTimeout { required: false };
         assert_eq!(optional.parse(""), Ok(None));
-        assert!(optional.parse("3600001").is_err());
+        assert!(optional.parse("0").is_err());
+        assert!(optional.parse("60001").is_err());
+        assert!(optional.parse("60000").is_ok());
         assert!(matches!(
             LiteralKind::BrowserTimeout { required: true }.parse("1000"),
             Ok(Some(Input::Duration(_)))

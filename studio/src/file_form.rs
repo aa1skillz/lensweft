@@ -1173,6 +1173,9 @@ fn binding_relationship(
     variable.validate_reference(field).ok()?;
     match (&field.role, variable.scope) {
         (FieldRole::Input, Scope::Input) => Some(locale.label(Msg::BindingFromInput)),
+        (FieldRole::VariableInput, Scope::Local) if field.ty == FieldType::BrowserSession => {
+            Some(locale.label(Msg::BindingLocal))
+        }
         (FieldRole::Output, Scope::Local) => Some(locale.label(Msg::BindingLocal)),
         (FieldRole::Output, Scope::Output) => Some(locale.label(Msg::BindingOutput)),
         _ => None,
@@ -1635,6 +1638,7 @@ fn binding_display(
                 FieldType::List => "List",
                 FieldType::Record => "Record",
                 FieldType::Date => "Date",
+                FieldType::BrowserSession => "BrowserSession",
                 _ => "",
             });
             let hint = if kind.is_empty() {
@@ -1652,6 +1656,14 @@ fn binding_display(
     let value = match input {
         Some(Input::Date(date)) => date.to_string(),
         Some(Input::Integer(value)) => value.to_string(),
+        Some(Input::Duration(duration)) if field.ty == FieldType::Duration => {
+            format!("{} ms", duration.as_wire())
+        }
+        Some(Input::TargetRef(target)) => match &target.locator {
+            lensweft_editor::BrowserLocator::TestId(value)
+            | lensweft_editor::BrowserLocator::Text(value) => value.clone(),
+            lensweft_editor::BrowserLocator::RoleName { role, name } => format!("{role} · {name}"),
+        },
         Some(Input::Boolean(value)) => locale
             .label(if *value { Msg::True } else { Msg::False })
             .into(),
@@ -1811,6 +1823,7 @@ struct BrowserTargetDraft {
     value: Entity<TextInput>,
     role: Entity<TextInput>,
     name: Entity<TextInput>,
+    _kind_watch: gpui::Subscription,
 }
 
 impl BrowserTargetDraft {
@@ -1858,6 +1871,13 @@ impl BrowserTargetDraft {
         let mut input = |value: &str, label: &'static str| {
             cx.new(|cx| TextInput::single_line(theme, value, label, cx))
         };
+        let kind = input(
+            &kind,
+            locale.label(Msg::Source(
+                "Test ID, Role and name, or Visible text",
+                "Test ID, Role and name hoặc Visible text",
+            )),
+        );
         Self {
             origin: input(&origin, locale.label(Msg::Source("Origin", "Nguồn"))),
             tab: input(&tab, locale.label(Msg::Source("Tab", "Tab"))),
@@ -1865,13 +1885,7 @@ impl BrowserTargetDraft {
                 &frame,
                 locale.label(Msg::Source("Frame (optional)", "Frame (tùy chọn)")),
             ),
-            kind: input(
-                &kind,
-                locale.label(Msg::Source(
-                    "Locator kind: Test ID, Role and name, or Visible text",
-                    "Loại locator: Test ID, Role and name hoặc Visible text",
-                )),
-            ),
+            kind: kind.clone(),
             value: input(
                 &value,
                 locale.label(Msg::Source("Locator value", "Giá trị locator")),
@@ -1881,9 +1895,29 @@ impl BrowserTargetDraft {
                 &name,
                 locale.label(Msg::Source("Accessible name", "Tên truy cập")),
             ),
+            _kind_watch: cx.observe(&kind, |_, _, cx| cx.notify()),
         }
     }
-    fn parse(&self, cx: &App) -> Result<Input, &'static str> {
+
+    fn inputs(&self, cx: &App) -> Vec<(&Entity<TextInput>, Msg)> {
+        let mut inputs = vec![
+            (&self.origin, Msg::Source("HTTPS origin", "Nguồn HTTPS")),
+            (&self.tab, Msg::Source("Tab", "Tab")),
+            (&self.frame, Msg::Source("Optional frame", "Frame tùy chọn")),
+            (&self.kind, Msg::Source("Locator kind", "Loại locator")),
+        ];
+        if matches!(self.kind.read(cx).value(), "Role and name" | "role_name") {
+            inputs.extend([
+                (&self.role, Msg::Source("Role", "Role")),
+                (&self.name, Msg::Source("Accessible name", "Tên truy cập")),
+            ]);
+        } else {
+            inputs.push((&self.value, Msg::Source("Locator value", "Giá trị locator")));
+        }
+        inputs
+    }
+
+    fn parse(&self, cx: &App) -> Result<Input, Msg> {
         let origin = self.origin.read(cx).value().to_owned();
         let tab = self.tab.read(cx).value().to_owned();
         let kind = self.kind.read(cx).value().to_owned();
@@ -1896,11 +1930,19 @@ impl BrowserTargetDraft {
                 role: self.role.read(cx).value().to_owned(),
                 name: self.name.read(cx).value().to_owned(),
             },
-            _ => return Err("Choose test_id, role_name, or text as the locator kind."),
+            _ => {
+                return Err(Msg::Source(
+                    "Enter Test ID, Role and name, or Visible text.",
+                    "Nhập Test ID, Role and name hoặc Visible text.",
+                ));
+            }
         };
         lensweft_editor::TargetRef::new(origin, tab, (!frame.is_empty()).then_some(frame), locator)
             .map(Input::TargetRef)
-            .ok_or("Enter a valid browser target within the supported bounds.")
+            .ok_or(Msg::Source(
+                "Enter a valid HTTPS origin, tab, and locator. The frame is optional.",
+                "Nhập nguồn HTTPS, tab và locator hợp lệ. Frame là tùy chọn.",
+            ))
     }
 }
 
@@ -2118,11 +2160,7 @@ impl Row {
         if let Some(target) = &self.browser_target {
             return Ok(Change::Input {
                 key: key.into(),
-                value: Some(
-                    target
-                        .parse(cx)
-                        .map_err(|msg| locale.label(Msg::Source(msg, msg)))?,
-                ),
+                value: Some(target.parse(cx).map_err(|msg| locale.label(msg))?),
             });
         }
         if let Some(local) = self.active_local() {
@@ -2199,6 +2237,11 @@ impl Row {
                     (self.index != 0)
                         .then(|| self.read_choice_original.clone())
                         .flatten()
+                } else if !self.options.is_empty()
+                    && !self.field.required
+                    && self.field.key == "condition"
+                {
+                    None
                 } else if saved_file_write_text_path::is_encoding_field(self.field) {
                     match self.index {
                         0 => None,
@@ -3434,6 +3477,16 @@ impl BindingForm {
                     .or_else(|| row.active_local().map(|local| &local.name))
             })
             .any(|input| input.read(cx).is_composing())
+            || self
+                .rows
+                .iter()
+                .filter_map(|row| row.browser_target.as_ref())
+                .any(|target| {
+                    target
+                        .inputs(cx)
+                        .iter()
+                        .any(|(input, _)| input.read(cx).is_composing())
+                })
     }
     #[cfg(test)]
     pub(super) fn assert_saved_csv_table_choice(
@@ -3539,6 +3592,14 @@ impl BindingForm {
         }
         let mut controls = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
+            if let Some(target) = &row.browser_target {
+                controls.extend(
+                    target
+                        .inputs(cx)
+                        .into_iter()
+                        .map(|(input, _)| input.focus_handle(cx)),
+                );
+            }
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
             }
@@ -3603,6 +3664,12 @@ impl BindingForm {
 
     fn row_has_focus(row: &Row, window: &Window, cx: &App) -> bool {
         row.focus.is_focused(window)
+            || row.browser_target.as_ref().is_some_and(|target| {
+                target
+                    .inputs(cx)
+                    .iter()
+                    .any(|(input, _)| input.focus_handle(cx).is_focused(window))
+            })
             || row
                 .variable_focus()
                 .is_some_and(|focus| focus.is_focused(window))
@@ -3680,7 +3747,9 @@ impl BindingForm {
     /// Never focus a retired chooser when the Literal is the actual control.
     fn focus_refused_row(&self, index: usize, window: &mut Window, cx: &mut Context<Studio>) {
         let row = &self.rows[index];
-        if let Some(input) = row.literal() {
+        if let Some(target) = &row.browser_target {
+            window.focus(&target.origin.focus_handle(cx), cx);
+        } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
             window.focus(row.variable_focus().unwrap_or(&row.focus), cx);
@@ -4689,7 +4758,18 @@ impl BindingForm {
                 });
         }
         let wait_insert = self.entry.wait_v2_insert();
-        let browser_insert = self.entry.browser_insert();
+        let browser_form = self.entry.browser_insert();
+        let browser_insert = browser_form && !self.editing();
+        if browser_form
+            && let Some(edit) = &self.edit
+            && (draft.binding_target().as_ref() != Some(edit)
+                || self
+                    .saved_field_pin
+                    .as_ref()
+                    .is_none_or(|pin| !pin.matches_draft(document_session, draft)))
+        {
+            return Err(stale);
+        }
         let confirm_insert = self.entry.confirm_insert();
         let request_input_insert = self.entry.request_input_insert();
         if self.editing() && self.entry.rename_insert() {
@@ -5626,21 +5706,46 @@ impl BindingForm {
             draft.insert_action(target, action)?;
             return Ok(true);
         }
-        if browser_insert {
+        if browser_form {
             let fields = self.rows.iter().map(|row| row.field).collect::<Vec<_>>();
             let factory = present(ActionIdentity {
                 id: self.entry.id,
                 version: self.entry.version,
             })
             .map_err(|_| stale)?;
-            let action = factory
-                .prepare_browser_insertion(&fields, bindings, draft.document().variables())
-                .ok_or(stale)?;
-            if let Some(destination) = self.rows.iter().find_map(Row::active_local) {
-                let variable = Variable {
+            let local = self
+                .rows
+                .iter()
+                .find_map(Row::active_local)
+                .map(|destination| Variable {
                     name: destination.name.read(cx).value().trim().to_owned(),
                     ..destination.declaration.clone()
+                });
+            let variables = draft.document().variables();
+            let with_local;
+            let variables = if let Some(local) = &local {
+                with_local = [variables, std::slice::from_ref(local)].concat();
+                &with_local
+            } else {
+                variables
+            };
+            let Some(action @ Action::Catalog(_)) =
+                factory.prepare_browser_insertion(&fields, bindings, variables)
+            else {
+                return Err(locale.label(Msg::Source(
+                    "Check the required Browser fields and their supported values.",
+                    "Kiểm tra các trường Browser bắt buộc và giá trị được hỗ trợ.",
+                )));
+            };
+            if let Some(edit) = &self.edit {
+                let Action::Catalog(node) = action else {
+                    return Err(stale);
                 };
+                return draft
+                    .set_saved_step(edit, Binding::Catalog(node))
+                    .map_err(|msg| locale.label(msg));
+            }
+            if let Some(variable) = local {
                 draft
                     .insert_action_with_local(target, action, variable)
                     .map_err(|_| stale)?;
@@ -6319,7 +6424,9 @@ impl Studio {
             None
         };
         let saved_rename = edit.is_some() && entry.rename_insert();
-        let saved_field_pin = if let Some(field) = request_saved {
+        let saved_field_pin = if edit.is_some() && entry.browser_insert() {
+            Some(DraftPin::for_draft(&self.document_session, draft))
+        } else if let Some(field) = request_saved {
             if edit.is_none() || !saved_request_input::editable(draft, entry, field) {
                 return;
             }
@@ -6655,16 +6762,8 @@ impl Studio {
             .then(crate::catalog::date_format_v1_fields)
             .flatten();
         let session_insert = matches!(layout, FormMode::Insert) && entry.system_session_insert();
-        let browser_fields = (matches!(layout, FormMode::Insert) && entry.browser_insert())
-            .then(|| {
-                present(ActionIdentity {
-                    id: entry.id,
-                    version: entry.version,
-                })
-                .ok()?
-                .browser_insert_fields()
-            })
-            .flatten();
+        let browser_form = entry.browser_insert();
+        let browser_insert = matches!(layout, FormMode::Insert) && browser_form;
         let prior_text_insert =
             matches!(layout, FormMode::Insert) && prior_text_picker::action(entry);
         let inert_insert_pin = (entry.typed_pure_form()
@@ -6696,8 +6795,8 @@ impl Studio {
             || file_list_fields.is_some()
             || unzip_fields.is_some()
             || mkdir_fields.is_some()
-            || browser_fields.is_some())
-        .then(|| DraftPin::for_draft(&self.document_session, draft));
+            || browser_insert)
+            .then(|| DraftPin::for_draft(&self.document_session, draft));
         let vars = draft.document().variables();
         if let Some([_, _, _, output]) = transfer_fields
             && !vars
@@ -6907,6 +7006,7 @@ impl Studio {
                     || rename_literal
                     || pdf_input
                     || collection_input
+                    || (browser_form && f.role == FieldRole::Input)
                     || ((entry.id, entry.version) == ("data.parse_json", 1)
                         && entry.factory_insert_only()
                         && f.role == FieldRole::Input)
@@ -6916,6 +7016,14 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if browser_form
+                    && let lensweft_catalog::Choices::Known(options) = f.choices
+                {
+                    row.options = options;
+                    if let Some(Input::Text(value)) = current.and_then(|saved| saved.inputs.get(f.key)) {
+                        row.index = options.iter().position(|choice| choice == value)? + 1;
+                    }
+                }
                 if log_message_field(entry).is_some() {
                     let target = lensweft_editor::PriorTextTarget::Saved {
                         workflow: draft.document().id(),
@@ -7918,7 +8026,8 @@ impl Studio {
             || (form.entry.set_variable_text_insert() && form.insertion_rows())
             || form.entry.clipboard_read_insert()
             || form.entry.clipboard_write_insert()
-            || form.entry.system_session_insert();
+            || form.entry.system_session_insert()
+            || (form.entry.browser_insert() && !form.editing());
         if pinned_insert_choice
             && (self.file_busy
                 || !painted.is_rendered(window)
@@ -8057,6 +8166,11 @@ impl Studio {
             } else {
                 row.index + 1
             }
+        } else if !row.options.is_empty()
+            && form.entry.id == crate::catalog::BROWSER_WAIT_ID
+            && !row.field.required
+        {
+            (row.index + 1) % (choices + 1)
         } else if !row.options.is_empty() {
             // A required token starts unset, then cycles only through valid choices.
             row.index % choices + 1
@@ -9436,6 +9550,12 @@ impl Studio {
                             format!("{} · DataTable", locale.label(Msg::BindingLocal))
                         }
                         (Scalar::List, _) => locale.label(Msg::CreateLocalList).into(),
+                        (Scalar::BrowserSession, _) => locale
+                            .label(Msg::Source(
+                                "Create a local BrowserSession",
+                                "Tạo BrowserSession cục bộ",
+                            ))
+                            .into(),
                         (Scalar::Date, _) => locale
                             .label(Msg::Source(
                                 "Create local Date data item",
@@ -10043,30 +10163,26 @@ impl Studio {
                     );
                 }
             } else if let Some(target) = &row.browser_target {
-                let kind = target.kind.read(cx).value();
-                let mut controls = vec![
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone(),
-                    target.kind.clone(),
-                    target.value.clone(),
-                ];
-                if kind == "Role and name" || kind == "role_name" {
-                    controls.push(target.role.clone());
-                    controls.push(target.name.clone());
-                }
                 let mut editor = div()
                     .debug_selector(|| "browser-target-structured-controls".into())
                     .flex()
                     .flex_wrap()
                     .gap_2()
                     .min_w_0();
-                for (index, control) in controls.into_iter().enumerate() {
+                for (index, (control, caption)) in target.inputs(cx).into_iter().enumerate() {
                     editor = editor.child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w(px(120.))
-                            .child(control)
+                            .children(form.exact_control_reveal(&control.focus_handle(cx)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(locale.label(caption)),
+                            )
+                            .child(control.clone())
                             .debug_selector(move || format!("browser-target-control-{index}")),
                     );
                 }
@@ -10655,6 +10771,60 @@ impl Studio {
         let names = name_counts(draft.document().variables());
         let mut previous_group = None;
         for (i, field) in entry.fields().enumerate() {
+            if entry.id == crate::catalog::BROWSER_WAIT_ID && !field.required {
+                // Condition and expected text must be edited together. This
+                // also keeps the six-field descriptor within the Properties focus slots.
+                let caption = locale.label(Msg::Source("Edit wait options", "Sửa tùy chọn chờ"));
+                let focus = self.file_focus[i].clone();
+                let restore = focus.clone();
+                let pin = DraftPin::for_draft(&self.document_session, draft);
+                let selected = draft.selected.clone();
+                let open =
+                    move |studio: &mut Studio, window: &mut Window, cx: &mut Context<Studio>| {
+                        if !studio.blocked(cx)
+                            && pin.matches(studio)
+                            && studio
+                                .document
+                                .editable()
+                                .is_some_and(|draft| draft.selected == selected)
+                        {
+                            studio.edit_fields(entry, FormMode::All, restore.clone(), window, cx);
+                            if let Some(Picker {
+                                phase: Phase::Bindings(form),
+                                ..
+                            }) = &studio.picker
+                            {
+                                form.focus_refused_row(i, window, cx);
+                            }
+                        }
+                    };
+                let key = open.clone();
+                panel = panel.child(
+                    button(theme, "browser-wait-options")
+                        .debug_selector(|| "browser-wait-options".into())
+                        .track_focus(&focus)
+                        .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
+                        .key_context("ActivateChoice")
+                        .child(caption)
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, cx| key(s, w, cx)))
+                        .on_click(cx.listener(move |s, _, w, cx| open(s, w, cx))),
+                );
+                for option in entry.fields().skip(i) {
+                    let (value, _) = binding_display(
+                        option,
+                        bindings,
+                        draft.document().variables(),
+                        &names,
+                        locale,
+                    );
+                    panel = panel.child(
+                        field_anatomy::row()
+                            .child(div().child(label(option, locale)))
+                            .child(field_anatomy::held(value, None, theme)),
+                    );
+                }
+                break;
+            }
             let group = properties_sections::Kind::from_role(&field.role);
             if previous_group != Some(group) {
                 panel = panel.child(properties_sections::heading(i, group, locale, theme));
