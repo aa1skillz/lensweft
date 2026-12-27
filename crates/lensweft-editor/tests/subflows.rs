@@ -247,6 +247,69 @@ fn a_subflow_calls_only_one_that_stands_before_it() {
 }
 
 #[test]
+fn changing_a_mapped_input_type_with_the_same_id_is_rejected_atomically() {
+    let mut parent = open(&good()).unwrap();
+    let before = parent.to_bytes().unwrap();
+
+    let mut changed = tidy();
+    changed["variables"][0]["type"] = json!("Integer");
+    changed["body"] = json!([]);
+    let standalone = flow(json!([changed]), json!([]), json!([]));
+    let child = open(&standalone)
+        .unwrap()
+        .open_subflow(&id("tidy"))
+        .unwrap();
+
+    assert_eq!(
+        parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: 1,
+            subflows: vec![child.as_subflow()],
+        }),
+        Err(lensweft_editor::EditError::InvalidBinding)
+    );
+    assert_eq!(parent.to_bytes().unwrap(), before);
+}
+
+#[test]
+fn deleting_a_target_port_rejects_a_mapping_kept_by_a_sibling_call() {
+    let shout = json!({"id": "shout", "name": "Shout", "layout": {"positions": {}},
+        "variables": [var("shout-out", "Text", "output")],
+        "body": [call("inner", "tidy", json!({"tidy-in": text("a")}),
+            json!({"tidy-out": "shout-out"}))]});
+    let parent_value = flow(
+        json!([tidy(), shout]),
+        json!([var("name", "Text", "local")]),
+        json!([call(
+            "call",
+            "shout",
+            json!({}),
+            json!({"shout-out": "name"})
+        )]),
+    );
+    let mut parent = open(&parent_value).unwrap();
+    let mut changed_target = tidy();
+    changed_target["variables"] = json!([var("tidy-out", "Text", "output")]);
+    changed_target["body"] = json!([]);
+    let target = open(&flow(json!([changed_target]), json!([]), json!([])))
+        .unwrap()
+        .open_subflow(&id("tidy"))
+        .unwrap();
+    let sibling = parent.open_subflow(&id("shout")).unwrap();
+    let before = parent.to_bytes().unwrap();
+
+    assert_eq!(
+        parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: 1,
+            subflows: vec![target.as_subflow(), sibling.as_subflow()],
+        }),
+        Err(lensweft_editor::EditError::InvalidBinding)
+    );
+    assert_eq!(parent.to_bytes().unwrap(), before);
+}
+
+#[test]
 fn a_workflow_has_a_most_of_subflows() {
     let many = |count: usize| {
         let subflows = (0..count).map(|at| {
@@ -467,7 +530,7 @@ fn a_subflow_is_changed_in_its_own_draft() {
 }
 
 #[test]
-fn a_call_loses_what_its_subflow_no_longer_has() {
+fn a_call_rejects_when_its_subflow_loses_mapped_ports() {
     let mut document = good();
     document["body"].as_array_mut().unwrap().remove(1);
     let mut draft = open(&document).unwrap();
@@ -476,12 +539,10 @@ fn a_call_loses_what_its_subflow_no_longer_has() {
         "variables": [var("day", "Date", "input")], "body": []});
     let source = open(&flow(json!([other]), json!([]), json!([]))).unwrap();
     let other = source.editor().document().subflows().to_vec();
-    set(&mut draft, other.clone()).unwrap();
-    let now = saved(&draft);
-    assert_eq!(now["body"][0]["inputs"], json!({}));
-    assert_eq!(now["body"][0]["outputs"], json!({}));
-    assert_eq!(saved(&open(&now).unwrap()), now);
-    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(
+        set(&mut draft, other.clone()),
+        Err(EditError::InvalidBinding)
+    );
     assert_eq!(content(&draft), before);
 
     // Not when a later step reads the result.

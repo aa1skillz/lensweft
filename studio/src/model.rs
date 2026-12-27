@@ -992,21 +992,10 @@ impl Draft {
     // namespace. This chooses a prospective ID; only Editor dispatch can
     // validate the current target and publish an edit.
     pub(super) fn fresh_authored_id(&self, prefix: &str, revision: u64) -> Id {
-        let document = self.document();
         let base = format!("{prefix}_{revision}");
         let mut candidate = id(&base);
         for suffix in 1.. {
-            if &candidate != document.id()
-                && !document.variables().iter().any(|v| v.id == candidate)
-                && find_node(document.body(), &candidate).is_none()
-                // An ID is unique in the workflow and all of its subflows.
-                && document.subflows().iter().all(|subflow| {
-                    let inside = &subflow.document;
-                    &candidate != inside.id()
-                        && !inside.variables().iter().any(|v| v.id == candidate)
-                        && find_node(inside.body(), &candidate).is_none()
-                })
-            {
+            if self.editor().can_allocate_declaration_id(&candidate) {
                 break;
             }
             candidate = id(&format!("{base}_{suffix}"));
