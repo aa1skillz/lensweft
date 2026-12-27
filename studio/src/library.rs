@@ -94,6 +94,7 @@ fn semantic_icon(name: &str) -> Option<Icon> {
         "arrow-left" => Icon::Back,
         "arrow-right" => Icon::Right,
         "bell" => Icon::NotificationBell,
+        "browser" => Icon::Globe,
         "calendar" => Icon::Calendar,
         "calendar-add" => Icon::CalendarAdd,
         "clipboard-read" => Icon::ClipboardRead,
@@ -1157,7 +1158,12 @@ mod tests {
                 assert_ne!(path, "validate.svg", "{}", row.id);
             } else {
                 let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
-                assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+                if row.id == crate::catalog::BROWSER_LAUNCH_ID {
+                    // The catalog's browser icon uses the bundled web glyph.
+                    assert_eq!((entry.icon, path), ("browser", "globe.svg"));
+                } else {
+                    assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+                }
             }
             let mask = Assets
                 .load(path)
@@ -1168,7 +1174,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 100); // 94 insertable and 6 view-only.
+        assert_eq!(checked, 104); // 100 insertable and 4 view-only.
     }
 
     #[test]
