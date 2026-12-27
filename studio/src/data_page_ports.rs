@@ -514,6 +514,22 @@ impl Studio {
             .min_h_0()
             .flex()
             .flex_col()
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+                let key = &event.keystroke;
+                let redo = key.modifiers.shift;
+                if key.key.eq_ignore_ascii_case("z")
+                    && key.modifiers
+                        == (Modifiers {
+                            control: true,
+                            shift: redo,
+                            ..Modifiers::default()
+                        })
+                    && s.add_port_history(redo, w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|s, _: &Submit, w, c| s.commit_add_port(w, c)))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.cancel_add_port(w, c)))
             .child(

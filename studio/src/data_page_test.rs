@@ -1220,7 +1220,7 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
 
 #[gpui::test]
 fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAppContext) {
-    let (studio, cx) = mount(app, (640., 430.));
+    let (studio, cx) = mount(app, (420., 480.));
     studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
     click(cx, "lower-data");
     click(cx, "data-find");
