@@ -198,6 +198,7 @@ impl WorkflowDocument {
         }
         let mut arranged = Vec::with_capacity(wanted.len());
         let mut known: Vec<Signature> = Vec::with_capacity(wanted.len());
+        let mut stale_mapping = false;
         while !wanted.is_empty() {
             let ready = |one: &Subflow| {
                 one.calls()
@@ -208,12 +209,43 @@ impl WorkflowDocument {
                 .position(ready)
                 .ok_or(EditError::SubflowCycle)?;
             let mut subflow = wanted.remove(next);
-            subflow.document = subflow.document.rebuilt(Callees::Before(known.clone()))?;
+            let rebuilt = subflow.document.rebuilt(Callees::Before(known.clone()))?;
+            // A pending sibling may contain Calls the parent has never seen.
+            // Compare before replacing the signatures those Calls were authored against.
+            stale_mapping |= !subflow.document.keeps_mapped_ports(&rebuilt);
+            subflow.document = rebuilt;
             subflow.document.revision = Subflow::REVISION;
             known.push(Signature::of(&subflow.document)?);
             arranged.push(subflow);
         }
-        self.rebuilt(Callees::Own(arranged))
+        // Keep missing or incompatible binding diagnostics ahead of identity errors.
+        let changed = self.rebuilt(Callees::Own(arranged))?;
+        if stale_mapping {
+            return Err(EditError::InvalidId);
+        }
+        Ok(changed)
+    }
+
+    fn keeps_mapped_ports(&self, rebuilt: &Self) -> bool {
+        all_nodes(self.body()).all(|node| {
+            let Node::Call {
+                subflow,
+                inputs,
+                outputs,
+                ..
+            } = node
+            else {
+                return true;
+            };
+            let original = self.signature(subflow);
+            let replacement = rebuilt.signature(subflow);
+            inputs.keys().chain(outputs.keys()).all(|id| {
+                original
+                    .and_then(|s| s.port_tokens.get(id))
+                    .zip(replacement.and_then(|s| s.port_tokens.get(id)))
+                    .is_some_and(|(old, new)| std::sync::Arc::ptr_eq(old, new))
+            })
+        })
     }
 
     /// All checks of a document again against the resulting callee signatures.
