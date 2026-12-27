@@ -4,7 +4,10 @@
 use super::*;
 use lensweft_editor::{
     Date,
-    workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList},
+    workflow::{
+        BrowserLocator, BrowserTargetRef, ConfirmTimeoutMillis, DurationLiteral, FilePathList,
+        JsonLiteral, PdfPageList,
+    },
 };
 
 pub(super) fn request_input_schema_literal(value: &str) -> Result<JsonLiteral, Msg> {
@@ -26,6 +29,7 @@ enum LiteralKind {
         required: bool,
         split_separator: bool,
     },
+    Boolean,
     Date,
     Integer,
     DateAddAmount,
@@ -43,6 +47,8 @@ enum LiteralKind {
     FileCollectionPaths {
         merge: bool,
     },
+    BrowserTarget,
+    BrowserTimeout { required: bool },
 }
 
 impl LiteralKind {
@@ -56,8 +62,13 @@ impl LiteralKind {
                 required: field.required,
                 split_separator: field.key == "delimiter" && field.required,
             }),
+            FieldType::Boolean if field.key == "headless" => Some(Self::Boolean),
             FieldType::Date => Some(Self::Date),
             FieldType::FilePath => Some(Self::FilePath),
+            FieldType::TargetRef => Some(Self::BrowserTarget),
+            FieldType::Duration => Some(Self::BrowserTimeout {
+                required: field.required,
+            }),
             _ => None,
         }
     }
@@ -66,6 +77,7 @@ impl LiteralKind {
         match (self, prior) {
             (Self::Text { .. }, Some(Input::Text(text)))
             | (Self::FilePath, Some(Input::FilePath(text))) => text.clone(),
+            (Self::Boolean, Some(Input::Boolean(value))) => value.to_string(),
             (Self::Date, Some(Input::Date(date))) => date.to_string(),
             // Variable drafts are managed separately by the parent row. Never
             // prefill a literal from a reference or a different stored type.
@@ -83,6 +95,11 @@ impl LiteralKind {
                 required: false, ..
             } if value.is_empty() => Ok(None),
             Self::Text { .. } => Ok(Some(Input::Text(value.into()))),
+            Self::Boolean => match value {
+                "true" => Ok(Some(Input::Boolean(true))),
+                "false" => Ok(Some(Input::Boolean(false))),
+                _ => Err(Msg::Source("Enter true or false.", "Nhập true hoặc false.")),
+            },
             Self::Date => Date::from_wire(value)
                 .map(|date| Some(Input::Date(date)))
                 .ok_or(Msg::Source(
@@ -169,6 +186,17 @@ impl LiteralKind {
                 file_paths_from_json(value, minimum, required)
                     .map(|paths| Some(Input::FilePathList(paths)))
             }
+            Self::BrowserTarget => parse_browser_target(value),
+            Self::BrowserTimeout { required: false } if value.is_empty() => Ok(None),
+            Self::BrowserTimeout { .. } => value
+                .parse::<u32>()
+                .ok()
+                .filter(|ms| (1..=3_600_000).contains(ms))
+                .map(|ms| Some(Input::Duration(DurationLiteral::from_millis(ms))))
+                .ok_or(Msg::Source(
+                    "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
+                    "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",
+                )),
             Self::PdfFolder if !FilePathList::valid_opaque_path_literal(value) => {
                 Err(PDF_FOLDER_REQUIRED)
             }
@@ -189,6 +217,60 @@ impl LiteralKind {
             Self::FilePath => Ok(Some(Input::FilePath(value.into()))),
         }
     }
+}
+
+fn parse_browser_target(value: &str) -> Result<Option<Input>, Msg> {
+    let object: serde_json::Value = serde_json::from_str(value).map_err(|_| {
+        Msg::Source(
+            "Enter a typed target JSON object with origin, tab, and locator.",
+            "Nhập JSON mục tiêu có kiểu gồm origin, tab và locator.",
+        )
+    })?;
+    let get = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
+    let origin = get("origin").ok_or(Msg::Source(
+        "Target origin is required.",
+        "Cần origin của mục tiêu.",
+    ))?;
+    let tab = get("tab").ok_or(Msg::Source("Target tab is required.", "Cần tab của mục tiêu."))?;
+    let frame = object
+        .get("frame")
+        .and_then(|value| (!value.is_null()).then(|| value.as_str()).flatten())
+        .map(str::to_owned);
+    let locator = object.get("locator").and_then(serde_json::Value::as_object).ok_or(
+        Msg::Source("Target locator is required.", "Cần locator của mục tiêu."),
+    )?;
+    let locator = match locator.get("kind").and_then(serde_json::Value::as_str) {
+        Some("test_id") => BrowserLocator::TestId(
+            locator
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Msg::Source("Target value is required.", "Cần giá trị mục tiêu."))?
+                .to_owned(),
+        ),
+        Some("text") => BrowserLocator::Text(
+            locator
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Msg::Source("Target value is required.", "Cần giá trị mục tiêu."))?
+                .to_owned(),
+        ),
+        Some("role_name") => BrowserLocator::RoleName {
+            role: locator
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Msg::Source("Target role is required.", "Cần role của mục tiêu."))?
+                .to_owned(),
+            name: locator
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Msg::Source("Target name is required.", "Cần tên mục tiêu."))?
+                .to_owned(),
+        },
+        _ => return Err(Msg::Source("Choose a supported target locator.", "Chọn locator mục tiêu được hỗ trợ.")),
+    };
+    BrowserTargetRef::new(origin.to_owned(), tab.to_owned(), frame, locator)
+        .map(|target| Some(Input::TargetRef(target)))
+        .ok_or(Msg::Source("Target JSON is outside the supported bounds.", "JSON mục tiêu vượt giới hạn được hỗ trợ."))
 }
 
 pub(super) const CONFIRM_TIMEOUT_REQUIRED: Msg = Msg::Source(
@@ -862,7 +944,10 @@ impl LiteralEditor {
     pub(super) fn fits_a_row(&self) -> bool {
         matches!(
             self.kind,
-            LiteralKind::Text { .. } | LiteralKind::Integer | LiteralKind::DateAddAmount
+            LiteralKind::Text { .. }
+                | LiteralKind::Boolean
+                | LiteralKind::Integer
+                | LiteralKind::DateAddAmount
         )
     }
 

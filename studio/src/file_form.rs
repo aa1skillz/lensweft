@@ -1696,6 +1696,9 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
         return None;
     }
     match (entry.id, field.key, &field.ty) {
+        (crate::catalog::BROWSER_LAUNCH_ID, "session", FieldType::BrowserSession) => {
+            Some(Scalar::BrowserSession)
+        }
         ("text.trim" | "text.replace", "text", FieldType::Text)
         | ("text.sanitize_filename", "name", FieldType::Text) => Some(Scalar::Text),
         ("text.split", "parts", FieldType::List) => Some(Scalar::List),
@@ -4565,6 +4568,7 @@ impl BindingForm {
                 });
         }
         let wait_insert = self.entry.wait_v2_insert();
+        let browser_insert = self.entry.browser_insert();
         let confirm_insert = self.entry.confirm_insert();
         let request_input_insert = self.entry.request_input_insert();
         if self.editing() && self.entry.rename_insert() {
@@ -4647,7 +4651,8 @@ impl BindingForm {
             || transfer_insert
             || file_list_insert
             || unzip_insert
-            || mkdir_insert)
+            || mkdir_insert
+            || browser_insert)
             && self
                 .inert_insert_pin
                 .as_ref()
@@ -5498,6 +5503,29 @@ impl BindingForm {
                 )
                 .ok_or(stale)?;
             draft.insert_action(target, action)?;
+            return Ok(true);
+        }
+        if browser_insert {
+            let fields = self.rows.iter().map(|row| row.field).collect::<Vec<_>>();
+            let factory = present(ActionIdentity {
+                id: self.entry.id,
+                version: self.entry.version,
+            })
+            .map_err(|_| stale)?;
+            let action = factory
+                .prepare_browser_insertion(&fields, bindings, draft.document().variables())
+                .ok_or(stale)?;
+            if let Some(destination) = self.rows.iter().find_map(Row::active_local) {
+                let variable = Variable {
+                    name: destination.name.read(cx).value().trim().to_owned(),
+                    ..destination.declaration.clone()
+                };
+                draft
+                    .insert_action_with_local(target, action, variable)
+                    .map_err(|_| stale)?;
+            } else {
+                draft.insert_action(target, action).map_err(|_| stale)?;
+            }
             return Ok(true);
         }
         if wait_insert {
@@ -6506,6 +6534,16 @@ impl Studio {
             .then(crate::catalog::date_format_v1_fields)
             .flatten();
         let session_insert = matches!(layout, FormMode::Insert) && entry.system_session_insert();
+        let browser_fields = (matches!(layout, FormMode::Insert) && entry.browser_insert())
+            .then(|| {
+                present(ActionIdentity {
+                    id: entry.id,
+                    version: entry.version,
+                })
+                .ok()?
+                .browser_insert_fields()
+            })
+            .flatten();
         let prior_text_insert =
             matches!(layout, FormMode::Insert) && prior_text_picker::action(entry);
         let inert_insert_pin = (entry.typed_pure_form()
@@ -6536,7 +6574,8 @@ impl Studio {
             || transfer_fields.is_some()
             || file_list_fields.is_some()
             || unzip_fields.is_some()
-            || mkdir_fields.is_some())
+            || mkdir_fields.is_some()
+            || browser_fields.is_some())
         .then(|| DraftPin::for_draft(&self.document_session, draft));
         let vars = draft.document().variables();
         if let Some([_, _, _, output]) = transfer_fields

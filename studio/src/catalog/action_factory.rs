@@ -375,6 +375,70 @@ impl ActionPresentation {
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
 
+    pub(crate) fn browser_insert_fields(&self) -> Option<Vec<&'static Field>> {
+        if !matches!(
+            self.identity.id,
+            super::BROWSER_LAUNCH_ID
+                | super::BROWSER_WAIT_ID
+                | super::BROWSER_GET_TEXT_ID
+                | super::BROWSER_EXTRACT_TABLE_ID
+                | super::BROWSER_CLOSE_ID
+        ) || self.identity.version != 1
+            || self.authoring != CatalogAuthoring::BindingFormInsertOnly
+            || !super::registered_entry(self.identity.id, self.identity.version)
+                .is_some_and(|entry| entry.browser_insert())
+        {
+            return None;
+        }
+        let fields = self.fields().iter().map(|row| row.descriptor).collect::<Vec<_>>();
+        (!fields.is_empty()).then_some(fields)
+    }
+
+    pub(crate) fn prepare_browser_insertion(
+        &self,
+        rows: &[&Field],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.browser_insert_fields()?;
+        if rows.len() != expected.len()
+            || rows
+                .iter()
+                .zip(expected.iter())
+                .any(|(actual, canonical)| !std::ptr::eq(*actual, *canonical))
+        {
+            return None;
+        }
+        match self.identity.id {
+            super::BROWSER_LAUNCH_ID => {
+                let session = bindings.outputs.get("session")?;
+                self.selected_writable_destination(expected[2], variables, session)?;
+                matches!(bindings.inputs.get("profile"), Some(Input::Text(value)) if !value.trim().is_empty())
+                    .then_some(())?;
+                matches!(bindings.inputs.get("headless"), Some(Input::Boolean(_))).then_some(())?;
+            }
+            super::BROWSER_WAIT_ID => {
+                let session = bindings.inputs.get("session")?;
+                let Input::Variable(session) = session else { return None };
+                self.selected_workflow_input(expected[0], variables, session)?;
+            }
+            super::BROWSER_GET_TEXT_ID | super::BROWSER_EXTRACT_TABLE_ID => {
+                let session = bindings.inputs.get("session")?;
+                let Input::Variable(session) = session else { return None };
+                self.selected_workflow_input(expected[0], variables, session)?;
+                let output = bindings.outputs.get(expected[2].key)?;
+                self.selected_writable_destination(expected[2], variables, output)?;
+            }
+            super::BROWSER_CLOSE_ID => {
+                let session = bindings.inputs.get("session")?;
+                let Input::Variable(session) = session else { return None };
+                self.selected_workflow_input(expected[0], variables, session)?;
+            }
+            _ => return None,
+        }
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
     /// Exact ZIP or PDF Merge Insert rows, bound to the registered identity.
     pub(crate) fn file_collection_insert_fields(&self) -> Option<[&'static Field; 4]> {
         if self.identity.version != 1 || self.authoring != CatalogAuthoring::BindingFormInsertOnly {
@@ -1214,8 +1278,8 @@ Hai  ",
 
         let view_only = present(v1("browser.wait")).unwrap();
         assert!(view_only.listed_in_studio);
-        assert_eq!(view_only.authoring, CatalogAuthoring::NotOffered);
-        assert!(view_only.fields().is_empty());
+        assert_eq!(view_only.authoring, CatalogAuthoring::BindingFormInsertOnly);
+        assert!(!view_only.fields().is_empty());
 
         let log = present(v1("system.log")).unwrap();
         assert!(log.listed_in_studio);

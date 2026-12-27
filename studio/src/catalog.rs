@@ -207,6 +207,11 @@ const NAVIGATION: Entry = Entry {
     terms: &["Origin/redirect policy; bounded load"],
     binding_form: false,
 };
+pub(crate) const BROWSER_LAUNCH_ID: &str = "browser.launch";
+pub(crate) const BROWSER_WAIT_ID: &str = "browser.wait";
+pub(crate) const BROWSER_GET_TEXT_ID: &str = "browser.get_text";
+pub(crate) const BROWSER_EXTRACT_TABLE_ID: &str = "browser.extract_table";
+pub(crate) const BROWSER_CLOSE_ID: &str = "browser.close";
 
 pub(crate) const BUSINESS_ID: &str = "queue.raise_business";
 pub(crate) const ENVIRONMENT_ID: &str = "system.environment";
@@ -307,6 +312,7 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
             }
             Group::Data => "Logic & data data Data tables & JSON",
             Group::Clipboard => "Applications Mouse & keyboard Chuột và bàn phím Input Clipboard",
+            Group::Browser => "Applications browser Browser automation",
             _ => unreachable!(),
         },
     }
@@ -378,7 +384,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 100]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 104]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -404,20 +410,11 @@ static ENTRIES: std::sync::LazyLock<[Entry; 100]> = std::sync::LazyLock::new(|| 
             ],
             binding_form: false,
         },
-        Entry {
-            id: "browser.wait",
-            version: 1,
-            group: Group::Browser,
-            title: Msg::WaitBrowser,
-            path: "Applications browser wait_extract Wait & extract",
-            terms: &[
-                "Wait for element",
-                "wait until visible",
-                "chờ trang web",
-                WAIT_HINT,
-            ],
-            binding_form: false,
-        },
+        form_entry(BROWSER_LAUNCH_ID, Group::Browser, true),
+        form_entry(BROWSER_WAIT_ID, Group::Browser, true),
+        form_entry(BROWSER_GET_TEXT_ID, Group::Browser, true),
+        form_entry(BROWSER_EXTRACT_TABLE_ID, Group::Browser, true),
+        form_entry(BROWSER_CLOSE_ID, Group::Browser, true),
         NAVIGATION,
         Entry {
             id: "browser.back",
@@ -1806,6 +1803,18 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             Msg::Source("Business exception code", "Mã ngoại lệ nghiệp vụ")
         }
         (Input, "message", Text, false) => Msg::Source("Optional message", "Thông báo (tùy chọn)"),
+        (Input, "profile", Text, true) => Msg::Source("Browser profile", "Hồ sơ trình duyệt"),
+        (Input, "headless", Boolean, true) => Msg::Source("Run headless", "Chạy không giao diện"),
+        (Input, "url", Text, true) => Msg::Source("URL", "URL"),
+        (Input, "target", TargetRef, true) => Msg::Source("Web target", "Mục tiêu web"),
+        (Input, "timeout", Duration, true) => Msg::Source("Timeout", "Thời hạn"),
+        (Input, "condition", Text, false) => Msg::Source("Condition", "Điều kiện"),
+        (Input, "expected", Text, false) => Msg::Source("Expected text", "Văn bản mong đợi"),
+        (Input, "stable_ms", Duration, false) => Msg::Source("Stable for", "Ổn định trong"),
+        (Output, "session", BrowserSession, true)
+        | (VariableInput, "session", BrowserSession, true) => {
+            Msg::Source("Browser session", "Phiên trình duyệt")
+        }
         (Output, "record", Record, true) => Msg::Source("Record", "Bản ghi"),
         (Output, "sha256", Text, true) => Msg::FieldSha256,
         (Output, "text", Text, true) => Msg::FieldText,
@@ -2086,6 +2095,20 @@ impl Entry {
             && request_input_v2_fields().is_some()
     }
 
+    pub(crate) fn browser_insert(&self) -> bool {
+        matches!(
+            (self.id, self.version, self.group),
+            (BROWSER_LAUNCH_ID, 1, Group::Browser)
+                | (BROWSER_WAIT_ID, 1, Group::Browser)
+                | (BROWSER_GET_TEXT_ID, 1, Group::Browser)
+                | (BROWSER_EXTRACT_TABLE_ID, 1, Group::Browser)
+                | (BROWSER_CLOSE_ID, 1, Group::Browser)
+        ) && self.binding_form
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+            && lensweft_editor::workflow::browser::fields(self.id, self.version).is_some()
+    }
+
     pub(crate) fn confirm_insert(&self) -> bool {
         (self.id, self.version) == (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
             && self.group == Group::System
@@ -2178,6 +2201,9 @@ impl Entry {
         }
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
+        }
+        if self.browser_insert() {
+            return true;
         }
         if self.id == FILE_UNZIP_ID {
             return self.file_unzip_insert();
@@ -2341,6 +2367,11 @@ impl Entry {
                 | PDF_SPLIT_ID
                 | FORMAT_ID
                 | REGEX_ID
+                | BROWSER_LAUNCH_ID
+                | BROWSER_WAIT_ID
+                | BROWSER_GET_TEXT_ID
+                | BROWSER_EXTRACT_TABLE_ID
+                | BROWSER_CLOSE_ID
         ) {
             return self.factory_insert_only();
         }
@@ -2802,7 +2833,7 @@ mod tests {
                     false,
                 ),
                 ("desktop/Wait for element", "desktop.wait", false),
-                ("browser/Wait for element", "browser.wait", false),
+                ("browser/Wait for element", "browser.wait", true),
                 ("Text & date/time / text.trim", "text.trim", true),
                 ("Excel và CSV / Đọc CSV", "csv.read", true),
                 ("Excel files / Read Excel file", EXCEL_READ_FILE_ID, true),
@@ -2858,7 +2889,11 @@ mod tests {
             SYSTEM_CHOOSE_FILE_ID,
             SYSTEM_CHOOSE_FOLDER_ID,
             "desktop.wait",
+            BROWSER_LAUNCH_ID,
             "browser.wait",
+            BROWSER_GET_TEXT_ID,
+            BROWSER_EXTRACT_TABLE_ID,
+            BROWSER_CLOSE_ID,
             "browser.navigate",
             "browser.back",
             "browser.forward",
@@ -2984,7 +3019,21 @@ mod tests {
             assert_eq!(entry.version, approved_version);
             // Keep directed expectations independent of the projection.
             let expected: &[Key] = match entry.id {
+                BROWSER_LAUNCH_ID => &[Input("profile"), Input("headless"), Output("session")],
                 "browser.navigate" => &[Input("session"), Input("url")],
+                BROWSER_WAIT_ID => &[
+                    Input("session"),
+                    Input("target"),
+                    Input("timeout"),
+                    Input("condition"),
+                    Input("expected"),
+                    Input("stable_ms"),
+                ],
+                BROWSER_GET_TEXT_ID => &[Input("session"), Input("target"), Output("text")],
+                BROWSER_EXTRACT_TABLE_ID => {
+                    &[Input("session"), Input("target"), Output("table")]
+                }
+                BROWSER_CLOSE_ID => &[Input("session")],
                 "browser.back" | "browser.forward" | "browser.reload" => &[Input("session")],
                 "file.checksum" => &[Input("path"), Output("sha256")],
                 "file.exists" => &[Input("path"), Output("exists")],

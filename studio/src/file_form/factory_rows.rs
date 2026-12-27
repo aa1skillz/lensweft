@@ -107,6 +107,9 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
         if entry.wait_v2_insert() {
             return Some(properties.wait_v2_insert_fields()?.to_vec());
         }
+        if entry.browser_insert() {
+            return Some(properties.browser_insert_fields()?);
+        }
         if entry.request_input_insert() {
             return Some(properties.request_input_insert_fields()?.to_vec());
         }
@@ -496,6 +499,11 @@ mod tests {
             (crate::catalog::SYSTEM_SESSION_ID, 1),
             (crate::catalog::SYSTEM_CHOOSE_FILE_ID, 1),
             (crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1),
+            (crate::catalog::BROWSER_LAUNCH_ID, 1),
+            (crate::catalog::BROWSER_WAIT_ID, 1),
+            (crate::catalog::BROWSER_GET_TEXT_ID, 1),
+            (crate::catalog::BROWSER_EXTRACT_TABLE_ID, 1),
+            (crate::catalog::BROWSER_CLOSE_ID, 1),
             ("file.checksum", 1),
             ("file.read_text", 1),
             ("file.exists", 1),
@@ -585,9 +593,9 @@ mod tests {
         let dedicated = entry("system.log");
         assert!(dedicated.can_insert() && !dedicated.uses_binding_form());
         assert!(form_fields(dedicated, FormMode::Insert).is_none());
-        let view_only = entry("browser.wait");
-        assert!(!view_only.can_insert() && !view_only.uses_binding_form());
-        assert!(form_fields(view_only, FormMode::All).is_none());
+        let browser = entry("browser.wait");
+        assert!(browser.can_insert() && browser.uses_binding_form());
+        assert!(form_fields(browser, FormMode::Insert).is_some());
     }
 
     #[test]
