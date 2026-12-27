@@ -205,6 +205,57 @@ fn new_input(ty: Scalar) -> Variable {
 }
 
 #[test]
+fn subflow_defaults_are_refused_without_changing_the_parent() {
+    let mut parent = open(&wire()).unwrap();
+    set(&mut parent, "days", Some(SavedValue::Integer(7))).unwrap();
+    set(&mut parent, "days", Some(SavedValue::Integer(8))).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    let before = parent.to_bytes().unwrap();
+    let history = parent.editor().history_state();
+    let depth = parent.editor().undo_depth();
+    let revision = parent.editor().document().revision();
+
+    let mut child = parent.open_subflow(&id("sub")).unwrap();
+    child
+        .dispatch(Command::DeclareWorkflowInputWithDefault {
+            workflow: id("sub"),
+            revision: child.editor().document().revision(),
+            variable: new_input(Scalar::Boolean),
+            value: Some(SavedValue::Boolean(false)),
+        })
+        .unwrap();
+    let apply = |child: &WorkflowDraft| Command::SetSubflows {
+        workflow: id("wf"),
+        revision,
+        subflows: vec![child.as_subflow()],
+    };
+    let refused = Err(DraftEditError::Edit(EditError::InvalidScope));
+    assert_eq!(parent.would_take(apply(&child)), refused);
+    assert_eq!(parent.dispatch_with_diagnostic(apply(&child)), refused);
+    assert_eq!(parent.to_bytes().unwrap(), before);
+    assert_eq!(parent.editor().history_state(), history);
+    assert_eq!(parent.editor().undo_depth(), depth);
+    assert!(parent.can_redo());
+
+    set(&mut child, "extra", None).unwrap();
+    parent.dispatch(apply(&child)).unwrap();
+    let bytes = parent.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(back) = decode(&bytes).unwrap() else {
+        panic!("subflow without defaults must reopen for editing");
+    };
+    assert_eq!(back.to_bytes().unwrap(), bytes);
+    assert_eq!(
+        back.editor().document().saved_value(&id("days")),
+        Some(&SavedValue::Integer(7))
+    );
+    let child = back.open_subflow(&id("sub")).unwrap();
+    assert_eq!(
+        child.editor().document().variables().last(),
+        Some(&new_input(Scalar::Boolean))
+    );
+}
+
+#[test]
 fn declare_and_save_is_one_edit_and_reopens_with_the_same_id_and_value() {
     for (ty, value) in [
         (Scalar::Text, None),
