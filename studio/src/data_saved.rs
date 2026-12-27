@@ -101,13 +101,17 @@ fn parsed(ty: Scalar, raw: &str) -> Result<Option<SavedValue>, Msg> {
     if raw.is_empty() {
         return Ok(None);
     }
+    parse_default(ty, raw).map(Some)
+}
+
+pub(super) fn parse_default(ty: Scalar, raw: &str) -> Result<SavedValue, Msg> {
     // White space is part of a text and of nothing else.
     let raw = if ty == Scalar::Text { raw } else { raw.trim() };
     Ok(match in_memory_run::answered(ty, raw)? {
-        Value::Text(_) => Some(SavedValue::Text(raw.into())),
-        Value::Integer(amount) => Some(SavedValue::Integer(amount)),
-        Value::Boolean(yes) => Some(SavedValue::Boolean(yes)),
-        Value::Date(day) => Some(SavedValue::Date(day)),
+        Value::Text(_) => SavedValue::Text(raw.into()),
+        Value::Integer(amount) => SavedValue::Integer(amount),
+        Value::Boolean(yes) => SavedValue::Boolean(yes),
+        Value::Date(day) => SavedValue::Date(day),
         _ => return Err(Msg::BindingUnavailable),
     })
 }

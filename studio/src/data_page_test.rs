@@ -1100,6 +1100,125 @@ fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppContext) {
+    use lensweft_editor::{Date, SavedValue};
+
+    let (studio, cx) = mount(app, (640., 430.));
+    click(cx, "lower-data");
+    for (name, kind, choice, text, value) in [
+        (
+            "Unset",
+            "data-port-kind-0",
+            "data-port-default-none",
+            "",
+            None,
+        ),
+        (
+            "Blank",
+            "data-port-kind-0",
+            "data-port-default-set",
+            "",
+            Some(SavedValue::Text(String::new())),
+        ),
+        (
+            "Approved",
+            "data-port-kind-4",
+            "data-port-default-no",
+            "",
+            Some(SavedValue::Boolean(false)),
+        ),
+        (
+            "Count",
+            "data-port-kind-5",
+            "data-port-default-set",
+            "0",
+            Some(SavedValue::Integer(0)),
+        ),
+        (
+            "Due",
+            "data-port-kind-6",
+            "data-port-default-set",
+            "2028-02-29",
+            Some(SavedValue::Date(Date::from_wire("2028-02-29").unwrap())),
+        ),
+    ] {
+        click(cx, "data-add-input");
+        cx.simulate_input(name);
+        settle(cx);
+        click(cx, kind);
+        click(cx, choice);
+        if !text.is_empty() {
+            cx.simulate_input(text);
+            settle(cx);
+        }
+        click(cx, "data-port-apply");
+        let input = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let input = draft.document().variables().last().unwrap();
+            assert_eq!(input.name, name);
+            assert_eq!(draft.document().saved_value(&input.id), value.as_ref());
+            assert_eq!(draft.editor().undo_depth(), 1);
+            input.id.clone()
+        });
+        keys(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().variables().len(), 4);
+            assert_eq!(draft.document().saved_value(&input), None);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+        keys(cx, "ctrl-shift-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().variables().last().unwrap().id, input);
+            assert_eq!(draft.document().saved_value(&input), value.as_ref());
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+        keys(cx, "ctrl-z");
+        if cx.debug_bounds("data-back").is_some() {
+            click(cx, "data-back");
+        }
+    }
+}
+
+#[gpui::test]
+fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    cx.simulate_input("Requested");
+    settle(cx);
+    click(cx, "data-port-kind-5");
+    click(cx, "data-port-default-set");
+    click(cx, "data-port-apply");
+    assert!(says(cx, "Enter a whole number, like 25."));
+    cx.simulate_input("bad number");
+    settle(cx);
+    assert!(says(cx, "bad number"));
+    keys(cx, "ctrl-z");
+    assert!(!says(cx, "bad number"));
+    keys(cx, "ctrl-shift-z");
+    assert!(says(cx, "bad number"));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables().len(), 4);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    click(cx, "data-port-kind-3");
+    assert!(cx.debug_bounds("data-port-default-value").is_none());
+    click(cx, "data-port-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let input = draft.document().variables().last().unwrap();
+        assert_eq!(input.ty, Scalar::Record);
+        assert_eq!(draft.document().saved_value(&input.id), None);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}
+
+#[gpui::test]
 fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (640., 430.));
     studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
