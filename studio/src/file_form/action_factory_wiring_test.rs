@@ -32269,6 +32269,58 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
 
     click(cx, "browser-wait-options");
     full_form(cx);
+    let (target_index, target, original, timeout) = studio.read_with(cx, |s, c| {
+        let form = binding_form(s);
+        let index = form
+            .rows
+            .iter()
+            .position(|row| row.field.key == "target")
+            .unwrap();
+        let target = form.rows[index].browser_target.as_ref().unwrap();
+        let timeout = form
+            .rows
+            .iter()
+            .find(|row| row.field.key == "timeout")
+            .unwrap();
+        assert!(form.reset_focus(index, c).is_none());
+        (
+            index,
+            target.all_inputs().map(Clone::clone),
+            target
+                .all_inputs()
+                .map(|input| input.read(c).value().to_owned()),
+            timeout.literal().unwrap().clone(),
+        )
+    });
+    let before_reset = snapshot(&studio, cx);
+    browser_type(&studio, cx, &timeout, "1200");
+    for (control, value) in [
+        (0, "https://other.invalid"),
+        (1, "other_tab"),
+        (2, "other_frame"),
+        (4, "other_locator"),
+        (3, "Role and name"),
+        (5, "button"),
+        (6, "Order status"),
+    ] {
+        browser_type(&studio, cx, &target[control], value);
+    }
+    studio.read_with(cx, |s, c| {
+        assert!(binding_form(s).reset_focus(target_index, c).is_some());
+    });
+    cx.simulate_keystrokes("alt-backspace");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, c| {
+        assert!(binding_form(s).reset_focus(target_index, c).is_none());
+        assert_eq!(
+            target.each_ref().map(|input| input.read(c).value()),
+            original.each_ref().map(String::as_str)
+        );
+        assert_eq!(timeout.read(c).value(), "1200");
+    });
+    assert_eq!(snapshot(&studio, cx), before_reset);
+    browser_type(&studio, cx, &timeout, "1000");
+
     let (choice, expected, stable, presses) = studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         let row = |key| form.rows.iter().find(|row| row.field.key == key).unwrap();

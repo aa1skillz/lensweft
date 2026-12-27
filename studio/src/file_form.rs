@@ -1854,7 +1854,7 @@ struct BrowserTargetDraft {
     value: Entity<TextInput>,
     role: Entity<TextInput>,
     name: Entity<TextInput>,
-    _kind_watch: gpui::Subscription,
+    _watches: Vec<gpui::Subscription>,
 }
 
 impl BrowserTargetDraft {
@@ -1909,14 +1909,14 @@ impl BrowserTargetDraft {
                 "Test ID, Role and name hoặc Visible text",
             )),
         );
-        Self {
+        let mut draft = Self {
             origin: input(&origin, locale.label(Msg::Source("Origin", "Nguồn"))),
             tab: input(&tab, locale.label(Msg::Source("Tab", "Tab"))),
             frame: input(
                 &frame,
                 locale.label(Msg::Source("Frame (optional)", "Frame (tùy chọn)")),
             ),
-            kind: kind.clone(),
+            kind,
             value: input(
                 &value,
                 locale.label(Msg::Source("Locator value", "Giá trị locator")),
@@ -1926,8 +1926,26 @@ impl BrowserTargetDraft {
                 &name,
                 locale.label(Msg::Source("Accessible name", "Tên truy cập")),
             ),
-            _kind_watch: cx.observe(&kind, |_, _, cx| cx.notify()),
-        }
+            _watches: Vec::new(),
+        };
+        draft._watches = draft
+            .all_inputs()
+            .into_iter()
+            .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
+            .collect();
+        draft
+    }
+
+    fn all_inputs(&self) -> [&Entity<TextInput>; 7] {
+        [
+            &self.origin,
+            &self.tab,
+            &self.frame,
+            &self.kind,
+            &self.value,
+            &self.role,
+            &self.name,
+        ]
     }
 
     fn inputs(&self, cx: &App) -> Vec<(&Entity<TextInput>, Msg)> {
