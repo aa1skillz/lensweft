@@ -4,7 +4,7 @@ use crate::catalog::Msg;
 use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
 use gpui::Size;
 
-pub(crate) fn viewport(window: &Window) -> (i32, i32) {
+pub(super) fn viewport(window: &Window) -> (i32, i32) {
     let size = window_frame::screen_size(window);
     (f32::from(size.width) as i32, f32::from(size.height) as i32)
 }

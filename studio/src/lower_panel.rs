@@ -492,13 +492,8 @@ impl Studio {
         if self.lower_tab().is_some() {
             self.close_lower(window, cx);
         }
-        if !self.workbench.pref(crate::workbench::Side::Right).open {
-            let (w, h) = adaptive::viewport(window);
-            self.accept_layout(
-                self.workbench
-                    .toggle_panel(crate::workbench::Side::Right, w, h),
-            );
-        }
+        let size = self.workbench.pref(crate::workbench::Side::Right).size;
+        self.accept_layout(self.workbench.with_right_dock(size));
         self.focus_properties_entry(window, cx);
         cx.notify();
     }
