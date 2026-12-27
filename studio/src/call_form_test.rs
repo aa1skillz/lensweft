@@ -142,6 +142,58 @@ fn mount(app: &mut TestAppContext, draft: Draft) -> (Entity<Studio>, &mut Visual
 }
 
 #[gpui::test]
+fn call_form_keyboard_properties_focus_follows_selection(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    let call = id("call");
+    let other = id("other");
+    if cx.debug_bounds("properties-scroll").is_some() {
+        cx.simulate_keystrokes("ctrl-alt-b");
+        draw(cx);
+    }
+    assert!(cx.debug_bounds("properties-scroll").is_none());
+
+    studio.update_in(cx, |studio, _, cx| {
+        let draft = studio.document.editable_mut().unwrap();
+        draft.select_steps(&other, true, false);
+        assert_eq!(draft.selected.as_ref(), Some(&call));
+        assert!(draft.additional_steps.contains(&other));
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-alt-b");
+    draw(cx);
+    assert!(cx.debug_bounds("properties-scroll").is_some());
+    assert!(cx.debug_bounds("edit-call-inputs").is_none());
+    cx.update(|window, cx| {
+        let focus = &studio.read(cx).properties_trigger;
+        assert!(focus.is_rendered(window) && focus.is_focused(window));
+    });
+
+    cx.simulate_keystrokes("ctrl-alt-b");
+    draw(cx);
+    assert!(cx.debug_bounds("properties-scroll").is_none());
+    studio.update_in(cx, |studio, _, cx| {
+        studio
+            .document
+            .editable_mut()
+            .unwrap()
+            .select_steps(&call, false, false);
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-alt-b");
+    draw(cx);
+    assert!(cx.debug_bounds("edit-call-inputs").is_some());
+    cx.update(|window, cx| {
+        let focus = &studio.read(cx).edit_all_focus;
+        assert!(focus.is_rendered(window) && focus.is_focused(window));
+    });
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("call-inputs").is_some());
+}
+
+#[gpui::test]
 fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, fixture());
     let original = call(&fixture());
