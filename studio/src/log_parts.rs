@@ -14,8 +14,26 @@ pub(super) struct Editor {
     choices: Rc<[(Part, String)]>,
     open: bool,
     controls: Vec<FocusHandle>,
-    scroll: ScrollHandle,
+    suggestion: Option<usize>,
+    suggestion_focus: Option<FocusHandle>,
+    picker: Option<ChoicePicker>,
     _watch: gpui::Subscription,
+}
+
+struct ChoicePicker {
+    controls: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+}
+
+impl ChoicePicker {
+    fn new(count: usize, cx: &mut Context<Studio>) -> Self {
+        Self {
+            controls: (0..count)
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            scroll: ScrollHandle::new(),
+        }
+    }
 }
 
 pub(super) fn saved(draft: &Draft) -> Option<&[Part]> {
@@ -39,11 +57,23 @@ fn name(draft: &Draft, part: &Part, locale: Locale) -> String {
             .label(Msg::Source("Missing source", "Thiếu nguồn"))
             .into();
     };
+    source_label(
+        var,
+        vars.iter().any(|v| v.id != *id && v.name == var.name),
+        locale,
+    )
+}
+
+pub(super) fn source_label(
+    var: &lensweft_editor::Variable,
+    duplicate: bool,
+    locale: Locale,
+) -> String {
     let mut label = var.name.clone();
-    if vars.iter().any(|v| v.id != *id && v.name == var.name) {
-        label.push_str(&format!(" ({})", id.as_str()))
+    if duplicate {
+        label.push_str(&format!(" ({})", var.id.as_str()));
     }
-    if ty == Scalar::DataTable {
+    if var.ty == Scalar::DataTable {
         label.push_str(locale.label(Msg::Source(" › Row count", " › Số dòng")))
     }
     label
@@ -110,7 +140,9 @@ impl Editor {
             .into_iter()
             .filter_map(|id| {
                 let v = draft.document().variables().iter().find(|v| &v.id == id)?;
-                choice(draft, v, locale)
+                let part = source_part(v)?;
+                let label = name(draft, &part, locale);
+                Some((part, label))
             })
             .collect();
         Self::from_parts(
@@ -143,21 +175,36 @@ impl Editor {
         }
         let visit = Rc::new(RefCell::new(Rc::new(())));
         let observed_visit = visit.clone();
+        let observed_port = port.clone();
+        let call = port.is_some();
+        let slot_count = if call {
+            chips.len()
+        } else {
+            lensweft_editor::MAX_MESSAGE_PARTS
+        };
+        let suggestion = Self::suggestion_index(&choices, &chips);
+        let field = input.downgrade();
         Self {
             visit,
             active: chips.len(),
             words,
             chips,
-            controls: (0..2 + 2 * lensweft_editor::MAX_MESSAGE_PARTS + choices.len())
+            controls: (0..2 + 2 * slot_count)
                 .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
+            suggestion,
+            suggestion_focus: (call && !choices.is_empty())
+                .then(|| cx.focus_handle().tab_stop(true)),
+            picker: (!call).then(|| ChoicePicker::new(choices.len(), cx)),
             choices,
             session,
             port,
             open: false,
-            scroll: ScrollHandle::new(),
-            _watch: TextInput::observe_query_changes(input, cx, move |_, cx| {
+            _watch: TextInput::observe_query_changes(input, cx, move |studio, cx| {
                 observed_visit.replace(Rc::new(()));
+                if let (Some(port), Some(input)) = (&observed_port, field.upgrade()) {
+                    studio.sync_call_text_picker(port, &input, cx);
+                }
                 cx.notify();
             }),
         }
@@ -166,11 +213,45 @@ impl Editor {
     pub(super) fn retire_query(&mut self, input: &Entity<TextInput>, cx: &mut App) {
         self.visit.replace(Rc::new(()));
         self.open = false;
+        if self.port.is_some() {
+            self.picker = None;
+        }
         input.update(cx, |field, _| field.dismiss_query());
     }
 
     pub(super) fn focus_order(&self, w: &Window) -> impl Iterator<Item = &FocusHandle> {
-        self.controls.iter().filter(|f| f.is_rendered(w))
+        self.controls
+            .iter()
+            .chain(self.picker.iter().flat_map(|picker| &picker.controls))
+            .filter(|f| f.is_rendered(w))
+    }
+
+    pub(super) fn has_query(&self, field: &TextInput) -> bool {
+        self.open || field.typed_query().is_some()
+    }
+
+    pub(super) fn set_call_picker(&mut self, active: bool, cx: &mut Context<Studio>) {
+        if active {
+            self.picker
+                .get_or_insert_with(|| ChoicePicker::new(self.choices.len(), cx));
+        } else {
+            self.picker = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shares_choices(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.choices, &other.choices)
+    }
+
+    #[cfg(test)]
+    pub(super) fn control_counts(&self) -> (usize, usize) {
+        (
+            self.controls.len() + usize::from(self.suggestion_focus.is_some()),
+            self.picker
+                .as_ref()
+                .map_or(0, |picker| picker.controls.len()),
+        )
     }
 
     pub(super) fn parts(&self, value: &str) -> Vec<Part> {
@@ -215,22 +296,16 @@ impl Editor {
     }
 }
 
-pub(super) fn choice(
-    draft: &Draft,
-    variable: &lensweft_editor::Variable,
-    locale: Locale,
-) -> Option<(Part, String)> {
+pub(super) fn source_part(variable: &lensweft_editor::Variable) -> Option<Part> {
     let id = variable.id.clone();
-    let part = match variable.ty {
+    Some(match variable.ty {
         Scalar::Text => Part::Text(id),
         Scalar::Boolean => Part::Boolean(id),
         Scalar::Date => Part::Date(id),
         Scalar::Integer => Part::Integer(id),
         Scalar::DataTable => Part::RowCount(id),
         _ => return None,
-    };
-    let label = name(draft, &part, locale);
-    Some((part, label))
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -247,12 +322,19 @@ impl Editor {
         self.visit.borrow().clone()
     }
 
-    fn index(change: Change) -> usize {
+    fn control(&self, change: Change) -> &FocusHandle {
         match change {
-            Change::Toggle | Change::Dismiss => 0,
-            Change::Focus(i) => 1 + 2 * i,
-            Change::Remove(i) => 2 + 2 * i,
-            Change::Pick(i) => 2 + 2 * lensweft_editor::MAX_MESSAGE_PARTS + i,
+            Change::Toggle | Change::Dismiss => &self.controls[0],
+            Change::Focus(i) => &self.controls[1 + 2 * i],
+            Change::Remove(i) => &self.controls[2 + 2 * i],
+            Change::Pick(i) => self.picker.as_ref().map_or_else(
+                || {
+                    self.suggestion_focus
+                        .as_ref()
+                        .expect("Call suggestion focus")
+                },
+                |picker| &picker.controls[i],
+            ),
         }
     }
 
@@ -271,13 +353,14 @@ impl Editor {
             })
     }
 
+    fn suggestion_index(choices: &[(Part, String)], chips: &[Part]) -> Option<usize> {
+        // Choice IDs are unique. Only a tail of at most chips.len() + 1
+        // candidates can be visited before the first unused choice.
+        choices.iter().rposition(|(part, _)| !chips.contains(part))
+    }
+
     fn suggestion(&self) -> Option<(usize, &String)> {
-        self.choices
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, (part, _))| !self.chips.contains(part))
-            .map(|(at, (_, label))| (at, label))
+        self.suggestion.map(|at| (at, &self.choices[at].1))
     }
 
     pub(super) fn field_order(&self, input: &Entity<TextInput>, cx: &App) -> Vec<FocusHandle> {
@@ -286,22 +369,22 @@ impl Editor {
             if at == self.active {
                 order.push(input.focus_handle(cx));
             } else {
-                order.push(self.controls[Self::index(Change::Focus(at))].clone());
+                order.push(self.control(Change::Focus(at)).clone());
             }
             if at < self.chips.len() {
-                order.push(self.controls[Self::index(Change::Remove(at))].clone());
+                order.push(self.control(Change::Remove(at)).clone());
             }
         }
         let filter = input.read(cx).typed_query().map(|(_, q)| q.to_lowercase());
         if !self.choices.is_empty() || !self.chips.is_empty() || filter.is_some() {
-            order.push(self.controls[Self::index(Change::Toggle)].clone());
-            if self.open || filter.is_some() {
+            order.push(self.control(Change::Toggle).clone());
+            if self.picker.is_some() && (self.open || filter.is_some()) {
                 order.extend(
                     self.visible_choices(&filter)
-                        .map(|(at, _)| self.controls[Self::index(Change::Pick(at))].clone()),
+                        .map(|(at, _)| self.control(Change::Pick(at)).clone()),
                 );
             } else if let Some((at, _)) = self.suggestion() {
-                order.push(self.controls[Self::index(Change::Pick(at))].clone());
+                order.push(self.control(Change::Pick(at)).clone());
             }
         }
         order
@@ -309,19 +392,20 @@ impl Editor {
 
     pub(super) fn reveal_focus(&self, input: &Entity<TextInput>, window: &Window, cx: &App) {
         let filter = input.read(cx).typed_query().map(|(_, q)| q.to_lowercase());
-        if (self.open || filter.is_some())
+        if let Some(picker) = &self.picker
+            && (self.open || filter.is_some())
             && let Some(index) = self
                 .visible_choices(&filter)
-                .position(|(at, _)| self.controls[Self::index(Change::Pick(at))].is_focused(window))
+                .position(|(at, _)| self.control(Change::Pick(at)).is_focused(window))
         {
-            self.scroll.scroll_to_item(index);
+            picker.scroll.scroll_to_item(index);
         }
     }
 
     // Some(None) consumes Enter when the query has no matching choice.
     pub(super) fn key_change(&self, accept: bool, field: &TextInput) -> Option<Option<Change>> {
         let filter = field.typed_query().map(|(_, s)| s.to_lowercase());
-        if field.is_composing() || (!self.open && filter.is_none()) {
+        if self.picker.is_none() || field.is_composing() || (!self.open && filter.is_none()) {
             return None;
         }
         Some(if accept {
@@ -385,6 +469,15 @@ impl Editor {
             _ => return None,
         }
         self.open = false;
+        if !matches!(change, Change::Focus(_)) {
+            self.suggestion = Self::suggestion_index(&self.choices, &self.chips);
+        }
+        if self.port.is_some() {
+            let count = 2 + 2 * self.chips.len();
+            self.controls.truncate(count);
+            self.controls
+                .resize_with(count, || c.focus_handle().tab_stop(true));
+        }
         input.update(c, |field, c| {
             let word = &self.words[self.active];
             field.set_inline_slot(!self.chips.is_empty());
@@ -450,7 +543,13 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let log = edit.log.as_ref()?;
-        let panel = self.text_parts_controls(log, &edit.input, draft, theme, cx);
+        let panel = self.text_parts_controls(
+            log,
+            &edit.input,
+            |part| name(draft, part, self.locale),
+            theme,
+            cx,
+        );
         Some(self.log_preview(panel, log, edit.input.read(cx), draft, theme))
     }
 
@@ -458,7 +557,7 @@ impl Studio {
         &self,
         log: &Editor,
         input: &Entity<TextInput>,
-        draft: &Draft,
+        label_part: impl Fn(&Part) -> String,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -474,7 +573,7 @@ impl Studio {
                 |port| format!("call-text-{}-{key}-{at}", port.as_str()),
             );
             button(theme, selector.clone())
-                .track_focus(&log.controls[Editor::index(change)])
+                .track_focus(log.control(change))
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                     this.change_text_parts(change, &keyboard, &key_visit, w, c)
@@ -542,7 +641,7 @@ impl Studio {
                     );
                 }
                 if let Some(part) = log.chips.get(at) {
-                    let label = name(draft, part, self.locale);
+                    let label = label_part(part);
                     line = line.child(
                         control("chip", at, format!("{label} ×"), Change::Remove(at))
                             .max_w_full()
@@ -569,12 +668,14 @@ impl Studio {
             say("+ Insert data", "+ Chèn dữ liệu").into(),
             Change::Toggle,
         ));
-        if log.open || filter.is_some() {
+        if let Some(picker) = &log.picker
+            && (log.open || filter.is_some())
+        {
             let mut list = div()
                 .id("text-part-choices")
                 .max_h(px(168.))
                 .overflow_y_scroll()
-                .track_scroll(&log.scroll)
+                .track_scroll(&picker.scroll)
                 .flex()
                 .flex_col();
             let mut found = false;

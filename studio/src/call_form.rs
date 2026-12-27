@@ -142,6 +142,8 @@ pub(super) struct CallForm {
     ports: Vec<Port>,
     variable_labels: HashMap<Id, String>,
     variable_picker: Option<VariablePicker>,
+    text_picker_port: Option<usize>,
+    text_labels: HashMap<Id, (Scalar, String)>,
     empty: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -198,17 +200,39 @@ impl CallForm {
             *port_names.entry(port.name.as_str()).or_insert(0usize) += 1;
         }
         let mut ports = Vec::new();
-        let mixed_choices: Rc<[_]> = if signature
+        let has_text = signature
             .inputs()
             .iter()
-            .any(|port| port.ty == Scalar::Text)
-        {
+            .any(|port| port.ty == Scalar::Text);
+        let text_labels: HashMap<_, _> = if has_text {
+            document
+                .variables()
+                .iter()
+                .map(|var| {
+                    (
+                        var.id.clone(),
+                        (
+                            var.ty,
+                            log_parts::source_label(var, names[var.name.as_str()] > 1, locale),
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let mixed_choices: Rc<[_]> = if has_text {
             draft
                 .editor()
                 .saved_call_text_piece_sources(document.id(), document.revision(), id)
                 .map_err(|_| Msg::BindingUnavailable)?
                 .into_iter()
-                .filter_map(|source| log_parts::choice(draft, source, locale))
+                .filter_map(|source| {
+                    Some((
+                        log_parts::source_part(source)?,
+                        text_labels[&source.id].1.clone(),
+                    ))
+                })
                 .collect()
         } else {
             Rc::from([])
@@ -312,6 +336,8 @@ impl CallForm {
             ports,
             variable_labels,
             variable_picker: None,
+            text_picker_port: None,
+            text_labels,
             empty: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         })
@@ -332,6 +358,44 @@ impl CallForm {
         self.variable_picker
             .as_ref()
             .filter(|picker| picker.port == index)
+    }
+
+    fn retire_text_picker(&mut self, cx: &mut App) {
+        if let Some(index) = self.text_picker_port.take() {
+            let port = &mut self.ports[index];
+            if let (Some(text), Some(field)) = (&mut port.text, &port.field) {
+                text.retire_query(field, cx);
+            }
+        }
+    }
+
+    fn sync_text_picker(&mut self, index: usize, cx: &mut Context<Studio>) {
+        let port = &self.ports[index];
+        let active = port.source == Source::Fixed
+            && port
+                .text
+                .as_ref()
+                .zip(port.field.as_ref())
+                .is_some_and(|(text, field)| text.has_query(field.read(cx)));
+        if active {
+            self.variable_picker = None;
+            if self.text_picker_port != Some(index) {
+                self.retire_text_picker(cx);
+                self.text_picker_port = Some(index);
+                self.ports[index]
+                    .text
+                    .as_mut()
+                    .unwrap()
+                    .set_call_picker(true, cx);
+            }
+        } else if self.text_picker_port == Some(index) {
+            self.text_picker_port = None;
+            self.ports[index]
+                .text
+                .as_mut()
+                .unwrap()
+                .set_call_picker(false, cx);
+        }
     }
 
     pub(super) fn first_focus(&self) -> FocusHandle {
@@ -466,6 +530,34 @@ impl Studio {
             .as_ref()
     }
 
+    pub(super) fn sync_call_text_picker(
+        &mut self,
+        port_id: &Id,
+        input: &Entity<TextInput>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let Phase::Call(form) = &picker.phase else {
+            return;
+        };
+        if !form.pin.matches(self) {
+            return;
+        }
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Phase::Call(form) = &mut picker.phase else {
+            return;
+        };
+        if let Some(index) = form
+            .ports
+            .iter()
+            .position(|port| &port.id == port_id && port.field.as_ref() == Some(input))
+        {
+            form.sync_text_picker(index, cx);
+        }
+    }
+
     pub(super) fn change_call_text(
         &mut self,
         change: log_parts::Change,
@@ -481,15 +573,22 @@ impl Studio {
         let Phase::Call(form) = &mut picker.phase else {
             return;
         };
-        let Some(text) = form
+        let Some(index) = form
             .ports
-            .iter_mut()
-            .find(|port| port.field.as_ref() == Some(input))
-            .and_then(|port| port.text.as_mut())
+            .iter()
+            .position(|port| port.field.as_ref() == Some(input))
         else {
             return;
         };
+        let Some(text) = form.ports[index].text.as_mut() else {
+            return;
+        };
         if let Some(result) = text.change(change, input, visit, window, cx) {
+            if form.text_picker_port != Some(index) {
+                form.retire_text_picker(cx);
+            }
+            form.variable_picker = None;
+            form.sync_text_picker(index, cx);
             picker.error = result.err().map(|msg| self.locale.label(msg));
             cx.notify();
         }
@@ -516,35 +615,49 @@ impl Studio {
 
     fn call_text_field(
         &self,
+        form: &CallForm,
         text: &log_parts::Editor,
         input: &Entity<TextInput>,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let draft = self.document.editable()?;
+    ) -> Stateful<Div> {
+        let label_part = |part: &MessagePart| {
+            part.reference()
+                .and_then(|(id, ty)| {
+                    form.text_labels
+                        .get(id)
+                        .filter(|(declared, _)| *declared == ty)
+                })
+                .map_or_else(
+                    || {
+                        self.locale
+                            .label(Msg::Source("Missing source", "Thiếu nguồn"))
+                            .into()
+                    },
+                    |(_, label)| label.clone(),
+                )
+        };
         let enter_field = input.clone();
         let escape_field = input.clone();
-        Some(
-            div()
-                .id("call-compose-text")
-                .key_context("CallText")
-                .on_action(cx.listener(
-                    move |this, _: &crate::input::AcceptTextPart, window, cx| {
-                        if enter_field.focus_handle(cx).is_focused(window)
-                            && this.call_text(&enter_field, cx).is_some()
-                            && !this.call_text_key(true, &enter_field, window, cx)
-                        {
-                            this.submit(window, cx);
-                        }
-                    },
-                ))
-                .capture_action(cx.listener(move |this, _: &Dismiss, window, cx| {
-                    if this.call_text_key(false, &escape_field, window, cx) {
-                        cx.stop_propagation();
+        div()
+            .id("call-compose-text")
+            .key_context("CallText")
+            .on_action(
+                cx.listener(move |this, _: &crate::input::AcceptTextPart, window, cx| {
+                    if enter_field.focus_handle(cx).is_focused(window)
+                        && this.call_text(&enter_field, cx).is_some()
+                        && !this.call_text_key(true, &enter_field, window, cx)
+                    {
+                        this.submit(window, cx);
                     }
-                }))
-                .child(self.text_parts_controls(text, input, draft, theme, cx)),
-        )
+                }),
+            )
+            .capture_action(cx.listener(move |this, _: &Dismiss, window, cx| {
+                if this.call_text_key(false, &escape_field, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.text_parts_controls(text, input, label_part, theme, cx))
     }
 
     pub(super) fn call_properties(
@@ -676,7 +789,7 @@ impl Studio {
             })
             .when(port.source == Source::Fixed, |row| {
                 if let (Some(text), Some(field)) = (&port.text, &port.field) {
-                    row.children(self.call_text_field(text, field, theme, cx))
+                    row.child(self.call_text_field(form, text, field, theme, cx))
                 } else {
                     row.children(port.field.clone())
                 }
@@ -766,6 +879,7 @@ impl Studio {
         }
         let expanded = active.is_some();
         form.variable_picker = None;
+        form.retire_text_picker(cx);
         let port = &mut form.ports[index];
         let next = match edit {
             Edit::Source(source) => {

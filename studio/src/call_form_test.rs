@@ -348,6 +348,119 @@ fn field(studio: &Studio, port: &str) -> Entity<TextInput> {
 }
 
 #[gpui::test]
+fn call_form_mixed_pickers_share_sources_and_only_allocate_for_the_active_port(
+    app: &mut TestAppContext,
+) {
+    const EXTRA: usize = 24;
+    let mut wire: Value = serde_json::from_slice(&fixture().workflow_bytes()).unwrap();
+    for index in 0..EXTRA {
+        wire["variables"].as_array_mut().unwrap().push(json!({
+            "id": format!("source-{index}"), "name": format!("Source {index}"),
+            "type": "Text", "scope": "input"
+        }));
+        wire["subflows"][0]["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": format!("port-{index}"), "name": format!("Port {index}"),
+                "type": "Text", "scope": "input"
+            }));
+    }
+    let draft = draft_from_bytes(&serde_json::to_vec(&wire).unwrap());
+    let original = call(&draft);
+    let (studio, cx) = mount(app, draft);
+    click(cx, "edit-call-inputs");
+    studio.read_with(cx, |studio, _| {
+        let form = form(studio);
+        let first = form.ports[0].text.as_ref().unwrap();
+        assert_eq!(first.control_counts(), (7, 0)); // Two chips and three slots.
+        let editors: Vec<_> = form
+            .ports
+            .iter()
+            .filter_map(|port| port.text.as_ref())
+            .collect();
+        assert_eq!(editors.len(), EXTRA + 2);
+        for editor in &editors[1..] {
+            assert!(first.shares_choices(editor));
+            assert_eq!(editor.control_counts(), (3, 0));
+        }
+    });
+
+    // Open a typed query on the first port, then switch to the second port's
+    // whole-variable picker. The retired query's callback cannot insert.
+    click(cx, "call-control-in-mixed-fixed");
+    cx.simulate_input("{");
+    cx.simulate_input("team");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-mixed-choice-0").is_some());
+    let (mixed, stale) = studio.read_with(cx, |studio, cx| {
+        let input = field(studio, "in-mixed");
+        let text = studio.call_text(&input, cx).unwrap();
+        assert_eq!(text.control_counts(), (7, EXTRA + 4));
+        (input, text.visit())
+    });
+    click(cx, "call-control-in-text-variable");
+    assert!(cx.debug_bounds("call-text-in-mixed-choice-0").is_none());
+    studio.update_in(cx, |studio, window, cx| {
+        studio.change_call_text(log_parts::Change::Pick(0), &mixed, &stale, window, cx);
+        let form = form(studio);
+        assert_eq!(
+            form.ports[0].text.as_ref().unwrap().control_counts(),
+            (7, 0)
+        );
+        assert_eq!(
+            form.variable_picker.as_ref().unwrap().controls.len(),
+            EXTRA + 2
+        );
+        assert!(form.text_picker_port.is_none());
+    });
+
+    // Switch from a mixed manual picker to a typed query in another fixed
+    // field without changing modes while the manual picker is open.
+    click(cx, "call-control-in-text-fixed");
+    click(cx, "call-text-in-text-insert-0");
+    assert!(cx.debug_bounds("call-text-in-text-choice-0").is_some());
+    studio.update_in(cx, |studio, window, cx| {
+        let mixed = field(studio, "in-mixed");
+        window.focus(&mixed.focus_handle(cx), cx);
+    });
+    cx.simulate_input("{");
+    cx.simulate_input("backup");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-choice-0").is_none());
+    studio.read_with(cx, |studio, _| {
+        let form = form(studio);
+        assert!(form.variable_picker.is_none());
+        assert_eq!(form.text_picker_port, Some(0));
+        assert_eq!(
+            form.ports[0].text.as_ref().unwrap().control_counts(),
+            (7, EXTRA + 4)
+        );
+        assert_eq!(
+            form.ports[1].text.as_ref().unwrap().control_counts(),
+            (3, 0)
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    studio.read_with(cx, |studio, _| {
+        let form = form(studio);
+        assert!(form.text_picker_port.is_none());
+        assert_eq!(
+            form.ports[0].text.as_ref().unwrap().control_counts(),
+            (9, 0)
+        );
+    });
+    click(cx, "cancel-insert");
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.picker.is_none());
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), original);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+}
+
+#[gpui::test]
 fn call_form_composes_two_text_ports_and_applies_and_undoes_once(app: &mut TestAppContext) {
     use MessagePart::{Literal, Text};
 
