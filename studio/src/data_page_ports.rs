@@ -531,7 +531,7 @@ impl Studio {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_4()
-                    .pt_4()
+                    .pt_3()
                     .pb_2()
                     .child(
                         div()
@@ -574,7 +574,7 @@ impl Studio {
                     .flex_none()
                     .gap_2()
                     .px_4()
-                    .pb_3()
+                    .pb_2()
                     .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
                     .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
             )
