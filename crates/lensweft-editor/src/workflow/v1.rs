@@ -583,9 +583,15 @@ fn project_node(
                                     lensweft_catalog::SET_VARIABLE_SCALAR_VERSION,
                                     "value",
                                 );
-                        let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
-                            && key == "duration")
-                            .then_some(version);
+                        let wait_duration_version = match (action, version, key.as_str()) {
+                            (lensweft_catalog::SYSTEM_WAIT_ID, _, "duration")
+                            | (
+                                super::browser::WAIT_ID,
+                                super::browser::VERSION,
+                                "timeout" | "stable_ms",
+                            ) => Some(version),
+                            _ => None,
+                        };
                         let confirm_timeout = (action, version, key.as_str())
                             == (
                                 lensweft_catalog::SYSTEM_CONFIRM_ID,

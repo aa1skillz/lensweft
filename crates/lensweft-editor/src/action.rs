@@ -106,10 +106,9 @@ impl Variable {
             if self.scope != Scope::Local {
                 return Err(EditError::InvalidScope);
             }
-            return (field.ty == FieldType::BrowserSession
-                && crate::workflow::browser::is_profile("browser.launch", 1))
-            .then_some(())
-            .ok_or(InvalidBinding);
+            return crate::workflow::browser::is_exact_session_field(field)
+                .then_some(())
+                .ok_or(InvalidBinding);
         }
         // Only workflow inputs are definitely assigned at every insertion site.
         if (field.role == Role::Output) != matches!(self.scope, Scope::Output | Scope::Local) {

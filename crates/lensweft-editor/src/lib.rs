@@ -862,8 +862,10 @@ impl WorkflowDocument {
         if by_id.len() != variables.len()
             || variables.iter().any(|v| {
                 (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
-                    || (matches!(v.ty, Scalar::ExcelSession | Scalar::WordSession)
-                        && v.scope != Scope::Local)
+                    || (matches!(
+                        v.ty,
+                        Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession
+                    ) && v.scope != Scope::Local)
             })
         {
             return Err(EditError::InvalidScope);
@@ -2665,9 +2667,12 @@ impl EditorSession {
     }
 
     fn declare_workflow_output(&mut self, variable: Variable) -> Result<(), EditError> {
-        // An open Excel or Word file does not outlive the run that opened it.
+        // Session handles cannot leave their owning workflow.
         if variable.scope != Scope::Output
-            || matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession)
+            || matches!(
+                variable.ty,
+                Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession
+            )
         {
             return Err(EditError::InvalidScope);
         }

@@ -14,6 +14,25 @@ pub const EXTRACT_TABLE_ID: &str = "browser.extract_table";
 pub const CLOSE_ID: &str = "browser.close";
 pub const VERSION: u32 = 1;
 
+const ACTIONS: [&str; 6] = [
+    LAUNCH_ID,
+    NAVIGATE_ID,
+    WAIT_ID,
+    GET_TEXT_ID,
+    EXTRACT_TABLE_ID,
+    CLOSE_ID,
+];
+
+pub(crate) fn is_exact_session_field(field: &Field) -> bool {
+    ACTIONS
+        .iter()
+        .filter_map(|id| fields(id, VERSION))
+        .flatten()
+        .any(|candidate| {
+            candidate.ty == FieldType::BrowserSession && std::ptr::eq(candidate, field)
+        })
+}
+
 const MAX_TARGET_BYTES: usize = 4096;
 const MAX_TARGET_PART: usize = 256;
 const MAX_ORIGIN: usize = 512;
@@ -214,12 +233,7 @@ fn expected(id: &str) -> (&'static [DirectedField], Effect, &'static [&'static s
 }
 
 pub fn fields(id: &str, version: u32) -> Option<&'static [Field]> {
-    if version != VERSION
-        || !matches!(
-            id,
-            LAUNCH_ID | NAVIGATE_ID | WAIT_ID | GET_TEXT_ID | EXTRACT_TABLE_ID | CLOSE_ID
-        )
-    {
+    if version != VERSION || !ACTIONS.contains(&id) {
         return None;
     }
     let entry = catalog::resolve(id, Some(version)).ok()?;
@@ -423,6 +437,11 @@ pub fn check_browser_sessions(
     let mut state = HashMap::<Id, bool>::new();
     for node in document.body() {
         let crate::Node::Action { id, action } = node else {
+            if let Some(nested) = crate::all_nodes(std::slice::from_ref(node)).skip(1)
+                .find(|n| matches!(n, crate::Node::Action { action, .. } if action.id().starts_with("browser.")))
+            {
+                return Err(BrowserSessionIssue::NestedStep { node: nested.id().clone() });
+            }
             continue;
         };
         if !is_profile(action.id(), action.version()) {
