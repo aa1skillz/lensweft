@@ -481,6 +481,8 @@ impl Studio {
             .border_color(rgb(theme.border))
             .child(properties)
             .child(self.lower_tabs(false, theme, cx))
+            .child(div().flex_1())
+            .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }
 
     pub(super) fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
