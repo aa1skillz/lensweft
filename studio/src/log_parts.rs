@@ -146,10 +146,9 @@ impl Editor {
                     .property
                     .as_mut()
                     .filter(|edit| edit.input == watched_input)
+                    && let Some(log) = edit.log.as_mut()
                 {
-                    if let Some(log) = edit.log.as_mut() {
-                        log.visit = Rc::new(());
-                    }
+                    log.visit = Rc::new(());
                 }
                 cx.notify();
             }),
