@@ -141,6 +141,10 @@ fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(
     });
     assert!(cx.debug_bounds("log-chip-0").is_none());
 
+    studio.update_in(cx, |s, w, c| {
+        let input = s.property.as_ref().unwrap().input.clone();
+        w.focus(&input.focus_handle(c), c);
+    });
     cx.simulate_input("{tea");
     settle(cx);
     click(cx, "log-choice-0");
