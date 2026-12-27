@@ -32437,34 +32437,35 @@ fn browser_wait_mounted_shared_edit_previews_typed_changes_and_undoes_once(
     let (studio, cx) = setup(app);
     cx.simulate_accessibility_activation();
     open(cx, &path);
-    let before = snapshot(&studio, cx);
-    let verify_edit = |cx: &mut VisualTestContext, key, expected: Input| {
-        let (after, depth) = snapshot(&studio, cx);
-        assert_eq!(depth, before.1 + 1);
-        assert_eq!(after["body"][0], before.0["body"][0]);
-        let OpenedWorkflow::Editable(reopened) =
-            decode(&serde_json::to_vec(&after).unwrap()).unwrap()
-        else {
-            panic!("edited Browser workflow is still editable");
-        };
-        for node in &reopened.editor().document().body()[1..] {
-            let Node::Action {
-                action: Action::Catalog(wait),
-                ..
-            } = node
+    let verify_edit =
+        |cx: &mut VisualTestContext, before: &(Value, usize), key, expected: Input| {
+            let (after, depth) = snapshot(&studio, cx);
+            assert_eq!(depth, before.1 + 1);
+            assert_eq!(after["body"][0], before.0["body"][0]);
+            let OpenedWorkflow::Editable(reopened) =
+                decode(&serde_json::to_vec(&after).unwrap()).unwrap()
             else {
-                panic!("expected Browser Wait");
+                panic!("edited Browser workflow is still editable");
             };
-            assert_eq!(wait.bindings().inputs[key], expected);
-        }
-        cx.simulate_keystrokes("ctrl-z");
-        cx.run_until_parked();
-        let (mut undone, depth) = snapshot(&studio, cx);
-        undone["revision"] = before.0["revision"].clone();
-        assert_eq!((undone, depth), before);
-    };
+            for node in &reopened.editor().document().body()[1..] {
+                let Node::Action {
+                    action: Action::Catalog(wait),
+                    ..
+                } = node
+                else {
+                    panic!("expected Browser Wait");
+                };
+                assert_eq!(wait.bindings().inputs[key], expected);
+            }
+            cx.simulate_keystrokes("ctrl-z");
+            cx.run_until_parked();
+            let (mut undone, depth) = snapshot(&studio, cx);
+            undone["revision"] = before.0["revision"].clone();
+            assert_eq!(&(undone, depth), before);
+        };
 
     browser_select_wait_pair(&studio, cx);
+    let before_target = snapshot(&studio, cx);
     click(cx, "shared-field-1");
     let [first, second] = browser_preview_labels(cx);
     assert!(first.ends_with("Test ID · Frame set → Test ID · Frame set"));
@@ -32494,15 +32495,17 @@ fn browser_wait_mounted_shared_edit_previews_typed_changes_and_undoes_once(
             assert!(!label.contains(private));
         }
     }
-    assert_eq!(snapshot(&studio, cx), before);
+    assert_eq!(snapshot(&studio, cx), before_target);
     click(cx, "commit-insert");
     verify_edit(
         cx,
+        &before_target,
         "target",
         Input::TargetRef(browser_wait_target(Some("staged_frame"), "staged_locator")),
     );
 
     browser_select_wait_pair(&studio, cx);
+    let before_duration = snapshot(&studio, cx);
     click(cx, "shared-field-2");
     let [first, second] = browser_preview_labels(cx);
     assert!(first.ends_with("1000 ms → 1000 ms"));
@@ -32514,10 +32517,11 @@ fn browser_wait_mounted_shared_edit_previews_typed_changes_and_undoes_once(
     let [first, second] = browser_preview_labels(cx);
     assert!(first.ends_with("1000 ms → 1500 ms"));
     assert!(second.ends_with("2000 ms → 1500 ms"));
-    assert_eq!(snapshot(&studio, cx), before);
+    assert_eq!(snapshot(&studio, cx), before_duration);
     click(cx, "commit-insert");
     verify_edit(
         cx,
+        &before_duration,
         "timeout",
         Input::Duration(DurationLiteral::from_wire("1500").unwrap()),
     );
