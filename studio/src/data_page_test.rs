@@ -153,8 +153,17 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
         );
         assert_eq!(draft.editor().undo_depth(), 1);
         let list = &page.scroll[0];
-        // Three section headings precede the last row.
-        let row = list.bounds_for_item(page.items.len() + 2).unwrap();
+        let all = listed(draft);
+        let at = all
+            .iter()
+            .position(|variable| variable.id == added.id)
+            .unwrap();
+        let mut groups = all[..=at]
+            .iter()
+            .map(|variable| part(draft.document(), variable))
+            .collect::<Vec<_>>();
+        groups.dedup();
+        let row = list.bounds_for_item(at + groups.len()).unwrap();
         assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
     });
     keys(cx, "ctrl-z");
@@ -165,7 +174,7 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
 fn saved_value_marks_pending_edits_until_applied(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
-    keys(cx, "down down");
+    click(cx, "data-item-note");
     click(cx, "data-saved");
     cx.simulate_input("Draft");
     settle(cx);
@@ -206,24 +215,17 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
-    for words in [
-        "Tables",
-        "Asked when it runs",
-        "Data",
-        "Orders, Table",
-        "Note, Text",
-    ] {
+    for words in ["Inputs", "Outputs", "Data", "Orders, Table", "Note, Text"] {
         assert!(says(cx, words), "{words}");
     }
-    // The tables come first, and the keyboard is on the first of them.
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
+    assert!(says(cx, "no saved default"));
+    assert!(says(cx, "No step uses it."));
+    assert!(!says(cx, "required at run time"));
+    click(cx, "data-item-orders");
     assert!(says(cx, "Run the workflow to see its columns and rows."));
     assert!(says(cx, "No step fills it."));
-    keys(cx, "down down");
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
-    assert!(says(cx, "You give it when the workflow runs."));
-    keys(cx, "end");
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-item-footer");
     // To the step that fills it.
     click(cx, "data-from-0");
     assert!(cx.debug_bounds("data-page").is_some());
@@ -919,4 +921,374 @@ fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext
     keys(cx, "space");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     assert!(says(cx, "Keep this selection when changing steps"));
+}
+
+#[gpui::test]
+fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    studio.update_in(cx, |s, _, c| {
+        s.locale = Locale::En;
+        s.apply_theme(true, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    assert!(cx.debug_bounds("data-port-form").is_some());
+    assert!(says(cx, "Runs can ask for this value when a step uses it."));
+    cx.simulate_input("Approved");
+    settle(cx);
+    click(cx, "data-port-kind-4");
+    click(cx, "data-port-apply");
+    let input = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let input = draft.document().variables().last().unwrap();
+        assert_eq!((input.scope, input.ty), (Scope::Input, Scalar::Boolean));
+        assert_eq!(input.name, "Approved");
+        assert_eq!(draft.editor().undo_depth(), 1);
+        input.id.clone()
+    });
+    assert!(says(cx, "No run yet."));
+    click(cx, "data-saved-no");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            draft.document().saved_value(&input),
+            Some(&lensweft_editor::SavedValue::Boolean(false))
+        );
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+    if cx.debug_bounds("data-back").is_some() {
+        click(cx, "data-back");
+    }
+    click(cx, "data-add-output");
+    click(cx, "data-port-apply");
+    if cx.debug_bounds("data-back").is_some() {
+        click(cx, "data-back");
+    }
+    click(cx, "data-add-output");
+    click(cx, "data-port-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let all = draft.document().variables();
+        assert_eq!(all[all.len() - 2].name, "Output");
+        assert_eq!(all[all.len() - 1].name, "Output 2");
+        assert_eq!(all[all.len() - 1].scope, Scope::Output);
+        assert_eq!(draft.editor().undo_depth(), 4);
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx).last().unwrap(), "Output Text Output");
+}
+
+#[gpui::test]
+fn data_page_remove_defaults_to_cancel_refuses_reads_and_keeps_a_producer(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    app_prompt_and_input(&studio, cx);
+    let body = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().document().body().to_vec()
+    });
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("data-by-0").is_some());
+    click(cx, "data-delete-port");
+    assert!(says(cx, "Remove the references from those steps"));
+    assert!(says(cx, "#1"));
+    assert!(cx.debug_bounds("prompt-answer-1").is_none());
+    keys(cx, "enter");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Note Text Input")
+    );
+
+    click(cx, "data-item-footer");
+    click(cx, "data-delete-port");
+    assert!(says(cx, "The value stays in Data"));
+    keys(cx, "enter");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Footer Text Output")
+    );
+    click(cx, "data-delete-port");
+    click(cx, "prompt-answer-1");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables()[0].scope, Scope::Local);
+        assert_eq!(draft.document().variables()[0].id, id("footer"));
+        assert_eq!(draft.document().body(), body);
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+    keys(cx, "ctrl-z");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Footer Text Output")
+    );
+}
+
+fn app_prompt_and_input(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, _, c| {
+        crate::ui::prompt::install(c);
+        let draft = s.document.editable_mut().unwrap();
+        let document = draft.document();
+        let command = lensweft_editor::Command::SetBinding {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            node_id: id("trim"),
+            binding: lensweft_editor::Binding::Field {
+                action: "text.trim".into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "text".into(),
+                    value: Some(Input::Variable(id("note"))),
+                },
+            },
+        };
+        draft.workflow_draft_mut().dispatch(command).unwrap();
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn data_page_port_name_history_stays_in_the_open_form(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    app_prompt_and_input(&studio, cx);
+    click(cx, "lower-data");
+    for (button, name) in [
+        ("data-add-input", "Incoming"),
+        ("data-add-output", "Outgoing"),
+    ] {
+        click(cx, button);
+        keys(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+        });
+        cx.simulate_input(name);
+        settle(cx);
+        assert!(says(cx, name));
+        keys(cx, "ctrl-z");
+        assert!(!says(cx, name));
+        keys(cx, "ctrl-shift-z");
+        assert!(says(cx, name));
+        // Typing continues in the same field after redo.
+        cx.simulate_input(" port");
+        settle(cx);
+        assert!(says(cx, &format!("{name} port")));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(draft.document().variables().len(), 4);
+        });
+        keys(cx, "escape");
+    }
+}
+
+#[gpui::test]
+fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
+    let (_, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    cx.simulate_input("Payload");
+    settle(cx);
+    for selector in ["data-port-kind-2", "data-port-kind-3"] {
+        click(cx, selector);
+        assert!(says(cx, "This type is unavailable in the Run input form."));
+        assert!(!says(cx, "Required."));
+    }
+    click(cx, "data-port-apply");
+    assert!(says(cx, "This type is unavailable in the Run input form."));
+    assert!(!says(cx, "required at run time"));
+}
+
+#[gpui::test]
+fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppContext) {
+    use lensweft_editor::{Date, SavedValue};
+
+    let (studio, cx) = mount(app, (640., 430.));
+    click(cx, "lower-data");
+    for (name, kind, choice, text, value) in [
+        (
+            "Unset",
+            "data-port-kind-0",
+            "data-port-default-none",
+            "",
+            None,
+        ),
+        (
+            "Blank",
+            "data-port-kind-0",
+            "data-port-default-set",
+            "",
+            Some(SavedValue::Text(String::new())),
+        ),
+        (
+            "Approved",
+            "data-port-kind-4",
+            "data-port-default-no",
+            "",
+            Some(SavedValue::Boolean(false)),
+        ),
+        (
+            "Count",
+            "data-port-kind-5",
+            "data-port-default-set",
+            "0",
+            Some(SavedValue::Integer(0)),
+        ),
+        (
+            "Due",
+            "data-port-kind-6",
+            "data-port-default-set",
+            "2028-02-29",
+            Some(SavedValue::Date(Date::from_wire("2028-02-29").unwrap())),
+        ),
+    ] {
+        click(cx, "data-add-input");
+        cx.simulate_input(name);
+        settle(cx);
+        click(cx, kind);
+        click(cx, choice);
+        if !text.is_empty() {
+            cx.simulate_input(text);
+            settle(cx);
+        }
+        click(cx, "data-port-apply");
+        let input = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let input = draft.document().variables().last().unwrap();
+            assert_eq!(input.name, name);
+            assert_eq!(draft.document().saved_value(&input.id), value.as_ref());
+            assert_eq!(draft.editor().undo_depth(), 1);
+            input.id.clone()
+        });
+        keys(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().variables().len(), 4);
+            assert_eq!(draft.document().saved_value(&input), None);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+        keys(cx, "ctrl-shift-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().variables().last().unwrap().id, input);
+            assert_eq!(draft.document().saved_value(&input), value.as_ref());
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+        keys(cx, "ctrl-z");
+        if cx.debug_bounds("data-back").is_some() {
+            click(cx, "data-back");
+        }
+    }
+}
+
+#[gpui::test]
+fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    cx.simulate_input("Requested");
+    settle(cx);
+    click(cx, "data-port-kind-5");
+    click(cx, "data-port-default-set");
+    click(cx, "data-port-apply");
+    assert!(says(cx, "Enter a whole number, like 25."));
+    cx.simulate_input("bad number");
+    settle(cx);
+    assert!(says(cx, "bad number"));
+    keys(cx, "ctrl-z");
+    assert!(!says(cx, "bad number"));
+    keys(cx, "ctrl-shift-z");
+    assert!(says(cx, "bad number"));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables().len(), 4);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    click(cx, "data-port-kind-3");
+    assert!(cx.debug_bounds("data-port-default-value").is_none());
+    click(cx, "data-port-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let input = draft.document().variables().last().unwrap();
+        assert_eq!(input.ty, Scalar::Record);
+        assert_eq!(draft.document().saved_value(&input.id), None);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}
+
+#[gpui::test]
+fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (420., 480.));
+    studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
+    click(cx, "lower-data");
+    click(cx, "data-find");
+    cx.simulate_input("Note");
+    settle(cx);
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("data-back").is_some());
+    click(cx, "data-delete-port");
+    click(cx, "prompt-answer-1");
+    assert!(cx.debug_bounds("data-back").is_none());
+    assert!(cx.debug_bounds("data-find").is_some());
+    assert!(cx.debug_bounds("data-item-footer").is_none());
+    assert_eq!(chosen(&studio, cx), None);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables().len(), 3);
+        let page = s.data.0.as_ref().unwrap();
+        assert!(page.find.focus_handle(c).is_focused(w));
+    });
+    keys(cx, "ctrl-a backspace");
+    assert!(cx.debug_bounds("data-item-footer").is_some());
+}
+
+#[gpui::test]
+fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-delete-port");
+    assert!(says(cx, "No step uses it."));
+    studio.update_in(cx, |s, _, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let document = draft.document();
+        let command = lensweft_editor::Command::RenameVariable {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            variable: id("note"),
+            name: "Review note".into(),
+        };
+        draft.workflow_draft_mut().dispatch(command).unwrap();
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "prompt-answer-1");
+    assert!(says(cx, "The draft changed while the dialog was open."));
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Review note Text Input")
+    );
+    click(cx, "data-delete-port");
+    assert!(says(cx, "Delete input “Review note”?"));
+    click(cx, "prompt-answer-1");
+    assert!(
+        !named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Review note Text Input")
+    );
+    keys(cx, "ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables()[1].id, id("note"));
+        assert_eq!(draft.document().variables()[1].name, "Review note");
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
 }

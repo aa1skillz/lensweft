@@ -188,6 +188,13 @@ impl WorkflowDocument {
     /// This workflow with other subflows. A call keeps what its subflow still
     /// has; one without its subflow is refused.
     pub(crate) fn with_subflows(&self, mut wanted: Vec<Subflow>) -> Result<Self, EditError> {
+        // A draft can hold defaults, but v1 only stores them on root inputs.
+        if wanted
+            .iter()
+            .any(|one| !one.document.variables.saved.is_empty())
+        {
+            return Err(EditError::InvalidScope);
+        }
         let exists: HashSet<_> = wanted.iter().map(|one| one.document.id().clone()).collect();
         let bodies =
             std::iter::once(self.body()).chain(wanted.iter().map(|one| one.document.body()));

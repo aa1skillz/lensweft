@@ -977,6 +977,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(command, Undo | RedoIfEdit)
+            && self.add_port_history(command == RedoIfEdit, window, cx)
+        {
+            return;
+        }
         if self.finish_step_name(command != Undo, window, cx) && command == Undo {
             return;
         }

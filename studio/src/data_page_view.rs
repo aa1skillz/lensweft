@@ -29,6 +29,7 @@ pub(in crate::studio) fn type_words(ty: Scalar, locale: Locale) -> &'static str 
         Scalar::FolderPath => say(locale, "Folder", "Thư mục"),
         Scalar::Json => "JSON",
         Scalar::List => say(locale, "List of texts", "Danh sách văn bản"),
+        Scalar::Record => say(locale, "Record", "Bản ghi"),
         _ => say(locale, "Value", "Giá trị"),
     }
 }
@@ -165,6 +166,24 @@ impl Studio {
         let locale = self.locale;
         let narrow = page.narrow;
         let wide = width >= WIDE;
+        let root = || {
+            div()
+                .id("data-page")
+                .debug_selector(|| "data-page".into())
+                .role(Role::Group)
+                .aria_label(locale.label(TITLE))
+                .key_context("VariablesTab")
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .bg(rgb(theme.workspace))
+                .text_color(rgb(theme.ink))
+        };
+        if let Some(form) = &page.port_form {
+            return Some(root().child(self.add_port_view(form, theme, cx)));
+        }
         let pane = |at: usize, id: &'static str| {
             div()
                 .id(id)
@@ -209,7 +228,7 @@ impl Studio {
                     let manage = Parts::new(theme, Density::Compact)
                         .button(
                             "data-manage",
-                            Button::Quiet,
+                            Button::Icon,
                             say(locale, "Manage data…", "Quản lý dữ liệu…"),
                             Some(Icon::Settings),
                         )
@@ -220,10 +239,14 @@ impl Studio {
                         div()
                             .flex()
                             .flex_none()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
                             .px_2()
                             .py_1()
                             .border_t_1()
                             .border_color(rgb(theme.border))
+                            .children(self.add_port_buttons(page, theme, cx))
                             .child(in_memory_run::pressed(manage, cx, |s, w, c| {
                                 if !s.saved_value_holds(w, c) {
                                     s.open_variables(w, c);
@@ -267,24 +290,7 @@ impl Studio {
                 .child(main)
                 .children(beside)
         });
-        Some(
-            div()
-                .id("data-page")
-                .debug_selector(|| "data-page".into())
-                .role(Role::Group)
-                .aria_label(locale.label(TITLE))
-                // The keys of a step never act from this page.
-                .key_context("VariablesTab")
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .bg(rgb(theme.workspace))
-                .text_color(rgb(theme.ink))
-                .children(list)
-                .children(one),
-        )
+        Some(root().children(list).children(one))
     }
 
     fn data_head(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
@@ -388,11 +394,12 @@ impl Studio {
                 before = Some(part);
                 let words = match part {
                     Part::Tables => say(locale, "Tables", "Bảng"),
-                    Part::Asked => say(locale, "Asked when it runs", "Hỏi khi chạy"),
+                    Part::Asked => say(locale, "Inputs", "Đầu vào"),
                     Part::Config => {
                         say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn")
                     }
                     Part::Variables => say(locale, "Data", "Dữ liệu"),
+                    Part::Outputs => say(locale, "Outputs", "Đầu ra"),
                 };
                 let count = all[at..]
                     .iter()
@@ -663,6 +670,7 @@ impl Studio {
                                 .child(words),
                         ),
                     )
+                    .children(self.delete_port_button(page, variable, theme, cx))
                     .when(table, |head| {
                         head.child(
                             parts
@@ -753,16 +761,24 @@ impl Studio {
         }
         let kind = type_words(variable.ty, locale);
         let draft = self.document.editable();
-        match draft.map(|draft| super::part(draft.document(), variable)) {
+        let words = match draft.map(|draft| super::part(draft.document(), variable)) {
             Some(Part::Config) => {
-                let saved = say(locale, "saved in the workflow", "lưu trong quy trình");
+                let saved = say(locale, "saved default", "giá trị mặc định lưu sẵn");
                 format!("{kind}, {saved}")
             }
-            Some(Part::Asked) => {
-                let asked = say(locale, "asked when it runs", "được hỏi khi chạy");
-                format!("{kind}, {asked}")
+            Some(Part::Asked) if lensweft_editor::SavedValue::TYPES.contains(&variable.ty) => {
+                let default = say(locale, "no saved default", "chưa lưu giá trị mặc định");
+                format!("{kind}, {default}")
             }
             _ => kind.into(),
+        };
+        if variable.scope == Scope::Input && self.last_run().is_none() {
+            format!(
+                "{words} · {}",
+                say(locale, "No run yet.", "Chưa có lượt chạy.")
+            )
+        } else {
+            words
         }
     }
 
@@ -864,8 +880,10 @@ impl Studio {
                     )
                     .child(plain("data-value", value).pt_1())
                     .into_any_element(),
-                // Its field above says what comes of it.
-                None if { page.saved.as_ref() }.is_some_and(|one| one.is_of(&variable.id)) => {
+                None if variable.scope == Scope::Input
+                    && variable.ty != Scalar::DataTable
+                    && self.last_run().is_none() =>
+                {
                     div().into_any_element()
                 }
                 None => {
@@ -1108,7 +1126,7 @@ impl Studio {
             .px_4()
             .pt_1()
             .children(column);
-        let parts = [
+        let mut parts = [
             (
                 say(locale, "Comes from", "Đến từ"),
                 uses.map(|uses| &uses.writers),
@@ -1120,18 +1138,19 @@ impl Studio {
                 "data-by",
             ),
         ];
-        for (at, (words, steps, id)) in parts.into_iter().enumerate() {
+        if variable.scope == Scope::Input {
+            parts.swap(0, 1);
+        }
+        for (words, steps, id) in parts {
             around = around.child(heading(words, theme).pt_3());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
-                let none = match (at, part(draft.document(), variable)) {
-                    (0, Part::Config) => say(locale, "The value saved here.", "Giá trị lưu ở đây."),
-                    (0, Part::Asked) => say(
-                        locale,
-                        "You give it when the workflow runs.",
-                        "Bạn nhập khi quy trình chạy.",
-                    ),
-                    (0, _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
+                let none = match (id, part(draft.document(), variable)) {
+                    ("data-from", Part::Config) => {
+                        say(locale, "The value saved here.", "Giá trị lưu ở đây.")
+                    }
+                    ("data-from", Part::Asked) => super::ports::input_source(variable.ty, locale),
+                    ("data-from", _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
                     _ => say(locale, "No step uses it.", "Chưa có bước nào dùng."),
                 };
                 around = around.child(
