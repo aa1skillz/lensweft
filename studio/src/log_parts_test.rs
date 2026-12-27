@@ -371,6 +371,73 @@ fn mount_long_log_add(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualT
     (studio, cx)
 }
 
+fn mount_wrapped_log_add(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = mount(
+        app,
+        json!([{"id":"team","name":"Team","type":"Text","scope":"input"}]),
+        json!([]),
+    );
+    drag_log_to_canvas(&studio, cx);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+    for literal in [
+        "Prepare the review data before composing this message ".to_owned(),
+        "W".repeat(240),
+    ] {
+        cx.simulate_input(&literal);
+        cx.simulate_input("{team");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+    }
+    (studio, cx)
+}
+
+#[gpui::test]
+fn log_brace_compact_inactive_literals_wrap_and_reopen_in_full(app: &mut TestAppContext) {
+    let (studio, cx) = mount_wrapped_log_add(app);
+    let before = saved_snapshot(&studio, cx);
+    let field = cx.debug_bounds("mixed-log-field").unwrap();
+    for (word, label) in [
+        ("log-word-0", "log-word-label-0"),
+        ("log-word-1", "log-word-label-1"),
+    ] {
+        let word = cx.debug_bounds(word).unwrap();
+        let label = cx.debug_bounds(label).unwrap();
+        assert!(word.is_contained_within(&field), "{word:?} in {field:?}");
+        assert!(label.is_contained_within(&word), "{label:?} in {word:?}");
+        assert!(label.size.height > px(metrics::BODY_LINE), "{label:?}");
+        assert!(
+            label.size.height <= px(3. * metrics::BODY_LINE),
+            "{label:?}"
+        );
+    }
+    assert!(cx.debug_bounds("log-chip-0").is_some());
+    assert!(cx.debug_bounds("log-chip-1").is_some());
+
+    click(cx, "log-word-1");
+    cx.update(|window, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        let Phase::Configure(_, form) = &picker.phase else {
+            panic!("Log Add");
+        };
+        assert!(form.input.focus_handle(app).is_focused(window));
+        assert_eq!(form.input.read(app).value(), "W".repeat(240));
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Edited literal");
+    draw(cx);
+    click(cx, "log-word-0");
+    cx.update(|_, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        let Phase::Configure(_, form) = &picker.phase else {
+            panic!("Log Add");
+        };
+        assert_eq!(form.editor.words[1], "Edited literal");
+    });
+    assert_eq!(saved_snapshot(&studio, cx), before);
+}
+
 fn assert_log_control_visible(
     cx: &mut VisualTestContext,
     scroll: &'static str,

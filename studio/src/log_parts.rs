@@ -758,7 +758,7 @@ impl Studio {
     ) -> Div {
         let field = input.read(cx);
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
-        let control = |key: &'static str, at: usize, label: String, change: Change| {
+        let control = |key: &'static str, at: usize, change: Change| {
             let focus = log.control(change);
             let reveal = log.scroll_reveal(focus, input, cx);
             let input = input.clone();
@@ -778,7 +778,6 @@ impl Studio {
                 }))
                 .debug_selector(move || selector.clone())
                 .px_2()
-                .child(label)
                 .on_click(cx.listener(move |this, _, w, c| {
                     this.change_text_parts(change, &input, &visit, w, c)
                 }))
@@ -805,11 +804,12 @@ impl Studio {
             for (at, label) in log.visible_choices(&filter) {
                 found = true;
                 list = list.child(
-                    control("choice", at, label.clone(), Change::Pick(at))
+                    control("choice", at, Change::Pick(at))
                         .flex_none()
                         .w_full()
                         .min_w_0()
-                        .overflow_hidden(),
+                        .overflow_hidden()
+                        .child(label.clone()),
                 );
             }
             if !found {
@@ -856,6 +856,7 @@ impl Studio {
             let active = log.active;
             let mut line = div()
                 .id("mixed-log-field")
+                .debug_selector(|| "mixed-log-field".into())
                 .flex()
                 .flex_wrap()
                 .gap_1()
@@ -894,30 +895,37 @@ impl Studio {
                             .child(field_view.take().expect("one active text slot")),
                     );
                 } else {
-                    let label = if word.is_empty() {
-                        "…".into()
-                    } else {
-                        word.chars().take(64).collect()
-                    };
+                    let label = if word.is_empty() { "…" } else { word };
                     line = line.child(
-                        control("word", at, label, Change::Focus(at))
+                        control("word", at, Change::Focus(at))
                             .aria_label(word.clone())
+                            .min_w_0()
                             .max_w_full()
                             .h_auto()
                             .min_h(px(metrics::BUTTON))
-                            .whitespace_normal(),
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("log-word-label-{at}"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .line_clamp(3)
+                                    .text_ellipsis()
+                                    .child(label.to_owned()),
+                            ),
                     );
                 }
                 if let Some(part) = log.chips.get(at) {
                     let label = label_part(part);
                     line = line.child(
-                        control("chip", at, format!("{label} ×"), Change::Remove(at))
+                        control("chip", at, Change::Remove(at))
                             .max_w_full()
                             .h_auto()
                             .min_h(px(metrics::BUTTON))
                             .whitespace_normal()
                             .bg(rgb(theme.selection))
-                            .aria_label(format!("{} {label}", say("Remove", "Xóa"))),
+                            .aria_label(format!("{} {label}", say("Remove", "Xóa")))
+                            .child(format!("{label} ×")),
                     );
                 }
             }
@@ -929,16 +937,12 @@ impl Studio {
             return panel.when(!log.choices.is_empty(), |panel| {
                 panel.child(
                     div().flex().child(
-                        control(
-                            "insert",
-                            0,
-                            say("+ Insert data", "+ Chèn dữ liệu").into(),
-                            Change::Toggle,
-                        )
-                        .tooltip(super::commands::tip(
-                            theme,
-                            say("Type { to find data", "Gõ { để tìm dữ liệu"),
-                        )),
+                        control("insert", 0, Change::Toggle)
+                            .child(say("+ Insert data", "+ Chèn dữ liệu"))
+                            .tooltip(super::commands::tip(
+                                theme,
+                                say("Type { to find data", "Gõ { để tìm dữ liệu"),
+                            )),
                     ),
                 )
             });
@@ -947,12 +951,9 @@ impl Studio {
         if log.choices.is_empty() && log.chips.is_empty() && filter.is_none() {
             return panel;
         }
-        let mut tools = div().flex().flex_wrap().gap_1().child(control(
-            "insert",
-            0,
-            say("+ Insert data", "+ Chèn dữ liệu").into(),
-            Change::Toggle,
-        ));
+        let mut tools = div().flex().flex_wrap().gap_1().child(
+            control("insert", 0, Change::Toggle).child(say("+ Insert data", "+ Chèn dữ liệu")),
+        );
         if let Some(picker) = &log.picker
             && (log.open || filter.is_some())
         {
@@ -966,8 +967,11 @@ impl Studio {
             let mut found = false;
             for (at, label) in log.visible_choices(&filter) {
                 found = true;
-                list =
-                    list.child(control("choice", at, label.clone(), Change::Pick(at)).flex_none());
+                list = list.child(
+                    control("choice", at, Change::Pick(at))
+                        .flex_none()
+                        .child(label.clone()),
+                );
             }
             if !found {
                 list = list.child(say("No matching data", "Không có dữ liệu phù hợp"))
@@ -976,8 +980,9 @@ impl Studio {
         } else {
             if let Some((at, label)) = log.suggestion() {
                 tools = tools.child(
-                    control("suggestion", at, label.clone(), Change::Pick(at))
-                        .bg(rgb(theme.selection)),
+                    control("suggestion", at, Change::Pick(at))
+                        .bg(rgb(theme.selection))
+                        .child(label.clone()),
                 );
             }
             panel = panel.child(tools).child(
