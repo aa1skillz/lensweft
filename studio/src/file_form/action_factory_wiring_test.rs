@@ -32168,6 +32168,10 @@ fn browser_wait_mounted_picker_refuses_over_limit_and_inserts_with_one_undo(
     });
 
     browser_type(&studio, cx, &timeout, "3600000");
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.as_ref().unwrap().error.is_none());
+    });
+    assert_eq!(snapshot(&studio, cx), before);
     click(cx, "commit-insert");
     assert_browser_wait(
         &studio,

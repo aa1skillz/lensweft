@@ -7,6 +7,15 @@ use lensweft_editor::{
     workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList},
 };
 
+const BROWSER_TIMEOUT_RANGE: Msg = Msg::Source(
+    "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
+    "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",
+);
+const BROWSER_STABILITY_RANGE: Msg = Msg::Source(
+    "Enter 1 to 60,000 milliseconds of stability, or leave it blank.",
+    "Nhập thời gian ổn định từ 1 đến 60.000 mili giây hoặc để trống.",
+);
+
 pub(super) fn request_input_schema_literal(value: &str) -> Result<JsonLiteral, Msg> {
     let literal = JsonLiteral::parse_with_issue(value).map_err(|issue| {
         typed_json_binding::literal_message(issue, typed_json_binding::LiteralSurface::Factory)
@@ -63,9 +72,17 @@ impl LiteralKind {
             FieldType::Boolean if field.key == "headless" => Some(Self::Boolean),
             FieldType::Date => Some(Self::Date),
             FieldType::FilePath => Some(Self::FilePath),
-            FieldType::Duration => Some(Self::BrowserTimeout {
-                required: field.required,
-            }),
+            FieldType::Duration
+                if lensweft_editor::workflow::browser::fields(
+                    crate::catalog::BROWSER_WAIT_ID,
+                    1,
+                )
+                .is_some_and(|fields| fields.iter().any(|row| std::ptr::eq(row, field))) =>
+            {
+                Some(Self::BrowserTimeout {
+                    required: field.required,
+                })
+            }
             _ => None,
         }
     }
@@ -194,15 +211,9 @@ impl LiteralKind {
                 .and_then(|_| DurationLiteral::from_wire(value))
                 .map(|duration| Some(Input::Duration(duration)))
                 .ok_or(if required {
-                    Msg::Source(
-                        "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
-                        "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",
-                    )
+                    BROWSER_TIMEOUT_RANGE
                 } else {
-                    Msg::Source(
-                        "Enter 1 to 60,000 milliseconds of stability, or leave it blank.",
-                        "Nhập thời gian ổn định từ 1 đến 60.000 mili giây hoặc để trống.",
-                    )
+                    BROWSER_STABILITY_RANGE
                 }),
             Self::PdfFolder if !FilePathList::valid_opaque_path_literal(value) => {
                 Err(PDF_FOLDER_REQUIRED)
@@ -345,6 +356,38 @@ pub(super) struct LiteralEditor {
 }
 
 impl LiteralEditor {
+    pub(super) fn watch_browser_duration(
+        &self,
+        cx: &mut Context<Studio>,
+    ) -> Option<gpui::Subscription> {
+        let kind @ LiteralKind::BrowserTimeout { required } = self.kind else {
+            return None;
+        };
+        let range = if required {
+            BROWSER_TIMEOUT_RANGE
+        } else {
+            BROWSER_STABILITY_RANGE
+        };
+        Some(cx.observe(&self.input, move |studio, changed, cx| {
+            let Some(Picker {
+                phase: Phase::Bindings(form),
+                filter,
+                error,
+                ..
+            }) = &mut studio.picker
+            else {
+                return;
+            };
+            if *error == Some(filter.locale.label(range))
+                && form.rows.iter().any(|row| row.literal() == Some(&changed))
+                && kind.parse(changed.read(cx).value()).is_ok()
+            {
+                *error = None;
+                cx.notify();
+            }
+        }))
+    }
+
     pub(super) fn pure(
         field: &'static Field,
         prior: Option<&Input>,

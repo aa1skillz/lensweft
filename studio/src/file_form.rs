@@ -3046,6 +3046,7 @@ pub(super) struct BindingForm {
     pub(super) single_properties_caller: Option<Rc<SinglePropertiesCaller>>,
     inert_insert_pin: Option<Box<DraftPin>>,
     _parse_syntax_watch: Option<gpui::Subscription>,
+    _browser_duration_watches: Vec<gpui::Subscription>,
     format_record_review: Option<FocusHandle>,
     wraps_required_output: bool,
     destination_filter: Option<Box<DestinationFilter>>,
@@ -7821,6 +7822,11 @@ impl Studio {
             single_properties_caller,
             inert_insert_pin: inert_insert_pin.map(Box::new),
             _parse_syntax_watch: parse_syntax_watch,
+            _browser_duration_watches: rows
+                .iter()
+                .filter_map(Row::active_literal)
+                .filter_map(|literal| literal.watch_browser_duration(cx))
+                .collect(),
             saved_values: saved_values::SavedValues::new(
                 mode,
                 &rows,
