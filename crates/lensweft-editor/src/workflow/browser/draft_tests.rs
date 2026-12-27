@@ -155,11 +155,35 @@ fn launch_wait_exact_durations_and_read_only_malformed_wire() {
         .insert("expected".into(), Input::Text("Invoices".into()));
     d.dispatch(insert(gap(&d), "wait", WAIT_ID, b)).unwrap();
     let bytes = d.to_bytes().unwrap();
-    let OpenedWorkflow::Editable(saved) = decode(&bytes).unwrap() else {
+    let OpenedWorkflow::Editable(mut saved) = decode(&bytes).unwrap() else {
         panic!("wait must reopen")
     };
     assert_eq!(saved.to_bytes().unwrap(), bytes);
     let original = wire(&d);
+    let edit = |key: &str, input| Command::SetBinding {
+        workflow: id("fixture"),
+        revision: d.editor().document().revision(),
+        node_id: id("wait"),
+        binding: crate::Binding::Field {
+            action: WAIT_ID.into(),
+            version: VERSION,
+            change: crate::Change::Input {
+                key: key.into(),
+                value: Some(input),
+            },
+        },
+    };
+    refused(&mut saved, edit("unexpected", Input::Boolean(true)));
+    refused(&mut saved, edit("timeout", duration("100")));
+    refused(&mut saved, edit("condition", Input::Text("visible".into())));
+    saved.dispatch(edit("timeout", duration("2000"))).unwrap();
+    assert_eq!(saved.editor().undo_depth(), 1);
+    assert_eq!(
+        wire(&saved)["body"][1]["inputs"]["timeout"]["value"]["value"],
+        2000
+    );
+    saved.dispatch(Command::Undo).unwrap();
+    assert_eq!(wire(&saved)["body"], original["body"]);
     let inputs = &original["body"][1]["inputs"];
     assert_eq!(inputs["timeout"]["value"]["value"], 1000);
     assert_eq!(inputs["stable_ms"]["value"]["value"], 250);
@@ -247,6 +271,13 @@ fn lifecycle_stale_slot_and_nested_refusals_are_atomic() {
     step["inputs"]["url"] =
         json!({"kind":"literal","value":{"type":"Text","value":"https://fixture.invalid"}});
     bad["body"][2]["then"] = json!([step]);
+    read_only(&bad);
+    // Even a live session cannot authorize an action deeper in the tree.
+    let branch = bad["body"][2].clone();
+    bad["body"][2]["id"] = json!("outer");
+    bad["body"][2]["then"] = json!([]);
+    bad["body"][2]["else"] = json!([branch]);
+    bad["body"].as_array_mut().unwrap().remove(1);
     read_only(&bad);
 }
 
