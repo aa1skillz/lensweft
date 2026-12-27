@@ -29,6 +29,7 @@ pub(in crate::studio) fn type_words(ty: Scalar, locale: Locale) -> &'static str 
         Scalar::FolderPath => say(locale, "Folder", "Thư mục"),
         Scalar::Json => "JSON",
         Scalar::List => say(locale, "List of texts", "Danh sách văn bản"),
+        Scalar::Record => say(locale, "Record", "Bản ghi"),
         _ => say(locale, "Value", "Giá trị"),
     }
 }
@@ -165,6 +166,24 @@ impl Studio {
         let locale = self.locale;
         let narrow = page.narrow;
         let wide = width >= WIDE;
+        let root = || {
+            div()
+                .id("data-page")
+                .debug_selector(|| "data-page".into())
+                .role(Role::Group)
+                .aria_label(locale.label(TITLE))
+                .key_context("VariablesTab")
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .bg(rgb(theme.workspace))
+                .text_color(rgb(theme.ink))
+        };
+        if let Some(form) = &page.port_form {
+            return Some(root().child(self.add_port_view(form, theme, cx)));
+        }
         let pane = |at: usize, id: &'static str| {
             div()
                 .id(id)
@@ -203,6 +222,7 @@ impl Studio {
                         .border_color(rgb(theme.border))
                 })
                 .child(self.data_head(page, theme, cx))
+                .child(self.add_port_buttons(page, theme, cx))
                 .children(self.data_new_line(page, theme, cx))
                 .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
                 .when(page.naming.is_none(), |list| {
@@ -267,24 +287,7 @@ impl Studio {
                 .child(main)
                 .children(beside)
         });
-        Some(
-            div()
-                .id("data-page")
-                .debug_selector(|| "data-page".into())
-                .role(Role::Group)
-                .aria_label(locale.label(TITLE))
-                // The keys of a step never act from this page.
-                .key_context("VariablesTab")
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .bg(rgb(theme.workspace))
-                .text_color(rgb(theme.ink))
-                .children(list)
-                .children(one),
-        )
+        Some(root().children(list).children(one))
     }
 
     fn data_head(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
@@ -388,11 +391,12 @@ impl Studio {
                 before = Some(part);
                 let words = match part {
                     Part::Tables => say(locale, "Tables", "Bảng"),
-                    Part::Asked => say(locale, "Asked when it runs", "Hỏi khi chạy"),
+                    Part::Asked => say(locale, "Inputs", "Đầu vào"),
                     Part::Config => {
                         say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn")
                     }
                     Part::Variables => say(locale, "Data", "Dữ liệu"),
+                    Part::Outputs => say(locale, "Outputs", "Đầu ra"),
                 };
                 let count = all[at..]
                     .iter()
@@ -673,6 +677,10 @@ impl Studio {
                         )
                     }),
             )
+            .children(
+                self.delete_port_button(page, variable, theme, cx)
+                    .map(|button| button.self_start()),
+            )
     }
 
     /// "Orders · 1,284 rows → Keep overdue" before the name of a table that one step
@@ -755,11 +763,11 @@ impl Studio {
         let draft = self.document.editable();
         match draft.map(|draft| super::part(draft.document(), variable)) {
             Some(Part::Config) => {
-                let saved = say(locale, "saved in the workflow", "lưu trong quy trình");
+                let saved = say(locale, "saved default", "giá trị mặc định lưu sẵn");
                 format!("{kind}, {saved}")
             }
             Some(Part::Asked) => {
-                let asked = say(locale, "asked when it runs", "được hỏi khi chạy");
+                let asked = say(locale, "required at run time", "bắt buộc khi chạy");
                 format!("{kind}, {asked}")
             }
             _ => kind.into(),
@@ -864,10 +872,6 @@ impl Studio {
                     )
                     .child(plain("data-value", value).pt_1())
                     .into_any_element(),
-                // Its field above says what comes of it.
-                None if { page.saved.as_ref() }.is_some_and(|one| one.is_of(&variable.id)) => {
-                    div().into_any_element()
-                }
                 None => {
                     let words = match variable.ty {
                         _ if self.last_run().is_some() => say(
@@ -880,6 +884,9 @@ impl Studio {
                             "Run the workflow to see its columns and rows.",
                             "Hãy chạy quy trình để xem các cột và hàng.",
                         ),
+                        _ if variable.scope == Scope::Input => {
+                            say(locale, "No run yet.", "Chưa có lượt chạy.")
+                        }
                         _ => say(
                             locale,
                             "Run the workflow to see what is in it.",
@@ -1099,8 +1106,14 @@ impl Studio {
             let facts = page.look.facts.get(at)?.as_ref()?;
             Some(self.data_chosen_column(page, &page.look.names[at], facts, theme, cx))
         });
-        let uses = uses(draft.document());
+        let document = draft.document();
+        let uses = uses(document);
         let uses = uses.get(&variable.id);
+        let input_readers = document.input_used_by(&variable.id).map(|ids| {
+            ids.into_iter()
+                .filter_map(|id| draft.node(id))
+                .collect::<Vec<_>>()
+        });
         let mut around = div()
             .flex()
             .flex_col()
@@ -1116,7 +1129,9 @@ impl Studio {
             ),
             (
                 say(locale, "Used by", "Được dùng bởi"),
-                uses.map(|uses| &uses.readers),
+                input_readers
+                    .as_ref()
+                    .or_else(|| uses.map(|uses| &uses.readers)),
                 "data-by",
             ),
         ];

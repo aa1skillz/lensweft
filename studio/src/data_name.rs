@@ -17,6 +17,7 @@ const KINDS: [Scalar; 6] = [
 ];
 
 pub(super) struct Naming {
+    pin: DraftPin,
     /// The one that gets another name, or none for a new one.
     old: Option<Id>,
     input: Entity<TextInput>,
@@ -53,6 +54,9 @@ impl Studio {
         if self.blocked(cx) || !self.data_open() {
             return;
         }
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
         let name = match (&old, self.document.editable()) {
             (Some(id), Some(draft)) => {
                 let mut all = draft.document().variables().iter();
@@ -86,6 +90,7 @@ impl Studio {
         window.focus(&focus, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         let naming = Naming {
+            pin,
             old,
             input,
             ty: Scalar::Text,
@@ -127,6 +132,11 @@ impl Studio {
         };
         let input = naming.input.read(cx);
         if input.is_composing() || self.blocked(cx) {
+            return;
+        }
+        if !naming.pin.same_steps(self) {
+            self.leave_data_name(window, cx);
+            self.report_stale_document_action();
             return;
         }
         let typed = input.value().to_owned();

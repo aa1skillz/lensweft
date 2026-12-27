@@ -1,0 +1,513 @@
+//! Typed Input and Output operations on the current Data draft.
+use super::*;
+use crate::ui::parts::{Button, Density, Parts, State};
+use gpui::{PromptButton, PromptLevel};
+use lensweft_editor::workflow::DraftEditError;
+use lensweft_editor::{Command, EditError, WORKFLOW_INPUT_TYPES};
+use view::say;
+
+const OUTPUT_TYPES: &[Scalar] = &[
+    Scalar::Text,
+    Scalar::Boolean,
+    Scalar::Integer,
+    Scalar::Date,
+    Scalar::DataTable,
+    Scalar::FilePath,
+    Scalar::FolderPath,
+    Scalar::Record,
+    Scalar::Json,
+    Scalar::List,
+];
+
+#[derive(Clone, Copy)]
+pub(super) enum Port {
+    Input,
+    Output,
+}
+
+impl Port {
+    pub(super) fn of(scope: Scope) -> Option<Self> {
+        match scope {
+            Scope::Input => Some(Self::Input),
+            Scope::Output => Some(Self::Output),
+            Scope::Local => None,
+        }
+    }
+
+    fn title(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Input => say(locale, "Add input", "Thêm đầu vào"),
+            Self::Output => say(locale, "Add output", "Thêm đầu ra"),
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Input => 0,
+            Self::Output => 1,
+        }
+    }
+
+    fn kinds(self) -> &'static [Scalar] {
+        match self {
+            Self::Input => &WORKFLOW_INPUT_TYPES,
+            Self::Output => OUTPUT_TYPES,
+        }
+    }
+}
+
+pub(super) struct AddPort {
+    port: Port,
+    pin: DraftPin,
+    name: Entity<TextInput>,
+    ty: Scalar,
+    refusal: Option<Msg>,
+    kinds: Vec<FocusHandle>,
+    apply: FocusHandle,
+    cancel: FocusHandle,
+    _watch: Subscription,
+}
+
+fn output_name(document: &WorkflowDocument, base: &str) -> String {
+    let names: HashSet<_> = document
+        .variables()
+        .iter()
+        .map(|v| v.name.trim().to_lowercase())
+        .collect();
+    std::iter::once(base.to_owned())
+        .chain((2..).map(|number| format!("{base} {number}")))
+        .find(|name| !names.contains(&name.to_lowercase()))
+        .expect("a finite list of declarations leaves an available name")
+}
+
+impl Studio {
+    pub(super) fn add_port_buttons(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+        let p = Parts::new(theme, Density::Compact);
+        div().flex().flex_wrap().gap_1().px_3().pb_2().children(
+            [
+                (Port::Input, "data-add-input"),
+                (Port::Output, "data-add-output"),
+            ]
+            .map(|(port, id)| {
+                let button = p
+                    .button(id, Button::Quiet, port.title(self.locale), Some(Icon::Plus))
+                    .debug_selector(move || id.into())
+                    .track_focus(&page.add_ports[port.index()]);
+                in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
+            }),
+        )
+    }
+
+    fn begin_add_port(&mut self, port: Port, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx) || self.saved_value_holds(window, cx) {
+            return;
+        }
+        let theme = self.theme();
+        let (Some(pin), Some(draft), Some(page)) = (
+            DraftPin::current(self),
+            self.document.editable(),
+            self.data.0.as_mut(),
+        ) else {
+            return;
+        };
+        let locale = self.locale;
+        let label = locale.label(Msg::VariableName);
+        let suggested = match port {
+            Port::Input => String::new(),
+            Port::Output => output_name(draft.document(), say(locale, "Output", "Đầu ra")),
+        };
+        let name = cx.new(|cx| {
+            TextInput::single_line(theme, "", label, cx)
+                .with_offered_value(&suggested)
+                .for_a_form(12.)
+        });
+        let watch = cx.observe(&name, |s, _, cx| {
+            if let Some(form) = s.data.0.as_mut().and_then(|page| page.port_form.as_mut()) {
+                form.refusal = None;
+            }
+            cx.notify();
+        });
+        let stop = || cx.focus_handle().tab_stop(true);
+        let focus = name.focus_handle(cx);
+        page.port_form = Some(AddPort {
+            port,
+            pin,
+            name,
+            ty: Scalar::Text,
+            refusal: None,
+            kinds: port.kinds().iter().map(|_| stop()).collect(),
+            apply: stop(),
+            cancel: stop(),
+            _watch: watch,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_add_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.data.0
+            && let Some(form) = page.port_form.take()
+        {
+            window.focus(&page.add_ports[form.port.index()], cx);
+            cx.notify();
+        }
+    }
+
+    fn commit_add_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self
+            .data
+            .0
+            .as_ref()
+            .and_then(|page| page.port_form.as_ref())
+        else {
+            return;
+        };
+        if self.blocked(cx) || form.name.read(cx).is_composing() {
+            return;
+        }
+        if !form.pin.same_steps(self) {
+            self.cancel_add_port(window, cx);
+            self.report_stale_document_action();
+            return;
+        }
+        let name = form.name.read(cx).value().trim().to_owned();
+        let (port, ty) = (form.port, form.ty);
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let (workflow, revision) = (draft.document().id().clone(), draft.document().revision());
+        let (prefix, scope) = match port {
+            Port::Input => ("input", Scope::Input),
+            Port::Output => ("output", Scope::Output),
+        };
+        let id = draft.fresh_authored_id(prefix, revision);
+        let variable = Variable {
+            id: id.clone(),
+            name: name.clone(),
+            ty,
+            scope,
+        };
+        let command = match port {
+            Port::Input => Command::DeclareWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            },
+            Port::Output => Command::DeclareWorkflowOutput {
+                workflow,
+                revision,
+                variable,
+            },
+        };
+        let refusal = match draft.workflow_draft_mut().dispatch_with_diagnostic(command) {
+            Ok(()) => {
+                if let Some(page) = &mut self.data.0 {
+                    page.port_form = None;
+                }
+                self.set_notice(
+                    match port {
+                        Port::Input => Msg::VariableInputAdded,
+                        Port::Output => Msg::Source(
+                            "Output added · Ctrl+Z to undo",
+                            "Đã thêm đầu ra · Ctrl+Z để hoàn tác",
+                        ),
+                    },
+                    false,
+                );
+                self.reveal_created_data(&id, window, cx);
+                self.show_detail(true, window, cx);
+                return;
+            }
+            Err(DraftEditError::Edit(EditError::InvalidVariableName)) if name.is_empty() => {
+                Msg::VariableNameRequired
+            }
+            Err(DraftEditError::Edit(EditError::InvalidVariableName)) => Msg::VariableNameUnique,
+            Err(DraftEditError::WireTooLarge) => variables::TOO_LARGE,
+            Err(DraftEditError::Edit(_)) => Msg::VariableFailed,
+        };
+        if let Some(form) = self
+            .data
+            .0
+            .as_mut()
+            .and_then(|page| page.port_form.as_mut())
+        {
+            form.refusal = Some(refusal);
+            window.focus(&form.name.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn add_port_view(
+        &self,
+        form: &AddPort,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let p = Parts::new(theme, Density::Compact);
+        let label = locale.label(Msg::VariableName);
+        let choices =
+            form.port
+                .kinds()
+                .iter()
+                .zip(&form.kinds)
+                .enumerate()
+                .map(|(index, (&kind, focus))| {
+                    let choice = p
+                        .segment(
+                            ("data-port-kind", index),
+                            type_words(kind, locale),
+                            kind == form.ty,
+                        )
+                        .debug_selector(move || format!("data-port-kind-{index}"))
+                        .track_focus(focus);
+                    in_memory_run::pressed(choice, cx, move |s, _, c| {
+                        if let Some(form) =
+                            s.data.0.as_mut().and_then(|page| page.port_form.as_mut())
+                        {
+                            form.ty = kind;
+                            c.notify();
+                        }
+                    })
+                });
+        let help = match form.port {
+            Port::Output => say(
+                locale,
+                "Choose this output as the destination of a step.",
+                "Chọn đầu ra này làm đích của một bước.",
+            ),
+            Port::Input if lensweft_editor::SavedValue::TYPES.contains(&form.ty) => say(
+                locale,
+                "Required until you set a saved value in Data.",
+                "Bắt buộc cho đến khi bạn đặt giá trị lưu sẵn trong Dữ liệu.",
+            ),
+            Port::Input => say(
+                locale,
+                "Required. Supply this value when the workflow runs.",
+                "Bắt buộc. Hãy cung cấp giá trị khi chạy quy trình.",
+            ),
+        };
+        let apply = p
+            .button(
+                "data-port-apply",
+                Button::Primary,
+                form.port.title(locale),
+                None,
+            )
+            .debug_selector(|| "data-port-apply".into())
+            .track_focus(&form.apply);
+        let cancel = p
+            .button(
+                "data-port-cancel",
+                Button::Secondary,
+                locale.label(Msg::Cancel),
+                None,
+            )
+            .track_focus(&form.cancel);
+        let error = form.refusal.map(|msg| locale.label(msg));
+        div()
+            .id("data-port-form")
+            .debug_selector(|| "data-port-form".into())
+            .key_context("StepName")
+            .role(Role::Group)
+            .aria_label(form.port.title(locale))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .on_action(cx.listener(|s, _: &Submit, w, c| s.commit_add_port(w, c)))
+            .on_action(cx.listener(|s, _: &Dismiss, w, c| s.cancel_add_port(w, c)))
+            .child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .max_w(px(540.))
+                    .child(p.heading(form.port.title(locale)))
+                    .child(
+                        p.state(error.map_or(State::Rest, State::Error))
+                            .field_group("data-port-name", label, form.name.clone(), None),
+                    )
+                    .child(
+                        p.field_group(
+                            "data-port-type",
+                            say(locale, "Type", "Kiểu"),
+                            p.segments("data-port-types", say(locale, "Type", "Kiểu"))
+                                .flex_wrap()
+                                .children(choices),
+                            Some(help.into()),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
+                            .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
+                    ),
+            )
+    }
+
+    pub(super) fn delete_port_button(
+        &self,
+        page: &Page,
+        variable: &Variable,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let port = Port::of(variable.scope)?;
+        let label = match port {
+            Port::Input => say(self.locale, "Delete input…", "Xóa đầu vào…"),
+            Port::Output => say(self.locale, "Remove output…", "Bỏ đầu ra…"),
+        };
+        let id = variable.id.clone();
+        let button = Parts::new(theme, Density::Compact)
+            .button("data-delete-port", Button::Quiet, label, None)
+            .debug_selector(|| "data-delete-port".into())
+            .track_focus(&page.delete_port);
+        Some(in_memory_run::pressed(button, cx, move |s, w, c| {
+            s.confirm_remove_port(&id, w, c)
+        }))
+    }
+
+    fn confirm_remove_port(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx) || self.saved_value_holds(window, cx) {
+            return;
+        }
+        let (Some(pin), Some(draft)) = (DraftPin::current(self), self.document.editable()) else {
+            return;
+        };
+        let document = draft.document();
+        let Some(variable) = document
+            .variables()
+            .iter()
+            .find(|variable| &variable.id == id)
+        else {
+            return;
+        };
+        let locale = self.locale;
+        let workflow = document.id().clone();
+        let revision = document.revision();
+        let (question, command, verb) = match variable.scope {
+            Scope::Input => (
+                say(locale, "Delete input", "Xóa đầu vào"),
+                Command::RemoveWorkflowInput {
+                    workflow,
+                    revision,
+                    variable: id.clone(),
+                },
+                say(locale, "Delete", "Xóa"),
+            ),
+            Scope::Output => (
+                say(locale, "Remove output", "Bỏ đầu ra"),
+                Command::RemoveWorkflowOutput {
+                    workflow,
+                    revision,
+                    variable: id.clone(),
+                },
+                say(locale, "Remove", "Bỏ"),
+            ),
+            Scope::Local => return,
+        };
+        let usages = (variable.scope == Scope::Output).then(|| uses(document));
+        let output = usages.as_ref().and_then(|items| items.get(id));
+        let input = document.input_used_by(id);
+        let readers: Vec<_> = match input {
+            Some(ids) => ids.into_iter().filter_map(|id| draft.node(id)).collect(),
+            None => output
+                .into_iter()
+                .flat_map(|u| u.readers.iter().copied())
+                .collect(),
+        };
+        let writers = output.map(|u| u.writers.as_slice()).unwrap_or_default();
+        let steps = |nodes: &[&Node]| {
+            let mut titles = nodes
+                .iter()
+                .take(4)
+                .map(|node| {
+                    let number = Self::step_number(draft, node.id()).unwrap_or_default();
+                    format!("#{number} {}", draft.localized_title(node, locale))
+                })
+                .collect::<Vec<_>>();
+            if nodes.len() > 4 {
+                titles.push(format!("+{}", nodes.len() - 4));
+            }
+            titles.join(" · ")
+        };
+        let mut detail = if readers.is_empty() {
+            say(locale, "No step uses it.", "Chưa có bước nào dùng.").to_owned()
+        } else {
+            format!(
+                "{}\n{}",
+                say(locale, "Used by", "Được dùng bởi"),
+                steps(&readers)
+            )
+        };
+        let refused = match draft.workflow_draft().would_take(command.clone()) {
+            Err(DraftEditError::Edit(EditError::InvalidBinding)) => Some(say(
+                locale,
+                "Remove the references from those steps before deleting this item.",
+                "Hãy bỏ tham chiếu khỏi các bước đó trước khi xóa mục này.",
+            )),
+            Err(_) => Some(locale.label(Msg::VariableFailed)),
+            Ok(()) => None,
+        };
+        if !writers.is_empty() {
+            detail.push_str(&format!(
+                "\n\n{}\n{}\n{}",
+                say(locale, "Filled by", "Được ghi bởi"),
+                steps(writers),
+                say(
+                    locale,
+                    "The value stays in Data and the steps keep using it.",
+                    "Giá trị vẫn nằm trong Dữ liệu và các bước vẫn dùng được."
+                ),
+            ));
+        }
+        let mut buttons = vec![PromptButton::cancel(locale.label(Msg::Cancel))];
+        if let Some(reason) = refused {
+            detail.push_str("\n\n");
+            detail.push_str(reason);
+        } else {
+            buttons.push(PromptButton::new(verb));
+        }
+        let title = format!("{question} “{}”?", variable.name);
+        self.file_busy = true;
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &buttons, cx);
+        cx.spawn_in(window, async move |studio, cx| {
+            let choice = answer.await.ok();
+            studio
+                .update_in(cx, |s, w, c| {
+                    s.file_busy = false;
+                    if choice == Some(1) && refused.is_none() {
+                        if !pin.same_steps(s) || !s.data_open() {
+                            s.report_stale_document_action();
+                        } else if let Some(draft) = s.document.editable_mut() {
+                            let result =
+                                draft.workflow_draft_mut().dispatch_with_diagnostic(command);
+                            match result {
+                                Ok(()) => {
+                                    s.set_notice(
+                                        Msg::Source(
+                                            "Removed · Ctrl+Z to undo",
+                                            "Đã bỏ · Ctrl+Z để hoàn tác",
+                                        ),
+                                        false,
+                                    );
+                                    s.fill_data(w, c);
+                                }
+                                Err(DraftEditError::WireTooLarge) => {
+                                    s.set_notice(variables::TOO_LARGE, true)
+                                }
+                                Err(_) => s.set_notice(Msg::VariableFailed, true),
+                            }
+                        }
+                    }
+                    s.data_takes_keys(w, c);
+                    c.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+}

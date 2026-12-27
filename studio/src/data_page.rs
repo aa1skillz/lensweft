@@ -20,6 +20,8 @@ use std::sync::Arc;
 mod lit;
 #[path = "data_name.rs"]
 mod name;
+#[path = "data_page_ports.rs"]
+mod ports;
 #[path = "data_saved.rs"]
 pub(super) mod saved;
 #[path = "data_page_view.rs"]
@@ -303,6 +305,9 @@ struct Page {
     detail: bool,
     new: FocusHandle,
     manage: FocusHandle,
+    add_ports: [FocusHandle; 2],
+    delete_port: FocusHandle,
+    port_form: Option<ports::AddPort>,
     back: FocusHandle,
     /// Closes the chosen column.
     close: FocusHandle,
@@ -337,12 +342,14 @@ enum Part {
     /// Given like the ones above, by the file.
     Config,
     Variables,
+    Outputs,
 }
 
 fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
         (Scope::Input, _) if document.saved_value(&variable.id).is_some() => Part::Config,
         (Scope::Input, _) => Part::Asked,
+        (Scope::Output, _) => Part::Outputs,
         (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
@@ -490,6 +497,9 @@ impl Studio {
             detail: narrow && bookmark.is_some_and(|b| b.detail),
             new: stop(),
             manage: stop(),
+            add_ports: [stop(), stop()],
+            delete_port: stop(),
+            port_form: None,
             back: stop(),
             close: stop(),
             tabs: std::array::from_fn(|_| stop()),
@@ -808,7 +818,9 @@ impl Studio {
         if page.find.read(cx).is_composing() {
             return true;
         }
-        if page.naming.is_some() {
+        if page.port_form.is_some() {
+            self.cancel_add_port(window, cx);
+        } else if page.naming.is_some() {
             self.leave_data_name(window, cx);
         } else if page.detail && page.back.is_rendered(window) {
             self.show_detail(false, window, cx);

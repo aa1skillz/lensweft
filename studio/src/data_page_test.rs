@@ -165,7 +165,7 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
 fn saved_value_marks_pending_edits_until_applied(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
-    keys(cx, "down down");
+    click(cx, "data-item-note");
     click(cx, "data-saved");
     cx.simulate_input("Draft");
     settle(cx);
@@ -206,24 +206,15 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
-    for words in [
-        "Tables",
-        "Asked when it runs",
-        "Data",
-        "Orders, Table",
-        "Note, Text",
-    ] {
+    for words in ["Inputs", "Outputs", "Data", "Orders, Table", "Note, Text"] {
         assert!(says(cx, words), "{words}");
     }
-    // The tables come first, and the keyboard is on the first of them.
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
-    assert!(says(cx, "Run the workflow to see its columns and rows."));
-    assert!(says(cx, "No step fills it."));
-    keys(cx, "down down");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
     assert!(says(cx, "You give it when the workflow runs."));
-    keys(cx, "end");
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-item-orders");
+    assert!(says(cx, "Run the workflow to see its columns and rows."));
+    assert!(says(cx, "No step fills it."));
+    click(cx, "data-item-footer");
     // To the step that fills it.
     click(cx, "data-from-0");
     assert!(cx.debug_bounds("data-page").is_some());
@@ -919,4 +910,127 @@ fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext
     keys(cx, "space");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     assert!(says(cx, "Keep this selection when changing steps"));
+}
+
+#[gpui::test]
+fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    studio.update_in(cx, |s, _, c| {
+        s.locale = Locale::En;
+        s.apply_theme(true, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    assert!(says(cx, "Required until you set a saved value in Data."));
+    cx.simulate_input("Approved");
+    settle(cx);
+    click(cx, "data-port-kind-4");
+    click(cx, "data-port-apply");
+    let input = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let input = draft.document().variables().last().unwrap();
+        assert_eq!((input.scope, input.ty), (Scope::Input, Scalar::Boolean));
+        assert_eq!(input.name, "Approved");
+        assert_eq!(draft.editor().undo_depth(), 1);
+        input.id.clone()
+    });
+    assert!(says(cx, "No run yet."));
+    click(cx, "data-saved-no");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            draft.document().saved_value(&input),
+            Some(&lensweft_editor::SavedValue::Boolean(false))
+        );
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+    click(cx, "data-back");
+    click(cx, "data-add-output");
+    click(cx, "data-port-apply");
+    click(cx, "data-back");
+    click(cx, "data-add-output");
+    click(cx, "data-port-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let all = draft.document().variables();
+        assert_eq!(all[all.len() - 2].name, "Output");
+        assert_eq!(all[all.len() - 1].name, "Output 2");
+        assert_eq!(all[all.len() - 1].scope, Scope::Output);
+        assert_eq!(draft.editor().undo_depth(), 4);
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx).last().unwrap(), "Output Text Output");
+}
+
+#[gpui::test]
+fn data_page_remove_defaults_to_cancel_refuses_reads_and_keeps_a_producer(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    app_prompt_and_input(&studio, cx);
+    let body = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().document().body().to_vec()
+    });
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("data-by-0").is_some());
+    click(cx, "data-delete-port");
+    assert!(says(cx, "Remove the references from those steps"));
+    assert!(says(cx, "#1"));
+    assert!(cx.debug_bounds("prompt-answer-1").is_none());
+    keys(cx, "enter");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Note Text Input")
+    );
+
+    click(cx, "data-item-footer");
+    click(cx, "data-delete-port");
+    assert!(says(cx, "The value stays in Data"));
+    keys(cx, "enter");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Footer Text Output")
+    );
+    click(cx, "data-delete-port");
+    click(cx, "prompt-answer-1");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables()[0].scope, Scope::Local);
+        assert_eq!(draft.document().variables()[0].id, id("footer"));
+        assert_eq!(draft.document().body(), body);
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+    keys(cx, "ctrl-z");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Footer Text Output")
+    );
+}
+
+fn app_prompt_and_input(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, _, c| {
+        crate::ui::prompt::install(c);
+        let draft = s.document.editable_mut().unwrap();
+        let document = draft.document();
+        let command = lensweft_editor::Command::SetBinding {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            node_id: id("trim"),
+            binding: lensweft_editor::Binding::Field {
+                action: "text.trim".into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "text".into(),
+                    value: Some(Input::Variable(id("note"))),
+                },
+            },
+        };
+        draft.workflow_draft_mut().dispatch(command).unwrap();
+    });
+    settle(cx);
 }
