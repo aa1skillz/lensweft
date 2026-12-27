@@ -30,15 +30,18 @@ impl Studio {
         self.sheet.full || self.sheet.low
     }
 
-    /// Results or Data lies over the workflow.
+    /// Data and Results keep the workflow visible beside the right dock.
     pub(super) fn page_open(&self) -> bool {
-        self.lower_is_full() && self.lower_tab().is_some()
+        // Data and Results are right-docked sheets. They never replace the
+        // workflow or create an overlay, including when an older command left
+        // the historical `full` flag set.
+        false
     }
 
     /// The tab that is open under the workflow, with the workflow above it.
     pub(super) fn lower_split(&self) -> Option<Tab> {
-        // A drawer would lie over it.
-        let there = !self.lower_is_full() && self.workbench.drawer.is_none();
+        // A drawer would lie over it. The sheet itself stays in the right dock.
+        let there = self.workbench.drawer.is_none();
         self.lower_tab().filter(|_| there)
     }
 
