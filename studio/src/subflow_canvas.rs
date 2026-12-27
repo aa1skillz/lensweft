@@ -203,7 +203,7 @@ impl Studio {
             .flex()
             .flex_col()
             .font_family(adaptive::FAMILY)
-            .text_size(px(14.))
+            .text_size(px(metrics::BODY))
             .text_color(rgb(theme.ink))
             .bg(rgb(theme.workspace))
             .on_action(|_: &Tab, w, c| {
@@ -291,14 +291,14 @@ impl Studio {
                 .role(Role::Label)
                 .aria_label(name.clone())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(16.))
+                .text_size(px(metrics::TITLE))
                 .child(name)
         };
         let calls = &visit.calls;
         let direct = locale.label(Msg::Source("Direct calls", "Bước gọi trực tiếp"));
         let muted = |text: String| {
             div()
-                .text_size(px(13.))
+                .text_size(px(metrics::BODY))
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
@@ -397,7 +397,7 @@ impl Studio {
                         div()
                             .truncate()
                             .text_color(rgb(theme.muted))
-                            .text_size(px(12.))
+                            .text_size(px(metrics::CAPTION))
                             .child(node.id().as_str().to_owned()),
                     )
                     .into_any_element()
