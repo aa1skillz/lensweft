@@ -766,9 +766,9 @@ impl Studio {
                 let saved = say(locale, "saved default", "giá trị mặc định lưu sẵn");
                 format!("{kind}, {saved}")
             }
-            Some(Part::Asked) => {
-                let asked = say(locale, "required at run time", "bắt buộc khi chạy");
-                format!("{kind}, {asked}")
+            Some(Part::Asked) if lensweft_editor::SavedValue::TYPES.contains(&variable.ty) => {
+                let default = say(locale, "no saved default", "chưa lưu giá trị mặc định");
+                format!("{kind}, {default}")
             }
             _ => kind.into(),
         };
@@ -1149,11 +1149,7 @@ impl Studio {
                     ("data-from", Part::Config) => {
                         say(locale, "The value saved here.", "Giá trị lưu ở đây.")
                     }
-                    ("data-from", Part::Asked) => say(
-                        locale,
-                        "You give it when the workflow runs.",
-                        "Bạn nhập khi quy trình chạy.",
-                    ),
+                    ("data-from", Part::Asked) => super::ports::input_source(variable.ty, locale),
                     ("data-from", _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
                     _ => say(locale, "No step uses it.", "Chưa có bước nào dùng."),
                 };

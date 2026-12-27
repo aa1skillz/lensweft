@@ -219,7 +219,9 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert!(says(cx, words), "{words}");
     }
     assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
-    assert!(says(cx, "You give it when the workflow runs."));
+    assert!(says(cx, "no saved default"));
+    assert!(says(cx, "No step uses it."));
+    assert!(!says(cx, "required at run time"));
     click(cx, "data-item-orders");
     assert!(says(cx, "Run the workflow to see its columns and rows."));
     assert!(says(cx, "No step fills it."));
@@ -932,7 +934,7 @@ fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut Te
     click(cx, "lower-data");
     click(cx, "data-add-input");
     assert!(cx.debug_bounds("data-port-form").is_some());
-    assert!(says(cx, "Required until you set a saved value in Data."));
+    assert!(says(cx, "Runs can ask for this value when a step uses it."));
     cx.simulate_input("Approved");
     settle(cx);
     click(cx, "data-port-kind-4");
@@ -1047,6 +1049,81 @@ fn app_prompt_and_input(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         draft.workflow_draft_mut().dispatch(command).unwrap();
     });
     settle(cx);
+}
+
+#[gpui::test]
+fn data_page_port_name_history_stays_in_the_open_form(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    app_prompt_and_input(&studio, cx);
+    click(cx, "lower-data");
+    for (button, name) in [
+        ("data-add-input", "Incoming"),
+        ("data-add-output", "Outgoing"),
+    ] {
+        click(cx, button);
+        keys(cx, "ctrl-z");
+        cx.simulate_input(name);
+        settle(cx);
+        assert!(says(cx, name));
+        keys(cx, "ctrl-z ctrl-z");
+        assert!(!says(cx, name));
+        keys(cx, "ctrl-shift-z");
+        assert!(says(cx, name));
+        // Typing continues in the same field after redo.
+        cx.simulate_input(" port");
+        settle(cx);
+        assert!(says(cx, &format!("{name} port")));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(draft.document().variables().len(), 4);
+        });
+        keys(cx, "escape");
+    }
+}
+
+#[gpui::test]
+fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
+    let (_, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    cx.simulate_input("Payload");
+    settle(cx);
+    for selector in ["data-port-kind-2", "data-port-kind-3"] {
+        click(cx, selector);
+        assert!(says(cx, "This type is unavailable in the Run input form."));
+        assert!(!says(cx, "Required."));
+    }
+    click(cx, "data-port-apply");
+    assert!(says(cx, "This type is unavailable in the Run input form."));
+    assert!(!says(cx, "required at run time"));
+}
+
+#[gpui::test]
+fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
+    click(cx, "lower-data");
+    click(cx, "data-find");
+    cx.simulate_input("Note");
+    settle(cx);
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("data-back").is_some());
+    click(cx, "data-delete-port");
+    click(cx, "prompt-answer-1");
+    assert!(cx.debug_bounds("data-back").is_none());
+    assert!(cx.debug_bounds("data-find").is_some());
+    assert!(cx.debug_bounds("data-item-footer").is_none());
+    assert_eq!(chosen(&studio, cx), None);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables().len(), 3);
+        let page = s.data.0.as_ref().unwrap();
+        assert!(page.find.focus_handle(c).is_focused(w));
+    });
+    keys(cx, "ctrl-a backspace");
+    assert!(cx.debug_bounds("data-item-footer").is_some());
 }
 
 #[gpui::test]

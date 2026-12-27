@@ -88,7 +88,10 @@ fn a_run_takes_the_saved_value_and_does_not_ask(app: &mut TestAppContext) {
     for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
         let (studio, cx) = opened(app, extent);
         click(cx, "data-item-note");
-        assert!(says(cx, "Empty: each run asks for it."), "{extent:?}");
+        assert!(
+            says(cx, "runs can ask for it when a step uses this input."),
+            "{extent:?}"
+        );
         assert!(cx.debug_bounds("data-saved-ask").is_none());
         write(cx, "  paid ");
         keys(cx, "enter");

@@ -4,6 +4,7 @@ use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{PromptButton, PromptLevel};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, WORKFLOW_INPUT_TYPES};
+use std::collections::VecDeque;
 use view::say;
 
 const OUTPUT_TYPES: &[Scalar] = &[
@@ -59,13 +60,77 @@ impl Port {
 pub(super) struct AddPort {
     port: Port,
     pin: DraftPin,
-    name: Entity<TextInput>,
+    name: PortText,
     ty: Scalar,
     refusal: Option<Msg>,
     kinds: Vec<FocusHandle>,
     apply: FocusHandle,
     cancel: FocusHandle,
+}
+
+struct PortText {
+    input: Entity<TextInput>,
+    current: String,
+    undo: VecDeque<String>,
+    redo: Vec<String>,
     _watch: Subscription,
+}
+
+impl PortText {
+    fn change(&mut self, cx: &App) {
+        let value = self.input.read(cx).value();
+        if value != self.current {
+            const LIMIT: usize = 32;
+            if self.undo.len() == LIMIT {
+                self.undo.pop_front();
+            }
+            self.undo
+                .push_back(std::mem::replace(&mut self.current, value.to_owned()));
+            self.redo.clear();
+        }
+    }
+
+    fn history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Studio>) {
+        if self.input.read(cx).is_composing() {
+            return;
+        }
+        let value = if redo {
+            self.redo.pop()
+        } else {
+            self.undo.pop_back()
+        };
+        if let Some(value) = value {
+            let prior = std::mem::replace(&mut self.current, value);
+            if redo {
+                self.undo.push_back(prior);
+            } else {
+                self.redo.push(prior);
+            }
+            self.input.update(cx, |input, cx| {
+                input.restore_value(&self.current, window, cx)
+            });
+        }
+    }
+}
+
+pub(super) fn input_source(ty: Scalar, locale: Locale) -> &'static str {
+    match ty {
+        ty if lensweft_editor::SavedValue::TYPES.contains(&ty) => say(
+            locale,
+            "Runs can ask for this value when a step uses it.",
+            "Lượt chạy có thể hỏi giá trị này khi có bước sử dụng.",
+        ),
+        Scalar::FilePath | Scalar::FolderPath => say(
+            locale,
+            "A file or folder choice can supply this input for supported steps.",
+            "Có thể chọn tệp hoặc thư mục cho đầu vào này ở các bước được hỗ trợ.",
+        ),
+        _ => say(
+            locale,
+            "This type is unavailable in the Run input form.",
+            "Kiểu này không có trong biểu mẫu đầu vào khi chạy.",
+        ),
+    }
 }
 
 fn output_name(document: &WorkflowDocument, base: &str) -> String {
@@ -124,8 +189,9 @@ impl Studio {
                 .with_offered_value(&suggested)
                 .for_a_form(12.)
         });
-        let watch = cx.observe(&name, |s, _, cx| {
+        let watch = TextInput::observe_committed_changes(&name, cx, |s, cx| {
             if let Some(form) = s.data.0.as_mut().and_then(|page| page.port_form.as_mut()) {
+                form.name.change(cx);
                 form.refusal = None;
             }
             cx.notify();
@@ -135,16 +201,41 @@ impl Studio {
         page.port_form = Some(AddPort {
             port,
             pin,
-            name,
+            name: PortText {
+                input: name,
+                current: suggested,
+                undo: VecDeque::new(),
+                redo: Vec::new(),
+                _watch: watch,
+            },
             ty: Scalar::Text,
             refusal: None,
             kinds: port.kinds().iter().map(|_| stop()).collect(),
             apply: stop(),
             cancel: stop(),
-            _watch: watch,
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    pub(in crate::studio) fn add_port_history(
+        &mut self,
+        redo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(form) = self
+            .data
+            .0
+            .as_mut()
+            .and_then(|page| page.port_form.as_mut())
+        else {
+            return false;
+        };
+        if form.name.input.focus_handle(cx).is_focused(window) {
+            form.name.history(redo, window, cx);
+        }
+        true
     }
 
     pub(super) fn cancel_add_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,7 +256,7 @@ impl Studio {
         else {
             return;
         };
-        if self.blocked(cx) || form.name.read(cx).is_composing() {
+        if self.blocked(cx) || form.name.input.read(cx).is_composing() {
             return;
         }
         if !form.pin.same_steps(self) {
@@ -173,7 +264,7 @@ impl Studio {
             self.report_stale_document_action();
             return;
         }
-        let name = form.name.read(cx).value().trim().to_owned();
+        let name = form.name.input.read(cx).value().trim().to_owned();
         let (port, ty) = (form.port, form.ty);
         let Some(draft) = self.document.editable_mut() else {
             return;
@@ -238,7 +329,7 @@ impl Studio {
             .and_then(|page| page.port_form.as_mut())
         {
             form.refusal = Some(refusal);
-            window.focus(&form.name.focus_handle(cx), cx);
+            window.focus(&form.name.input.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -283,16 +374,7 @@ impl Studio {
                 "Choose this output as the destination of a step.",
                 "Chọn đầu ra này làm đích của một bước.",
             ),
-            Port::Input if lensweft_editor::SavedValue::TYPES.contains(&form.ty) => say(
-                locale,
-                "Required until you set a saved value in Data.",
-                "Bắt buộc cho đến khi bạn đặt giá trị lưu sẵn trong Dữ liệu.",
-            ),
-            Port::Input => say(
-                locale,
-                "Required. Supply this value when the workflow runs.",
-                "Bắt buộc. Hãy cung cấp giá trị khi chạy quy trình.",
-            ),
+            Port::Input => input_source(form.ty, locale),
         };
         let apply = p
             .button(
@@ -334,7 +416,7 @@ impl Studio {
                     .child(p.heading(form.port.title(locale)))
                     .child(
                         p.state(error.map_or(State::Rest, State::Error))
-                            .field_group("data-port-name", label, form.name.clone(), None),
+                            .field_group("data-port-name", label, form.name.input.clone(), None),
                     )
                     .child(
                         p.field_group(

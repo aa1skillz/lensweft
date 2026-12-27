@@ -614,15 +614,20 @@ impl Studio {
         page.items = items.collect();
         (page.pin, page.run) = (pin, run);
         let there = |id: &Id| page.items.iter().any(|(item, _)| item == id);
-        let kept = page.chosen.take().filter(|id| there(id));
+        if page.chosen.as_ref().is_some_and(|id| !there(id)) {
+            page.chosen = None;
+            page.detail = false;
+        }
         // The last table of a run is what most people come for.
-        let made = self
-            .results
-            .as_ref()
-            .and_then(|results| results.last_table());
-        let made = made.filter(|id| there(id));
-        let first = || page.items.first().map(|(id, _)| id.clone());
-        page.chosen = kept.or(made).or_else(first);
+        if page.chosen.is_none() {
+            let visible = found(draft, &page.find, cx);
+            page.chosen = self
+                .results
+                .as_ref()
+                .and_then(|results| results.last_table())
+                .filter(|id| visible.iter().any(|variable| &variable.id == id))
+                .or_else(|| visible.first().map(|variable| variable.id.clone()));
+        }
         self.open_data_item(window, cx);
     }
 
@@ -630,7 +635,12 @@ impl Studio {
     fn open_data_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         let chosen = self.data.0.as_ref().and_then(|page| page.chosen.clone());
-        let Some(chosen) = chosen else { return };
+        let Some(chosen) = chosen else {
+            if let Some(page) = &mut self.data.0 {
+                page.saved = None;
+            }
+            return;
+        };
         let (cells, whole) = match self.kept_table(&chosen) {
             Some((report, Some(at))) => (
                 Some(Cells::Result(Arc::clone(&report), at)),
@@ -661,18 +671,21 @@ impl Studio {
 
     fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.data.0 else { return };
-        if page.detail && page.chosen.is_some() {
-            window.focus(&page.back, cx);
-            return;
-        }
         let draft = self.document.editable();
         let there = draft.map(|draft| found(draft, &page.find, cx));
         let there = there.unwrap_or_default();
         let chosen = there
             .iter()
             .find(|one| Some(&one.id) == page.chosen.as_ref());
+        if page.detail && chosen.is_some() {
+            window.focus(&page.back, cx);
+            return;
+        }
         match chosen.or(there.first()).map(|one| one.id.clone()) {
             Some(id) => self.focus_data_item(&id, window, cx),
+            None if !page.find.read(cx).value().trim().is_empty() => {
+                window.focus(&page.find.focus_handle(cx), cx);
+            }
             None => window.focus(&page.new, cx),
         }
     }

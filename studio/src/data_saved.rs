@@ -1,5 +1,4 @@
-//! What the workflow file keeps for something a run needs, written in Data.
-//! With a value there the run does not ask. Without one it does.
+//! Saved defaults for Run inputs, edited in Data.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::EntityInputHandler as _;
@@ -430,7 +429,7 @@ impl Studio {
                 .into_any_element(),
         };
         let ask = field.was.is_some().then(|| {
-            let words = say(locale, "Ask each time", "Hỏi mỗi lần");
+            let words = say(locale, "Clear saved value", "Xóa giá trị lưu sẵn");
             let ask = parts
                 .button("data-saved-ask", Button::Quiet, words, None)
                 .debug_selector(|| "data-saved-ask".into())
@@ -455,13 +454,13 @@ impl Studio {
             ),
             Some(_) => say(
                 locale,
-                "Each run uses it and does not ask. It is saved in the workflow file, so never put a password here.",
-                "Mỗi lần chạy dùng luôn, không hỏi. Giá trị nằm trong tệp quy trình, nên đừng để mật khẩu ở đây.",
+                "Runs use this value when a step needs the input. It is saved in the workflow file, so never put a password here.",
+                "Lượt chạy dùng giá trị này khi có bước cần đầu vào. Giá trị nằm trong tệp quy trình, nên đừng nhập mật khẩu.",
             ),
             None => say(
                 locale,
-                "Empty: each run asks for it. With a value here, runs use it and do not ask.",
-                "Để trống: mỗi lần chạy sẽ hỏi. Có giá trị ở đây thì dùng luôn, không hỏi.",
+                "With no saved value, runs can ask for it when a step uses this input.",
+                "Khi chưa có giá trị lưu sẵn, lượt chạy có thể hỏi nếu có bước dùng đầu vào này.",
             ),
         };
         Some(
