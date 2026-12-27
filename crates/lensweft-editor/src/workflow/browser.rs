@@ -33,6 +33,18 @@ pub(crate) fn is_exact_session_field(field: &Field) -> bool {
         })
 }
 
+const CONDITIONS: &[&str] = &[
+    "exists",
+    "absent",
+    "visible",
+    "hidden",
+    "enabled",
+    "editable",
+    "stable",
+    "receives_input",
+    "value_equals",
+    "text_contains",
+];
 const MAX_TARGET_BYTES: usize = 4096;
 const MAX_TARGET_PART: usize = 256;
 const MAX_ORIGIN: usize = 512;
@@ -302,7 +314,12 @@ pub fn fields(id: &str, version: u32) -> Option<&'static [Field]> {
                     && field.role == *role
                     && field.ty == *ty
                     && field.required == *required
-                    && field.choices == Choices::Unspecified
+                    && field.choices
+                        == if id == WAIT_ID && *key == "condition" {
+                            Choices::Known(CONDITIONS)
+                        } else {
+                            Choices::Unspecified
+                        }
             }))
     .then_some(action.fields)
 }
@@ -387,12 +404,9 @@ pub(crate) fn validate_binding_shape(
             }
             let needs_expected = match bindings.inputs.get("condition") {
                 None => false,
-                Some(Input::Text(condition)) => match condition.as_str() {
-                    "exists" | "absent" | "visible" | "hidden" | "enabled" | "editable"
-                    | "stable" | "receives_input" => false,
-                    "value_equals" | "text_contains" => true,
-                    _ => return Err(EditError::InvalidBinding),
-                },
+                Some(Input::Text(condition)) if CONDITIONS.contains(&condition.as_str()) => {
+                    matches!(condition.as_str(), "value_equals" | "text_contains")
+                }
                 _ => return Err(EditError::InvalidBinding),
             };
             if needs_expected {

@@ -45,7 +45,6 @@ impl Scalar {
                 | (Self::Record, FieldType::Record)
                 | (Self::Json, FieldType::JSON)
                 | (Self::List, FieldType::List)
-                | (Self::BrowserSession, FieldType::BrowserSession)
         )
     }
 }
