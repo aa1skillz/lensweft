@@ -39,6 +39,58 @@ const MAX_ORIGIN: usize = 512;
 const MAX_URL: usize = 2048;
 const MAX_PROFILE: usize = 128;
 
+// Deliberately narrow offline grammar. No URL normalization, userinfo,
+// query, fragment, encoded delimiters or arbitrary driver identifiers.
+fn valid_origin(origin: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    let host = match authority.split_once(':') {
+        Some((host, port))
+            if port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|value| value > 0) =>
+        {
+            host
+        }
+        Some(_) => return false,
+        None => authority,
+    };
+    origin.len() <= MAX_ORIGIN
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && (host
+            .rsplit('.')
+            .next()
+            .is_some_and(|label| label.bytes().any(|b| b.is_ascii_alphabetic()))
+            || host.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+fn navigation_origin(url: &str) -> Option<&str> {
+    let authority = url.strip_prefix("https://")?;
+    let (host, path) = authority.split_once('/').unwrap_or((authority, ""));
+    let origin = &url[.."https://".len() + host.len()];
+    (url.len() <= MAX_URL
+        && valid_origin(origin)
+        && path.split('/').all(|part| {
+            !matches!(part, "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "token" | "access_token" | "api_key" | "password" | "secret"
+                )
+        }))
+    .then_some(origin)
+}
+
 /// A bounded locator with no CSS/XPath or arbitrary selector escape hatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Locator {
@@ -87,18 +139,12 @@ impl TargetRef {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.origin.len() <= MAX_ORIGIN
-            && self.origin.starts_with("https://")
-            && !self.origin.chars().any(char::is_control)
-            && !self.origin.contains(['?', '#', ' '])
-            && !self.tab.is_empty()
-            && self.tab.len() <= MAX_TARGET_PART
-            && !self.tab.chars().any(char::is_control)
-            && self.frame.as_ref().is_none_or(|frame| {
-                !frame.is_empty()
-                    && frame.len() <= MAX_TARGET_PART
-                    && !frame.chars().any(char::is_control)
-            })
+        valid_origin(&self.origin)
+            && Id::new(&self.tab).is_ok()
+            && self
+                .frame
+                .as_ref()
+                .is_none_or(|frame| frame != &self.tab && Id::new(frame).is_ok())
             && self.locator.validate()
             && self.wire_bytes() <= MAX_TARGET_BYTES
     }
@@ -143,7 +189,8 @@ impl TargetRef {
             },
             _ => return None,
         };
-        Self::new(origin, tab, frame, locator)
+        let target = Self::new(origin, tab, frame, locator)?;
+        (target.to_value() == *value).then_some(target)
     }
 }
 
@@ -284,12 +331,31 @@ fn session_input(bindings: &Bindings) -> Result<&Id, EditError> {
     }
 }
 
+fn duration_ms(input: Option<&Input>, max: u32) -> Result<u32, EditError> {
+    let Some(Input::Duration(value)) = input else {
+        return Err(EditError::InvalidBinding);
+    };
+    value
+        .as_wire()
+        .parse::<u32>()
+        .ok()
+        .filter(|ms| value.is_unitless() && (1..=max).contains(ms))
+        .ok_or(EditError::InvalidBinding)
+}
+
 pub(crate) fn validate_binding_shape(
     id: &str,
     version: u32,
     bindings: &Bindings,
 ) -> Result<(), EditError> {
-    fields(id, version).ok_or(EditError::InvalidBinding)?;
+    let fields = fields(id, version).ok_or(EditError::InvalidBinding)?;
+    if bindings.inputs.keys().any(|key| {
+        !fields
+            .iter()
+            .any(|field| field.role != Role::Output && field.key == key)
+    }) {
+        return Err(EditError::InvalidBinding);
+    }
     match id {
         LAUNCH_ID
             if bindings.inputs.len() == 2
@@ -303,43 +369,35 @@ pub(crate) fn validate_binding_shape(
         }
         NAVIGATE_ID if bindings.inputs.len() == 2 && bindings.outputs.is_empty() => {
             session_input(bindings)?;
-            text_input(bindings, "url", MAX_URL)
+            match bindings.inputs.get("url") {
+                Some(Input::Text(url)) if navigation_origin(url).is_some() => Ok(()),
+                _ => Err(EditError::InvalidBinding),
+            }
         }
         WAIT_ID if (3..=6).contains(&bindings.inputs.len()) && bindings.outputs.is_empty() => {
             session_input(bindings)?;
             if !matches!(bindings.inputs.get("target"), Some(Input::TargetRef(target)) if target.is_valid())
-                || !matches!(bindings.inputs.get("timeout"), Some(Input::Duration(value)) if value.is_unitless())
             {
                 return Err(EditError::InvalidBinding);
             }
-            if let Some(Input::Text(condition)) = bindings.inputs.get("condition") {
-                if ![
-                    "exists",
-                    "absent",
-                    "visible",
-                    "hidden",
-                    "enabled",
-                    "editable",
-                    "stable",
-                    "receives_input",
-                    "value_equals",
-                    "text_contains",
-                ]
-                .contains(&condition.as_str())
-                {
-                    return Err(EditError::InvalidBinding);
-                }
-            } else if bindings.inputs.contains_key("condition") {
-                return Err(EditError::InvalidBinding);
+            // Same upper bounds as lensweft-wait Deadline and WaitPolicy.
+            let timeout = duration_ms(bindings.inputs.get("timeout"), 3_600_000)?;
+            if let Some(stable) = bindings.inputs.get("stable_ms") {
+                duration_ms(Some(stable), timeout.min(60_000))?;
             }
-            if bindings.inputs.contains_key("expected")
-                && !matches!(bindings.inputs.get("expected"), Some(Input::Text(value)) if value.len() <= MAX_TARGET_PART && !value.chars().any(char::is_control))
-            {
-                return Err(EditError::InvalidBinding);
-            }
-            if bindings.inputs.contains_key("stable_ms")
-                && !matches!(bindings.inputs.get("stable_ms"), Some(Input::Duration(value)) if value.is_unitless())
-            {
+            let needs_expected = match bindings.inputs.get("condition") {
+                None => false,
+                Some(Input::Text(condition)) => match condition.as_str() {
+                    "exists" | "absent" | "visible" | "hidden" | "enabled" | "editable"
+                    | "stable" | "receives_input" => false,
+                    "value_equals" | "text_contains" => true,
+                    _ => return Err(EditError::InvalidBinding),
+                },
+                _ => return Err(EditError::InvalidBinding),
+            };
+            if needs_expected {
+                text_input(bindings, "expected", MAX_TARGET_PART)?;
+            } else if bindings.inputs.contains_key("expected") {
                 return Err(EditError::InvalidBinding);
             }
             Ok(())
@@ -435,6 +493,9 @@ pub fn check_browser_sessions(
     document: &crate::WorkflowDocument,
 ) -> Result<(), BrowserSessionIssue> {
     let mut state = HashMap::<Id, bool>::new();
+    let mut tabs = HashMap::new();
+    let mut frames = HashMap::new();
+    let mut origins = HashMap::new();
     for node in document.body() {
         let crate::Node::Action { id, action } = node else {
             if let Some(nested) = crate::all_nodes(std::slice::from_ref(node)).skip(1)
@@ -493,6 +554,23 @@ pub fn check_browser_sessions(
                     session: session.clone(),
                 }
             });
+        }
+        if let Some(Input::Text(url)) = action.bindings.inputs.get("url") {
+            let origin = navigation_origin(url)
+                .ok_or_else(|| BrowserSessionIssue::InvalidBindings { node: id.clone() })?;
+            origins.insert(session, origin);
+        }
+        if let Some(Input::TargetRef(target)) = action.bindings.inputs.get("target") {
+            // First use owns the symbolic identity even after the session closes.
+            if *tabs.entry(&target.tab).or_insert(session) != session
+                || target
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| *frames.entry(frame).or_insert(&target.tab) != &target.tab)
+                || *origins.entry(session).or_insert(&target.origin) != target.origin
+            {
+                return Err(BrowserSessionIssue::InvalidBindings { node: id.clone() });
+            }
         }
         if action.id == CLOSE_ID {
             *active = false;
