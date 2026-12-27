@@ -1852,6 +1852,18 @@ mod tests {
     fn right_dock_opens_without_a_step_and_keeps_add_a_step(app: &mut TestAppContext) {
         let (studio, test) = setup(app);
         resize(test, 728);
+        let mut wire: serde_json::Value =
+            serde_json::from_slice(&Draft::sample().workflow_bytes()).unwrap();
+        wire["body"] = serde_json::json!([]);
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(flow) =
+            lensweft_editor::workflow::decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable fixture");
+        };
+        studio.update_in(test, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+            w.activate_window();
+        });
         draw_condition_designer(test);
         assert!(test.debug_bounds("empty-workflow-add").is_some());
         test.simulate_keystrokes("ctrl-alt-b");
@@ -2496,7 +2508,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.simulate_click(pos(380.), Default::default());
+        cx.simulate_click(pos(100.), Default::default());
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.trigger(Side::Right, w).is_focused(w));

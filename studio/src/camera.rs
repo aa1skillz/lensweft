@@ -3494,8 +3494,9 @@ mod selection_fit_tests {
                 let (pane, canvas) =
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();
-                // One row under everything that can be scrolled to.
-                let footer = cx.debug_bounds("lower-bar").unwrap();
+                // Camera controls occupy a small region at the end of the aperture.
+                assert!(cx.debug_bounds("lower-bar").is_none());
+                let footer = cx.debug_bounds("designer-camera-strip").unwrap();
                 assert_eq!(footer.top(), pane.bottom(), "{width}: {bar:?}");
                 assert!(footer.contains(&bar.center()));
                 assert!(bar.right() <= canvas.right() - px(metrics::SPACE_8));
@@ -3619,7 +3620,8 @@ mod selection_fit_tests {
                 s.scroll_to(point(-max.x, -max.y), w);
             });
             draw(cx);
-            let bar = cx.debug_bounds("lower-bar").unwrap();
+            assert!(cx.debug_bounds("lower-bar").is_none());
+            let bar = cx.debug_bounds("designer-camera-strip").unwrap();
             studio.read_with(cx, |s, _| {
                 let end = s.world_to_screen(s.navigation.extent.get()).unwrap();
                 assert!((end.y - bar.top()).abs() <= px(1.), "{end:?} / {bar:?}");
