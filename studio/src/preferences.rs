@@ -547,7 +547,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn accept_layout(&mut self, next: State) {
+    pub(crate) fn accept_layout(&mut self, next: State) {
         let changed = next.persisted != self.workbench.persisted;
         self.workbench = next;
         if changed {
