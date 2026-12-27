@@ -128,11 +128,22 @@ fn assert_open_by_field(cx: &mut VisualTestContext) {
     assert!(gap <= px(8.), "picker is {gap:?} from the text field");
 }
 
-fn assert_compact_picker_below(cx: &mut VisualTestContext, controls: &[&'static str]) {
+fn assert_compact_picker_below(
+    cx: &mut VisualTestContext,
+    body: &'static str,
+    controls: &[&'static str],
+) {
     assert_open_by_field(cx);
     let field = cx.debug_bounds("log-text-slot").unwrap();
     let list = cx.debug_bounds("log-data-list").unwrap();
     assert!(list.top() >= field.bottom());
+    let body = cx.debug_bounds(body).expect(body);
+    for child in [field, list] {
+        assert!(
+            body.contains(&child.origin) && body.contains(&child.bottom_right()),
+            "compact body {body:?} clips {child:?}"
+        );
+    }
     let viewport = cx.update(|w, _| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
     for &key in controls {
         let control = cx.debug_bounds(key).expect(key);
@@ -186,6 +197,7 @@ fn log_brace_drag_empty_keeps_literal_and_shows_no_data(app: &mut TestAppContext
     draw(cx);
     assert_compact_picker_below(
         cx,
+        "log-add-fields",
         &[
             "log-add-heading",
             "log-add-message-label",
@@ -222,7 +234,13 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     let (studio, cx) = mount(app, variables, json!([]));
     let before = saved_snapshot(&studio, cx);
     drag_log_to_canvas(&studio, cx);
-    cx.simulate_input("Hi {nothing");
+    cx.simulate_input("Hi {");
+    draw(cx);
+    assert_open_by_field(cx);
+    for choice in ["log-choice-0", "log-choice-1", "log-choice-2"] {
+        assert!(cx.debug_bounds(choice).is_some());
+    }
+    cx.simulate_input("nothing");
     draw(cx);
     assert_open_by_field(cx);
     assert!(cx.debug_bounds("log-data-empty").is_some());
@@ -247,6 +265,7 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     draw(cx);
     assert_compact_picker_below(
         cx,
+        "log-add-fields",
         &[
             "log-chip-0",
             "log-insert-0",
@@ -275,7 +294,9 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     draw(cx);
     assert_compact_picker_below(
         cx,
+        "properties-scroll",
         &[
+            "log-edit-heading",
             "log-chip-0",
             "log-chip-1",
             "log-chip-2",

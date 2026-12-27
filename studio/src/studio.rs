@@ -3387,7 +3387,10 @@ impl Studio {
         let content = if let Some(parts) = log_parts::editing_parts(draft) {
             div()
                 .p_3()
-                .child(self.step_heading(draft, &LOG, theme, cx))
+                .child(
+                    self.step_heading(draft, &LOG, theme, cx)
+                        .debug_selector(|| "log-edit-heading".into()),
+                )
                 .child(self.message_field(
                     &log_parts::summary(draft, &parts, self.locale),
                     theme,
@@ -5490,6 +5493,7 @@ impl Studio {
                 body.child(
                     div()
                         .id("log-add-fields")
+                        .debug_selector(|| "log-add-fields".into())
                         .flex()
                         .flex_col()
                         .min_h_0()
