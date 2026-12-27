@@ -485,6 +485,12 @@ impl EditorSession {
         self.known_before(Cursor::Before(id), LOG_SOURCE_TYPES)
     }
 
+    /// Typed values proven at a Log's insertion slot. Dispatch checks the binding again.
+    pub fn log_insert_sources(&self, slot: &InsertionSlot) -> Result<Vec<&Id>, EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        self.known_before(slot_cursor(self.document(), slot)?, LOG_SOURCE_TYPES)
+    }
+
     /// The variables that a text put together from pieces can hold at this
     /// place: the inputs of the workflow, and what earlier steps certainly
     /// made. In the order of the declarations. Dispatch checks them again.
@@ -1433,4 +1439,113 @@ fn validate_sequence<'a>(
     }
     observe(Cursor::End(location), available);
     Ok(())
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use crate::workflow::{decode, OpenedWorkflow};
+    use serde_json::json;
+
+    #[test]
+    fn log_insert_sources_match_saved_log_in_its_scope() {
+        let wire = json!({
+            "schema_version":1,"workflow_id":"flow","name":"Log scope","revision":1,
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[
+                {"id":"team","name":"Team","type":"Text","scope":"input"},
+                {"id":"ready","name":"Ready","type":"Boolean","scope":"input"},
+                {"id":"rows","name":"Orders","type":"DataTable","scope":"input"},
+                {"id":"items","name":"Items","type":"List","scope":"local"},
+                {"id":"item","name":"Item","type":"Text","scope":"local"},
+                {"id":"later","name":"Later","type":"Text","scope":"local"}
+            ],
+            "body":[
+                {"kind":"action","id":"split","action":"text.split","version":1,
+                 "inputs":{
+                    "text":{"kind":"literal","value":{"type":"Text","value":"a,b"}},
+                    "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}
+                 },"outputs":{"parts":"items"}},
+                {"kind":"for_each","id":"each","items":"items","item":"item","body":[
+                    {"kind":"action","id":"log","action":"system.log","version":1,"outputs":{},
+                     "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"A"}}}},
+                    {"kind":"action","id":"trim","action":"text.trim","version":1,
+                     "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" B "}}},
+                     "outputs":{"text":"later"}}
+                ]}
+            ]
+        });
+        let OpenedWorkflow::Editable(document) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable Log fixture");
+        };
+        let editor = document.editor();
+        let id = |value| Id::new(value).unwrap();
+        let root = InsertionSlot {
+            workflow: id("flow"),
+            revision: 1,
+            scope: vec![],
+            left: Some(id("split")),
+            right: Some(id("each")),
+        };
+        let inside = InsertionSlot {
+            scope: vec![BranchStep {
+                parent: id("each"),
+                branch: Branch::Body,
+            }],
+            left: None,
+            right: Some(id("log")),
+            ..root.clone()
+        };
+        let names = |values: Vec<&Id>| {
+            values
+                .into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(editor.log_insert_sources(&root).unwrap()),
+            ["team", "ready", "rows"]
+        );
+        let available = editor.log_insert_sources(&inside).unwrap();
+        assert_eq!(available, editor.log_sources(&id("log")).unwrap());
+        assert_eq!(names(available), ["team", "ready", "rows", "item"]);
+        let end_inside = InsertionSlot {
+            left: Some(id("trim")),
+            right: None,
+            ..inside.clone()
+        };
+        assert_eq!(
+            names(editor.log_insert_sources(&end_inside).unwrap()),
+            ["team", "ready", "rows", "item", "later"]
+        );
+        let foreign = InsertionSlot {
+            workflow: id("other"),
+            ..inside.clone()
+        };
+        assert_eq!(
+            editor.log_insert_sources(&foreign),
+            Err(EditError::WrongWorkflow)
+        );
+        let stale = InsertionSlot {
+            revision: 0,
+            ..inside.clone()
+        };
+        assert_eq!(
+            editor.log_insert_sources(&stale),
+            Err(EditError::StaleRevision {
+                expected: 0,
+                actual: 1
+            })
+        );
+        let invalid_anchors = InsertionSlot {
+            right: None,
+            ..inside
+        };
+        assert_eq!(
+            editor.log_insert_sources(&invalid_anchors),
+            Err(EditError::InvalidAnchors)
+        );
+    }
 }
