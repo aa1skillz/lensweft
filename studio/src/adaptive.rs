@@ -92,6 +92,14 @@ impl Studio {
             // Data and Results use the same right-panel entry. Closing that
             // entry closes the current sheet before the normal dock toggle.
             self.close_lower(window, cx);
+            let mut next = self.workbench.clone();
+            next.prefs[Side::Right as usize].open = false;
+            next.drawer = None;
+            next.persisted += 1;
+            self.accept_layout(next);
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
         }
         let (w, h) = viewport(window);
         self.cancel_resize();
