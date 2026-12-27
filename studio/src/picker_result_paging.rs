@@ -181,6 +181,7 @@ mod mounted {
 
     #[gpui::test]
     fn a_view_only_result_list_shows_whole_and_the_search_goes_on(cx: &mut TestAppContext) {
+        const PASSIVE_QUERY: &str = "verify navigation";
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -214,7 +215,7 @@ mod mounted {
             });
             settle(cx);
             key(cx, "a", false);
-            cx.simulate_input("browser.");
+            cx.simulate_input(PASSIVE_QUERY);
             key(cx, "home", false);
             key(cx, "shift-right", false);
             let (search, slot, before) = cx.update(|w, c| {
@@ -224,14 +225,13 @@ mod mounted {
                     panic!("SETUP: native Picker Search");
                 };
                 assert!(input.focus_handle(c).is_focused(w));
-                assert_eq!(input.value(c), "browser.");
+                assert_eq!(input.value(c), PASSIVE_QUERY);
                 assert_eq!(input.selection(c), Some((0, 1)));
                 let entries = p.search_results(c);
-                assert!(
-                    entries.len() > 4 && entries.iter().all(|entry| !entry.can_insert()),
-                    "SETUP: a canonical Browser query yields only passive results"
-                );
-                assert!(entries.iter().any(|entry| entry.id == "browser.reload"));
+                for id in ["browser.back", "browser.forward"] {
+                    assert!(entries.iter().any(|entry| entry.id == id));
+                }
+                assert!(entries.iter().all(|entry| !entry.can_insert()));
                 let d = s.document.editable().unwrap();
                 (
                     input.focus_handle(c),
@@ -269,7 +269,7 @@ mod mounted {
                 }
             });
             // Neither the arrows nor Enter leave the field or change a thing.
-            for press in ["down", "enter", "up"] {
+            for press in ["down", "pagedown", "enter", "pageup", "up"] {
                 key(cx, press, false);
             }
             cx.update(|w, c| {
@@ -279,7 +279,7 @@ mod mounted {
                     panic!("reading must never stage an action");
                 };
                 assert!(input.focus_handle(c) == search && search.is_focused(w));
-                assert_eq!(input.value(c), "browser.");
+                assert_eq!(input.value(c), PASSIVE_QUERY);
                 let d = s.document.editable().unwrap();
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
