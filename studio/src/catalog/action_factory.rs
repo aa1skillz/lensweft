@@ -116,9 +116,7 @@ impl ActionPresentation {
         Some(only)
     }
 
-    /// Revalidate a staged choice for this exact directed Workflow Input.
-    /// The ordinary declaration resolver also admits Outputs; a saved input
-    /// picker must not use it without this direction fence.
+    /// Revalidate a BrowserSession reference against the canonical input row.
     pub(crate) fn selected_browser_session_input<'vars>(
         &self,
         field: &Field,
@@ -131,6 +129,7 @@ impl ActionPresentation {
         self.selected_declared_reference(field, variables, selected)
     }
 
+    /// Revalidate a staged choice for this exact directed Workflow Input.
     pub(crate) fn selected_workflow_input<'vars>(
         &self,
         field: &Field,

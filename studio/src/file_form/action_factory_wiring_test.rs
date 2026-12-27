@@ -32252,6 +32252,51 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     let (mut undone, depth) = snapshot(&studio, cx);
     undone["revision"] = before.0["revision"].clone();
     assert_eq!((undone, depth), before);
+
+    click(cx, "browser-wait-options");
+    full_form(cx);
+    let (choice, expected, stable, presses) = studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        let row = |key| form.rows.iter().find(|row| row.field.key == key).unwrap();
+        let condition = row("condition");
+        (
+            condition.focus.clone(),
+            row("expected").literal().unwrap().clone(),
+            row("stable_ms").literal().unwrap().clone(),
+            condition
+                .options
+                .iter()
+                .position(|o| *o == "value_equals")
+                .unwrap()
+                + 1,
+        )
+    });
+    studio.update_in(cx, |s, w, c| {
+        w.focus(&choice, c);
+        binding_form(s).reveal_focus(w, c);
+    });
+    for _ in 0..presses {
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+    }
+    browser_type(&studio, cx, &expected, "ready");
+    browser_type(&studio, cx, &stable, "300");
+    click(cx, "commit-insert");
+    let mut changed = initial.clone();
+    changed.inputs.extend([
+        ("condition".into(), Input::Text("value_equals".into())),
+        ("expected".into(), Input::Text("ready".into())),
+        (
+            "stable_ms".into(),
+            Input::Duration(lensweft_editor::workflow::DurationLiteral::from_wire("300").unwrap()),
+        ),
+    ]);
+    assert_browser_wait(&studio, cx, &changed);
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    assert_browser_wait(&studio, cx, &initial);
+    assert_eq!(snapshot(&studio, cx).1, before.1);
 }
 
 #[cfg(debug_assertions)]
@@ -32478,7 +32523,7 @@ fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppCon
         after_undo["body"].as_array().unwrap(),
         &before_undo["body"].as_array().unwrap()[..5]
     );
-    cx.simulate_keystrokes("ctrl-y");
+    cx.simulate_keystrokes("ctrl-shift-z");
     cx.run_until_parked();
     let (authored, _) = snapshot(&studio, cx);
     assert_eq!(authored["body"], before_undo["body"]);

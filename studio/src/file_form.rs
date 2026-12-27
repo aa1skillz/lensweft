@@ -5757,7 +5757,7 @@ impl BindingForm {
             } else {
                 variables
             };
-            let Some(action @ Action::Catalog(_)) =
+            let Some(Action::Catalog(node)) =
                 factory.prepare_browser_insertion(&fields, bindings, variables)
             else {
                 return Err(locale.label(Msg::Source(
@@ -5766,13 +5766,11 @@ impl BindingForm {
                 )));
             };
             if let Some(edit) = &self.edit {
-                let Action::Catalog(node) = action else {
-                    return Err(stale);
-                };
                 return draft
                     .set_saved_step(edit, Binding::Catalog(node))
                     .map_err(|msg| locale.label(msg));
             }
+            let action = Action::Catalog(node);
             if let Some(variable) = local {
                 draft
                     .insert_action_with_local(target, action, variable)

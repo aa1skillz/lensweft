@@ -3,7 +3,7 @@
 
 use super::*;
 use lensweft_editor::{
-    BrowserLocator, Date, TargetRef,
+    Date,
     workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList},
 };
 
