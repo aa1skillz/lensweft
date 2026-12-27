@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::{Date, Input, MessagePart, Scalar};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) const TITLE: Msg = Msg::Source("Edit subflow inputs", "Sửa đầu vào quy trình con");
 const FIXED: Msg = Msg::Source("Fixed value", "Giá trị cố định");
@@ -22,13 +22,14 @@ enum Source {
 enum Edit {
     Source(Source),
     ChooseVariable,
+    PickVariable(usize),
     Boolean(bool),
 }
 
-struct Choice {
-    id: Id,
-    label: String,
-    focus: FocusHandle,
+struct VariablePicker {
+    port: usize,
+    controls: Vec<FocusHandle>,
+    scroll: ScrollHandle,
 }
 
 struct Port {
@@ -44,13 +45,11 @@ struct Port {
     boolean: bool,
     boolean_focus: [FocusHandle; 2],
     field: Option<Entity<TextInput>>,
-    choices: Vec<Choice>,
-    variable_open: bool,
-    variable_scroll: ScrollHandle,
+    choices: Rc<[Id]>,
 }
 
 impl Port {
-    fn controls(&self, cx: &App) -> Vec<FocusHandle> {
+    fn controls(&self, picker: Option<&VariablePicker>, cx: &App) -> Vec<FocusHandle> {
         let mut controls = vec![self.unset.clone()];
         if supports_fixed(self.ty) {
             controls.push(self.fixed.clone());
@@ -58,8 +57,8 @@ impl Port {
         if !self.choices.is_empty() {
             controls.push(self.choose.clone());
         }
-        if self.variable_open {
-            controls.extend(self.choices.iter().map(|choice| choice.focus.clone()));
+        if let Some(picker) = picker {
+            controls.extend(picker.controls.iter().cloned());
         }
         if self.source == Source::Fixed {
             if self.ty == Scalar::Boolean {
@@ -141,6 +140,8 @@ pub(super) struct CallForm {
     target: BindingTarget,
     title: String,
     ports: Vec<Port>,
+    variable_labels: HashMap<Id, String>,
+    variable_picker: Option<VariablePicker>,
     empty: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -174,6 +175,28 @@ impl CallForm {
             .saved_call_sources(document.id(), document.revision(), id)
             .map_err(|_| Msg::BindingUnavailable)?;
         let names = file_form::name_counts(document.variables());
+        let variable_labels = document
+            .variables()
+            .iter()
+            .map(|var| (var.id.clone(), file_form::variable_label(var, &names)))
+            .collect();
+        let mut grouped: Vec<(Scalar, Vec<Id>)> = Vec::new();
+        for source in sources {
+            if let Some((_, choices)) = grouped.iter_mut().find(|(ty, _)| *ty == source.ty) {
+                choices.push(source.id.clone());
+            } else {
+                grouped.push((source.ty, vec![source.id.clone()]));
+            }
+        }
+        let grouped: Vec<(Scalar, Rc<[Id]>)> = grouped
+            .into_iter()
+            .map(|(ty, choices)| (ty, choices.into()))
+            .collect();
+        let empty_choices = Rc::from([]);
+        let mut port_names = HashMap::new();
+        for port in signature.inputs() {
+            *port_names.entry(port.name.as_str()).or_insert(0usize) += 1;
+        }
         let mut ports = Vec::new();
         let mixed_choices: Rc<[_]> = if signature
             .inputs()
@@ -191,6 +214,13 @@ impl CallForm {
             Rc::from([])
         };
         for port in signature.inputs() {
+            let name = if port.name.trim().is_empty() {
+                port.id.as_str().to_owned()
+            } else if port_names[port.name.as_str()] > 1 {
+                format!("{} · {}", port.name, port.id.as_str())
+            } else {
+                port.name.clone()
+            };
             let original = inputs.get(&port.id).cloned();
             let source = match &original {
                 None => Source::Unset,
@@ -224,7 +254,7 @@ impl CallForm {
                             locale.label(ENTER_TEXT),
                             cx,
                         )
-                        .with_accessible_name(port.name.clone())
+                        .with_accessible_name(name.clone())
                         .with_initial_caret(value.len());
                         input.set_inline_slot(parts.iter().any(|part| part.reference().is_some()));
                         return input;
@@ -237,7 +267,7 @@ impl CallForm {
                     };
                     input
                         .for_a_form(12.)
-                        .with_accessible_name(format!("{} · {label}", port.name))
+                        .with_accessible_name(format!("{name} · {label}"))
                 })
             });
             let text = field
@@ -254,18 +284,14 @@ impl CallForm {
                     )
                 });
             let focus = || cx.focus_handle().tab_stop(true);
-            let choices = sources
+            let choices = grouped
                 .iter()
-                .filter(|candidate| candidate.ty == port.ty)
-                .map(|candidate| Choice {
-                    id: candidate.id.clone(),
-                    label: file_form::variable_label(candidate, &names),
-                    focus: focus(),
-                })
-                .collect();
+                .find(|(ty, _)| *ty == port.ty)
+                .map_or(&empty_choices, |(_, choices)| choices)
+                .clone();
             ports.push(Port {
                 id: port.id.clone(),
-                name: port.name.clone(),
+                name,
                 ty: port.ty,
                 boolean: matches!(original, Some(Input::Boolean(true))),
                 original,
@@ -277,8 +303,6 @@ impl CallForm {
                 boolean_focus: [focus(), focus()],
                 field,
                 choices,
-                variable_open: false,
-                variable_scroll: ScrollHandle::new(),
             });
         }
         Ok(Self {
@@ -286,6 +310,8 @@ impl CallForm {
             target: draft.binding_target().ok_or(Msg::FormStale)?,
             title: callee.map_or_else(|| subflow.as_str().to_owned(), |callee| callee.name.clone()),
             ports,
+            variable_labels,
+            variable_picker: None,
             empty: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         })
@@ -297,8 +323,15 @@ impl CallForm {
         }
         self.ports
             .iter()
-            .flat_map(|port| port.controls(cx))
+            .enumerate()
+            .flat_map(|(index, port)| port.controls(self.variable_picker_at(index), cx))
             .collect()
+    }
+
+    fn variable_picker_at(&self, index: usize) -> Option<&VariablePicker> {
+        self.variable_picker
+            .as_ref()
+            .filter(|picker| picker.port == index)
     }
 
     pub(super) fn first_focus(&self) -> FocusHandle {
@@ -317,20 +350,21 @@ impl CallForm {
 
     pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
         for (index, port) in self.ports.iter().enumerate() {
+            let picker = self.variable_picker_at(index);
             if port
-                .controls(cx)
+                .controls(picker, cx)
                 .iter()
                 .any(|focus| focus.is_focused(window))
             {
                 // The subflow title is the first child of the scroll area.
                 self.scroll.scroll_to_item(index + 1);
-                if port.variable_open
-                    && let Some(index) = port
-                        .choices
+                if let Some(picker) = picker
+                    && let Some(index) = picker
+                        .controls
                         .iter()
-                        .position(|choice| choice.focus.is_focused(window))
+                        .position(|focus| focus.is_focused(window))
                 {
-                    port.variable_scroll.scroll_to_item(index);
+                    picker.scroll.scroll_to_item(index);
                 }
                 if let (Some(text), Some(field)) = (&port.text, &port.field) {
                     text.reveal_focus(field, window, cx);
@@ -584,11 +618,19 @@ impl Studio {
             .children(
                 form.ports
                     .iter()
-                    .map(|port| self.call_port(port, theme, cx)),
+                    .enumerate()
+                    .map(|(index, port)| self.call_port(form, index, port, theme, cx)),
             )
     }
 
-    fn call_port(&self, port: &Port, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn call_port(
+        &self,
+        form: &CallForm,
+        index: usize,
+        port: &Port,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let control = |suffix, words: &'static str, selected, focus: &FocusHandle, edit| {
             self.call_control(
@@ -605,17 +647,10 @@ impl Studio {
             FIXED
         });
         let variable = match &port.source {
-            Source::Variable(id) => port
-                .choices
-                .iter()
-                .find(|choice| &choice.id == id)
-                .map(|choice| choice.label.clone())
-                .or_else(|| {
-                    self.document
-                        .editable()?
-                        .variable_name(id)
-                        .map(str::to_owned)
-                })
+            Source::Variable(id) => form
+                .variable_labels
+                .get(id)
+                .cloned()
                 .unwrap_or_else(|| id.as_str().to_owned()),
             _ => locale.label(VARIABLE).to_owned(),
         };
@@ -646,14 +681,14 @@ impl Studio {
                     row.children(port.field.clone())
                 }
             })
-            .when(port.variable_open, |row| {
+            .when_some(form.variable_picker_at(index), |row, picker| {
                 row.child(div().id("call-available-variables")
                     .flex().flex_col().gap_1().max_h(px(144.))
-                    .overflow_y_scroll().track_scroll(&port.variable_scroll)
-                    .children(port.choices.iter().map(|choice| {
-                        self.call_control(port, (choice.id.as_str(), choice.label.clone(),
-                            matches!(&port.source, Source::Variable(id) if id == &choice.id),
-                            &choice.focus, Edit::Source(Source::Variable(choice.id.clone()))), theme, cx)
+                    .overflow_y_scroll().track_scroll(&picker.scroll)
+                    .children(port.choices.iter().zip(&picker.controls).enumerate().map(|(index, (id, focus))| {
+                        self.call_control(port, (id.as_str(), form.variable_labels[id].clone(),
+                            matches!(&port.source, Source::Variable(selected) if selected == id),
+                            focus, Edit::PickVariable(index)), theme, cx)
                     })))
             })
     }
@@ -666,7 +701,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let port_id = port.id.clone();
-        let group = if matches!(edit, Edit::Source(Source::Variable(_))) {
+        let group = if matches!(edit, Edit::PickVariable(_)) {
             "choice"
         } else {
             "control"
@@ -691,56 +726,88 @@ impl Studio {
             .track_focus(&focus)
             .child(words);
         in_memory_run::pressed(control, cx, move |studio, window, cx| {
-            let Some(picker) = studio.picker.as_mut() else {
-                return;
-            };
-            let Phase::Call(form) = &mut picker.phase else {
-                return;
-            };
-            let Some(index) = form.ports.iter().position(|port| port.id == port_id) else {
-                return;
-            };
-            if !focus.is_rendered(window)
-                || !form.ports[index].controls(cx).contains(&focus)
-                || form.is_composing(cx)
-            {
-                return;
-            }
-            let expanded = form.ports[index].variable_open;
-            for port in &mut form.ports {
-                port.variable_open = false;
-            }
-            let port = &mut form.ports[index];
-            let next = match &edit {
-                Edit::Source(source) => {
-                    if port.source != *source
-                        && let (Some(text), Some(field)) = (&mut port.text, &port.field)
-                    {
-                        text.retire_query(field, cx);
-                    }
-                    port.source = source.clone();
-                    match source {
-                        Source::Variable(_) => port.choose.clone(),
-                        Source::Fixed => port.field.as_ref().map_or_else(
-                            || port.boolean_focus[usize::from(port.boolean)].clone(),
-                            |field| field.focus_handle(cx),
-                        ),
-                        _ => focus.clone(),
-                    }
-                }
-                Edit::ChooseVariable => {
-                    port.variable_open = !expanded;
-                    focus.clone()
-                }
-                Edit::Boolean(value) => {
-                    port.boolean = *value;
-                    focus.clone()
-                }
-            };
-            picker.error = None;
-            window.focus(&next, cx);
-            cx.notify();
+            studio.change_call_control(&port_id, &focus, &edit, window, cx);
         })
+    }
+
+    fn change_call_control(
+        &mut self,
+        port_id: &Id,
+        focus: &FocusHandle,
+        edit: &Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        let Phase::Call(form) = &mut picker.phase else {
+            return;
+        };
+        let Some(index) = form.ports.iter().position(|port| &port.id == port_id) else {
+            return;
+        };
+        let active = form.variable_picker_at(index);
+        let port = &form.ports[index];
+        let edit = if let Edit::PickVariable(choice) = edit {
+            // Only the current visit owns this handle, even after reopening the same port.
+            if active.and_then(|picker| picker.controls.get(*choice)) != Some(focus) {
+                return;
+            }
+            Edit::Source(Source::Variable(port.choices[*choice].clone()))
+        } else {
+            if !port.controls(None, cx).contains(focus) {
+                return;
+            }
+            edit.clone()
+        };
+        if !focus.is_rendered(window) || form.is_composing(cx) {
+            return;
+        }
+        let expanded = active.is_some();
+        form.variable_picker = None;
+        let port = &mut form.ports[index];
+        let next = match edit {
+            Edit::Source(source) => {
+                if port.source != source
+                    && let (Some(text), Some(field)) = (&mut port.text, &port.field)
+                {
+                    text.retire_query(field, cx);
+                }
+                let next = match &source {
+                    Source::Variable(_) => port.choose.clone(),
+                    Source::Fixed => port.field.as_ref().map_or_else(
+                        || port.boolean_focus[usize::from(port.boolean)].clone(),
+                        |field| field.focus_handle(cx),
+                    ),
+                    _ => focus.clone(),
+                };
+                port.source = source;
+                next
+            }
+            Edit::ChooseVariable => {
+                if !expanded {
+                    form.variable_picker = Some(VariablePicker {
+                        port: index,
+                        controls: port
+                            .choices
+                            .iter()
+                            .map(|_| cx.focus_handle().tab_stop(true))
+                            .collect(),
+                        scroll: ScrollHandle::new(),
+                    });
+                }
+                focus.clone()
+            }
+            Edit::Boolean(value) => {
+                port.boolean = value;
+                focus.clone()
+            }
+            Edit::PickVariable(_) => unreachable!("resolved above"),
+        };
+        picker.error = None;
+        window.focus(&next, cx);
+        cx.notify();
     }
 }
 

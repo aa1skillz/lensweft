@@ -24,7 +24,7 @@ fn fixture() -> Draft {
             "id":"review","name":"Review queue","layout":{"positions":{}},
             "variables":[
                 {"id":"in-mixed","name":"Message","type":"Text","scope":"input"},
-                {"id":"in-text","name":"Note","type":"Text","scope":"input"},
+                {"id":"in-text","name":"Message","type":"Text","scope":"input"},
                 {"id":"in-count","name":"Limit","type":"Integer","scope":"input"},
                 {"id":"in-flag","name":"Enabled","type":"Boolean","scope":"input"},
                 {"id":"out-text","name":"Output","type":"Text","scope":"output"}
@@ -203,11 +203,90 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     });
 }
 
-fn field(studio: &Studio, port: &str) -> Entity<TextInput> {
+fn form(studio: &Studio) -> &CallForm {
     let Phase::Call(form) = &studio.picker.as_ref().unwrap().phase else {
         panic!("open Call form");
     };
-    form.ports
+    form
+}
+
+#[gpui::test]
+fn call_form_shares_choices_and_retires_focus_when_switching_ports(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    let original = call(&fixture());
+    click(cx, "edit-call-inputs");
+    let base_controls = studio.read_with(cx, |studio, cx| {
+        let form = form(studio);
+        let [mixed, text, count, _] = form.ports.as_slice() else {
+            panic!("expected fixture ports");
+        };
+        assert!(Rc::ptr_eq(&mixed.choices, &text.choices));
+        assert_ne!(text.choices.as_ref(), count.choices.as_ref());
+        assert_eq!(text.choices.len(), 2);
+        assert_eq!(form.variable_labels.len(), 5);
+        assert!(form.variable_picker.is_none());
+        form.controls(cx).len()
+    });
+    cx.update(|window, _| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Message · in-mixed"));
+        assert!(tree.contains("Message · in-text"));
+    });
+
+    click(cx, "call-control-in-text-variable");
+    let stale = studio.read_with(cx, |studio, _| {
+        form(studio).variable_picker.as_ref().unwrap().controls[1].clone()
+    });
+    for _ in 0..3 {
+        click(cx, "call-control-in-mixed-variable");
+        assert!(cx.debug_bounds("call-choice-in-text-backup").is_none());
+        assert!(cx.debug_bounds("call-choice-in-mixed-backup").is_some());
+        studio.read_with(cx, |studio, cx| {
+            let form = form(studio);
+            assert_eq!(form.controls(cx).len(), base_controls + 2);
+            assert!(!form.controls(cx).contains(&stale));
+        });
+        click(cx, "call-control-in-text-variable");
+        assert!(cx.debug_bounds("call-choice-in-mixed-backup").is_none());
+        assert!(cx.debug_bounds("call-choice-in-text-backup").is_some());
+    }
+    studio.update_in(cx, |studio, window, cx| {
+        studio.change_call_control(&id("in-text"), &stale, &Edit::PickVariable(1), window, cx);
+        let form = form(studio);
+        assert_eq!(form.controls(cx).len(), base_controls + 2);
+        assert!(!form.controls(cx).contains(&stale));
+        assert_eq!(form.values(cx).unwrap(), original.0);
+    });
+    cx.simulate_keystrokes("tab tab");
+    draw(cx);
+    studio.update_in(cx, |studio, window, _| {
+        assert!(form(studio).variable_picker.as_ref().unwrap().controls[1].is_focused(window));
+    });
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    studio.update_in(cx, |studio, window, cx| {
+        let form = form(studio);
+        assert!(form.variable_picker.is_none());
+        assert_eq!(form.controls(cx).len(), base_controls);
+        assert!(form.ports[1].choose.is_focused(window));
+        assert_eq!(
+            form.values(cx).unwrap()[&id("in-text")],
+            Input::Variable(id("backup"))
+        );
+        assert_eq!(call(studio.document.editable().unwrap()), original);
+    });
+    click(cx, "commit-insert");
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft).0[&id("in-text")], Input::Variable(id("backup")));
+        assert_eq!(call(draft).0[&id("in-mixed")], original.0[&id("in-mixed")]);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}
+
+fn field(studio: &Studio, port: &str) -> Entity<TextInput> {
+    form(studio)
+        .ports
         .iter()
         .find(|p| p.id.as_str() == port)
         .unwrap()
