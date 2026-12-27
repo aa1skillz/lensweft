@@ -1077,7 +1077,7 @@ fn check_copied_caller_input(binding: Input) {
     paste_call(&mut draft, steps).unwrap();
     assert_eq!(
         content(&draft)["body"][1]["inputs"]["first"],
-        json!({"kind":"variable","id":"x"})
+        original["body"][0]["inputs"]["first"]
     );
 }
 
