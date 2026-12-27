@@ -1,5 +1,7 @@
 //! A subflow is saved in the workflow that calls it, and opened only when every
 //! call fits what goes in and comes out.
+use std::collections::BTreeMap;
+
 use lensweft_editor::{
     workflow::{OpenedWorkflow, WorkflowDraft},
     Branch, BranchStep, Command, EditError, Id, IfV2Target, Input, InsertionSlot, Node, Scalar,
@@ -435,6 +437,88 @@ fn a_call_is_added_changed_moved_and_taken_away() {
 }
 
 #[test]
+fn set_call_keeps_explicit_literals_over_workflow_input_defaults() {
+    let mut subflow = tidy();
+    subflow["variables"] = json!([
+        var("call-enabled", "Boolean", "input"),
+        var("call-count", "Integer", "input"),
+        var("call-empty", "Text", "input"),
+        var("call-message", "Text", "input"),
+    ]);
+    subflow["body"] = json!([]);
+    let mut enabled = var("enabled", "Boolean", "input");
+    enabled["default"] = json!({"type": "Boolean", "value": true});
+    let mut count = var("count", "Integer", "input");
+    count["default"] = json!({"type": "Integer", "value": 7});
+    let mut message = var("message", "Text", "input");
+    message["default"] = json!({"type": "Text", "value": "Default message"});
+    let document = flow(
+        json!([subflow]),
+        json!([enabled, count, message]),
+        json!([call(
+            "call",
+            "tidy",
+            json!({
+                "call-enabled": from("enabled"),
+                "call-count": from("count"),
+                "call-empty": from("message"),
+                "call-message": from("message"),
+            }),
+            json!({}),
+        )]),
+    );
+    let mut draft = open(&document).unwrap();
+    let before = content(&draft);
+    let set_call = |draft: &WorkflowDraft, inputs| Command::SetCall {
+        workflow: id("flow"),
+        revision: draft.editor().document().revision(),
+        node_id: id("call"),
+        inputs,
+        outputs: [].into(),
+    };
+    let literals = BTreeMap::from([
+        (id("call-enabled"), Input::Boolean(false)),
+        (id("call-count"), Input::Integer(0)),
+        (id("call-empty"), Input::Text(String::new())),
+        (id("call-message"), Input::Text("{{message}}".into())),
+    ]);
+    let command = set_call(&draft, literals.clone());
+    draft.dispatch(command).unwrap();
+
+    let applied = draft.to_bytes().unwrap();
+    let mut wrong = literals.clone();
+    wrong.insert(id("call-count"), Input::Text("0".into()));
+    let command = set_call(&draft, wrong);
+    assert_eq!(draft.dispatch(command), Err(EditError::InvalidBinding));
+    assert_eq!(draft.to_bytes().unwrap(), applied);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("call.lwflow");
+    draft.save_as(&path).unwrap();
+    let OpenedWorkflow::Editable(reopened) = lensweft_editor::workflow::open(&path).unwrap() else {
+        panic!("the saved Call must reopen for editing");
+    };
+    let [Node::Call { inputs, .. }] = reopened.editor().document().body() else {
+        panic!("expected one Call");
+    };
+    assert_eq!(inputs, &literals);
+    let mut expected = document;
+    expected["revision"] = json!(2);
+    expected["body"][0]["inputs"] = json!({
+        "call-enabled": {"kind": "literal", "value": {"type": "Boolean", "value": false}},
+        "call-count": {"kind": "literal", "value": {"type": "Integer", "value": 0}},
+        "call-empty": text(""),
+        "call-message": text("{{message}}"),
+    });
+    let wire: Value = serde_json::from_slice(reopened.source_bytes().unwrap()).unwrap();
+    assert_eq!(wire, expected);
+
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+    assert_eq!(draft.dispatch(Command::Undo), Err(EditError::NothingToUndo));
+}
+
+#[test]
 fn a_try_with_a_call_is_copied() {
     let mut document = good();
     let body = document["body"].take();
@@ -694,4 +778,260 @@ fn a_jump_carries_revocations_before_it_but_never_a_write_after_it() {
             "next round after {kind}"
         );
     }
+}
+
+#[test]
+fn mixed_call_text_follows_ids_and_counts_each_step_once() {
+    let mut doc = good();
+    doc["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(var("team", "Text", "input"));
+    let mixed = json!({"kind":"text_parts","parts":[
+        {"kind":"text","id":"team"},{"kind":"literal","value":"{team}\n"},
+        {"kind":"text","id":"team"}
+    ]});
+    doc["body"][0]["inputs"]["tidy-in"] = mixed.clone();
+    let mut draft = open(&doc).unwrap();
+    assert_eq!(saved(&draft), doc);
+    assert_eq!(
+        draft.editor().document().input_used_by(&id("team")),
+        Some(vec![&id("call")])
+    );
+    draft
+        .dispatch(Command::RenameVariable {
+            workflow: id("flow"),
+            revision: 1,
+            variable: id("team"),
+            name: "Renamed".into(),
+        })
+        .unwrap();
+    let mut inner = draft.open_subflow(&id("tidy")).unwrap();
+    inner
+        .dispatch(Command::RenameVariable {
+            workflow: id("tidy"),
+            revision: inner.editor().document().revision(),
+            variable: id("tidy-in"),
+            name: "New port".into(),
+        })
+        .unwrap();
+    set(&mut draft, vec![inner.as_subflow()]).unwrap();
+    let saved_doc = saved(&draft);
+    assert_eq!(saved_doc["body"][0]["inputs"]["tidy-in"], mixed);
+    assert_eq!(saved(&open(&saved_doc).unwrap()), saved_doc);
+
+    // No resolution by display name, forward read or lookup in the callee.
+    for source in ["Renamed", "name", "tidy-in"] {
+        let mut bad = saved_doc.clone();
+        bad["body"][0]["inputs"]["tidy-in"]["parts"][2]["id"] = json!(source);
+        assert!(open(&bad).is_none(), "{source}");
+    }
+    for kind in ["integer", "row_count", "secret", "session"] {
+        doc["body"][0]["inputs"]["tidy-in"]["parts"][0]["kind"] = json!(kind);
+        assert!(open(&doc).is_none(), "{kind}");
+    }
+}
+
+#[test]
+fn copied_call_rebinds_only_its_loop_item_in_every_position() {
+    let split = json!({"id":"split","kind":"action","action":"text.split","version":1,
+        "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}});
+    let mixed = json!({"kind":"text_parts","parts":[
+        {"kind":"text","id":"item"},{"kind":"text","id":"team"},
+        {"kind":"literal","value":"{item}"},{"kind":"text","id":"item"}
+    ]});
+    let inside = call("call", "tidy", json!({"tidy-in":mixed}), json!({}));
+    let each = json!({"id":"each","kind":"for_each","items":"parts","item":"item","body":[inside]});
+    let doc = flow(
+        json!([tidy()]),
+        json!([
+            var("parts", "List", "local"),
+            var("item", "Text", "local"),
+            var("team", "Text", "input")
+        ]),
+        json!([split, each]),
+    );
+    let mut draft = open(&doc).unwrap();
+    draft
+        .dispatch(Command::DuplicateForEach {
+            slot: after(&draft, Some("each")),
+            node_id: id("each"),
+            nodes: vec![(id("each"), id("again")), (id("call"), id("second"))],
+            items: vec![(
+                id("item"),
+                Variable {
+                    id: id("copy"),
+                    name: "Copy".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Local,
+                },
+            )],
+        })
+        .unwrap();
+    let copy = saved(&draft);
+    let mut expected = mixed;
+    for index in [0, 3] {
+        expected["parts"][index]["id"] = json!("copy");
+    }
+    assert_eq!(copy["body"][2]["body"][0]["inputs"]["tidy-in"], expected);
+    assert_eq!(saved(&open(&copy).unwrap()), copy);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), content(&open(&doc).unwrap()));
+}
+
+#[test]
+fn parts_need_a_text_port_and_a_bounded_typed_reference() {
+    use lensweft_editor::{Action, Bindings, MessagePart, MAX_MESSAGE_PARTS};
+    let mut doc = good();
+    doc["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(var("team", "Text", "input"));
+    doc["subflows"][0]["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(var("number", "Integer", "input"));
+    let mut draft = open(&doc).unwrap();
+    let set_call = |port: &str, parts| Command::SetCall {
+        workflow: id("flow"),
+        revision: 1,
+        node_id: id("call"),
+        inputs: [(id(port), Input::TextParts(parts))].into(),
+        outputs: [(id("tidy-out"), id("name"))].into(),
+    };
+    let team = MessagePart::Text(id("team"));
+    for bad in [
+        set_call("number", vec![team.clone()]),
+        set_call("tidy-in", vec![MessagePart::Literal("only".into())]),
+        set_call("tidy-in", vec![team.clone(); MAX_MESSAGE_PARTS + 1]),
+        set_call(
+            "tidy-in",
+            vec![team.clone(), MessagePart::Literal("a".repeat(8193))],
+        ),
+        set_call("tidy-in", vec![MessagePart::Boolean(id("team"))]),
+        set_call("tidy-in", vec![MessagePart::Text(id("name"))]),
+    ] {
+        assert!(draft.dispatch(bad).is_err());
+        assert_eq!(saved(&draft), doc);
+    }
+    let parts = vec![MessagePart::Literal("{}".into()), team];
+    let bindings = Bindings {
+        inputs: [("text".into(), Input::TextParts(parts.clone()))].into(),
+        outputs: [("text".into(), id("name"))].into(),
+    };
+    assert_eq!(
+        Action::catalog("text.trim", 1, bindings),
+        Err(EditError::InvalidBinding)
+    );
+    draft.dispatch(set_call("tidy-in", parts)).unwrap();
+    assert_eq!(
+        saved(&draft)["body"][0]["inputs"]["tidy-in"]["kind"],
+        "text_parts"
+    );
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), content(&open(&doc).unwrap()));
+}
+
+#[test]
+fn pending_sibling_call_keeps_the_declaration_it_mapped() {
+    use lensweft_editor::MessagePart;
+    for input in [
+        Some(Input::TextParts(vec![
+            MessagePart::Text(id("s")),
+            MessagePart::Literal("/".into()),
+            MessagePart::Text(id("s")),
+        ])),
+        Some(Input::Variable(id("s"))),
+        None, // Map only the output.
+    ] {
+        check_pending_sibling(input);
+    }
+}
+
+fn check_pending_sibling(input: Option<Input>) {
+    let sibling = json!({"id":"caller","name":"Caller","layout":{"positions":{}},
+        "variables":[var("s","Text","input"),var("dest","Text","local")],"body":[]});
+    let mut parent = open(&flow(json!([tidy(), sibling]), json!([]), json!([]))).unwrap();
+    let mut target = parent.open_subflow(&id("tidy")).unwrap();
+    let declare = |draft: &WorkflowDraft, name: &str| {
+        let workflow = id("tidy");
+        let revision = draft.editor().document().revision();
+        let variable = Variable {
+            id: id("x"),
+            name: name.into(),
+            ty: Scalar::Text,
+            scope: if input.is_some() {
+                Scope::Input
+            } else {
+                Scope::Output
+            },
+        };
+        if input.is_some() {
+            Command::DeclareWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            }
+        } else {
+            Command::DeclareWorkflowOutput {
+                workflow,
+                revision,
+                variable,
+            }
+        }
+    };
+    target.dispatch(declare(&target, "Original")).unwrap();
+    let empty = parent.open_subflow(&id("caller")).unwrap().as_subflow();
+    set(&mut parent, vec![target.as_subflow(), empty.clone()]).unwrap();
+    let calling = |parent: &WorkflowDraft| {
+        let mut caller = parent.open_subflow(&id("caller")).unwrap();
+        caller
+            .dispatch(Command::InsertCall {
+                slot: after(&caller, None),
+                node_id: id("inner"),
+                subflow: id("tidy"),
+                inputs: input
+                    .clone()
+                    .map(|value| (id("x"), value))
+                    .into_iter()
+                    .collect(),
+                outputs: input
+                    .is_none()
+                    .then(|| (id("x"), id("dest")))
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap();
+        caller.as_subflow()
+    };
+    let pending = calling(&parent);
+    target.dispatch(Command::Undo).unwrap();
+    target.dispatch(declare(&target, "Replacement")).unwrap();
+    let command = Command::SetSubflows {
+        workflow: id("flow"),
+        revision: parent.editor().document().revision(),
+        subflows: vec![target.as_subflow(), pending],
+    };
+    let bytes = parent.to_bytes().unwrap();
+    let history = parent.editor().history_state();
+    let preview = parent.would_take(command.clone());
+    assert_eq!(parent.dispatch(command), Err(EditError::InvalidId));
+    assert!(preview.is_err());
+    assert_eq!(parent.to_bytes().unwrap(), bytes);
+    assert_eq!(parent.editor().history_state(), history);
+
+    // An unused port can change. A newly opened caller sees that declaration.
+    set(&mut parent, vec![target.as_subflow(), empty]).unwrap();
+    let fresh = calling(&parent);
+    set(&mut parent, vec![target.as_subflow(), fresh]).unwrap();
+    let applied = content(&parent);
+    parent.dispatch(Command::Undo).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    parent.redo().unwrap();
+    parent.redo().unwrap();
+    assert_eq!(content(&parent), applied);
+    let mut reopened = open(&saved(&parent)).unwrap();
+    let all = reopened.editor().document().subflows().to_vec();
+    set(&mut reopened, all).unwrap();
+    assert_eq!(content(&reopened), applied);
 }

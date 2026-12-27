@@ -65,10 +65,7 @@ pub(super) fn uses(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
             Node::Call {
                 inputs, outputs, ..
             } => {
-                let read = inputs.values().filter_map(|input| match input {
-                    Input::Variable(id) => Some(id),
-                    _ => None,
-                });
+                let read = inputs.values().flat_map(Input::call_sources);
                 for id in read.collect::<HashSet<_>>() {
                     uses.entry(id).or_default().readers.push(node);
                 }

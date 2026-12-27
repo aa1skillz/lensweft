@@ -1057,10 +1057,7 @@ impl<'a> Planner<'a, '_> {
                     inputs,
                     outputs,
                 } => {
-                    for input in inputs.values() {
-                        let Input::Variable(source) = input else {
-                            continue;
-                        };
+                    for source in inputs.values().flat_map(Input::call_sources) {
                         let source = *self.variables.get(source).ok_or(Failure::InvalidBinding)?;
                         // A host confirms a path that it can show before the run.
                         if matches!(source.ty, Scalar::FilePath | Scalar::FolderPath)
@@ -1636,7 +1633,8 @@ fn execute(
                 trace.emit(id, Phase::Started);
                 let mut given = HashMap::with_capacity(inputs.len());
                 for (input, from) in *inputs {
-                    let value = given_value(from, host, values)?;
+                    let value = given_value(from, host, values)
+                        .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
                     budget
                         .charge(value.host_bytes().unwrap_or_default())
                         .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
@@ -1759,6 +1757,11 @@ fn given_value(
     values: &HashMap<Id, Value>,
 ) -> Result<Value, Failure> {
     Ok(match from {
+        Input::TextParts(parts) => Value::Text(
+            operation::Message::Parts(parts)
+                .resolve(host, values)?
+                .into_owned(),
+        ),
         Input::Text(text) => Value::Text(text.clone()),
         Input::FilePath(path) => Value::FilePath(path.clone()),
         Input::FolderPath(path) => Value::FolderPath(path.clone()),
@@ -2363,10 +2366,7 @@ fn unread_tables<'a>(plan: &'a [Step<'a>]) -> HashSet<&'a Id> {
                     let set = if looped { &mut *used } else { &mut *made };
                     let tables = own.iter().filter(|one| one.ty == Scalar::DataTable);
                     set.extend(tables.filter_map(|table| outputs.get(&table.id)));
-                    used.extend(inputs.values().filter_map(|input| match input {
-                        Input::Variable(id) => Some(id),
-                        _ => None,
-                    }));
+                    used.extend(inputs.values().flat_map(Input::call_sources));
                 }
                 Step::If {
                     then_steps,

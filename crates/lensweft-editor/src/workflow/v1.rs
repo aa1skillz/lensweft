@@ -489,13 +489,7 @@ fn project_node(
             {
                 only(inputs, &["message"])?;
                 only(outputs, &[])?;
-                let message = object(&inputs["message"])?;
-                only(message, &["kind", "parts"])?;
-                let parts = required(message, "parts")?
-                    .as_array()
-                    .filter(|parts| parts.len() <= crate::MAX_MESSAGE_PARTS)
-                    .ok_or(ProjectionError::Unsupported("message parts"))?;
-                let parts = parts.iter().map(message_part).collect::<Projection<_>>()?;
+                let parts = project_parts(&inputs["message"])?;
                 let log = crate::CatalogAction::log_parts(parts)
                     .map_err(|_| ProjectionError::Unsupported("message bounds"))?;
                 return Ok(Node::Action {
@@ -834,6 +828,31 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
     })
 }
 
+fn project_parts(value: &Value) -> Projection<Vec<MessagePart>> {
+    let message = object(value)?;
+    only(message, &["kind", "parts"])?;
+    let parts = required(message, "parts")?
+        .as_array()
+        .filter(|parts| parts.len() <= crate::MAX_MESSAGE_PARTS)
+        .ok_or(ProjectionError::Unsupported("message parts"))?;
+    parts.iter().map(message_part).collect()
+}
+
+fn encode_parts(parts: &[MessagePart]) -> Value {
+    let parts = parts.iter().map(encode_message_part).collect::<Vec<_>>();
+    json!({"kind":"text_parts","parts":parts})
+}
+
+fn parts_bytes(parts: &[MessagePart]) -> usize {
+    parts
+        .iter()
+        .map(|part| match part {
+            MessagePart::Literal(value) => value.len(),
+            _ => part.reference().unwrap().0.as_str().len(),
+        })
+        .sum()
+}
+
 fn message_part(value: &Value) -> Projection<MessagePart> {
     let part = object(value)?;
     let kind = text(required(part, "kind")?)?;
@@ -934,6 +953,9 @@ fn project_action_input(
 }
 
 fn project_call_input(value: &Value) -> Projection<Input> {
+    if value.get("kind").and_then(Value::as_str) == Some("text_parts") {
+        return project_parts(value).map(Input::TextParts);
+    }
     if let Ok(path) = literal(value, "FolderPath") {
         return Ok(Input::FolderPath(text(path)?.to_owned()));
     }
@@ -1188,6 +1210,9 @@ fn encode_body(
                     let mut bytes = 0;
                     for input in node.bindings.inputs.values() {
                         let (extra, len) = match input {
+                            Input::TextParts(_) => {
+                                return Err(WorkflowError::Invalid("parts outside Call"))
+                            }
                             Input::Variable(_) => (3, 0),
                             Input::Boolean(_) => (4, 0),
                             Input::Date(_) => (4, Date::WIRE_LEN),
@@ -1206,12 +1231,7 @@ fn encode_body(
                     }
                     if let Some(parts) = node.message_parts() {
                         levels = levels.max(5);
-                        for part in parts {
-                            bytes += match part {
-                                MessagePart::Literal(value) => value.len(),
-                                _ => part.reference().unwrap().0.as_str().len(),
-                            };
-                        }
+                        bytes += parts_bytes(parts);
                     }
                     if let Some(columns) = &node.sort_columns {
                         levels = levels.max(2 + columns.depth);
@@ -1239,9 +1259,14 @@ fn encode_body(
                     outputs,
                     ..
                 } => {
+                    let mut levels = 4;
                     let inputs = inputs.iter().map(|(key, input)| {
                         let len = match input {
                             Input::Text(s) | Input::FilePath(s) | Input::FolderPath(s) => s.len(),
+                            Input::TextParts(parts) => {
+                                levels = 5;
+                                parts_bytes(parts)
+                            }
                             Input::Variable(id) => id.as_str().len(),
                             _ => 0,
                         };
@@ -1250,7 +1275,7 @@ fn encode_body(
                     let outputs = outputs.iter();
                     let outputs = outputs.map(|(key, to)| key.as_str().len() + to.as_str().len());
                     let bytes = inputs.sum::<usize>() + outputs.sum::<usize>();
-                    (4, subflow.as_str().len() + bytes)
+                    (levels, subflow.as_str().len() + bytes)
                 }
                 Node::If { .. }
                 | Node::IfV2 {
@@ -1352,6 +1377,7 @@ fn encode_body(
                 } => {
                     let inputs = inputs.iter().map(|(key, input)| {
                         let wire = match input {
+                            Input::TextParts(parts) => encode_parts(parts),
                             Input::Text(text) => typed_literal("Text", text),
                             Input::FilePath(path) => typed_literal("FilePath", path),
                             Input::FolderPath(path) => typed_literal("FolderPath", path),
@@ -1414,11 +1440,7 @@ pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
         Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
         Action::Catalog(node) => {
             if let Some(parts) = node.message_parts() {
-                let parts = parts.iter().map(encode_message_part).collect::<Vec<_>>();
-                return (
-                    json!({"message":{"kind":"text_parts","parts":parts}}),
-                    json!({}),
-                );
+                return (json!({"message":encode_parts(parts)}), json!({}));
             }
             let mut inputs: Object = node
                 .bindings
@@ -1426,6 +1448,7 @@ pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
                 .iter()
                 .map(|(key, value)| {
                     let wire = match value {
+                        Input::TextParts(_) => unreachable!("Call-only binding"),
                         Input::Text(text) => typed_literal("Text", text),
                         Input::FilePath(path) => typed_literal("FilePath", path),
                         Input::FolderPath(path) => typed_literal("FolderPath", path),
