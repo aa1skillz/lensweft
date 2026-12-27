@@ -31981,3 +31981,275 @@ fn typed_pure_v2_selectors_keep_legacy_rows_and_reject_bad_literals(cx: &mut Tes
     assert_eq!(undone.1, initial.1);
     assert_eq!(undone.0["body"], initial.0["body"]);
 }
+
+#[cfg(debug_assertions)]
+fn browser_wait_target(frame: Option<&str>, locator: &str) -> lensweft_editor::workflow::TargetRef {
+    use lensweft_editor::workflow::{BrowserLocator, TargetRef};
+
+    TargetRef::new(
+        "https://fixture.invalid".into(),
+        "main_tab".into(),
+        frame.map(str::to_owned),
+        BrowserLocator::TestId(locator.into()),
+    )
+    .unwrap()
+}
+
+#[cfg(debug_assertions)]
+fn browser_wait_bindings(target: lensweft_editor::workflow::TargetRef, timeout: &str) -> Bindings {
+    use lensweft_editor::workflow::DurationLiteral;
+
+    let mut bindings = Bindings::default();
+    bindings.inputs.extend([
+        (
+            "session".into(),
+            Input::Variable(Id::new("browser_session").unwrap()),
+        ),
+        ("target".into(), Input::TargetRef(target)),
+        (
+            "timeout".into(),
+            Input::Duration(DurationLiteral::from_wire(timeout).unwrap()),
+        ),
+    ]);
+    bindings
+}
+
+#[cfg(debug_assertions)]
+fn browser_wait_fixture(path: &Path, wait: Option<Bindings>) {
+    use lensweft_editor::workflow::{WorkflowDraft, browser};
+    use lensweft_editor::{EditorSession, WorkflowDocument};
+
+    let session = Id::new("browser_session").unwrap();
+    let mut launch = Bindings::default();
+    launch.inputs.extend([
+        ("profile".into(), Input::Text("synthetic".into())),
+        ("headless".into(), Input::Boolean(true)),
+    ]);
+    launch.outputs.insert("session".into(), session.clone());
+    let mut body = vec![Node::Action {
+        id: Id::new("launch_step").unwrap(),
+        action: Action::catalog(browser::LAUNCH_ID, 1, launch).unwrap(),
+    }];
+    if let Some(wait) = wait {
+        body.push(Node::Action {
+            id: Id::new("wait_step").unwrap(),
+            action: Action::catalog(browser::WAIT_ID, 1, wait).unwrap(),
+        });
+    }
+    let variables = vec![
+        Variable {
+            id: Id::new("other_local").unwrap(),
+            name: "Other local".into(),
+            ty: Scalar::Text,
+            scope: Scope::Local,
+        },
+        Variable {
+            id: session,
+            name: "Fixture session".into(),
+            ty: Scalar::BrowserSession,
+            scope: Scope::Local,
+        },
+    ];
+    let doc =
+        WorkflowDocument::with_variables(Id::new("offline_browser").unwrap(), 7, body, variables)
+            .unwrap();
+    let workflow = WorkflowDraft::new("Synthetic Browser workflow", EditorSession::new(doc));
+    fs::write(path, workflow.to_bytes().unwrap()).unwrap();
+}
+
+#[cfg(debug_assertions)]
+fn browser_type(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    input: &Entity<TextInput>,
+    value: &str,
+) {
+    studio.update_in(cx, |s, w, c| {
+        w.focus(&input.focus_handle(c), c);
+        binding_form(s).reveal_focus(w, c);
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(value);
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+fn assert_browser_wait(studio: &Entity<Studio>, cx: &mut VisualTestContext, expected: &Bindings) {
+    use lensweft_editor::workflow::{OpenedWorkflow, browser, decode};
+
+    let bytes = studio.read_with(cx, |s, _| {
+        assert!(s.picker.is_none());
+        assert!(s.in_memory.is_none() && s.results.is_none());
+        s.document.editable().unwrap().workflow_bytes()
+    });
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("Browser Wait must reopen as editable");
+    };
+    let [_, Node::Action { action, .. }] = reopened.editor().document().body() else {
+        panic!("expected Launch followed by Wait");
+    };
+    assert_eq!((action.id(), action.version()), (browser::WAIT_ID, 1));
+    let Action::Catalog(wait) = action else {
+        panic!("expected typed Browser Wait");
+    };
+    assert_eq!(wait.bindings(), expected);
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn browser_wait_mounted_picker_refuses_over_limit_and_inserts_with_one_undo(
+    app: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browser-launch.lwflow");
+    browser_wait_fixture(&path, None);
+    let (studio, cx) = setup(app);
+    open(cx, &path);
+    select(cx, 0);
+    let before = snapshot(&studio, cx);
+    studio.update_in(cx, |s, w, c| {
+        w.activate_window();
+        w.focus(&s.search_trigger, c);
+    });
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("browser.wait");
+    cx.run_until_parked();
+    click(cx, "picker-browser.wait");
+
+    let (session, origin, tab, locator, timeout) = studio.read_with(cx, |s, _| {
+        let form = binding_form(s);
+        assert_eq!(form.entry.id, "browser.wait");
+        let field = |key| form.rows.iter().find(|row| row.field.key == key).unwrap();
+        let session = field("session");
+        assert_eq!(session.field.role, FieldRole::VariableInput);
+        let [(id, _)] = session.choices.as_slice() else {
+            panic!("only the BrowserSession Local is eligible");
+        };
+        assert_eq!(id.as_str(), "browser_session");
+        assert!(session.literal().is_none());
+        let target = field("target").browser_target.as_ref().unwrap();
+        (
+            session.focus.clone(),
+            target.origin.clone(),
+            target.tab.clone(),
+            target.value.clone(),
+            field("timeout").literal().unwrap().clone(),
+        )
+    });
+    cx.update(|w, c| w.focus(&session, c));
+    cx.simulate_keystrokes("space");
+    studio.read_with(cx, |s, _| {
+        let session = binding_form(s)
+            .rows
+            .iter()
+            .find(|row| row.field.key == "session")
+            .unwrap();
+        assert_eq!(session.selected().unwrap().0.as_str(), "browser_session");
+    });
+    browser_type(&studio, cx, &origin, "https://fixture.invalid");
+    browser_type(&studio, cx, &tab, "main_tab");
+    browser_type(&studio, cx, &locator, "order_status");
+    browser_type(&studio, cx, &timeout, "3600001");
+    click(cx, "commit-insert");
+    assert_eq!(snapshot(&studio, cx), before);
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.as_ref().unwrap().error.is_some())
+    });
+
+    browser_type(&studio, cx, &timeout, "3600000");
+    click(cx, "commit-insert");
+    assert_browser_wait(
+        &studio,
+        cx,
+        &browser_wait_bindings(browser_wait_target(None, "order_status"), "3600000"),
+    );
+    let (after, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(after["variables"], before.0["variables"]);
+    assert_eq!(after["body"][0], before.0["body"][0]);
+
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let (mut undone, depth) = snapshot(&studio, cx);
+    undone["revision"] = before.0["revision"].clone();
+    assert_eq!((undone, depth), before);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browser-framed-wait.lwflow");
+    let initial = browser_wait_bindings(
+        browser_wait_target(Some("details_frame"), "order_status"),
+        "1000",
+    );
+    browser_wait_fixture(&path, Some(initial.clone()));
+    let (studio, cx) = setup(app);
+    open(cx, &path);
+    select(cx, 1);
+    let before = snapshot(&studio, cx);
+
+    // The Properties selector uses the index in the canonical descriptor.
+    // Look up Target by identity so the form's control order is irrelevant.
+    let index = lensweft_editor::workflow::browser::fields("browser.wait", 1)
+        .unwrap()
+        .iter()
+        .position(|field| field.role == FieldRole::Input && field.key == "target")
+        .unwrap();
+    let selector: &'static str = format!("file-edit-{index}").leak();
+    for (button, replacement) in [
+        ("cancel-insert", "discarded_locator"),
+        ("commit-insert", "confirmed_status"),
+    ] {
+        let target = cx.debug_bounds(selector).expect("editable saved Target");
+        cx.simulate_click(target.center(), Default::default());
+        cx.run_until_parked();
+        full_form(cx);
+        assert!(
+            cx.debug_bounds("browser-target-structured-controls")
+                .is_some()
+        );
+        let locator = studio.read_with(cx, |s, c| {
+            let form = binding_form(s);
+            let [row] = form.rows.as_slice() else {
+                panic!("one saved Target field");
+            };
+            assert!(form.editing());
+            assert_eq!(row.field.key, "target");
+            let target = row.browser_target.as_ref().unwrap();
+            assert_eq!(target.value.read(c).value(), "order_status");
+            target.value.clone()
+        });
+        browser_type(&studio, cx, &locator, replacement);
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, button);
+        if button == "cancel-insert" {
+            assert_eq!(snapshot(&studio, cx), before);
+            assert_browser_wait(&studio, cx, &initial);
+        }
+    }
+    let mut expected = initial.clone();
+    expected.inputs.insert(
+        "target".into(),
+        Input::TargetRef(browser_wait_target(
+            Some("details_frame"),
+            "confirmed_status",
+        )),
+    );
+    assert_browser_wait(&studio, cx, &expected);
+    let (after, depth) = snapshot(&studio, cx);
+    let mut changed = before.0.clone();
+    changed["revision"] = after["revision"].clone();
+    changed["body"][1]["inputs"]["target"]["value"]["value"]["locator"]["value"] =
+        json!("confirmed_status");
+    assert_eq!((after, depth), (changed, before.1 + 1));
+
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    assert_browser_wait(&studio, cx, &initial);
+    let (mut undone, depth) = snapshot(&studio, cx);
+    undone["revision"] = before.0["revision"].clone();
+    assert_eq!((undone, depth), before);
+}
