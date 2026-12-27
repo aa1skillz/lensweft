@@ -2,6 +2,7 @@
 // in_memory_run tests.
 mod log_and_wait {
     use super::*;
+    use crate::studio::Panel as DockPanel;
     use serde_json::{Value as Wire, json};
 
     fn text(value: &str) -> Wire {
@@ -180,7 +181,7 @@ mod log_and_wait {
                     assert!(s.workbench.focus);
                     assert!(w.focused(c).unwrap().is_rendered(w));
                     assert!(
-                        s.panel_focus[Panel::Properties as usize].contains_focused(w, c)
+                        s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c)
                     );
                 });
                 click_on(cx, "lower-results");

@@ -43,8 +43,9 @@ fn focus_properties_splitter_resizes_the_dock_and_preserves_workspace_visibility
             let splitter = s.separators[Side::Right as usize].clone();
             assert!(s.workbench.focus && s.lower_tab().is_none());
             assert!(splitter.is_rendered(w));
+            let before = (s.workbench.clone(), s.clear_view().size.width);
             w.focus(&splitter, c);
-            (s.workbench.clone(), s.clear_view().size.width)
+            before
         });
         test.simulate_keystrokes("left");
         draw(test);
