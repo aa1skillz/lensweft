@@ -1254,7 +1254,15 @@ impl Studio {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
-        // Close belongs to the parent. Leave the read-only visit before
+        // Keep staged child text until the user explicitly applies or cancels.
+        if self
+            .subflow_canvas
+            .as_ref()
+            .is_some_and(|v| v.editing() && v.current(self))
+        {
+            return false;
+        }
+        // Close belongs to the parent. Leave the visit before
         // checking pending Data and before offering the normal Save action.
         if self.subflow_canvas.take().is_some() {
             window.focus(&self.open_subflow_focus, cx);
@@ -2776,6 +2784,45 @@ impl Studio {
             .child(self.library(draft, theme, cx))
     }
 
+    fn step_text_input(
+        &self,
+        draft: &Draft,
+        value: &str,
+        json: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        if json {
+            let label = self.locale.label(Msg::FieldSource);
+            let caret = draft.selected_node().and_then(|node| {
+                let variables = draft.document().variables();
+                let assessment = portable_json_draft::assess(node, variables)?;
+                portable_json_draft::syntax_location(node, variables, assessment)
+                    .map(|location| location.byte_offset)
+            });
+            cx.new(|cx| {
+                let mut input = TextInput::multiline(self.theme(), value, label, label, cx)
+                    .with_diagnostic_caret();
+                input.enable_logical_line_navigation();
+                match caret {
+                    Some(offset) => input.with_initial_caret(offset),
+                    None => input,
+                }
+            })
+        } else {
+            cx.new(|cx| {
+                let mut input = TextInput::multiline(
+                    self.theme(),
+                    value,
+                    self.locale.label(Msg::EnterMessage),
+                    self.locale.label(Msg::MessageRequired),
+                    cx,
+                );
+                input.set_inline_slot(log_parts::saved(draft).is_some());
+                input
+            })
+        }
+    }
+
     fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
@@ -2817,36 +2864,7 @@ impl Studio {
         } else {
             return;
         };
-        let input = if json_output.is_some() {
-            let label = self.locale.label(Msg::FieldSource);
-            let caret = draft.selected_node().and_then(|node| {
-                let variables = draft.document().variables();
-                let assessment = portable_json_draft::assess(node, variables)?;
-                portable_json_draft::syntax_location(node, variables, assessment)
-                    .map(|location| location.byte_offset)
-            });
-            cx.new(|cx| {
-                let mut input = TextInput::multiline(self.theme(), value, label, label, cx)
-                    .with_diagnostic_caret();
-                input.enable_logical_line_navigation();
-                match caret {
-                    Some(offset) => input.with_initial_caret(offset),
-                    None => input,
-                }
-            })
-        } else {
-            cx.new(|cx| {
-                let mut input = TextInput::multiline(
-                    self.theme(),
-                    value,
-                    self.locale.label(Msg::EnterMessage),
-                    self.locale.label(Msg::MessageRequired),
-                    cx,
-                );
-                input.set_inline_slot(log_parts::saved(draft).is_some());
-                input
-            })
-        };
+        let input = self.step_text_input(draft, value, json_output.is_some(), cx);
         let json = json_output.map(|output| JsonTextEditPin {
             session: Rc::clone(&self.document_session),
             output,
