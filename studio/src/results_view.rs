@@ -3,7 +3,7 @@ use super::*;
 use crate::studio::choices::Separator;
 use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{ClickEvent, Modifiers};
+use gpui::{ClickEvent, Modifiers, relative};
 use run_rows::disc;
 
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
@@ -509,7 +509,13 @@ impl Studio {
             .when(list, |body| {
                 body.child(self.results_list(results, list_width, stacked, theme, cx))
             })
-            .child(viewer.flex_1().min_w_0().min_h_0())
+            .child(
+                viewer
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(stacked, |viewer| viewer.w_full()),
+            )
     }
 
     fn results_list(
@@ -658,7 +664,7 @@ impl Studio {
             .flex_none()
             .when_else(
                 stacked,
-                |list| list.w_full().max_h(px(120.)).border_b_1(),
+                |list| list.w_full().min_h_0().max_h(relative(0.42)).border_b_1(),
                 |list| list.w(px(width)).h_full().border_r_1(),
             )
             .overflow_y_scroll()
@@ -897,7 +903,11 @@ impl Studio {
                         div()
                             .flex()
                             .flex_1()
-                            .min_w(px(if compact { 148. } else { 220. }))
+                            .min_w(px(if compact {
+                                (room - 2. * metrics::SPACE_16).clamp(0., 148.)
+                            } else {
+                                220.
+                            }))
                             .min_h_0()
                             .items_center()
                             .gap_2()

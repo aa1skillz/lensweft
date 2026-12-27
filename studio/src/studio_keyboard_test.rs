@@ -49,7 +49,7 @@ fn right_dock_tabs_fit_beside_the_canvas_and_open_from_the_keyboard(cx: &mut gpu
         let results = cx.debug_bounds("lower-results").expect("Results");
         assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
         assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
-        assert!(data.right() < results.left());
+        assert!(data.right() <= results.left());
         assert!(tabs.contains(&data.center()) && tabs.contains(&results.center()));
         for tab in [data, results] {
             assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
