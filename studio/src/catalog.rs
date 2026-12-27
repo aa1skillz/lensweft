@@ -313,7 +313,11 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
             }
             Group::Data => "Logic & data data Data tables & JSON",
             Group::Clipboard => "Applications Mouse & keyboard Chuột và bàn phím Input Clipboard",
-            Group::Browser => "Applications browser Browser automation",
+            Group::Browser => match canonical.subgroup {
+                "session" => "Applications browser session Sessions & tabs",
+                "wait_extract" => "Applications browser wait_extract Wait & extract",
+                _ => "Applications browser Browser automation",
+            },
             _ => unreachable!(),
         },
     }
@@ -412,7 +416,15 @@ static ENTRIES: std::sync::LazyLock<[Entry; 104]> = std::sync::LazyLock::new(|| 
             binding_form: false,
         },
         form_entry(BROWSER_LAUNCH_ID, Group::Browser, true),
-        form_entry(BROWSER_WAIT_ID, Group::Browser, true),
+        Entry {
+            terms: &[
+                "Wait for element",
+                "wait until visible",
+                "chờ trang web",
+                WAIT_HINT,
+            ],
+            ..form_entry(BROWSER_WAIT_ID, Group::Browser, true)
+        },
         form_entry(BROWSER_GET_TEXT_ID, Group::Browser, true),
         form_entry(BROWSER_EXTRACT_TABLE_ID, Group::Browser, true),
         form_entry(BROWSER_CLOSE_ID, Group::Browser, true),
@@ -2741,12 +2753,33 @@ mod tests {
             assert!(filter.results("clipboard.write@2").is_empty());
             filter.next_group();
             assert_eq!(filter.group, None);
-            assert_eq!(
-                filter
-                    .results("Applications / Browser automation / Wait & extract")
-                    .len(),
-                1
-            );
+            for query in [
+                "Applications / Browser automation / Wait & extract",
+                "Applications / Tự động hóa trình duyệt / Wait & extract",
+                "browser/wait_extract",
+            ] {
+                let found = filter.results(query);
+                assert_eq!(
+                    found
+                        .iter()
+                        .map(|entry| (entry.id, entry.version))
+                        .collect::<Vec<_>>(),
+                    [
+                        (BROWSER_WAIT_ID, 1),
+                        (BROWSER_GET_TEXT_ID, 1),
+                        (BROWSER_EXTRACT_TABLE_ID, 1),
+                    ],
+                    "{query}"
+                );
+                for entry in found {
+                    assert!(entry.browser_insert());
+                    assert!(entry.bind("x").is_err());
+                    assert_eq!(
+                        lensweft_catalog::availability(entry.id, Some(entry.version)),
+                        lensweft_catalog::Availability::Unsupported
+                    );
+                }
+            }
             assert_ne!(locale.label(desktop.title), locale.label(web.title));
         }
     }
@@ -2840,7 +2873,23 @@ mod tests {
                     true,
                 ),
                 ("desktop/Wait for element", "desktop.wait", false),
-                ("browser/Wait for element", "browser.wait", true),
+                ("browser/Wait for element", BROWSER_WAIT_ID, true),
+                (
+                    "browser/wait_extract/shared action deadline",
+                    BROWSER_WAIT_ID,
+                    true,
+                ),
+                (
+                    "Tự động hóa trình duyệt / Wait & extract / Đọc văn bản web",
+                    BROWSER_GET_TEXT_ID,
+                    true,
+                ),
+                ("browser/session/Đóng trình duyệt", BROWSER_CLOSE_ID, true),
+                (
+                    "Browser automation / Sessions & tabs / Launch browser",
+                    BROWSER_LAUNCH_ID,
+                    true,
+                ),
                 ("Text & date/time / text.trim", "text.trim", true),
                 ("Excel và CSV / Đọc CSV", "csv.read", true),
                 ("Excel files / Read Excel file", EXCEL_READ_FILE_ID, true),
@@ -2866,6 +2915,8 @@ mod tests {
             for query in [
                 "desktop/navigation/reload",
                 "browser/navigation/wait",
+                "browser/wait_extract/launch",
+                "browser/wait_extract/browser.wait_url",
                 "browser//reload",
                 "browser/ / redirect",
                 "Text & date/time // trim",
