@@ -130,10 +130,11 @@ fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("A{tea");
     settle(cx);
-    assert!(cx.debug_bounds("log-choice-0").is_some());
+    let old_choice = cx.debug_bounds("log-choice-0").unwrap().center();
 
     cx.simulate_keystrokes("home");
-    click(cx, "log-choice-0");
+    cx.simulate_click(old_choice, Default::default());
+    settle(cx);
     studio.read_with(cx, |s, c| {
         let edit = s.property.as_ref().unwrap();
         assert_eq!(edit.input.read(c).value(), "A{tea");
