@@ -2209,6 +2209,16 @@ impl Entry {
             return self.confirm_insert();
         }
         // Browser actions support both insertion and saved Properties edits.
+        if matches!(
+            self.id,
+            BROWSER_LAUNCH_ID
+                | BROWSER_WAIT_ID
+                | BROWSER_GET_TEXT_ID
+                | BROWSER_EXTRACT_TABLE_ID
+                | BROWSER_CLOSE_ID
+        ) {
+            return false;
+        }
         if self.id == FILE_UNZIP_ID {
             return self.file_unzip_insert();
         }
