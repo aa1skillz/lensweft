@@ -1888,7 +1888,7 @@ impl BrowserTargetDraft {
         let tab = self.tab.read(cx).value().to_owned();
         let kind = self.kind.read(cx).value().to_owned();
         let frame = self.frame.read(cx).value().to_owned();
-        let value = self.value.read(cx).value();
+        let value = self.value.read(cx).value().to_owned();
         let locator = match kind.as_str() {
             "Test ID" | "test_id" => lensweft_editor::BrowserLocator::TestId(value),
             "Visible text" | "text" => lensweft_editor::BrowserLocator::Text(value),
