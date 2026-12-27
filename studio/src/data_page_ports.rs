@@ -266,6 +266,7 @@ impl Studio {
                             kind == form.ty,
                         )
                         .debug_selector(move || format!("data-port-kind-{index}"))
+                        .flex_none()
                         .track_focus(focus);
                     in_memory_run::pressed(choice, cx, move |s, _, c| {
                         if let Some(form) =
