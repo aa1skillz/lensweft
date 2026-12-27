@@ -613,6 +613,10 @@ fn map_and_copy_call(parent: &mut WorkflowDraft) -> lensweft_editor::CopiedSteps
 }
 
 fn map_call(parent: &mut WorkflowDraft) {
+    map_call_with(parent, Input::Variable(id("source")));
+}
+
+fn map_call_with(parent: &mut WorkflowDraft, binding: Input) {
     parent
         .dispatch(Command::SetCall {
             workflow: id("flow"),
@@ -621,7 +625,7 @@ fn map_call(parent: &mut WorkflowDraft) {
             inputs: [
                 (id("first"), Input::Variable(id("source"))),
                 (id("second"), Input::Variable(id("source"))),
-                (id("x"), Input::Variable(id("source"))),
+                (id("x"), binding),
             ]
             .into(),
             outputs: [(id("out"), id("dest"))].into(),
@@ -1010,6 +1014,57 @@ fn remapped_call_only_depends_on_the_final_argument() {
     assert_eq!(
         content(&draft)["body"][1]["inputs"]["first"]["id"],
         "source"
+    );
+}
+
+#[test]
+fn repeated_call_parts_follow_the_final_source_and_original_port_across_undo() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child.dispatch(declare_input_x(&child, "Original")).unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    child.dispatch(Command::Undo).unwrap();
+    child
+        .dispatch(declare_input_x(&child, "Replacement"))
+        .unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    parent.dispatch(declare_text(&parent, "b")).unwrap();
+    parent.dispatch(declare_text(&parent, "a")).unwrap();
+    map_call_with(
+        &mut parent,
+        Input::TextParts(vec![
+            MessagePart::Text(id("a")),
+            MessagePart::Literal("{a}".into()),
+            MessagePart::Integer(id("unused")),
+            MessagePart::Text(id("a")),
+        ]),
+    );
+    let steps = parent.copy_steps(&[], &[id("call")]).unwrap();
+    let mapped = steps.reading(&id("a"), &id("b")).unwrap();
+    let again = mapped.reading(&id("b"), &id("source")).unwrap();
+
+    // Undo SetCall and both declarations, then restore the older port with the same ID.
+    for _ in 0..4 {
+        parent.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(
+        paste_call(&mut parent, again.clone()),
+        Err(EditError::InvalidBinding)
+    );
+    parent.redo().unwrap();
+    parent.dispatch(declare_text(&parent, "b")).unwrap();
+    // The new b has identical fields but a different declaration identity.
+    assert_eq!(
+        paste_call(&mut parent, mapped),
+        Err(EditError::InvalidBinding)
+    );
+    paste_call(&mut parent, again).unwrap();
+    assert_eq!(
+        content(&parent)["body"][1]["inputs"]["x"],
+        json!({"kind":"text_parts","parts":[
+            {"kind":"text","id":"source"},{"kind":"literal","value":"{a}"},
+            {"kind":"integer","id":"unused"},{"kind":"text","id":"source"}
+        ]})
     );
 }
 
