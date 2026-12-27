@@ -132,6 +132,7 @@ pub struct State {
     /// workflow visible at compact widths instead of turning the panel into an
     /// overlay. The preference itself remains the user's Properties width.
     pub right_dock: bool,
+    pub(crate) right_dock_in_focus: bool,
     right_sheet: bool,
     right_sheet_width: i32,
     pub drawer: Option<Side>,
@@ -148,6 +149,7 @@ impl Default for State {
             }),
             focus: false,
             right_dock: false,
+            right_dock_in_focus: false,
             right_sheet: false,
             right_sheet_width: RIGHT_SHEET.2,
             drawer: None,
@@ -365,7 +367,7 @@ impl State {
             requested_strip.min(avail.max(0) / 2)
         };
         let (l, r, bt) = (0usize, 1usize, 2usize);
-        if !focus || self.right_sheet {
+        if !focus || self.right_dock_in_focus {
             let mut dock_r = self.pref(Side::Right).open && (b.docks_side() || self.right_dock);
             // Keep Actions beside the canvas in the narrow band when
             // Properties was closed. When both are requested, keep the
@@ -516,6 +518,7 @@ impl State {
     pub fn toggle_focus(&self) -> State {
         let mut n = self.clone();
         n.focus = !n.focus;
+        n.right_dock_in_focus = false;
         n.drawer = None;
         n.drag = None;
         n

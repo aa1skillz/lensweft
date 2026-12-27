@@ -169,9 +169,31 @@ mod log_and_wait {
             if locale == Locale::En {
                 assert!(studio.read_with(cx, |s, _| s.workbench.focus));
                 assert!(cx.debug_bounds("toggle-actions").is_none());
+                let selected =
+                    studio.read_with(cx, |s, _| s.document.editable().unwrap().selected.clone());
+                click_on(cx, "right-properties-tab");
+                assert!(cx.debug_bounds("result-viewer").is_none());
+                let properties = cx.debug_bounds("right-panel-content").unwrap();
+                let canvas = cx.debug_bounds("designer-scroll").unwrap();
+                assert!(canvas.size.width > px(0.) && canvas.right() <= properties.left());
+                studio.update_in(cx, |s, w, c| {
+                    assert!(s.workbench.focus);
+                    assert!(w.focused(c).unwrap().is_rendered(w));
+                    assert!(
+                        s.panel_focus[adaptive::Panel::Properties as usize].contains_focused(w, c)
+                    );
+                });
+                click_on(cx, "lower-results");
+                assert!(cx.debug_bounds("run-log-entry-1").is_some());
+                assert!(cx.debug_bounds("run-log-entry-2").is_none());
+                click_on(cx, "right-properties-tab");
                 click_on(cx, "toggle-properties");
                 assert!(cx.debug_bounds("right-panel-content").is_none());
-                assert!(studio.read_with(cx, |s, _| s.workbench.focus));
+                studio.update_in(cx, |s, w, _| {
+                    assert!(s.focus.is_focused(w));
+                    assert!(s.workbench.focus);
+                    assert_eq!(s.document.editable().unwrap().selected, selected);
+                });
             }
         }
     }

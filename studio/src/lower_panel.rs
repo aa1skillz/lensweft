@@ -57,19 +57,22 @@ impl Studio {
         if self.saved_value_holds(window, cx) {
             return;
         }
-        if let Some(tab) = self.lower_tab() {
-            if self
+        let tab = self.lower_tab();
+        let right_dock_in_focus = self.workbench.right_dock_in_focus;
+        if (tab.is_some() || right_dock_in_focus)
+            && self
                 .workbench
                 .drag
                 .is_some_and(|drag| drag.side == Side::Right)
-            {
-                self.cancel_resize();
-            }
+        {
+            self.cancel_resize();
+        }
+        if let Some(tab) = tab {
             self.sheet.last = tab;
         }
-        if self.close_data() | std::mem::take(&mut self.sheet.results) {
+        if self.close_data() | std::mem::take(&mut self.sheet.results) | right_dock_in_focus {
             self.sheet.full = false;
-            self.show_right_dock_in_focus = false;
+            self.workbench.right_dock_in_focus = false;
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -355,10 +358,12 @@ impl Studio {
         if self.lower_tab().is_none() && !self.check_open() {
             return;
         }
+        let right_dock_in_focus = self.workbench.right_dock_in_focus;
         self.close_lower(window, cx);
         if self.lower_tab().is_some() {
             return;
         }
+        self.workbench.right_dock_in_focus = right_dock_in_focus;
         self.cancel_resize();
         self.show_properties_tab();
         if !self.workbench.focus && self.workbench.drawer != Some(Side::Right) {

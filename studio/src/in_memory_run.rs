@@ -1380,7 +1380,7 @@ impl Studio {
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
-            self.show_right_dock_in_focus = self.workbench.focus;
+            self.workbench.right_dock_in_focus = self.workbench.focus;
             self.show_ended_run(ended, w, c);
             return false;
         }

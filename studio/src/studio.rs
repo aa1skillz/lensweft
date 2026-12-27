@@ -709,7 +709,6 @@ pub struct Studio {
     drag_start: Pixels,
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
-    show_right_dock_in_focus: bool,
     properties_trigger: FocusHandle,
     dock_properties_tab: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
@@ -1161,7 +1160,6 @@ impl Studio {
             drag_start: px(0.),
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
-            show_right_dock_in_focus: false,
             properties_trigger: cx.focus_handle().tab_stop(true),
             dock_properties_tab: cx.focus_handle().tab_stop(true),
             before_focus: None,
@@ -1604,7 +1602,7 @@ impl Studio {
         self.camera = Camera::default();
         self.before_focus = None;
         self.before_focus_drawer = None;
-        self.show_right_dock_in_focus = false;
+        self.workbench.right_dock_in_focus = false;
         self.workbench.drawer = None;
         self.canvas_controls.get_mut().clear();
         self.scroll.set_offset(Point::default());
