@@ -2556,8 +2556,8 @@ impl Studio {
         }
     }
 
-    fn footer_height(&self, shell: &Shell) -> f32 {
-        shell.canvas_bar() * if self.stacked_footer(shell) { 2. } else { 1. }
+    fn footer_height(&self, _shell: &Shell) -> f32 {
+        0.
     }
 
     /// The right dock owns Data and Results. The Canvas keeps its full height
