@@ -1489,3 +1489,117 @@ fn copy_between_undo_and_redo_preserves_exact_declaration_replay() {
     }
     paste_loop_call(&mut flow, steps, true).unwrap();
 }
+
+#[test]
+fn port_callers_follow_direct_mappings_in_root_and_nested_sibling_arms() {
+    use lensweft_editor::{
+        PortCaller,
+        SubflowPort::{Input, Output},
+    };
+
+    let mut flow = content(&call_draft());
+    flow["revision"] = json!(1);
+    let literal = json!({"kind":"literal","value":{"type":"Text","value":"private"}});
+    let call = |step: &str| {
+        json!({"id":step,"kind":"call","version":1,"subflow":"tidy",
+        "inputs":{"first":literal},"outputs":{}})
+    };
+    flow["body"] = json!([
+        call("z"),
+        {"id":"gate","kind":"if","condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+         "then":[{"id":"a","kind":"call","version":1,"subflow":"tidy",
+            "inputs":{"first":{"kind":"text_parts","parts":[
+                {"kind":"text","id":"source"},{"kind":"literal","value":"private"},
+                {"kind":"text","id":"source"}]}},"outputs":{"out":"dest"}}],
+         "else":[call("b")]},
+        {"id":"indirect","kind":"call","version":1,"subflow":"sibling",
+         "inputs":{"other":literal},"outputs":{}}
+    ]);
+    flow["subflows"].as_array_mut().unwrap().push(json!({
+        "id":"sibling","name":"Sibling","layout":{"positions":{}},
+        "variables":[{"id":"other","name":"First","type":"Text","scope":"input"},
+                     {"id":"result","name":"Result","type":"Text","scope":"local"}],
+        "body":[{"id":"branch","kind":"if","condition":{"kind":"literal","value":{"type":"Boolean","value":false}},
+            "then":[],"else":[call("nested"),
+                {"id":"return","kind":"call","version":1,"subflow":"tidy",
+                 "inputs":{},"outputs":{"out":"result"}}]}]
+    }));
+    let OpenedWorkflow::Editable(draft) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+    else {
+        panic!("editable workflow")
+    };
+    let before = draft.to_bytes().unwrap();
+    let doc = draft.editor().document();
+    let site = |workflow, step| PortCaller {
+        workflow: id(workflow),
+        step: id(step),
+    };
+    let tidy = id("tidy");
+    let first = id("first");
+    assert_eq!(
+        doc.subflow_port_callers(&tidy, Input(&first)).unwrap(),
+        [
+            site("flow", "z"),
+            site("flow", "a"),
+            site("flow", "b"),
+            site("sibling", "nested")
+        ]
+    );
+    assert_eq!(
+        doc.subflow_port_callers(&tidy, Output(&id("out"))).unwrap(),
+        [site("flow", "a"), site("sibling", "return")]
+    );
+    assert_eq!(
+        doc.subflow_port_callers(&tidy, Input(&id("second"))),
+        Some(vec![])
+    );
+    assert_eq!(doc.subflow_port_callers(&tidy, Output(&first)), None);
+    assert_eq!(doc.subflow_port_callers(&tidy, Input(&id("missing"))), None);
+    assert_eq!(
+        doc.subflow_port_callers(&id("missing"), Input(&first)),
+        None
+    );
+    assert_eq!(
+        doc.subflow_port_callers(&id("sibling"), Input(&first)),
+        None
+    );
+    assert_eq!(
+        doc.subflow_port_callers(&id("sibling"), Output(&id("result"))),
+        None
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn port_callers_reflect_unmapping_undo_and_reopen() {
+    use lensweft_editor::{PortCaller, SubflowPort};
+    let mut draft = call_draft();
+    let callers = |draft: &WorkflowDraft| {
+        draft
+            .editor()
+            .document()
+            .subflow_port_callers(&id("tidy"), SubflowPort::Output(&id("out")))
+    };
+    let mapped = Some(vec![PortCaller {
+        workflow: id("flow"),
+        step: id("call"),
+    }]);
+    assert_eq!(callers(&draft), mapped);
+    draft
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: 1,
+            node_id: id("call"),
+            inputs: [(id("first"), Input::Variable(id("source")))].into(),
+            outputs: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(callers(&draft), Some(vec![]));
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(callers(&draft), mapped);
+    let OpenedWorkflow::Editable(back) = decode(&draft.to_bytes().unwrap()).unwrap() else {
+        panic!("editable workflow")
+    };
+    assert_eq!(callers(&back), mapped);
+}
