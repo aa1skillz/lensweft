@@ -110,7 +110,7 @@ impl Studio {
             .action("open-subflow", Button::Secondary, title)
             .debug_selector(|| "open-subflow".into())
             .track_focus(&self.open_subflow_focus)
-            // Resolve Data on activation before focus-out can advance the pinned revision.
+            // Resolve edits on activation before focus-out can advance the pinned revision.
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .child(Icon::Canvas.glyph(self.theme().accent))
             .child(title);
@@ -133,10 +133,15 @@ impl Studio {
             else {
                 return;
             };
-            if parent.selected.as_ref() != Some(&caller) || studio.saved_value_holds(w, c) {
+            if parent.selected.as_ref() != Some(&caller) {
                 return;
             }
-            // Keeping a pending Data value can advance the parent revision.
+            // Commit pending edits before pinning. A later focus-out rename
+            // would advance the revision and immediately retire this visit.
+            studio.finish_step_name(true, w, c);
+            if studio.step_name.is_some() || studio.saved_value_holds(w, c) {
+                return;
+            }
             let Some(parent) = studio.document.editable() else {
                 return;
             };
