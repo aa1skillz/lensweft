@@ -182,7 +182,7 @@ impl Studio {
                 .text_color(rgb(theme.ink))
         };
         if let Some(form) = &page.port_form {
-            return Some(root().child(self.add_port_view(form, theme, cx)));
+            return Some(root().child(self.add_port_view(form, width, theme, cx)));
         }
         let pane = |at: usize, id: &'static str| {
             div()
@@ -531,7 +531,7 @@ impl Studio {
                     .min_w_0()
                     .child(
                         div()
-                            .line_clamp(2)
+                            .whitespace_normal()
                             .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(variable.name.clone()),
                     )
@@ -620,7 +620,8 @@ impl Studio {
             .then(|| self.data_comes(variable, theme, cx))
             .flatten();
         let writes = self.data_rename(page, &variable.id, theme, cx);
-        let name = writes.unwrap_or_else(|| {
+        let editing = writes.is_some();
+        let rename = (!editing).then(|| {
             let id = variable.id.clone();
             let words = say(locale, "Rename", "Đổi tên");
             let rename = parts
@@ -628,28 +629,9 @@ impl Studio {
                 .debug_selector(|| "data-rename".into())
                 .flex_none()
                 .track_focus(&page.rename);
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .id("data-title")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(variable.name.clone())
-                        .min_w_0()
-                        .line_clamp(3)
-                        .text_size(px(metrics::TITLE))
-                        .line_height(px(metrics::TITLE_LINE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(rail::status_tip(theme, &variable.name))
-                        .child(variable.name.clone()),
-                )
-                .child(in_memory_run::pressed(rename, cx, move |s, w, c| {
-                    s.start_data_name(Some(id.clone()), w, c);
-                }))
-                .children(self.selection_pin(theme, cx))
+            in_memory_run::pressed(rename, cx, move |s, w, c| {
+                s.start_data_name(Some(id.clone()), w, c);
+            })
         });
         div()
             .flex()
@@ -663,23 +645,49 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(parts.tile(icon, family).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(writes.unwrap_or_else(|| {
+                                div().child(
+                                    div()
+                                        .id("data-title")
+                                        .debug_selector(|| "data-title".into())
+                                        .role(Role::Heading)
+                                        .aria_level(2)
+                                        .aria_label(variable.name.clone())
+                                        .whitespace_normal()
+                                        .text_size(px(metrics::TITLE))
+                                        .line_height(px(metrics::TITLE_LINE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(variable.name.clone()),
+                                )
+                            }))
+                            .child(
+                                div()
+                                    .id("data-words")
+                                    .debug_selector(|| "data-words".into())
+                                    .role(Role::Label)
+                                    .aria_label(words.clone())
+                                    .whitespace_normal()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(words),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(parts.tile(icon, family))
-                    .child(
-                        div().flex_1().min_w(px(124.)).child(name).child(
-                            div()
-                                .id("data-words")
-                                .debug_selector(|| "data-words".into())
-                                .role(Role::Label)
-                                .aria_label(words.clone())
-                                .whitespace_normal()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(words),
-                        ),
-                    )
+                    .children(rename)
+                    .children((!editing).then(|| self.selection_pin(theme, cx)).flatten())
                     .children(self.delete_port_button(page, variable, theme, cx))
                     .when(table, |head| {
                         head.child(

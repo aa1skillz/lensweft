@@ -1,7 +1,7 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{PromptButton, PromptLevel};
+use gpui::{IndentAdjustment, LineFragment, PromptButton, PromptLevel};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
@@ -477,12 +477,28 @@ impl Studio {
     pub(super) fn add_port_view(
         &self,
         form: &AddPort,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let p = Parts::new(theme, Density::Compact);
         let label = locale.label(Msg::VariableName);
+        let name = form.name.input.read(cx).value();
+        let scale = cx.text_scale_factor().clamp(1., 2.25);
+        let field_width = (width - 32.).min(540.);
+        // The entry keeps its single-line keyboard behavior. When the caret
+        // scrolls the field, the full name is still readable beneath it.
+        let show_full_name = cx
+            .text_system()
+            .line_wrapper(gpui::font(adaptive::FAMILY), px(metrics::BODY * scale))
+            .wrap_line(
+                &[LineFragment::Text { text: name }],
+                px((field_width - 28.).max(1.)),
+                IndentAdjustment::NoIndent,
+            )
+            .next()
+            .is_some();
         let choices =
             form.port
                 .kinds()
@@ -571,6 +587,7 @@ impl Studio {
                         p.fields()
                             .w_full()
                             .max_w(px(540.))
+                            .when(width < 420., |fields| fields.gap_2())
                             .child(p.heading(form.port.title(locale)))
                             .child(
                                 p.state(error.map_or(State::Rest, State::Error))
@@ -579,7 +596,14 @@ impl Studio {
                                         label,
                                         form.name.input.clone(),
                                         None,
-                                    ),
+                                    )
+                                    .when(show_full_name, |field| {
+                                        field.child(
+                                            p.note(name.to_owned())
+                                                .id("data-port-full-name")
+                                                .debug_selector(|| "data-port-full-name".into()),
+                                        )
+                                    }),
                             )
                             .child(
                                 p.field_group(

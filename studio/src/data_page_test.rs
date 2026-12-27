@@ -991,12 +991,12 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
     for (button, name, scope) in [
         (
             "data-add-input",
-            "Original customer onboarding request",
+            "Original onboarding request for a customer collecting an international shipment",
             Scope::Input,
         ),
         (
             "data-add-output",
-            "Validated customer onboarding summary",
+            "Validated customer onboarding summary for the international shipping report",
             Scope::Output,
         ),
     ] {
@@ -1015,6 +1015,9 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         cx.update(|w, _| assert!(field.is_focused(w)));
         let panel = cx.debug_bounds("right-panel-content").unwrap();
         let apply = cx.debug_bounds("data-port-apply").unwrap();
+        let full_name = cx.debug_bounds("data-port-full-name").unwrap();
+        assert!(full_name.right() <= panel.right() && full_name.bottom() < apply.top());
+        assert!(full_name.size.height > px(metrics::CAPTION_LINE));
         assert!(apply.right() <= panel.right() && apply.bottom() <= panel.bottom());
         assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= panel.left());
         click(cx, "lower-results");
@@ -1029,6 +1032,10 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
             s.document.editable().unwrap().editor().undo_depth()
         });
         click(cx, "data-port-apply");
+        let title = cx.debug_bounds("data-title").unwrap();
+        let remove = cx.debug_bounds("data-delete-port").unwrap();
+        assert!(title.size.height > px(metrics::TITLE_LINE));
+        assert!(title.bottom() < remove.top() && remove.right() <= panel.right());
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             let last = draft.document().variables().last().unwrap();
@@ -1044,6 +1051,10 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         });
         cx.simulate_resize(size(px(1440.), px(900.)));
         settle(cx);
+        let title = cx.debug_bounds("data-title").unwrap();
+        let remove = cx.debug_bounds("data-delete-port").unwrap();
+        assert!(title.size.height > px(metrics::TITLE_LINE));
+        assert!(title.bottom() < remove.top());
     }
 }
 
