@@ -486,6 +486,11 @@ impl Studio {
                 "Choose this output as the destination of a step.",
                 "Chọn đầu ra này làm đích của một bước.",
             ),
+            Port::Input if form.default.is_some() => say(
+                locale,
+                "The default is saved in the workflow file.",
+                "Giá trị mặc định được lưu trong tệp quy trình.",
+            ),
             Port::Input => input_source(form.ty, locale),
         };
         let apply = p

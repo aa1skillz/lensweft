@@ -348,8 +348,8 @@ impl Studio {
                     "Đã lưu vào quy trình · Ctrl+Z để hoàn tác",
                 ),
                 None => Msg::Source(
-                    "Each run asks for it · Ctrl+Z to undo",
-                    "Mỗi lần chạy sẽ hỏi · Ctrl+Z để hoàn tác",
+                    "Saved value cleared · Ctrl+Z to undo",
+                    "Đã xóa giá trị lưu sẵn · Ctrl+Z để hoàn tác",
                 ),
             };
             self.set_notice(words, false);
