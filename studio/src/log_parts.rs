@@ -526,10 +526,9 @@ impl Editor {
                         return;
                     }
                     requested.take();
-                    let visible = window.content_mask().bounds;
-                    if target.top() >= visible.top() && target.bottom() <= visible.bottom() {
-                        return;
-                    }
+                    // The absolute anchor can be inset by the control border.
+                    // Leave room for that border and the focus outline.
+                    let target = target.dilate(px(4.));
                     window.on_next_frame(move |window, cx| {
                         let _ = studio.update(cx, |this, _| {
                             if !focus.is_focused(window) || !focus.is_rendered(window) {
