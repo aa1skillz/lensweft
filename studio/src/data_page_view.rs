@@ -204,11 +204,13 @@ impl Studio {
             .find(|variable| Some(&variable.id) == page.chosen.as_ref());
         let list = (!narrow || !page.detail || shown.is_none()).then(|| {
             div()
+                .id("data-list-region")
                 .flex()
                 .flex_col()
                 .flex_none()
                 .min_h_0()
                 .h_full()
+                .track_focus(&page.list_focus)
                 .map(|list| {
                     if narrow {
                         list.w_full()
@@ -223,7 +225,6 @@ impl Studio {
                 })
                 .child(self.data_head(page, theme, cx))
                 .children(self.data_new_line(page, theme, cx))
-                .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
                 .when(page.naming.is_none(), |list| {
                     let manage = Parts::new(theme, Density::Compact)
                         .button(
@@ -242,9 +243,10 @@ impl Studio {
                             .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .px_2()
-                            .py_1()
-                            .border_t_1()
+                            .px_3()
+                            .pb_2()
+                            .gap_1()
+                            .border_b_1()
                             .border_color(rgb(theme.border))
                             .children(self.add_port_buttons(page, theme, cx))
                             .child(in_memory_run::pressed(manage, cx, |s, w, c| {
@@ -254,6 +256,7 @@ impl Studio {
                             })),
                     )
                 })
+                .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
         });
         let one = shown.filter(|_| !narrow || page.detail).map(|variable| {
             let around = self.data_around(page, draft, variable, theme, cx);
@@ -265,6 +268,7 @@ impl Studio {
                 (None, around)
             };
             let main = pane(1, "data-main")
+                .track_focus(&page.detail_focus)
                 .flex_1()
                 .child(self.data_title(page, variable, narrow, theme, cx))
                 .children(self.saved_value_view(page, variable, theme, cx))
@@ -519,22 +523,25 @@ impl Studio {
             .px_2()
             .gap(px(10.))
             .child(icon.glyph(theme.tone(family).ink).flex_none())
+            .py_1()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .child(variable.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.5))
-                    .truncate()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(shown),
+                    .child(
+                        div()
+                            .line_clamp(2)
+                            .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
+                            .child(variable.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(metrics::CAPTION))
+                            .line_height(px(metrics::CAPTION_LINE))
+                            .text_color(rgb(theme.muted))
+                            .child(shown),
+                    ),
             )
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
@@ -631,9 +638,11 @@ impl Studio {
                         .aria_level(2)
                         .aria_label(variable.name.clone())
                         .min_w_0()
-                        .truncate()
+                        .line_clamp(3)
                         .text_size(px(metrics::TITLE))
+                        .line_height(px(metrics::TITLE_LINE))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .tooltip(rail::status_tip(theme, &variable.name))
                         .child(variable.name.clone()),
                 )
                 .child(in_memory_run::pressed(rename, cx, move |s, w, c| {
@@ -658,7 +667,7 @@ impl Studio {
                     .gap_2()
                     .child(parts.tile(icon, family))
                     .child(
-                        div().flex_1().min_w(px(150.)).child(name).child(
+                        div().flex_1().min_w(px(124.)).child(name).child(
                             div()
                                 .id("data-words")
                                 .debug_selector(|| "data-words".into())

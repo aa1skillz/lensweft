@@ -177,7 +177,7 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
 fn a_large_table_draws_only_what_is_in_sight(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(100_000, 3))]);
-    click(cx, "lower-enlarge");
+    assert!(cx.debug_bounds("designer-scroll").is_some());
     let started = Instant::now();
     for _ in 0..10 {
         settle(cx);
@@ -485,11 +485,14 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     for control in 0..3 {
         give(&studio, cx, vec![("first", table(3, 2))]);
         let handle = studio.read_with(cx, |s, _| match control {
-            0 => s.sheet.edge.clone(),
-            1 => s.sheet.enlarge.clone(),
+            0 => s.separators[Side::Right as usize].clone(),
+            1 => s.sheet.tabs[1].clone(),
             _ => s.results.as_ref().unwrap().focus.separators[1].clone(),
         });
-        cx.update(|w, c| w.focus(&handle, c));
+        cx.update(|w, c| {
+            assert!(handle.is_rendered(w), "{control}");
+            w.focus(&handle, c);
+        });
         settle(cx);
         cx.update(|w, _| assert!(handle.is_focused(w), "{control}"));
         for key in ["delete", "a", "ctrl-x", "ctrl-v", "ctrl-d", "alt-down"] {
@@ -506,81 +509,68 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     }
 }
 
-/// Data and Results take turns under the workflow, which stays in sight until
-/// the user gives the panel all the room.
 #[gpui::test]
-fn data_and_results_share_one_panel_under_the_workflow(app: &mut TestAppContext) {
+fn data_and_results_share_the_right_panel_and_keep_the_workflow_visible(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(3, 2))]);
-    let step = |cx: &mut VisualTestContext| cx.debug_bounds("flowchart-title-trim").is_some();
-    assert!(cx.debug_bounds("results-sheet").is_some() && step(cx));
-    click(cx, "lower-data");
-    assert!(cx.debug_bounds("data-page").is_some() && step(cx));
-    assert!(cx.debug_bounds("results-sheet").is_none());
-    // Larger over the workflow, and the other tab keeps that size.
-    click(cx, "lower-enlarge");
-    assert!(cx.debug_bounds("data-page").is_some() && !step(cx));
-    click(cx, "lower-results");
-    assert!(cx.debug_bounds("results-page").is_some() && !step(cx));
-    // Escape goes back under the workflow, then closes.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(cx.debug_bounds("results-sheet").is_some() && step(cx));
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(cx.debug_bounds("lower-panel").is_none());
-    cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
-    // On the closed names a key does nothing to the chosen step.
-    let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
-    let before = studio.read_with(cx, bytes);
-    studio.update_in(cx, |s, w, c| {
+    studio.update(cx, |s, c| {
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
-        w.focus(&s.sheet.tabs[0].clone(), c);
+        c.notify();
     });
     settle(cx);
-    for key in ["delete", "ctrl-x"] {
-        cx.simulate_keystrokes(key);
-        settle(cx);
-        assert!(studio.read_with(cx, bytes) == before, "{key}");
-        assert!(studio.read_with(cx, |s, _| s.placing.is_none()), "{key}");
+    let snapshot = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        (draft.workflow_bytes(), draft.selected.clone())
+    };
+    let before = studio.read_with(cx, snapshot);
+    let panel = cx.debug_bounds("right-panel-content").unwrap();
+    for selector in ["lower-data", "lower-results"] {
+        click(cx, selector);
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.right() <= panel.left());
+        assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+        assert_eq!(cx.debug_bounds("right-panel-content"), Some(panel));
+        assert!(studio.read_with(cx, snapshot) == before);
     }
-    // Both names stay in the corner.
-    click(cx, "lower-data");
-    assert!(cx.debug_bounds("data-page").is_some() && step(cx));
-    click(cx, "lower-close");
-    assert!(cx.debug_bounds("lower-panel").is_none());
-    // Keys on the flowchart are for the flowchart while the panel is open.
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_none());
+    cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
     click(cx, "lower-results");
-    cx.update(|w, c| {
-        let focus = studio.read(c).focus.clone();
-        w.focus(&focus, c);
-    });
+
+    // Canvas keys keep their usual scope while Results is open.
+    let step = cx.debug_bounds("flowchart-title-trim").unwrap().center();
+    cx.simulate_click(step, Default::default());
     settle(cx);
     studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
+    assert!(studio.read_with(cx, snapshot) == before);
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(cx.debug_bounds("results-sheet").is_some());
 }
 
 #[gpui::test]
-fn a_panel_over_the_flowchart_makes_room_for_the_results(app: &mut TestAppContext) {
-    let (studio, cx) = ran(app, (900., 800.));
-    let open = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
-        studio.update(cx, |s, c| {
-            s.workbench.drawer = Some(Side::Right);
-            c.notify();
-        });
-        settle(cx);
-    };
-    assert!(cx.debug_bounds("results-sheet").is_some());
-    open(&studio, cx);
-    assert!(
-        cx.debug_bounds("results-sheet").is_none(),
-        "control: one of the two"
+fn a_narrow_dock_reopens_results_with_the_workflow_in_sight(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (640., 480.));
+    give(
+        &studio,
+        cx,
+        vec![("first", table(2, 2)), ("second", table(3, 2))],
     );
-    studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
-    give(&studio, cx, vec![("first", table(2, 2))]);
     assert!(cx.debug_bounds("results-sheet").is_some());
+    let before = item(&studio, cx);
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-tabs").is_none());
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+    click(cx, "toggle-properties");
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    let sheet = cx.debug_bounds("right-panel-content").unwrap();
+    assert!(canvas.right() <= sheet.left());
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+    assert_eq!(item(&studio, cx), before);
     studio.update_in(cx, |s, w, c| assert!(s.results_have_keys(w, c)));
 }
 

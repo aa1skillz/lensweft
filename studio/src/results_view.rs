@@ -334,7 +334,7 @@ impl Studio {
                     .min_w_0()
                     .child(
                         div()
-                            .truncate()
+                            .line_clamp(2)
                             .text_size(px(metrics::TITLE))
                             .line_height(px(metrics::TITLE_LINE))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -346,7 +346,7 @@ impl Studio {
                                 .id("run-results-old")
                                 .debug_selector(|| "run-results-old".into())
                                 .tooltip(rail::status_tip(theme, &old))
-                                .truncate()
+                                .line_clamp(2)
                                 .text_size(px(metrics::BODY))
                                 .line_height(px(metrics::BODY_LINE))
                                 .text_color(rgb(theme.muted))
@@ -400,6 +400,8 @@ impl Studio {
                     .id("results-none")
                     .debug_selector(|| "results-none".into())
                     .role(Role::Status)
+                    .px_4()
+                    .whitespace_normal()
                     .text_color(rgb(theme.muted))
                     .child(words),
             );
@@ -459,6 +461,7 @@ impl Studio {
                 locale.label(Msg::Source("What to show", "Phần hiển thị")),
             )
             .flex_none()
+            .flex_wrap()
             .children(pages)
     }
 
@@ -472,7 +475,12 @@ impl Studio {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let list = (self.lower_is_full() || results.items.len() > 1) && !results.items.is_empty();
-        let room = if list { width - list_width } else { width };
+        let stacked = list && width < 420.;
+        let room = if list && !stacked {
+            width - list_width
+        } else {
+            width
+        };
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, theme, cx),
             None => div()
@@ -497,8 +505,9 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .when(stacked, |body| body.flex_col())
             .when(list, |body| {
-                body.child(self.results_list(results, list_width, theme, cx))
+                body.child(self.results_list(results, list_width, stacked, theme, cx))
             })
             .child(viewer.flex_1().min_w_0().min_h_0())
     }
@@ -507,6 +516,7 @@ impl Studio {
         &self,
         results: &Results,
         width: f32,
+        stacked: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -646,14 +656,16 @@ impl Studio {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(width))
-            .h_full()
+            .when_else(
+                stacked,
+                |list| list.w_full().max_h(px(120.)).border_b_1(),
+                |list| list.w(px(width)).h_full().border_r_1(),
+            )
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
             .bg(rgb(theme.panel))
             .p_2()
             .gap(px(2.))
-            .border_r_1()
             .border_color(rgb(theme.border))
             .children(rows)
     }
@@ -885,7 +897,8 @@ impl Studio {
                         div()
                             .flex()
                             .flex_1()
-                            .min_w(px(if compact { 156. } else { 220. }))
+                            .min_w(px(if compact { 148. } else { 220. }))
+                            .min_h_0()
                             .items_center()
                             .gap_2()
                             .child(
@@ -898,28 +911,33 @@ impl Studio {
                             )
                             .child(
                                 div()
-                                    .id("result-heading")
-                                    .tooltip(rail::status_tip(theme, &name))
-                                    .debug_selector(move || selector)
+                                    .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "result-size".into())
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(rgb(theme.muted))
-                                    .text_size(px(metrics::CAPTION))
-                                    .child(caption),
+                                    .child(
+                                        div()
+                                            .id("result-heading")
+                                            .tooltip(rail::status_tip(theme, &name))
+                                            .debug_selector(move || selector)
+                                            .line_clamp(3)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "result-size".into())
+                                            .line_clamp(2)
+                                            .text_color(rgb(theme.muted))
+                                            .text_size(px(metrics::CAPTION))
+                                            .child(caption),
+                                    ),
                             ),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .flex_none()
+                            .max_w_full()
                             .gap_2()
                             .children(separators)
                             .children(save)

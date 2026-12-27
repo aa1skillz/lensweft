@@ -47,14 +47,9 @@ impl Studio {
     /// The keyboard is in the panel, so the keys that change the chosen step
     /// have nothing to do.
     pub(super) fn results_have_keys(&self, window: &Window, cx: &App) -> bool {
-        self.page_open()
-            || (self.lower_split().is_some()
-                && (self.sheet.panel.contains_focused(window, cx)
-                    || self.sheet.edge.is_focused(window)
-                    || self.sheet.enlarge.is_focused(window)
-                    || self.sheet.close.is_focused(window)
-                    || self.sheet.chip.is_focused(window)
-                    || self.sheet.tabs.iter().any(|tab| tab.is_focused(window))))
+        self.lower_split().is_some()
+            && !self.check_open()
+            && self.panel_focus[Panel::Properties as usize].contains_focused(window, cx)
     }
 
     pub(super) fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,7 +105,7 @@ impl Studio {
             self.sheet.full = false;
             // What had the keyboard may not be there in the smaller panel.
             if !self.focus_open_result(window, cx) {
-                window.focus(&self.sheet.enlarge, cx);
+                window.focus(&self.sheet.tabs[1], cx);
             }
             cx.notify();
         } else {
@@ -126,34 +121,39 @@ impl Studio {
         if !self.leave_inline(window, cx) {
             return;
         }
-        let previous = self.lower_tab();
-        if self.in_memory.is_some() || previous == Some(tab) {
+        if self.in_memory.is_some() || self.lower_tab() == Some(tab) {
             return;
         }
+        self.cancel_resize();
         let visible_selection = self.document.editable().and_then(|draft| {
-            let id = format!("node-{}", draft.selected.as_ref()?.as_str());
+            let selected = draft.selected.clone()?;
+            let id = format!("node-{}", selected.as_str());
             let viewport = self.flow_bounds()?;
             self.canvas_controls
                 .borrow()
                 .get(&id)
                 .filter(|card| card.drawn && viewport.contains(&card.bounds.get().center()))?;
-            Some((id, viewport, self.fit_selection_paint(cx)?))
+            Some((selected, id, viewport, self.fit_selection_paint(cx)?))
         });
         match tab {
             Tab::Data => self.toggle_data(window, cx),
             Tab::Results => self.open_results(window, cx),
         }
-        if let Some((id, old_viewport, paint)) = visible_selection
+        if let Some((selected, id, old_viewport, paint)) = visible_selection
             && self.lower_tab() == Some(tab)
         {
             let zoom = self.camera;
             camera::after_designer_layout(window, cx, move |s, w, c| {
                 if s.lower_tab() == Some(tab)
                     && s.camera == zoom
+                    && s.document
+                        .editable()
+                        .and_then(|draft| draft.selected.as_ref())
+                        == Some(&selected)
                     && let Some(viewport) = s.flow_bounds()
                     && viewport.size.width < old_viewport.size.width
-                    && s.canvas_controls.borrow().get(&id).is_some_and(|card| {
-                        card.drawn && !viewport.contains(&card.bounds.get().center())
+                    && s.canvas_controls.borrow().get(&id).is_none_or(|card| {
+                        !card.drawn || !viewport.contains(&card.bounds.get().center())
                     })
                 {
                     s.reveal_camera_selection(&paint, w, c);
@@ -350,6 +350,7 @@ impl Studio {
         if self.lower_tab().is_some() {
             return;
         }
+        self.cancel_resize();
         self.show_properties_tab();
         if !self.workbench.focus && self.workbench.drawer != Some(Side::Right) {
             let size = self.workbench.pref(crate::workbench::Side::Right).size;
@@ -451,6 +452,7 @@ impl Studio {
                 .items_center()
                 .px_4()
                 .gap_2()
+                .min_w_0()
                 .min_h(px(results_sheet::HEAD))
                 .border_b_1()
                 .border_color(rgb(theme.border))
@@ -494,8 +496,6 @@ impl Studio {
             .overflow_hidden()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .border_t_1()
-            .border_color(rgb(theme.border))
             .when(tab == Tab::Results && self.sheet.unread, |sheet| {
                 sheet
                     .capture_any_mouse_down(cx.listener(|s, _, _, _| s.sheet.unread = false))

@@ -46,7 +46,7 @@ impl Studio {
         if self.lower_tab().is_some() && !state.focus {
             // Data and Results share the Properties edge. Their content is
             // wider than Properties and must resize the Canvas at every width.
-            state = state.with_right_dock(414);
+            state = state.with_right_sheet();
         }
         state
     }
@@ -355,16 +355,42 @@ impl Studio {
         self.workbench.drag = None;
     }
 
+    fn sizing_right_sheet(&self, side: Side) -> bool {
+        side == Side::Right && self.lower_tab().is_some()
+    }
+
+    fn resize_state(&self, side: Side) -> State {
+        if self.sizing_right_sheet(side) {
+            self.workbench.with_right_sheet()
+        } else {
+            self.workbench.clone()
+        }
+    }
+
+    fn accept_panel_resize(&mut self, side: Side, next: State) {
+        if self.sizing_right_sheet(side) {
+            self.workbench.keep_right_sheet_resize(next);
+        } else {
+            self.accept_layout(next);
+        }
+    }
+
     fn separator(&self, side: Side, width: i32, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme();
         const HIT: f32 = 9.;
         let gap = crate::workbench::m::GUTTER as f32;
-        let (min, max, _) = side.range();
-        let label = if side == Side::Left {
-            self.locale.label(Msg::ResizeActions)
+        let sheet = self.sizing_right_sheet(side);
+        let (min, max, _) = if sheet {
+            self.workbench.with_right_sheet().panel_range(side)
         } else {
-            self.locale.label(Msg::ResizeProperties)
+            side.range()
         };
+        let label = match (side, sheet) {
+            (Side::Left, _) => Msg::ResizeActions,
+            (_, true) => Msg::Source("Resize right panel", "Đổi độ rộng bảng bên phải"),
+            _ => Msg::ResizeProperties,
+        };
+        let label = self.locale.label(label);
         let help = self.locale.label(Msg::ResizeHelp);
         let active = self.workbench.drag.is_some_and(|d| d.side == side);
         let group = if side == Side::Left {
@@ -375,6 +401,7 @@ impl Studio {
         div()
             .group(group)
             .id(("separator", side as usize))
+            .debug_selector(move || group.into())
             .absolute()
             .top_0()
             .bottom_0()
@@ -426,17 +453,14 @@ impl Studio {
                 }
                 let direction = if side == Side::Left { 1 } else { -1 };
                 let (w, h) = viewport(window);
+                let state = this.resize_state(side);
                 let next = match event.keystroke.key.as_str() {
-                    "left" => this
-                        .workbench
-                        .key_resize_docked(side, -direction, mods.shift, w, h),
-                    "right" => this
-                        .workbench
-                        .key_resize_docked(side, direction, mods.shift, w, h),
-                    "home" | "enter" => this.workbench.reset_size(side),
+                    "left" => state.key_resize_docked(side, -direction, mods.shift, w, h),
+                    "right" => state.key_resize_docked(side, direction, mods.shift, w, h),
+                    "home" | "enter" => state.reset_size(side),
                     _ => return,
                 };
-                this.accept_layout(next);
+                this.accept_panel_resize(side, next);
                 window.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
@@ -451,10 +475,16 @@ impl Studio {
                     }
                     window.focus(&this.separators[side as usize], cx);
                     if event.click_count == 2 {
-                        this.accept_layout(this.workbench.reset_size(side));
+                        let next = this.resize_state(side).reset_size(side);
+                        this.accept_panel_resize(side, next);
                     } else {
                         this.drag_start = event.position.x;
-                        this.workbench = this.workbench.begin_drag(side);
+                        let next = if this.sizing_right_sheet(side) {
+                            this.workbench.begin_right_sheet_drag(width)
+                        } else {
+                            this.workbench.begin_drag(side)
+                        };
+                        this.workbench = next;
                     }
                     cx.notify();
                 }),
@@ -535,7 +565,6 @@ impl Studio {
     }
 
     fn interrupt_resize<E>(&mut self, _: &E, _: &mut Window, cx: &mut Context<Self>) {
-        self.sheet_drag_cancel(cx);
         if self.workbench.drag.is_some() {
             self.cancel_resize();
             cx.notify();
@@ -545,22 +574,22 @@ impl Studio {
     fn resize_move(
         &mut self,
         event: &gpui::MouseMoveEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sheet_drag_move(event, window, cx) {
-            return;
-        }
         let Some(drag) = self.workbench.drag else {
             return;
         };
         if !self.blocked(cx) && event.pressed_button == Some(MouseButton::Left) {
             let delta = f32::from(event.position.x - self.drag_start) as i32;
-            self.workbench = self.workbench.drag_to(if drag.side == Side::Left {
-                delta
-            } else {
-                -delta
-            });
+            let state = self.resize_state(drag.side);
+            self.workbench.drag = state
+                .drag_to(if drag.side == Side::Left {
+                    delta
+                } else {
+                    -delta
+                })
+                .drag;
         } else {
             self.cancel_resize();
         }
@@ -573,9 +602,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sheet_drag_end(cx) {
-            cx.stop_propagation();
-        } else if self.workbench.drag.is_some() {
+        if let Some(drag) = self.workbench.drag {
             let size = window.viewport_size();
             let p = event.position;
             if event.button == MouseButton::Left
@@ -585,7 +612,8 @@ impl Studio {
                 && p.x < size.width
                 && p.y < size.height
             {
-                self.accept_layout(self.workbench.end_drag());
+                let next = self.resize_state(drag.side).end_drag();
+                self.accept_panel_resize(drag.side, next);
             } else {
                 self.cancel_resize();
             }
@@ -1750,6 +1778,16 @@ mod tests {
             bind_keys(c);
             crate::input::bind_keys(c);
         });
+        let settle_dock = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.run_until_parked();
+                test.update(|w, c| {
+                    w.refresh();
+                    w.simulate_next_frame(c);
+                    w.draw(c).clear(c);
+                });
+            }
+        };
         for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 640., 480.)] {
             let (studio, test) = mount_condition_designer(app, locale, width, height, "alt-1");
             let click = |test: &mut VisualTestContext, selector| {
@@ -1761,7 +1799,7 @@ mod tests {
                     "{selector}: {bounds:?}"
                 );
                 test.simulate_click(bounds.center(), Default::default());
-                draw_condition_designer(test);
+                settle_dock(test);
             };
             let draft = |test: &mut VisualTestContext| {
                 studio.read_with(test, |s, _| {
@@ -1794,7 +1832,7 @@ mod tests {
                 let paint = s.fit_selection_paint(c).unwrap();
                 s.reveal_camera_selection(&paint, w, c);
             });
-            draw_condition_designer(test);
+            settle_dock(test);
 
             let selected_is_visible = |test: &mut VisualTestContext| {
                 let canvas = test.debug_bounds("designer-scroll").unwrap();
@@ -1846,7 +1884,7 @@ mod tests {
                         ));
                         c.notify();
                     });
-                    draw_condition_designer(test);
+                    settle_dock(test);
                     let offset = studio.read_with(test, |s, _| s.scroll.offset());
                     if width == 640. {
                         assert!(offset.x < px(0.) || offset.y < px(0.));
@@ -1861,7 +1899,7 @@ mod tests {
             }
 
             test.simulate_keystrokes("right enter");
-            draw_condition_designer(test);
+            settle_dock(test);
             test.update(|w, c| {
                 let s = studio.read(c);
                 assert!(s.lower_tab().is_none());
@@ -1869,18 +1907,18 @@ mod tests {
             });
             click(test, "lower-data");
             test.simulate_keystrokes("f5");
-            draw_condition_designer(test);
+            settle_dock(test);
             assert!(test.debug_bounds("check-panel").is_some());
             click(test, "check-close");
             click(test, "lower-data");
             test.simulate_resize(size(px(728.), px(568.)));
-            draw_condition_designer(test);
+            settle_dock(test);
             let sheet = test.debug_bounds("right-panel-content").unwrap();
             assert!(test.debug_bounds("designer-scroll").unwrap().right() <= sheet.left());
             test.simulate_resize(size(px(width), px(height)));
-            draw_condition_designer(test);
+            settle_dock(test);
             test.simulate_keystrokes("ctrl-alt-b");
-            draw_condition_designer(test);
+            settle_dock(test);
             assert!(test.debug_bounds("right-panel-tabs").is_none());
             assert!(test.debug_bounds("lower-data").is_none());
             assert!(test.debug_bounds("lower-results").is_none());

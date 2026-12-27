@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod regressions;
 
+const RIGHT_SHEET: (i32, i32, i32) = (310, 584, 544);
+
 pub mod m {
     pub const RAIL: i32 = 78;
     pub const RAIL_COMPACT: i32 = 48;
@@ -130,6 +132,8 @@ pub struct State {
     /// workflow visible at compact widths instead of turning the panel into an
     /// overlay. The preference itself remains the user's Properties width.
     pub right_dock: bool,
+    right_sheet: bool,
+    right_sheet_width: i32,
     pub drawer: Option<Side>,
     pub drag: Option<Drag>,
     pub persisted: u32,
@@ -144,6 +148,8 @@ impl Default for State {
             }),
             focus: false,
             right_dock: false,
+            right_sheet: false,
+            right_sheet_width: RIGHT_SHEET.2,
             drawer: None,
             drag: None,
             persisted: 0,
@@ -216,12 +222,39 @@ impl State {
         }
         n
     }
+    pub(crate) fn with_right_sheet(&self) -> Self {
+        let mut next = self.with_right_dock(self.pref(Side::Right).size);
+        next.right_sheet = true;
+        next
+    }
+
+    pub(crate) fn keep_right_sheet_resize(&mut self, resized: Self) {
+        self.right_sheet_width = resized.right_sheet_width;
+        self.drag = resized.drag;
+    }
+
+    pub(crate) fn panel_range(&self, side: Side) -> (i32, i32, i32) {
+        if self.right_sheet && side == Side::Right {
+            RIGHT_SHEET
+        } else {
+            side.range()
+        }
+    }
+
+    fn preferred_width(&self, side: Side) -> i32 {
+        if self.right_sheet && side == Side::Right {
+            self.right_sheet_width
+        } else {
+            self.pref(side).size
+        }
+    }
+
     fn size(&self, s: Side) -> i32 {
         let live = match self.drag {
             Some(d) if d.side == s => d.live,
-            _ => self.pref(s).size,
+            _ => self.preferred_width(s),
         };
-        let (lo, hi, _) = s.range();
+        let (lo, hi, _) = self.panel_range(s);
         live.clamp(lo, hi)
     }
 
@@ -490,34 +523,48 @@ impl State {
     }
     pub fn begin_drag(&self, s: Side) -> State {
         let mut n = self.clone();
-        let o = n.pref(s).size;
         n.drag = Some(Drag {
             side: s,
-            origin: o,
-            live: o,
+            origin: n.preferred_width(s),
+            live: n.preferred_width(s),
         });
         n
     }
+
+    pub(crate) fn begin_right_sheet_drag(&self, width: i32) -> Self {
+        let mut n = self.clone();
+        n.drag = Some(Drag {
+            side: Side::Right,
+            origin: width,
+            live: width,
+        });
+        n
+    }
+
     pub fn drag_to(&self, delta: i32) -> State {
         let mut n = self.clone();
-        if let Some(d) = n.drag.as_mut() {
-            let (lo, hi, _) = d.side.range();
-            d.live = (d.origin + delta).clamp(lo, hi);
+        if let Some(drag) = n.drag {
+            let (lo, hi, _) = n.panel_range(drag.side);
+            n.drag = Some(Drag {
+                live: (drag.origin + delta).clamp(lo, hi),
+                ..drag
+            });
         }
         n
     }
+
     pub fn end_drag(&self) -> State {
         let mut n = self.clone();
-        if let Some(d) = n.drag.take() {
-            n.prefs[d.side.idx()].size = d.live;
-            if d.live != d.origin {
-                n.persisted += 1;
-            }
+        if let Some(d) = n.drag.take()
+            && d.live != d.origin
+        {
+            n = n.with_panel_size(d.side, d.live);
         }
         n
     }
-    fn step_panel_size(s: Side, start: i32, dir: i32, large: bool) -> i32 {
-        let (lo, hi, _) = s.range();
+
+    fn step_panel_size(&self, s: Side, start: i32, dir: i32, large: bool) -> i32 {
+        let (lo, hi, _) = self.panel_range(s);
         let step = if large {
             m::KEY_STEP_LARGE
         } else {
@@ -528,7 +575,9 @@ impl State {
 
     fn with_panel_size(&self, s: Side, size: i32) -> State {
         let mut n = self.clone();
-        if size != n.pref(s).size {
+        if self.right_sheet && s == Side::Right {
+            n.right_sheet_width = size;
+        } else if size != n.pref(s).size {
             n.prefs[s.idx()].size = size;
             n.persisted += 1;
         }
@@ -537,7 +586,7 @@ impl State {
 
     #[cfg(test)]
     pub fn key_resize(&self, s: Side, dir: i32, large: bool) -> State {
-        self.with_panel_size(s, Self::step_panel_size(s, self.pref(s).size, dir, large))
+        self.with_panel_size(s, self.step_panel_size(s, self.pref(s).size, dir, large))
     }
 
     pub fn key_resize_docked(&self, s: Side, dir: i32, large: bool, w: i32, h: i32) -> State {
@@ -547,7 +596,7 @@ impl State {
         }
         // Start at the width that currently has keyboard focus. The saved
         // width can be larger while the canvas minimum compresses its dock.
-        let next = Self::step_panel_size(s, current.size, dir, large);
+        let next = self.step_panel_size(s, current.size, dir, large);
         let candidate = self.with_panel_size(s, next).solve_r4(w, h).panel(s);
         // A blocked or imperceptible step must never write a preference the
         // user didn't see. Commit only the effective accepted width.
@@ -558,13 +607,7 @@ impl State {
         }
     }
     pub fn reset_size(&self, s: Side) -> State {
-        let mut n = self.clone();
-        let d = s.range().2;
-        if n.pref(s).size != d {
-            n.prefs[s.idx()].size = d;
-            n.persisted += 1;
-        }
-        n
+        self.with_panel_size(s, self.panel_range(s).2)
     }
     /// HO1-F2/F3: call when the client size changes (before the next solve).
     /// Cancels a separator drag whose side is no longer docked (no write) and
