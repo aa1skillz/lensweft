@@ -122,9 +122,7 @@ fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
 }
 
 #[gpui::test]
-fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(
-    app: &mut TestAppContext,
-) {
+fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut TestAppContext) {
     let (studio, cx, _) = log_with_team(app);
     click(cx, "edit-message");
     cx.simulate_keystrokes("ctrl-a");
