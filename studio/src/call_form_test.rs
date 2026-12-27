@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{EntityInputHandler, TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{OpenedWorkflow, decode};
 use serde_json::{Value, json};
 
@@ -116,8 +116,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     draw(cx);
 }
 
-#[gpui::test]
-fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppContext) {
+fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(|cx| {
         crate::ui::init_studio_kit(cx);
         bind_keys(cx);
@@ -126,7 +125,6 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.simulate_accessibility_activation();
-    let original = call(&fixture());
     studio.update_in(cx, |studio, window, cx| {
         studio.replace_document(Document::Editable(Box::new(fixture())), "", window, cx);
         studio.document.editable_mut().unwrap().selected = Some(id("call"));
@@ -134,6 +132,14 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
         cx.notify();
     });
     draw(cx);
+
+    (studio, cx)
+}
+
+#[gpui::test]
+fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app);
+    let original = call(&fixture());
 
     click(cx, "edit-call-inputs");
     click(cx, "call-control-in-text-variable");
@@ -189,5 +195,160 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     studio.read_with(cx, |studio, _| {
         let (inputs, _) = call(studio.document.editable().unwrap());
         assert_eq!(inputs[&id("in-text")], Input::Variable(id("backup")));
+    });
+}
+
+fn field(studio: &Studio, port: &str) -> Entity<TextInput> {
+    let Phase::Call(form) = &studio.picker.as_ref().unwrap().phase else {
+        panic!("open Call form");
+    };
+    form.ports
+        .iter()
+        .find(|p| p.id.as_str() == port)
+        .unwrap()
+        .field
+        .clone()
+        .unwrap()
+}
+
+#[gpui::test]
+fn call_form_composes_two_text_ports_and_applies_and_undoes_once(app: &mut TestAppContext) {
+    use MessagePart::{Literal, Text};
+
+    let (studio, cx) = mount(app);
+    let original = call(&fixture());
+    click(cx, "edit-call-inputs");
+    assert!(cx.debug_bounds("call-text-in-mixed-chip-1").is_some());
+    click(cx, "call-text-in-mixed-chip-1");
+    cx.simulate_input(" Ω");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("Đội");
+    draw(cx);
+
+    click(cx, "call-control-in-text-fixed");
+    cx.simulate_input("A");
+    cx.simulate_input("{");
+    cx.simulate_input("tea");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-choice-0").is_some());
+    assert!(cx.debug_bounds("call-text-in-text-choice-2").is_none());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-choice-0").is_none());
+    cx.simulate_input("B");
+    cx.simulate_keystrokes("left tab enter");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-choice-0").is_some());
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.simulate_input(" / ");
+    cx.simulate_input("{");
+    cx.simulate_input("team");
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-chip-1").is_some());
+    cx.simulate_keystrokes("backspace");
+    draw(cx);
+    assert!(cx.debug_bounds("call-text-in-text-chip-1").is_none());
+    cx.simulate_input("{");
+    cx.simulate_input("team");
+    draw(cx);
+    click(cx, "call-text-in-text-choice-0");
+
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), original);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    click(cx, "commit-insert");
+    let applied = studio.read_with(cx, |studio, _| {
+        assert!(studio.picker.is_none());
+        let draft = studio.document.editable().unwrap();
+        let (inputs, outputs) = call(draft);
+        assert_eq!(
+            inputs[&id("in-text")],
+            Input::TextParts(vec![
+                Literal("A{tea".into()),
+                Text(id("team")),
+                Literal(" / ".into()),
+                Text(id("team")),
+                Literal("B".into()),
+            ])
+        );
+        assert_eq!(
+            inputs[&id("in-mixed")],
+            Input::TextParts(vec![
+                Text(id("team")),
+                Literal(
+                    "{Team} Ω
+Đội"
+                    .into()
+                ),
+            ])
+        );
+        assert_eq!(outputs, original.1);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        (inputs, outputs)
+    });
+    click(cx, "edit-call-inputs");
+    assert!(cx.debug_bounds("call-text-in-text-chip-1").is_some());
+    click(cx, "commit-insert");
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), applied);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+    studio.update_in(cx, |studio, window, cx| {
+        studio.execute(palette::Command::Undo, window, cx);
+    });
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), original);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+}
+
+#[gpui::test]
+fn call_form_retires_stale_text_query_and_ime_then_can_cancel(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app);
+    let original = call(&fixture());
+    click(cx, "edit-call-inputs");
+    click(cx, "call-control-in-text-fixed");
+    cx.simulate_input("A");
+    cx.simulate_input("{");
+    cx.simulate_input("tea");
+    draw(cx);
+    let (input, stale) = studio.read_with(cx, |studio, cx| {
+        let input = field(studio, "in-text");
+        let stale = studio.call_text(&input, cx).unwrap().visit();
+        (input, stale)
+    });
+    cx.simulate_keystrokes("home");
+    studio.update_in(cx, |studio, window, cx| {
+        studio.change_call_text(log_parts::Change::Pick(0), &input, &stale, window, cx);
+        assert_eq!(input.read(cx).value(), "A{tea");
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "Độ", None, window, cx);
+        });
+    });
+    draw(cx);
+    cx.simulate_keystrokes("enter escape");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |studio, cx| {
+        assert!(studio.picker.is_some());
+        assert!(input.read(cx).is_composing());
+        assert_eq!(call(studio.document.editable().unwrap()), original);
+    });
+    studio.update_in(cx, |_, window, cx| {
+        input.update(cx, |input, cx| input.unmark_text(window, cx));
+    });
+    draw(cx);
+    click(cx, "cancel-insert");
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.picker.is_none());
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(call(draft), original);
+        assert_eq!(draft.editor().undo_depth(), 0);
     });
 }
