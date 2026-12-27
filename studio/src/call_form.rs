@@ -699,13 +699,11 @@ impl Studio {
             .into_any_element()
     }
 
-    pub(super) fn call_fields(
-        &self,
-        form: &CallForm,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        div()
+    pub(super) fn call_fields(&self, form: &CallForm, theme: Theme, cx: &Context<Self>) -> Div {
+        let overflow = form.scroll.max_offset().y >= px(1.);
+        let after_layout = form.scroll.clone();
+        let owner = cx.entity().downgrade();
+        let fields = div()
             .id("call-inputs")
             .debug_selector(|| "call-inputs".into())
             .flex()
@@ -714,9 +712,11 @@ impl Studio {
             .overflow_y_scroll()
             .track_scroll(&form.scroll)
             .p_3()
-            .gap_3()
+            .when(!form.ports.is_empty(), |pane| pane.pb_2())
+            .gap_2()
             .child(
                 div()
+                    .mb_1()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(form.title.clone()),
             )
@@ -733,6 +733,46 @@ impl Studio {
                     .iter()
                     .enumerate()
                     .map(|(index, port)| self.call_port(form, index, port, theme, cx)),
+            );
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(fields)
+            .when(overflow, |body| {
+                // Use the existing 12 DIP padding, leaving 4 DIP for focus rings.
+                body.child(
+                    div()
+                        .id("call-scrollbar")
+                        .debug_selector(|| "call-scrollbar".into())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(8.))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .child(
+                            Parts::new(theme, Density::Compact)
+                                .scrollbar("call-scrollbar-thumb".into(), form.scroll.clone()),
+                        ),
+                )
+            })
+            .child(
+                // GPUI measures the scroll range in prepaint. Redraw when
+                // opening, resizing or editing changes whether the bar fits.
+                canvas(
+                    move |_, w, _| {
+                        if (after_layout.max_offset().y >= px(1.)) != overflow {
+                            w.on_next_frame(move |_, app| {
+                                let _ = owner.update(app, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size(px(0.)),
             )
     }
 
@@ -769,7 +809,8 @@ impl Studio {
         };
         div()
             .id(format!("call-port-{}", port.id.as_str()))
-            .flex().flex_col().flex_none().gap_1()
+            // A focus reveal may align this row with the bottom of the viewport.
+            .flex().flex_col().flex_none().gap_1().pb_1()
             .child(div().flex().gap_2().justify_between()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(port.name.clone()))
                 .child(div().text_color(rgb(theme.muted)).child(variables::type_label(port.ty))))
@@ -921,6 +962,7 @@ impl Studio {
         };
         picker.error = None;
         window.focus(&next, cx);
+        form.reveal_focus(window, cx);
         cx.notify();
     }
 }

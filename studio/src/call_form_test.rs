@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{EntityInputHandler, TestAppContext, VisualTestContext};
+use gpui::{EntityInputHandler, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{OpenedWorkflow, decode};
 use serde_json::{Value, json};
 
@@ -260,6 +260,108 @@ fn form(studio: &Studio) -> &CallForm {
         panic!("open Call form");
     };
     form
+}
+
+#[gpui::test]
+fn call_form_compact_scrolls_by_wheel_and_reveals_final_keyboard_control(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture());
+    click(cx, "edit-call-inputs");
+    assert!(cx.debug_bounds("call-scrollbar").is_none());
+
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+    let viewport = cx.debug_bounds("call-inputs").unwrap();
+    let rail = cx.debug_bounds("call-scrollbar").unwrap();
+    assert_eq!(rail.top(), viewport.top());
+    assert_eq!(rail.bottom(), viewport.bottom());
+    assert_eq!(rail.right(), viewport.right());
+    let cancel = cx.debug_bounds("cancel-insert").unwrap();
+    let apply = cx.debug_bounds("commit-insert").unwrap();
+    for button in [cancel, apply] {
+        assert!(button.top() >= viewport.bottom() && button.bottom() <= px(430.));
+    }
+
+    let final_unset = "call-control-in-flag-unset";
+    assert!(cx.debug_bounds(final_unset).unwrap().bottom() > viewport.bottom());
+    for delta in [-500., 500.] {
+        cx.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        draw(cx);
+        let offset = studio.read_with(cx, |studio, _| form(studio).scroll.offset().y);
+        if delta < 0. {
+            assert!(offset < px(0.));
+            assert!(cx.debug_bounds(final_unset).unwrap().bottom() <= viewport.bottom());
+        } else {
+            assert_eq!(offset, px(0.));
+        }
+    }
+
+    let (steps, last_fixed) = studio.read_with(cx, |studio, cx| {
+        let form = form(studio);
+        let last = &form.ports.last().unwrap().fixed;
+        let index = form
+            .controls(cx)
+            .iter()
+            .position(|stop| stop == last)
+            .unwrap();
+        (index, last.clone())
+    });
+    for _ in 0..steps {
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+    }
+    assert!(cx.update(|window, _| last_fixed.is_focused(window)));
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    cx.update(|window, cx| {
+        let form = form(studio.read(cx));
+        assert!(form.ports.last().unwrap().boolean_focus[1].is_focused(window));
+        assert!(form.scroll.offset().y < px(0.));
+    });
+    let focused = cx.debug_bounds("call-control-in-flag-true").unwrap();
+    let clearance = px(metrics::FOCUS * 2.);
+    assert!(focused.top() - clearance >= viewport.top());
+    assert!(focused.bottom() + clearance <= viewport.bottom());
+    assert!(focused.right() + clearance <= rail.left());
+
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(cx.update(|window, cx| {
+        studio
+            .read(cx)
+            .picker
+            .as_ref()
+            .unwrap()
+            .cancel
+            .is_focused(window)
+    }));
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(cx.update(|window, cx| {
+        studio
+            .read(cx)
+            .picker
+            .as_ref()
+            .unwrap()
+            .submit
+            .is_focused(window)
+    }));
+    assert_eq!(cx.debug_bounds("cancel-insert"), Some(cancel));
+    assert_eq!(cx.debug_bounds("commit-insert"), Some(apply));
+
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(cx);
+    assert!(cx.debug_bounds("call-scrollbar").is_none());
+    studio.read_with(cx, |studio, _| {
+        let scroll = &form(studio).scroll;
+        assert_eq!(scroll.max_offset().y, px(0.));
+        assert_eq!(scroll.offset().y, px(0.));
+    });
 }
 
 #[gpui::test]
