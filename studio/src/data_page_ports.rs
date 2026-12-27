@@ -1,7 +1,7 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{PromptButton, PromptLevel};
+use gpui::{Modifiers, PromptButton, PromptLevel};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
