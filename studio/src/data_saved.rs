@@ -459,7 +459,7 @@ impl Studio {
             Some(_) => say(
                 locale,
                 "Runs use this value when a step needs the input. It is saved in the workflow file, so never put a password here.",
-                "Lượt chạy dùng giá trị này khi có bước cần đầu vào. Giá trị nằm trong tệp quy trình, nên đừng nhập mật khẩu.",
+                "Lượt chạy dùng giá trị này khi có bước cần đầu vào. Giá trị nằm trong tệp quy trình, nên đừng để mật khẩu ở đây.",
             ),
             None => say(
                 locale,
