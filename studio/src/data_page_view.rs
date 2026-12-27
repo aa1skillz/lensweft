@@ -222,14 +222,13 @@ impl Studio {
                         .border_color(rgb(theme.border))
                 })
                 .child(self.data_head(page, theme, cx))
-                .child(self.add_port_buttons(page, theme, cx))
                 .children(self.data_new_line(page, theme, cx))
                 .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
                 .when(page.naming.is_none(), |list| {
                     let manage = Parts::new(theme, Density::Compact)
                         .button(
                             "data-manage",
-                            Button::Quiet,
+                            Button::Icon,
                             say(locale, "Manage data…", "Quản lý dữ liệu…"),
                             Some(Icon::Settings),
                         )
@@ -240,10 +239,14 @@ impl Studio {
                         div()
                             .flex()
                             .flex_none()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
                             .px_2()
                             .py_1()
                             .border_t_1()
                             .border_color(rgb(theme.border))
+                            .children(self.add_port_buttons(page, theme, cx))
                             .child(in_memory_run::pressed(manage, cx, |s, w, c| {
                                 if !s.saved_value_holds(w, c) {
                                     s.open_variables(w, c);
@@ -1106,14 +1109,8 @@ impl Studio {
             let facts = page.look.facts.get(at)?.as_ref()?;
             Some(self.data_chosen_column(page, &page.look.names[at], facts, theme, cx))
         });
-        let document = draft.document();
-        let uses = uses(document);
+        let uses = uses(draft.document());
         let uses = uses.get(&variable.id);
-        let input_readers = document.input_used_by(&variable.id).map(|ids| {
-            ids.into_iter()
-                .filter_map(|id| draft.node(id))
-                .collect::<Vec<_>>()
-        });
         let mut around = div()
             .flex()
             .flex_col()
@@ -1129,9 +1126,7 @@ impl Studio {
             ),
             (
                 say(locale, "Used by", "Được dùng bởi"),
-                input_readers
-                    .as_ref()
-                    .or_else(|| uses.map(|uses| &uses.readers)),
+                uses.map(|uses| &uses.readers),
                 "data-by",
             ),
         ];

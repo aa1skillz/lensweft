@@ -153,8 +153,17 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
         );
         assert_eq!(draft.editor().undo_depth(), 1);
         let list = &page.scroll[0];
-        // Three section headings precede the last row.
-        let row = list.bounds_for_item(page.items.len() + 2).unwrap();
+        let all = listed(draft);
+        let at = all
+            .iter()
+            .position(|variable| variable.id == added.id)
+            .unwrap();
+        let mut groups = all[..=at]
+            .iter()
+            .map(|variable| part(draft.document(), variable))
+            .collect::<Vec<_>>();
+        groups.dedup();
+        let row = list.bounds_for_item(at + groups.len()).unwrap();
         assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
     });
     keys(cx, "ctrl-z");
@@ -922,6 +931,7 @@ fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut Te
     settle(cx);
     click(cx, "lower-data");
     click(cx, "data-add-input");
+    assert!(cx.debug_bounds("data-port-form").is_some());
     assert!(says(cx, "Required until you set a saved value in Data."));
     cx.simulate_input("Approved");
     settle(cx);
@@ -1033,4 +1043,49 @@ fn app_prompt_and_input(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         draft.workflow_draft_mut().dispatch(command).unwrap();
     });
     settle(cx);
+}
+
+#[gpui::test]
+fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-delete-port");
+    assert!(says(cx, "No step uses it."));
+    studio.update_in(cx, |s, _, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let document = draft.document();
+        let command = lensweft_editor::Command::RenameVariable {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            variable: id("note"),
+            name: "Review note".into(),
+        };
+        draft.workflow_draft_mut().dispatch(command).unwrap();
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "prompt-answer-1");
+    assert!(says(cx, "The draft changed while the dialog was open."));
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Review note Text Input")
+    );
+    click(cx, "data-delete-port");
+    assert!(says(cx, "Delete input “Review note”?"));
+    click(cx, "prompt-answer-1");
+    assert!(
+        !named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Review note Text Input")
+    );
+    keys(cx, "ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables()[1].id, id("note"));
+        assert_eq!(draft.document().variables()[1].name, "Review note");
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
 }

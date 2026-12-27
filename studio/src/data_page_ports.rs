@@ -81,21 +81,24 @@ fn output_name(document: &WorkflowDocument, base: &str) -> String {
 }
 
 impl Studio {
-    pub(super) fn add_port_buttons(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn add_port_buttons(
+        &self,
+        page: &Page,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> [Stateful<Div>; 2] {
         let p = Parts::new(theme, Density::Compact);
-        div().flex().flex_wrap().gap_1().px_3().pb_2().children(
-            [
-                (Port::Input, "data-add-input"),
-                (Port::Output, "data-add-output"),
-            ]
-            .map(|(port, id)| {
-                let button = p
-                    .button(id, Button::Quiet, port.title(self.locale), Some(Icon::Plus))
-                    .debug_selector(move || id.into())
-                    .track_focus(&page.add_ports[port.index()]);
-                in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
-            }),
-        )
+        [
+            (Port::Input, "data-add-input"),
+            (Port::Output, "data-add-output"),
+        ]
+        .map(|(port, id)| {
+            let button = p
+                .button(id, Button::Quiet, port.title(self.locale), Some(Icon::Plus))
+                .debug_selector(move || id.into())
+                .track_focus(&page.add_ports[port.index()]);
+            in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
+        })
     }
 
     fn begin_add_port(&mut self, port: Port, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,7 +218,10 @@ impl Studio {
                     false,
                 );
                 self.reveal_created_data(&id, window, cx);
-                self.show_detail(true, window, cx);
+                if !matches!(port, Port::Input) || !lensweft_editor::SavedValue::TYPES.contains(&ty)
+                {
+                    self.show_detail(true, window, cx);
+                }
                 return;
             }
             Err(DraftEditError::Edit(EditError::InvalidVariableName)) if name.is_empty() => {
@@ -311,6 +317,7 @@ impl Studio {
             .key_context("StepName")
             .role(Role::Group)
             .aria_label(form.port.title(locale))
+            .aria_description(help)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -412,15 +419,10 @@ impl Studio {
         let usages = (variable.scope == Scope::Output).then(|| uses(document));
         let output = usages.as_ref().and_then(|items| items.get(id));
         let input = document.input_used_by(id);
-        let readers: Vec<_> = match input {
-            Some(ids) => ids.into_iter().filter_map(|id| draft.node(id)).collect(),
-            None => output
-                .into_iter()
-                .flat_map(|u| u.readers.iter().copied())
-                .collect(),
-        };
+        let readers = output.map(|u| u.readers.as_slice()).unwrap_or_default();
         let writers = output.map(|u| u.writers.as_slice()).unwrap_or_default();
-        let steps = |nodes: &[&Node]| {
+        let count = input.as_ref().map_or(readers.len(), Vec::len);
+        let steps = |nodes: &[&Node], total: usize| {
             let mut titles = nodes
                 .iter()
                 .take(4)
@@ -429,18 +431,24 @@ impl Studio {
                     format!("#{number} {}", draft.localized_title(node, locale))
                 })
                 .collect::<Vec<_>>();
-            if nodes.len() > 4 {
-                titles.push(format!("+{}", nodes.len() - 4));
+            if total > titles.len() {
+                titles.push(format!("+{}", total - titles.len()));
             }
             titles.join(" · ")
         };
-        let mut detail = if readers.is_empty() {
+        let input_steps = input.map(|ids| {
+            ids.into_iter()
+                .take(4)
+                .filter_map(|id| draft.node(id))
+                .collect::<Vec<_>>()
+        });
+        let mut detail = if count == 0 {
             say(locale, "No step uses it.", "Chưa có bước nào dùng.").to_owned()
         } else {
             format!(
                 "{}\n{}",
                 say(locale, "Used by", "Được dùng bởi"),
-                steps(&readers)
+                steps(input_steps.as_deref().unwrap_or(readers), count)
             )
         };
         let refused = match draft.workflow_draft().would_take(command.clone()) {
@@ -456,7 +464,7 @@ impl Studio {
             detail.push_str(&format!(
                 "\n\n{}\n{}\n{}",
                 say(locale, "Filled by", "Được ghi bởi"),
-                steps(writers),
+                steps(writers, writers.len()),
                 say(
                     locale,
                     "The value stays in Data and the steps keep using it.",

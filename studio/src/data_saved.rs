@@ -8,6 +8,7 @@ use lensweft_editor::{Command as Edit, EditError, SavedValue};
 use view::say;
 
 pub(super) struct SavedField {
+    pin: DraftPin,
     id: Id,
     ty: Scalar,
     /// What the file has now.
@@ -116,7 +117,11 @@ impl Studio {
     /// The field of the chosen one. The same one stays while its value does, so
     /// what is being typed is never lost to a change somewhere else.
     pub(super) fn open_saved_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(draft), Some(page)) = (self.document.editable(), self.data.0.as_ref()) else {
+        let (Some(pin), Some(draft), Some(page)) = (
+            DraftPin::current(self),
+            self.document.editable(),
+            self.data.0.as_mut(),
+        ) else {
             return;
         };
         let document = draft.document();
@@ -133,8 +138,14 @@ impl Studio {
             return;
         };
         let was = document.saved_value(&variable.id).cloned();
-        let old = page.saved.as_ref().filter(|old| old.is_of(&variable.id));
-        if old.is_some_and(|old| old.was == was && old.locale == self.locale) {
+        let mut old = page.saved.as_mut().filter(|old| old.is_of(&variable.id));
+        if let Some(old) = old
+            .as_mut()
+            .filter(|old| old.was == was && old.locale == self.locale)
+        {
+            if !old.pending(cx) {
+                old.pin = pin;
+            }
             return;
         }
         let keys = old.is_some_and(|old| old.first(cx).is_focused(window));
@@ -169,6 +180,7 @@ impl Studio {
         let changed = cx.observe(&input, |_, _, cx| cx.notify());
         let stop = || cx.focus_handle().tab_stop(true);
         let field = SavedField {
+            pin,
             id: variable.id.clone(),
             ty: variable.ty,
             was,
@@ -256,6 +268,7 @@ impl Studio {
         field.refused = None;
         let input = field.input.clone();
         input.update(cx, |input, cx| input.restore_value(&text, window, cx));
+        self.open_saved_field(window, cx);
         cx.notify();
         true
     }
@@ -278,10 +291,19 @@ impl Studio {
         if self.blocked(cx) {
             return true;
         }
-        let field = self.data.0.as_ref().and_then(|page| page.saved.as_ref());
-        let Some(variable) = field.map(|field| field.id.clone()) else {
+        let Some(field) = self.data.0.as_ref().and_then(|page| page.saved.as_ref()) else {
             return true;
         };
+        if !field.pin.same_steps(self) {
+            return self.refuse_saved_value(
+                Msg::Source(
+                    "The workflow changed. Press Esc and edit the value again.",
+                    "Quy trình đã thay đổi. Nhấn Esc rồi sửa lại giá trị.",
+                ),
+                cx,
+            );
+        }
+        let variable = field.id.clone();
         let Some(draft) = self.document.editable_mut() else {
             return true;
         };
@@ -342,6 +364,7 @@ impl Studio {
         let text = field.was.as_ref().map(typed).unwrap_or_default();
         let (input, id) = (field.input.clone(), field.id.clone());
         input.update(cx, |input, cx| input.restore_value(&text, window, cx));
+        self.open_saved_field(window, cx);
         self.back_to_the_item(&id, window, cx);
         cx.notify();
     }

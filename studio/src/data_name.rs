@@ -51,7 +51,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !self.data_open() {
+        if self.blocked(cx) || !self.data_open() || self.saved_value_holds(window, cx) {
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
