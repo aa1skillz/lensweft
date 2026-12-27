@@ -102,14 +102,21 @@ fn ledger_roots_identical_across_engines() {
         std::env::set_var("F4D_HASH_ENGINE", e);
         let (_c2, report) =
             DCoordinator::start_epoch(&dir, &mut db, EpochCheck::FullRelational, None).unwrap();
-        assert_eq!(
-            report.rehash.engine,
-            if e == "mb8" && !std::arch::is_x86_feature_detected!("avx2") {
-                "mb4"
-            } else {
-                e
+        let expected_engine = {
+            #[cfg(target_arch = "x86_64")]
+            {
+                if e == "mb8" && !std::arch::is_x86_feature_detected!("avx2") {
+                    "mb4"
+                } else {
+                    e
+                }
             }
-        );
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                "sha2"
+            }
+        };
+        assert_eq!(report.rehash.engine, expected_engine);
         assert!(report.rehash.files > 0);
     }
     std::env::remove_var("F4D_HASH_ENGINE");
