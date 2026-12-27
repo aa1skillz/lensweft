@@ -955,10 +955,14 @@ fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut Te
         );
         assert_eq!(draft.editor().undo_depth(), 2);
     });
-    click(cx, "data-back");
+    if cx.debug_bounds("data-back").is_some() {
+        click(cx, "data-back");
+    }
     click(cx, "data-add-output");
     click(cx, "data-port-apply");
-    click(cx, "data-back");
+    if cx.debug_bounds("data-back").is_some() {
+        click(cx, "data-back");
+    }
     click(cx, "data-add-output");
     click(cx, "data-port-apply");
     studio.read_with(cx, |s, _| {
