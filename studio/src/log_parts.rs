@@ -659,9 +659,10 @@ impl Studio {
         &self,
         form: &Insert,
         theme: Theme,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Div {
-        self.text_parts_controls(
+        self.render_text_parts(
             &form.editor,
             &form.input,
             |part| {
@@ -673,6 +674,7 @@ impl Studio {
                     .unwrap_or_default()
             },
             theme,
+            compact,
             cx,
         )
     }
@@ -682,14 +684,16 @@ impl Studio {
         edit: &MessageEdit,
         draft: &Draft,
         theme: Theme,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let log = edit.log.as_ref()?;
-        let panel = self.text_parts_controls(
+        let panel = self.render_text_parts(
             log,
             &edit.input,
             |part| name(draft, part, self.locale),
             theme,
+            compact,
             cx,
         );
         Some(self.log_preview(panel, log, edit.input.read(cx), draft, theme))
@@ -701,6 +705,18 @@ impl Studio {
         input: &Entity<TextInput>,
         label_part: impl Fn(&Part) -> String,
         theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.render_text_parts(log, input, label_part, theme, false, cx)
+    }
+
+    fn render_text_parts(
+        &self,
+        log: &Editor,
+        input: &Entity<TextInput>,
+        label_part: impl Fn(&Part) -> String,
+        theme: Theme,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Div {
         let field = input.read(cx);
@@ -774,6 +790,14 @@ impl Studio {
             }
             list
         });
+        // Give the list its own row in a compact form. The header, chips and
+        // footer occupy the same narrow column, so an overlay could cover them.
+        let (inline, popover) = if compact {
+            (popover, None)
+        } else {
+            (None, popover)
+        };
+        let inline_open = inline.is_some();
         let reveal = log.reveal_slot.as_ref();
         let place = (popover.is_some() || reveal.is_some()).then(|| {
             place_choices(
@@ -783,12 +807,22 @@ impl Studio {
             )
         });
         let field_view = if log.port.is_none() {
-            div()
+            let slot = div()
                 .debug_selector(|| "log-text-slot".into())
-                .relative()
-                .child(input.clone())
-                .children(place)
-                .into_any_element()
+                .child(input.clone());
+            if let Some(list) = inline {
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(slot)
+                    .child(list.max_w(px(248.)).max_h(px(3. * metrics::BUTTON + 10.)))
+                    .children(place)
+                    .into_any_element()
+            } else {
+                slot.relative().children(place).into_any_element()
+            }
         } else {
             input.clone().into_any_element()
         };
@@ -829,8 +863,11 @@ impl Studio {
                 if at == log.active {
                     line = line.child(
                         div()
-                            .min_w(px(if field.value().is_empty() { 14. } else { 98. }))
-                            .flex_1()
+                            .when(inline_open, |slot| slot.w_full().flex_none())
+                            .when(!inline_open, |slot| {
+                                slot.min_w(px(if field.value().is_empty() { 14. } else { 98. }))
+                                    .flex_1()
+                            })
                             .child(field_view.take().expect("one active text slot")),
                     );
                 } else {
@@ -971,8 +1008,8 @@ impl Studio {
     }
 }
 
-// Measure the actual field and caret in prepaint. The list gets its own paint
-// layer so the Properties scroll area cannot clip it.
+// Reveal the field or compact field-and-list block inside its scroll area.
+// On wide layouts, position the overlay at the painted caret.
 fn place_choices(
     input: Entity<TextInput>,
     list: Option<Stateful<Div>>,

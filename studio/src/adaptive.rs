@@ -694,9 +694,14 @@ impl Studio {
                 .into_any_element(),
             // The list of the run lies here, above the locked workbench.
             (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
-            (Panel::Properties, Document::Editable(draft)) => {
-                self.properties_panel(draft, theme, cx).into_any_element()
-            }
+            (Panel::Properties, Document::Editable(draft)) => self
+                .properties_panel(
+                    draft,
+                    theme,
+                    matches!(layout.band, Band::Single | Band::Compact),
+                    cx,
+                )
+                .into_any_element(),
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .child(self.panel_header(

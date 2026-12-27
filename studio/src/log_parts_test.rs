@@ -128,6 +128,22 @@ fn assert_open_by_field(cx: &mut VisualTestContext) {
     assert!(gap <= px(8.), "picker is {gap:?} from the text field");
 }
 
+fn assert_compact_picker_below(cx: &mut VisualTestContext, controls: &[&'static str]) {
+    assert_open_by_field(cx);
+    let field = cx.debug_bounds("log-text-slot").unwrap();
+    let list = cx.debug_bounds("log-data-list").unwrap();
+    assert!(list.top() >= field.bottom());
+    let viewport = cx.update(|w, _| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
+    for &key in controls {
+        let control = cx.debug_bounds(key).expect(key);
+        assert!(viewport.contains(&control.center()), "{key} at {control:?}");
+        assert!(
+            !list.intersects(&control),
+            "picker {list:?} covers {key} at {control:?}"
+        );
+    }
+}
+
 fn saved_snapshot(studio: &Entity<Studio>, cx: &VisualTestContext) -> (Vec<u8>, usize) {
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -168,7 +184,15 @@ fn log_brace_drag_empty_keeps_literal_and_shows_no_data(app: &mut TestAppContext
     // Model the platform event from Shift+[ with its committed character.
     cx.simulate_keystrokes("shift-[->{");
     draw(cx);
-    assert_open_by_field(cx);
+    assert_compact_picker_below(
+        cx,
+        &[
+            "log-add-heading",
+            "log-add-message-label",
+            "cancel-insert",
+            "commit-insert",
+        ],
+    );
     assert!(cx.debug_bounds("log-data-empty").is_some());
     assert!(
         cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
@@ -219,9 +243,21 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     assert!(cx.debug_bounds("log-choice-2").is_none());
     cx.simulate_keystrokes("enter");
     cx.simulate_input(" / {Team");
+    cx.simulate_resize(size(px(640.), px(430.)));
     draw(cx);
+    assert_compact_picker_below(
+        cx,
+        &[
+            "log-chip-0",
+            "log-insert-0",
+            "cancel-insert",
+            "commit-insert",
+        ],
+    );
     // A mouse choice and a keyboard choice can refer to the same variable.
     click(cx, "log-choice-0");
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(cx);
     cx.simulate_input("? {Ready");
     draw(cx);
     cx.simulate_keystrokes("enter");
@@ -237,7 +273,17 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     cx.simulate_keystrokes("end");
     cx.simulate_input(" · {Orders");
     draw(cx);
-    assert_open_by_field(cx);
+    assert_compact_picker_below(
+        cx,
+        &[
+            "log-chip-0",
+            "log-chip-1",
+            "log-chip-2",
+            "log-insert-0",
+            "cancel-message",
+            "apply-message",
+        ],
+    );
     assert!(cx.debug_bounds("log-choice-2").is_some());
     click(cx, "log-choice-2");
     cx.simulate_keystrokes("enter");
