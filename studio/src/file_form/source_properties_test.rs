@@ -137,8 +137,8 @@ fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(
     studio.read_with(cx, |s, c| {
         let edit = s.property.as_ref().unwrap();
         assert_eq!(edit.input.read(c).value(), "A{tea");
-        assert!(edit.log.as_ref().unwrap().chips.is_empty());
     });
+    assert!(cx.debug_bounds("log-chip-0").is_none());
 
     cx.simulate_input("{tea");
     settle(cx);
