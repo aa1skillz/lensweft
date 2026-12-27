@@ -126,6 +126,10 @@ pub struct Drag {
 pub struct State {
     pub prefs: [Pref; 3],
     pub focus: bool,
+    /// A transient right-side dock requested by Data or Results. It keeps the
+    /// workflow visible at compact widths instead of turning the panel into an
+    /// overlay. The preference itself remains the user's Properties width.
+    pub right_dock: bool,
     pub drawer: Option<Side>,
     pub drag: Option<Drag>,
     pub persisted: u32,
@@ -139,6 +143,7 @@ impl Default for State {
                 size: s.range().2,
             }),
             focus: false,
+            right_dock: false,
             drawer: None,
             drag: None,
             persisted: 0,
@@ -197,6 +202,17 @@ impl Layout {
 impl State {
     pub fn pref(&self, s: Side) -> Pref {
         self.prefs[s.idx()]
+    }
+
+    /// Request a transient right dock for the wide Data and Results sheets.
+    /// This does not persist a dock preference or open a drawer.
+    pub fn with_right_dock(&self, size: i32) -> State {
+        let mut n = self.clone();
+        n.right_dock = true;
+        n.prefs[Side::Right.idx()].open = true;
+        n.prefs[Side::Right.idx()].size = size.clamp(Side::Right.range().0, Side::Right.range().1);
+        n.drawer = None;
+        n
     }
     fn size(&self, s: Side) -> i32 {
         let live = match self.drag {
@@ -313,7 +329,7 @@ impl State {
         };
         let (l, r, bt) = (0usize, 1usize, 2usize);
         if !focus {
-            let mut dock_r = self.pref(Side::Right).open && b.docks_side();
+            let mut dock_r = self.pref(Side::Right).open && (b.docks_side() || self.right_dock);
             // Keep Actions beside the canvas in the narrow band when
             // Properties was closed. When both are requested, keep the
             // existing right-dock priority instead of forcing three columns.

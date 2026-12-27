@@ -440,6 +440,87 @@ impl Studio {
             })
     }
 
+    /// Header used when Data or Results lives in the right dock. The old lower
+    /// bar remains available to the focused run reader, but normal workflow
+    /// browsing keeps the Canvas and the dock on one row.
+    pub(super) fn dock_bar(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let tab = self.lower_tab();
+        let property_name = locale.label(Msg::Properties);
+        let properties = button_base(theme, "right-properties-tab")
+            .debug_selector(|| "right-properties-tab".into())
+            .track_focus(&self.properties_trigger)
+            .role(Role::Tab)
+            .aria_label(property_name)
+            .aria_selected(tab.is_none())
+            .when(tab.is_none(), |button| button.bg(rgb(theme.selection)))
+            .when(tab.is_none(), |button| {
+                button.font_weight(FontWeight::SEMIBOLD)
+            })
+            .px(px(metrics::SPACE_12))
+            .h(px(adaptive::PANEL_HEAD))
+            .flex_none()
+            .child(Icon::Properties.glyph(if tab.is_none() {
+                theme.ink
+            } else {
+                theme.muted
+            }))
+            .child(property_name)
+            .on_click(cx.listener(|s, _, w, c| s.show_properties_dock(w, c)));
+        div()
+            .id("right-panel-tabs")
+            .debug_selector(|| "right-panel-tabs".into())
+            .role(Role::TabList)
+            .aria_label(locale.label(Msg::Source("Right panel", "Bảng bên phải")))
+            .key_context("PanelHeader")
+            .flex()
+            .items_center()
+            .h(px(adaptive::PANEL_HEAD))
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(properties)
+            .child(self.lower_tabs(false, theme, cx))
+    }
+
+    pub(super) fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lower_tab().is_some() {
+            self.close_lower(window, cx);
+        }
+        if !self.workbench.pref(crate::workbench::Side::Right).open {
+            let (w, h) = adaptive::viewport(window);
+            self.accept_layout(
+                self.workbench
+                    .toggle_panel(crate::workbench::Side::Right, w, h),
+            );
+        }
+        self.focus_properties_entry(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn dock_panel_content(
+        &self,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(tab) = self.lower_tab() else {
+            return div().size_full();
+        };
+        div()
+            .id("right-panel-content")
+            .debug_selector(|| "right-panel-content".into())
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .bg(rgb(theme.workspace))
+            .text_color(rgb(theme.ink))
+            .child(self.dock_bar(theme, cx))
+            .child(self.lower_view(tab, width, theme, cx))
+    }
+
     /// Choosing a row manually pins this panel. Unpin to resume following
     /// the selected step, leaving the other panel's preference alone.
     pub(super) fn selection_pin(&self, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {

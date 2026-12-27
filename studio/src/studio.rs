@@ -2560,8 +2560,8 @@ impl Studio {
         shell.canvas_bar() * if self.stacked_footer(shell) { 2. } else { 1. }
     }
 
-    /// The footer stays at the bottom of the middle column. Opening the
-    /// sheet borrows height from the workflow only, including when enlarged.
+    /// The right dock owns Data and Results. The Canvas keeps its full height
+    /// and no longer reserves a lower footer for those views.
     fn workbench_body(
         &self,
         mut shell: Shell,
@@ -2570,10 +2570,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let split = self.lower_split();
-        let height = split.map_or(progress, |_| self.lower_height(window));
-        let stacked = self.stacked_footer(&shell);
-        let reserve = height + if stacked { shell.canvas_bar() } else { 0. };
+        let reserve = progress;
         shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
         div()
             .relative()
@@ -2619,12 +2616,7 @@ impl Studio {
                     ))
                     .child(match &self.document {
                         Document::Editable(draft) => {
-                            let width = layout.canvas.w as f32;
                             let full = self.page_open();
-                            let bar = shell.canvas_bar();
-                            let bottom = self.footer_height(shell);
-                            let height = (reserve + bar - bottom).max(0.);
-                            let open = self.lower_tab().filter(|_| full || layout.drawer.is_none());
                             let mut column = div()
                                 .relative()
                                 .flex()
@@ -2637,33 +2629,7 @@ impl Studio {
                                     .child(self.designer(draft, shell, theme, cx))
                                     .child(div().flex_none().h(px(reserve)));
                             }
-                            if let Some(tab) = open {
-                                column = column.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom(px(bottom))
-                                        .flex()
-                                        .map(|sheet| {
-                                            if full {
-                                                sheet.top_0()
-                                            } else {
-                                                sheet.h(px(height))
-                                            }
-                                        })
-                                        .child(
-                                            TabPlace::Below
-                                                .wrap(self.lower_view(tab, width, theme, cx)),
-                                        )
-                                        .when(!full, |sheet| {
-                                            sheet.children(self.sheet_edge(height, window, cx))
-                                        }),
-                                );
-                            }
-                            column
-                                .child(self.lower_bar(draft, shell, theme, cx))
-                                .into_any_element()
+                            column.into_any_element()
                         }
                         Document::ReadOnly { path, workflow } => self
                             .read_only_view(

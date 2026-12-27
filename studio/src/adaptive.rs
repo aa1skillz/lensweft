@@ -43,6 +43,11 @@ impl Studio {
             state.prefs[Side::Right as usize].open = true;
             state.drawer = Some(Side::Right);
         }
+        if self.lower_tab().is_some() && !state.focus {
+            // Data and Results share the Properties edge. Their content is
+            // wider than Properties and must resize the Canvas at every width.
+            state = state.with_right_dock(414);
+        }
         state
     }
 
@@ -79,6 +84,14 @@ impl Studio {
     ) {
         if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
+        }
+        if panel == Panel::Properties
+            && self.lower_tab().is_some()
+            && self.show_panel(panel, window)
+        {
+            // Data and Results use the same right-panel entry. Closing that
+            // entry closes the current sheet before the normal dock toggle.
+            self.close_lower(window, cx);
         }
         let (w, h) = viewport(window);
         self.cancel_resize();
@@ -600,8 +613,8 @@ impl Studio {
                 },
                 "Control+Alt+B",
                 "Ctrl+Alt+B",
-                Msg::Source("Show Properties panel", "Hiện bảng thuộc tính"),
-                Msg::Source("Hide Properties panel", "Ẩn bảng thuộc tính"),
+                Msg::Source("Show right panel", "Hiện bảng bên phải"),
+                Msg::Source("Hide right panel", "Ẩn bảng bên phải"),
             )
         };
         let label = self.locale.label(if open { hide } else { show });
@@ -688,6 +701,9 @@ impl Studio {
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
                 .actions_panel(self.document.editable(), theme, cx)
+                .into_any_element(),
+            (Panel::Properties, _) if self.lower_tab().is_some() => self
+                .dock_panel_content(solved.size as f32, theme, cx)
                 .into_any_element(),
             // The list of the run lies here, above the locked workbench.
             (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
