@@ -282,15 +282,17 @@ fn stepping_list_preview_is_compact_and_keeps_the_result_bytes(app: &mut TestApp
 }
 
 #[gpui::test]
-fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestAppContext) {
+fn stepping_from_right_dock_results_reveals_the_node_and_returns(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.), quiet());
     press(cx, "f10");
     waits_for(&studio, cx, "first");
     click(cx, "run-go-on");
     assert_eq!(ends(&studio, cx), Terminal::Succeeded);
     cx.executor().advance_clock(Duration::from_secs(3));
-    click(cx, "lower-enlarge");
-    assert!(studio.read_with(cx, |s, _| s.results_full()));
+    settle(cx);
+    let dock = cx.debug_bounds("right-panel-content").unwrap();
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
     for step in ["first", "split"] {
         press(cx, "f10");
         waits_for(&studio, cx, step);
@@ -304,8 +306,11 @@ fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestApp
     }
     press(cx, "shift-f5");
     assert_eq!(ends(&studio, cx), Terminal::Stopped);
-    assert!(studio.read_with(cx, |s, _| s.results_full()));
-    click(cx, "lower-enlarge");
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("results-sheet").is_none());
+    assert!(cx.debug_bounds("right-panel-content").is_none());
     assert!(cx.debug_bounds("designer-camera-strip").is_some());
 }
 

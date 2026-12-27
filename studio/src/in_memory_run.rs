@@ -1970,9 +1970,8 @@ mod tests {
                     assert!(card.intersects(&s.scroll.bounds()));
                 });
             }
-            let open = test.debug_bounds("lower-enlarge").unwrap();
-            test.simulate_click(open.center(), Modifiers::default());
-            draw(test);
+            let dock = test.debug_bounds("right-panel-content").unwrap();
+            assert!(test.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
             let steps = test.debug_bounds("results-tab-steps").unwrap();
             test.simulate_click(steps.center(), Modifiers::default());
             draw(test);
@@ -1985,6 +1984,7 @@ mod tests {
             test.simulate_keystrokes("escape");
             draw(test);
             assert!(test.debug_bounds("results-page").is_none());
+            assert!(test.debug_bounds("results-sheet").is_none());
             assert!(test.debug_bounds("r4-run-terminal-mark-first").is_some());
             studio.update_in(test, |s, w, c| {
                 s.document.editable_mut().unwrap().selected = Some(id("after"));
@@ -2456,16 +2456,12 @@ mod tests {
                 assert!(s.test_panel.is_none() && s.debugger.is_none());
                 assert_eq!(snapshot(s, c), before);
             });
-            // The report lies over the lower part of the flowchart, between the
-            // side panels, and the bar offers Run again.
+            // Results sits to the right of the flowchart and the bar offers Run again.
             let sheet = test.debug_bounds("results-sheet").expect("the sheet");
             let bar = test.debug_bounds("studio-document-titlebar").unwrap();
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
-            assert!(bar.bottom() <= canvas.top() && canvas.bottom() <= sheet.top());
-            assert_eq!(
-                (sheet.left(), sheet.right()),
-                (canvas.left(), canvas.right())
-            );
+            assert!(bar.bottom() <= canvas.top() && canvas.right() <= sheet.left());
+            assert!(canvas.size.width > px(0.) && sheet.top() < canvas.bottom());
             assert!(test.debug_bounds("runtime-v1-dialog").is_none());
             assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
             assert!(test.debug_bounds("runtime-v1-run").is_some());
@@ -2496,28 +2492,33 @@ mod tests {
                 draw(test);
                 continue;
             }
-            // Every size has the report in reach. A low window gives it all of
-            // its room, a high one a part.
+            // The report stays beside the canvas at every size.
             for (width, height) in [(1280., 720.), (640., 430.), (352., 320.)] {
                 test.simulate_resize(size(px(width), px(height)));
                 draw(test);
                 let low = height < 640.;
                 assert_eq!(test.debug_bounds("results-sheet").is_none(), low);
                 if low {
+                    assert!(test.debug_bounds("results-page").is_some());
+                    test.simulate_keystrokes("escape");
+                    draw(test);
+                    assert!(test.debug_bounds("results-page").is_none());
+                    test.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
+                    if test.debug_bounds("lower-results").is_none() {
+                        let open = test.debug_bounds("toggle-properties").unwrap();
+                        test.simulate_click(open.center(), Modifiers::default());
+                        draw(test);
+                    }
                     let tab = test.debug_bounds("lower-results").unwrap();
                     assert!(tab.right() <= px(width));
-                    // Shrinking an open sheet promotes it to a page. The
-                    // active tab toggles it closed and opens it again.
-                    if test.debug_bounds("results-page").is_some() {
-                        test.simulate_click(tab.center(), Modifiers::default());
-                        draw(test);
-                        assert!(test.debug_bounds("results-page").is_none());
-                    }
                     test.simulate_click(tab.center(), Modifiers::default());
                     draw(test);
                     let page = test.debug_bounds("results-page").expect("the view");
                     assert!(page.right() <= px(width) && page.bottom() <= px(height));
                 }
+                let canvas = test.debug_bounds("designer-scroll").unwrap();
+                let dock = test.debug_bounds("right-panel-content").unwrap();
+                assert!(canvas.size.width > px(0.) && canvas.right() <= dock.left());
                 let viewer = test.debug_bounds("result-viewer").unwrap();
                 assert!(viewer.right() <= px(width) && viewer.bottom() <= px(height));
                 assert!(viewer.size.height > px(0.) && viewer.size.width > px(0.));
@@ -2526,20 +2527,10 @@ mod tests {
                         .is_some()
                 );
                 assert_eq!(studio.read_with(test, snapshot), before);
-                if low {
-                    test.simulate_keystrokes("escape");
-                    draw(test);
-                    assert!(test.debug_bounds("results-page").is_none());
-                }
             }
             test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
             // The steps of the run, and the same step in the workflow.
-            for open in ["lower-results", "lower-enlarge"] {
-                let open = test.debug_bounds(open).unwrap();
-                test.simulate_click(open.center(), Modifiers::default());
-                draw(test);
-            }
             let steps = test.debug_bounds("results-tab-steps").unwrap();
             test.simulate_click(steps.center(), Modifiers::default());
             draw(test);
@@ -2553,12 +2544,14 @@ mod tests {
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.selected, Some(id("replace_order")));
                 assert_eq!(d.workflow_bytes(), before.0);
-                assert!(!s.results_full());
             });
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            let dock = test.debug_bounds("right-panel-content").unwrap();
+            assert!(canvas.right() <= dock.left());
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // Revealing a step restores the sheet without leaving its log.
+            // Revealing a step keeps its log in the dock.
             // Return to Output before checking that a rerun keeps it visible.
             assert!(
                 test.debug_bounds("run-summary-step-replace_order")
@@ -2589,9 +2582,7 @@ mod tests {
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             finish_run(test);
-            let open = test.debug_bounds("lower-enlarge").unwrap();
-            test.simulate_click(open.center(), Modifiers::default());
-            draw(test);
+            assert!(test.debug_bounds("results-sheet").is_some());
             let earlier = test.debug_bounds("results-tab-earlier").unwrap();
             test.simulate_click(earlier.center(), Modifiers::default());
             draw(test);
@@ -2618,8 +2609,7 @@ mod tests {
                 test.simulate_click(at, Modifiers::default());
                 finish_run(test);
                 assert_eq!(generation(test), started + 1, "{button}");
-                // The view Results was open, so it stays open.
-                assert!(test.debug_bounds("results-page").is_some());
+                assert!(test.debug_bounds("results-sheet").is_some());
                 let succeeded = Some(runtime_v1::Terminal::Succeeded);
                 let ended = |s: &Studio, _: &App| s.last_report().map(|r| r.terminal);
                 assert_eq!(studio.read_with(test, ended), succeeded);

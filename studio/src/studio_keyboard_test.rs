@@ -13,7 +13,7 @@ use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
 #[gpui::test]
-fn lower_corner_tabs_fit_beside_or_above_camera_controls(cx: &mut gpui::TestAppContext) {
+fn right_dock_tabs_fit_beside_the_canvas_and_open_from_the_keyboard(cx: &mut gpui::TestAppContext) {
     use super::{Locale, lower_panel::Tab};
 
     cx.update(|app| {
@@ -27,6 +27,14 @@ fn lower_corner_tabs_fit_beside_or_above_camera_controls(cx: &mut gpui::TestAppC
         (352., 430., Locale::Vi),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            let open = cx
+                .debug_bounds("toggle-properties")
+                .expect("show right panel");
+            cx.simulate_click(open.center(), Default::default());
+            cx.run_until_parked();
+        }
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.apply_theme(locale == Locale::Vi, c);
@@ -34,14 +42,15 @@ fn lower_corner_tabs_fit_beside_or_above_camera_controls(cx: &mut gpui::TestAppC
             c.notify();
         });
         cx.run_until_parked();
-        let tabs = cx.debug_bounds("lower-tabs").expect("closed tab group");
-        let camera = cx.debug_bounds("camera-footer").expect("camera controls");
+        let tabs = cx
+            .debug_bounds("right-panel-tabs")
+            .expect("right panel tab group");
         let data = cx.debug_bounds("lower-data").expect("Data");
         let results = cx.debug_bounds("lower-results").expect("Results");
         assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
         assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
         assert!(data.right() < results.left());
-        assert!(tabs.right() <= camera.left() || tabs.bottom() <= camera.top());
+        assert!(tabs.contains(&data.center()) && tabs.contains(&results.center()));
         for tab in [data, results] {
             assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
         }
@@ -49,8 +58,18 @@ fn lower_corner_tabs_fit_beside_or_above_camera_controls(cx: &mut gpui::TestAppC
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Data)));
-        let close = cx.debug_bounds("lower-close").expect("close Data");
+        let dock = cx.debug_bounds("right-panel-content").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.size.width > px(0.) && canvas.right() <= dock.left());
+        let close = cx
+            .debug_bounds("toggle-properties")
+            .expect("hide right panel");
         cx.simulate_click(close.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("data-page").is_none());
+        assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        studio.update_in(cx, |s, w, _| assert!(s.properties_trigger.is_focused(w)));
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         studio.update_in(cx, |s, w, c| w.focus(&s.sheet.tabs[1], c));
         cx.simulate_keystrokes("space");
@@ -59,6 +78,7 @@ fn lower_corner_tabs_fit_beside_or_above_camera_controls(cx: &mut gpui::TestAppC
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), None));
+        studio.update_in(cx, |s, w, _| assert!(s.focus.is_focused(w)));
     }
 }
 
