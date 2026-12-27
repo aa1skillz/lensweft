@@ -16,7 +16,9 @@ pub(in crate::studio) fn tile(ty: Scalar) -> Tile {
         Scalar::Text => Tile::new(Icon::FormatText, Family::Text),
         Scalar::List => Tile::new(Icon::List, Family::Logic),
         Scalar::Json | Scalar::Record => Tile::new(Icon::Json, Family::Text),
-        Scalar::ExcelSession | Scalar::WordSession => Tile::new(Icon::Workflow, Family::Neutral),
+        Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession => {
+            Tile::new(Icon::Workflow, Family::Neutral)
+        }
     }
 }
 

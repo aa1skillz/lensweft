@@ -129,6 +129,7 @@ fn authored_binding_mode(
                 | AuthoredInput::Date(_)
                 | AuthoredInput::Integer(_)
                 | AuthoredInput::Duration(_)
+                | AuthoredInput::TargetRef(_)
                 | AuthoredInput::Json(_)
                 | AuthoredInput::PdfPageList(_)
                 | AuthoredInput::FilePathList(_),
