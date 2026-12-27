@@ -7651,6 +7651,9 @@ impl Studio {
                         previous_existing: None,
                     });
                 }
+                if browser_form && matches!(f.role, FieldRole::VariableInput | FieldRole::Output) {
+                    ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                }
                 if saved_all {
                     saved_all::seed(&mut row, current?, window, cx);
                 }

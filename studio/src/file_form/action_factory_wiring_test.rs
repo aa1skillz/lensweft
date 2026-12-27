@@ -32314,6 +32314,150 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
 }
 
 #[cfg(debug_assertions)]
+fn browser_choice_fixture(path: &Path) {
+    use lensweft_editor::workflow::{WorkflowDraft, browser};
+    use lensweft_editor::{EditorSession, WorkflowDocument};
+
+    let id = |value: &str| Id::new(value).unwrap();
+    let mut variables = Vec::new();
+    let mut body = Vec::new();
+    for (prefix, base, ty, scope) in [
+        ("", "Same", Scalar::BrowserSession, Scope::Local),
+        ("text_", "Captured text", Scalar::Text, Scope::Output),
+        ("table_", "Captured table", Scalar::DataTable, Scope::Output),
+    ] {
+        for suffix in ["a", "b", "c"] {
+            let key = id(&format!("{prefix}{suffix}"));
+            let name = if suffix == "c" {
+                format!("{base} · {prefix}a")
+            } else {
+                base.into()
+            };
+            variables.push(Variable {
+                id: key.clone(),
+                name,
+                ty,
+                scope,
+            });
+            if ty == Scalar::BrowserSession {
+                let mut launch = Bindings::default();
+                launch.inputs.extend([
+                    ("profile".into(), Input::Text("synthetic".into())),
+                    ("headless".into(), Input::Boolean(true)),
+                ]);
+                launch.outputs.insert("session".into(), key);
+                body.push(Node::Action {
+                    id: id(&format!("launch_{suffix}")),
+                    action: Action::catalog(browser::LAUNCH_ID, 1, launch).unwrap(),
+                });
+            }
+        }
+    }
+    for (action, field, step, output) in [
+        (browser::GET_TEXT_ID, "text", "text_step", "text_c"),
+        (browser::EXTRACT_TABLE_ID, "table", "table_step", "table_c"),
+    ] {
+        let mut bindings = Bindings::default();
+        bindings.inputs.extend([
+            ("session".into(), Input::Variable(id("c"))),
+            (
+                "target".into(),
+                Input::TargetRef(browser_wait_target(None, "status")),
+            ),
+        ]);
+        bindings.outputs.insert(field.into(), id(output));
+        body.push(Node::Action {
+            id: id(step),
+            action: Action::catalog(action, 1, bindings).unwrap(),
+        });
+    }
+    let doc = WorkflowDocument::with_variables(id("browser_choices"), 1, body, variables).unwrap();
+    let flow = WorkflowDraft::new("Synthetic Browser choices", EditorSession::new(doc));
+    fs::write(path, flow.to_bytes().unwrap()).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn browser_read_mounted_choices_distinguish_imported_names(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browser-choices.lwflow");
+    browser_choice_fixture(&path);
+    let (studio, cx) = setup(app);
+    open(cx, &path);
+    let assert_choices = |row: &Row, prefix: &str, base: &str| {
+        let [a, b, c] = ["a", "b", "c"].map(|suffix| format!("{prefix}{suffix}"));
+        let a_label = format!("{base} · {a}");
+        let actual: Vec<_> = row
+            .choices
+            .iter()
+            .map(|(id, label)| (id.as_str().to_owned(), label.clone()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (a.clone(), format!("{a_label} · [{a}]")),
+                (b.clone(), format!("{base} · {b}")),
+                (c.clone(), format!("{a_label} · [{c}]")),
+            ]
+        );
+    };
+    for (index, action, picker, key, prefix, base) in [
+        (
+            3,
+            "browser.get_text",
+            "picker-browser.get_text",
+            "text",
+            "text_",
+            "Captured text",
+        ),
+        (
+            4,
+            "browser.extract_table",
+            "picker-browser.extract_table",
+            "table",
+            "table_",
+            "Captured table",
+        ),
+    ] {
+        select(cx, index);
+        let before = snapshot(&studio, cx);
+        studio.update_in(cx, |s, w, c| {
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+        });
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(action);
+        cx.run_until_parked();
+        click(cx, picker);
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            assert_eq!(form.entry.id, action);
+            assert_eq!(form.rows[0].field.key, "session");
+            assert_eq!(form.rows[2].field.key, key);
+            assert_choices(&form.rows[0], "", "Same");
+            assert_choices(&form.rows[2], prefix, base);
+        });
+        click(cx, "cancel-insert");
+        for (selector, field, prefix, base) in [
+            ("file-edit-0", "session", "", "Same"),
+            ("file-edit-2", key, prefix, base),
+        ] {
+            click(cx, selector);
+            studio.read_with(cx, |s, _| {
+                let [row] = binding_form(s).rows.as_slice() else {
+                    panic!("single saved field");
+                };
+                assert_eq!(row.field.key, field);
+                assert_choices(row, prefix, base);
+                assert_eq!(row.selected().unwrap().0.as_str(), format!("{prefix}c"));
+            });
+            click(cx, "cancel-insert");
+        }
+        assert_eq!(snapshot(&studio, cx), before);
+    }
+}
+
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppContext) {
     use lensweft_editor::workflow::{WorkflowDraft, browser};
