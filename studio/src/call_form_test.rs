@@ -1027,3 +1027,129 @@ fn subflow_canvas_keeps_pending_call_rename_before_pinning(app: &mut TestAppCont
         assert_eq!(parent.editor().undo_depth(), 0);
     });
 }
+
+fn child_wire(draft: &Draft) -> Value {
+    let mut wire: Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+    wire.as_object_mut().unwrap().remove("revision");
+    wire
+}
+
+#[gpui::test]
+fn subflow_child_edit_keeps_dirty_call_and_undo_restores_only_child(app: &mut TestAppContext) {
+    let mut draft = canvas_fixture();
+    let mut inputs = call(&draft).0;
+    inputs.insert(id("in-count"), Input::Integer(31));
+    assert_eq!(
+        draft.set_call_inputs(&draft.binding_target().unwrap(), inputs),
+        Ok(true)
+    );
+    let before = child_wire(&draft);
+    let (studio, cx) = mount(app, draft);
+    click(cx, "open-subflow");
+    click(cx, "child-finish");
+    assert!(cx.debug_bounds("apply-child").is_none());
+    click(cx, "child-prepare");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Revised text");
+    cx.simulate_keystrokes("ctrl-s f5");
+    draw(cx);
+    studio.update_in(cx, |s, w, c| {
+        assert!(!s.should_close(w, c));
+        assert!(s.in_memory.is_none() && !s.file_busy);
+        assert_eq!(child_wire(s.document.editable().unwrap()), before);
+    });
+    click(cx, "apply-child");
+    let mut expected = before.clone();
+    expected["subflows"][0]["body"][0]["inputs"]["message"]["value"]["value"] =
+        json!("Revised text");
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert!(s.subflow_canvas.is_none() && parent.is_dirty());
+        assert_eq!(parent.selected, Some(id("call")));
+        assert_eq!(parent.editor().undo_depth(), 2);
+        assert_eq!(
+            child_wire(&draft_from_bytes(&parent.workflow_bytes())),
+            expected
+        );
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(parent.selected, Some(id("call")));
+        assert!(parent.is_dirty());
+        assert_eq!(parent.editor().undo_depth(), 1);
+        assert_eq!(child_wire(parent), before);
+    });
+}
+
+#[gpui::test]
+fn subflow_child_edit_cancel_invalid_noop_and_stale_parent(app: &mut TestAppContext) {
+    let draft = canvas_fixture();
+    let before = draft.workflow_bytes();
+    let (studio, cx) = mount(app, draft);
+    click(cx, "open-subflow");
+    click(cx, "child-prepare");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    draw(cx);
+    click(cx, "apply-child");
+    assert!(cx.debug_bounds("child-error").is_some());
+    click(cx, "cancel-child");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    click(cx, "apply-child");
+    assert!(cx.debug_bounds("subflow-canvas").is_some());
+    click(cx, "child-prepare");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("discard me");
+    draw(cx);
+    studio.update_in(cx, |s, _, c| {
+        let parent = s.document.editable_mut().unwrap();
+        assert_eq!(parent.workflow_bytes(), before);
+        assert_eq!(parent.editor().undo_depth(), 0);
+        let mut inputs = call(parent).0;
+        inputs.insert(id("in-count"), Input::Integer(19));
+        assert_eq!(
+            parent.set_call_inputs(&parent.binding_target().unwrap(), inputs),
+            Ok(true)
+        );
+        c.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("apply-child").is_none());
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(parent.editor().undo_depth(), 1);
+        assert_eq!(
+            child_wire(parent)["subflows"],
+            child_wire(&canvas_fixture())["subflows"]
+        );
+    });
+}
+
+#[gpui::test]
+fn subflow_child_json_preserves_output_and_admits_literal_text(app: &mut TestAppContext) {
+    let mut wire = child_wire(&canvas_fixture());
+    wire["revision"] = json!(1);
+    wire["subflows"][0]["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"parsed","name":"Parsed","type":"JSON","scope":"local"}));
+    wire["subflows"][0]["body"][0] = json!({"id":"parse","kind":"action","action":"data.parse_json","version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"null"}}},"outputs":{"value":"parsed"}});
+    let draft = draft_from_bytes(&serde_json::to_vec(&wire).unwrap());
+    let mut expected = child_wire(&draft);
+    let (studio, cx) = mount(app, draft);
+    click(cx, "open-subflow");
+    click(cx, "child-parse");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("{");
+    draw(cx);
+    click(cx, "apply-child");
+    expected["subflows"][0]["body"][0]["inputs"]["text"]["value"]["value"] = json!("{");
+    studio.read_with(cx, |s, _| {
+        let parent = s.document.editable().unwrap();
+        assert_eq!(parent.editor().undo_depth(), 1);
+        assert_eq!(child_wire(parent), expected);
+    });
+}
