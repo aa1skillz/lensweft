@@ -47,8 +47,9 @@ enum LiteralKind {
     FileCollectionPaths {
         merge: bool,
     },
-    BrowserTarget,
-    BrowserTimeout { required: bool },
+    BrowserTimeout {
+        required: bool,
+    },
 }
 
 impl LiteralKind {
@@ -65,7 +66,6 @@ impl LiteralKind {
             FieldType::Boolean if field.key == "headless" => Some(Self::Boolean),
             FieldType::Date => Some(Self::Date),
             FieldType::FilePath => Some(Self::FilePath),
-            FieldType::TargetRef => Some(Self::BrowserTarget),
             FieldType::Duration => Some(Self::BrowserTimeout {
                 required: field.required,
             }),
@@ -186,7 +186,6 @@ impl LiteralKind {
                 file_paths_from_json(value, minimum, required)
                     .map(|paths| Some(Input::FilePathList(paths)))
             }
-            Self::BrowserTarget => parse_browser_target(value),
             Self::BrowserTimeout { required: false } if value.is_empty() => Ok(None),
             Self::BrowserTimeout { .. } => value
                 .parse::<u32>()
@@ -217,60 +216,6 @@ impl LiteralKind {
             Self::FilePath => Ok(Some(Input::FilePath(value.into()))),
         }
     }
-}
-
-fn parse_browser_target(value: &str) -> Result<Option<Input>, Msg> {
-    let object: serde_json::Value = serde_json::from_str(value).map_err(|_| {
-        Msg::Source(
-            "Enter a typed target JSON object with origin, tab, and locator.",
-            "Nhập JSON mục tiêu có kiểu gồm origin, tab và locator.",
-        )
-    })?;
-    let get = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
-    let origin = get("origin").ok_or(Msg::Source(
-        "Target origin is required.",
-        "Cần origin của mục tiêu.",
-    ))?;
-    let tab = get("tab").ok_or(Msg::Source("Target tab is required.", "Cần tab của mục tiêu."))?;
-    let frame = object
-        .get("frame")
-        .and_then(|value| (!value.is_null()).then(|| value.as_str()).flatten())
-        .map(str::to_owned);
-    let locator = object.get("locator").and_then(serde_json::Value::as_object).ok_or(
-        Msg::Source("Target locator is required.", "Cần locator của mục tiêu."),
-    )?;
-    let locator = match locator.get("kind").and_then(serde_json::Value::as_str) {
-        Some("test_id") => BrowserLocator::TestId(
-            locator
-                .get("value")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(Msg::Source("Target value is required.", "Cần giá trị mục tiêu."))?
-                .to_owned(),
-        ),
-        Some("text") => BrowserLocator::Text(
-            locator
-                .get("value")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(Msg::Source("Target value is required.", "Cần giá trị mục tiêu."))?
-                .to_owned(),
-        ),
-        Some("role_name") => BrowserLocator::RoleName {
-            role: locator
-                .get("role")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(Msg::Source("Target role is required.", "Cần role của mục tiêu."))?
-                .to_owned(),
-            name: locator
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(Msg::Source("Target name is required.", "Cần tên mục tiêu."))?
-                .to_owned(),
-        },
-        _ => return Err(Msg::Source("Choose a supported target locator.", "Chọn locator mục tiêu được hỗ trợ.")),
-    };
-    TargetRef::new(origin.to_owned(), tab.to_owned(), frame, locator)
-        .map(|target| Some(Input::TargetRef(target)))
-        .ok_or(Msg::Source("Target JSON is outside the supported bounds.", "JSON mục tiêu vượt giới hạn được hỗ trợ."))
 }
 
 pub(super) const CONFIRM_TIMEOUT_REQUIRED: Msg = Msg::Source(
@@ -973,19 +918,6 @@ pub(super) fn month_boundary_input(choice: Option<MonthBoundary>) -> Result<Inpu
 mod tests {
     use super::*;
     use lensweft_catalog::Choices;
-
-    #[test]
-    fn browser_target_literal_stays_typed_and_rejects_unsupported_origins() {
-        let raw = r#"{"origin":"https://example.test","tab":"main","frame":null,"locator":{"kind":"role_name","role":"heading","name":"Invoices"}}"#;
-        let Input::TargetRef(target) = LiteralKind::BrowserTarget.parse(raw).unwrap().unwrap()
-        else {
-            panic!("browser target literal must remain typed")
-        };
-        assert!(target.is_valid());
-        assert!(LiteralKind::BrowserTarget
-            .parse(r#"{"origin":"http://example.test","tab":"main","frame":null,"locator":{"kind":"text","value":"Invoices"}}"#)
-            .is_err());
-    }
 
     #[test]
     fn browser_wait_timeout_keeps_optional_stable_ms_omittable_and_bounded() {
