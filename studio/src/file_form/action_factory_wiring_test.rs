@@ -32026,6 +32026,11 @@ fn browser_wait_bindings(target: lensweft_editor::TargetRef, timeout: &str) -> B
 
 #[cfg(debug_assertions)]
 fn browser_wait_fixture(path: &Path, wait: Option<Bindings>) {
+    browser_waits_fixture(path, wait.map(|wait| ("wait_step", wait)));
+}
+
+#[cfg(debug_assertions)]
+fn browser_waits_fixture(path: &Path, waits: impl IntoIterator<Item = (&'static str, Bindings)>) {
     use lensweft_editor::workflow::{WorkflowDraft, browser};
     use lensweft_editor::{EditorSession, WorkflowDocument};
 
@@ -32040,9 +32045,9 @@ fn browser_wait_fixture(path: &Path, wait: Option<Bindings>) {
         id: Id::new("launch_step").unwrap(),
         action: Action::catalog(browser::LAUNCH_ID, 1, launch).unwrap(),
     }];
-    if let Some(wait) = wait {
+    for (step, wait) in waits {
         body.push(Node::Action {
-            id: Id::new("wait_step").unwrap(),
+            id: Id::new(step).unwrap(),
             action: Action::catalog(browser::WAIT_ID, 1, wait).unwrap(),
         });
     }
@@ -32363,6 +32368,146 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     cx.run_until_parked();
     assert_browser_wait(&studio, cx, &initial);
     assert_eq!(snapshot(&studio, cx).1, before.1);
+}
+
+#[cfg(debug_assertions)]
+fn browser_shared_wait_fixture(path: &Path) {
+    let first = browser_wait_target(Some("details_frame"), "order_status");
+    let mut second = browser_wait_target(None, "second_status");
+    second.locator = lensweft_editor::BrowserLocator::Text("second_status".into());
+    browser_waits_fixture(
+        path,
+        [
+            ("wait_step", browser_wait_bindings(first, "1000")),
+            ("wait_second", browser_wait_bindings(second, "2000")),
+        ],
+    );
+}
+
+#[cfg(debug_assertions)]
+fn browser_select_wait_pair(cx: &mut VisualTestContext) {
+    select(cx, 1);
+    let second = cx.debug_bounds("steps-title-wait_second").unwrap();
+    cx.simulate_click(second.center(), gpui::Modifiers::control());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("shared-count").is_some());
+}
+
+#[cfg(debug_assertions)]
+fn browser_preview_labels(cx: &mut VisualTestContext) -> [String; 2] {
+    cx.update(|window, _| {
+        let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        std::array::from_fn(|index| {
+            let id = format!("{:?}", ElementId::from(("shared-preview", index)));
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["element_id"].as_str() == Some(&id))
+                .and_then(|node| node["aria"]["label"].as_str())
+                .unwrap_or_else(|| panic!("missing preview accessibility label {index}"))
+                .to_owned()
+        })
+    })
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn browser_wait_mounted_shared_edit_previews_typed_changes_and_undoes_once(
+    app: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{DurationLiteral, OpenedWorkflow, decode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browser-shared-waits.lwflow");
+    browser_shared_wait_fixture(&path);
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    open(cx, &path);
+    let before = snapshot(&studio, cx);
+    let verify_edit = |cx: &mut VisualTestContext, key, expected: Input| {
+        let (after, depth) = snapshot(&studio, cx);
+        assert_eq!(depth, before.1 + 1);
+        assert_eq!(after["body"][0], before.0["body"][0]);
+        let OpenedWorkflow::Editable(reopened) =
+            decode(&serde_json::to_vec(&after).unwrap()).unwrap()
+        else {
+            panic!("edited Browser workflow is still editable");
+        };
+        for node in &reopened.editor().document().body()[1..] {
+            let Node::Action {
+                action: Action::Catalog(wait),
+                ..
+            } = node
+            else {
+                panic!("expected Browser Wait");
+            };
+            assert_eq!(wait.bindings().inputs[key], expected);
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (mut undone, depth) = snapshot(&studio, cx);
+        undone["revision"] = before.0["revision"].clone();
+        assert_eq!((undone, depth), before);
+    };
+
+    browser_select_wait_pair(cx);
+    click(cx, "shared-field-1");
+    let [first, second] = browser_preview_labels(cx);
+    assert!(first.ends_with("Test ID · Frame set → Test ID · Frame set"));
+    assert!(second.ends_with("Visible text · Top-level page → Visible text · Top-level page"));
+    let (frame, locator) = studio.read_with(cx, |s, _| {
+        let target = binding_form(s).rows[0].browser_target.as_ref().unwrap();
+        (target.frame.clone(), target.value.clone())
+    });
+    browser_type(&studio, cx, &frame, "staged_frame");
+    assert!(browser_preview_labels(cx)[0].ends_with("Changed: Frame"));
+    browser_type(&studio, cx, &locator, "staged_locator");
+    let [first, second] = browser_preview_labels(cx);
+    assert!(first.ends_with("Test ID · Frame set → Test ID · Frame set · Changed: Frame, Locator"));
+    assert!(second.ends_with(
+        "Visible text · Top-level page → Test ID · Frame set · Changed: Frame, Locator"
+    ));
+    for label in [first, second] {
+        for private in [
+            "fixture.invalid",
+            "main_tab",
+            "details_frame",
+            "order_status",
+            "second_status",
+            "staged_frame",
+            "staged_locator",
+        ] {
+            assert!(!label.contains(private));
+        }
+    }
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    verify_edit(
+        cx,
+        "target",
+        Input::TargetRef(browser_wait_target(Some("staged_frame"), "staged_locator")),
+    );
+
+    browser_select_wait_pair(cx);
+    click(cx, "shared-field-2");
+    let [first, second] = browser_preview_labels(cx);
+    assert!(first.ends_with("1000 ms → 1000 ms"));
+    assert!(second.ends_with("2000 ms → 2000 ms"));
+    let timeout = studio.read_with(cx, |s, _| {
+        binding_form(s).rows[0].literal().unwrap().clone()
+    });
+    browser_type(&studio, cx, &timeout, "1500");
+    let [first, second] = browser_preview_labels(cx);
+    assert!(first.ends_with("1000 ms → 1500 ms"));
+    assert!(second.ends_with("2000 ms → 1500 ms"));
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    verify_edit(
+        cx,
+        "timeout",
+        Input::Duration(DurationLiteral::from_wire("1500").unwrap()),
+    );
 }
 
 #[cfg(debug_assertions)]
