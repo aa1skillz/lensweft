@@ -3156,7 +3156,6 @@ impl Studio {
         theme: Theme,
         draft: &Draft,
         is_json: bool,
-        compact: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         if let Some(edit) = &self.property
@@ -3175,7 +3174,7 @@ impl Studio {
                         .anchor_scroll(Some(pin.navigation.input_scroll.clone()))
                         .child(edit.input.clone())
                         .into_any_element()
-                } else if let Some(editor) = self.log_controls(edit, draft, theme, compact, cx) {
+                } else if let Some(editor) = self.log_controls(edit, draft, theme, cx) {
                     editor.into_any_element()
                 } else {
                     edit.input.clone().into_any_element()
@@ -3368,7 +3367,6 @@ impl Studio {
         &self,
         draft: &Draft,
         theme: Theme,
-        compact: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         if self.check_open() {
@@ -3396,7 +3394,6 @@ impl Studio {
                     theme,
                     draft,
                     false,
-                    compact,
                     cx,
                 ))
         } else if let Some(Node::Action {
@@ -3432,7 +3429,7 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    self.message_field(message, theme, draft, false, compact, cx),
+                    self.message_field(message, theme, draft, false, cx),
                 ),
                 Node::Action {
                     action: identity @ Action::Catalog(action),
@@ -3470,7 +3467,7 @@ impl Studio {
                             .is_some()
                             {
                                 // No dormant rendering of the raw selected source.
-                                self.message_field(status, theme, draft, true, compact, cx)
+                                self.message_field(status, theme, draft, true, cx)
                             } else if known {
                                 self.read_only_step_fields(draft, theme, cx)
                                     .unwrap_or_else(|| gpui::Empty.into_any_element())
@@ -5526,7 +5523,7 @@ impl Studio {
                                     locale.label(Msg::Required)
                                 )),
                         )
-                        .child(self.log_insert_controls(form, theme, Self::compact(window), cx)),
+                        .child(self.log_insert_controls(form, theme, cx)),
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.

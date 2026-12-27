@@ -659,10 +659,9 @@ impl Studio {
         &self,
         form: &Insert,
         theme: Theme,
-        compact: bool,
         cx: &Context<Self>,
     ) -> Div {
-        self.render_text_parts(
+        self.text_parts_controls(
             &form.editor,
             &form.input,
             |part| {
@@ -674,7 +673,6 @@ impl Studio {
                     .unwrap_or_default()
             },
             theme,
-            compact,
             cx,
         )
     }
@@ -684,16 +682,14 @@ impl Studio {
         edit: &MessageEdit,
         draft: &Draft,
         theme: Theme,
-        compact: bool,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let log = edit.log.as_ref()?;
-        let panel = self.render_text_parts(
+        let panel = self.text_parts_controls(
             log,
             &edit.input,
             |part| name(draft, part, self.locale),
             theme,
-            compact,
             cx,
         );
         Some(self.log_preview(panel, log, edit.input.read(cx), draft, theme))
@@ -705,18 +701,6 @@ impl Studio {
         input: &Entity<TextInput>,
         label_part: impl Fn(&Part) -> String,
         theme: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        self.render_text_parts(log, input, label_part, theme, false, cx)
-    }
-
-    fn render_text_parts(
-        &self,
-        log: &Editor,
-        input: &Entity<TextInput>,
-        label_part: impl Fn(&Part) -> String,
-        theme: Theme,
-        compact: bool,
         cx: &Context<Self>,
     ) -> Div {
         let field = input.read(cx);
@@ -745,12 +729,13 @@ impl Studio {
         };
         let filter = field.typed_query().map(|(_, q)| q.to_lowercase());
         let active_log_picker = log.port.is_none() && (log.open || filter.is_some());
-        let popover = active_log_picker.then(|| {
+        let picker = active_log_picker.then(|| {
             let scroll = &log.picker.as_ref().expect("Log data picker").scroll;
             let mut list = div()
                 .id("log-data-list")
                 .debug_selector(|| "log-data-list".into())
-                .occlude()
+                .max_w(px(248.))
+                .max_h(px(3. * metrics::BUTTON + 10.))
                 .overflow_y_scroll()
                 .track_scroll(scroll)
                 .flex()
@@ -759,8 +744,7 @@ impl Studio {
                 .bg(rgb(theme.canvas))
                 .border_1()
                 .border_color(rgb(theme.control_outline))
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .shadow_lg();
+                .rounded(px(metrics::CONTROL_RADIUS));
             let mut found = false;
             for (at, label) in log.visible_choices(&filter) {
                 found = true;
@@ -790,39 +774,24 @@ impl Studio {
             }
             list
         });
-        // Give the list its own row in a compact form. The header, chips and
-        // footer occupy the same narrow column, so an overlay could cover them.
-        let (inline, popover) = if compact {
-            (popover, None)
-        } else {
-            (None, popover)
-        };
-        let inline_open = inline.is_some();
-        let reveal = log.reveal_slot.as_ref();
-        let place = (popover.is_some() || reveal.is_some()).then(|| {
-            place_choices(
-                input.clone(),
-                popover,
-                reveal.map(|flag| (cx.entity().downgrade(), flag.clone())),
-            )
-        });
         let field_view = if log.port.is_none() {
-            let slot = div()
-                .debug_selector(|| "log-text-slot".into())
-                .child(input.clone());
-            if let Some(list) = inline {
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(slot)
-                    .child(list.max_w(px(248.)).max_h(px(3. * metrics::BUTTON + 10.)))
-                    .children(place)
-                    .into_any_element()
-            } else {
-                slot.relative().children(place).into_any_element()
-            }
+            // Reserve a row below the active slot so choices cannot cover
+            // the form heading, chips or footer.
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .debug_selector(|| "log-text-slot".into())
+                        .child(input.clone()),
+                )
+                .children(picker)
+                .children(log.reveal_slot.as_ref().map(|requested| {
+                    reveal_log_field(input.clone(), cx.entity().downgrade(), requested.clone())
+                }))
+                .into_any_element()
         } else {
             input.clone().into_any_element()
         };
@@ -863,8 +832,8 @@ impl Studio {
                 if at == log.active {
                     line = line.child(
                         div()
-                            .when(inline_open, |slot| slot.w_full().flex_none())
-                            .when(!inline_open, |slot| {
+                            .when(active_log_picker, |slot| slot.w_full().flex_none())
+                            .when(!active_log_picker, |slot| {
                                 slot.min_w(px(if field.value().is_empty() { 14. } else { 98. }))
                                     .flex_1()
                             })
@@ -1008,18 +977,16 @@ impl Studio {
     }
 }
 
-// Reveal the field or compact field-and-list block inside its scroll area.
-// On wide layouts, position the overlay at the painted caret.
-fn place_choices(
+// Reveal the field and its choices inside the enclosing form's scroll area.
+fn reveal_log_field(
     input: Entity<TextInput>,
-    list: Option<Stateful<Div>>,
-    reveal: Option<(gpui::WeakEntity<Studio>, Rc<Cell<bool>>)>,
+    studio: gpui::WeakEntity<Studio>,
+    requested: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     gpui::canvas(
         move |field, window, cx| {
             let visible = window.content_mask().bounds;
-            if let Some((studio, requested)) = reveal
-                && requested.replace(false)
+            if requested.replace(false)
                 && (field.top() < visible.top() || field.bottom() > visible.bottom())
             {
                 let input = input.clone();
@@ -1043,33 +1010,6 @@ fn place_choices(
                     });
                 });
             }
-            let Some(list) = list else { return };
-            if !visible.intersects(&field) {
-                return;
-            }
-            let margin = px(8.);
-            let gap = px(4.);
-            let viewport = window.viewport_size();
-            let top = (viewport.height - window_frame::dialog_size(window).height).max(margin);
-            let above = (field.top() - gap - top).max(px(0.));
-            let below = (viewport.height - margin - field.bottom() - gap).max(px(0.));
-            let width = px(248.).min((viewport.width - margin * 2.).max(px(0.)));
-            // Prefer the space above when a full row fits so the buttons
-            // below the field stay reachable while the list is open.
-            let opens_above = above >= px(metrics::BUTTON + 10.) || above >= below;
-            let height = px(148.).min(if opens_above { above } else { below });
-            let mut list = list.w(width).max_h(height).into_any_element();
-            let laid_out = list.layout_as_root(size(width, height).into(), window, cx);
-            let y = if opens_above {
-                field.top() - gap - laid_out.height
-            } else {
-                field.bottom() + gap
-            };
-            let x = input
-                .read(cx)
-                .painted_caret_x()
-                .clamp(margin, (viewport.width - margin - width).max(margin));
-            window.defer_draw(list, point(x, y), 2, None);
         },
         |_, (), _, _| {},
     )

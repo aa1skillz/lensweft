@@ -128,11 +128,7 @@ fn assert_open_by_field(cx: &mut VisualTestContext) {
     assert!(gap <= px(8.), "picker is {gap:?} from the text field");
 }
 
-fn assert_compact_picker_below(
-    cx: &mut VisualTestContext,
-    body: &'static str,
-    controls: &[&'static str],
-) {
+fn assert_picker_below(cx: &mut VisualTestContext, body: &'static str, controls: &[&'static str]) {
     assert_open_by_field(cx);
     let field = cx.debug_bounds("log-text-slot").unwrap();
     let list = cx.debug_bounds("log-data-list").unwrap();
@@ -140,8 +136,8 @@ fn assert_compact_picker_below(
     let body = cx.debug_bounds(body).expect(body);
     for child in [field, list] {
         assert!(
-            body.contains(&child.origin) && body.contains(&child.bottom_right()),
-            "compact body {body:?} clips {child:?}"
+            child.is_contained_within(&body),
+            "Log form body {body:?} clips {child:?}"
         );
     }
     let viewport = cx.update(|w, _| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
@@ -195,7 +191,7 @@ fn log_brace_drag_empty_keeps_literal_and_shows_no_data(app: &mut TestAppContext
     // Model the platform event from Shift+[ with its committed character.
     cx.simulate_keystrokes("shift-[->{");
     draw(cx);
-    assert_compact_picker_below(
+    assert_picker_below(
         cx,
         "log-add-fields",
         &[
@@ -236,7 +232,11 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     drag_log_to_canvas(&studio, cx);
     cx.simulate_input("Hi {");
     draw(cx);
-    assert_open_by_field(cx);
+    assert_picker_below(
+        cx,
+        "log-add-fields",
+        &["log-add-heading", "log-add-message-label", "cancel-insert"],
+    );
     for choice in ["log-choice-0", "log-choice-1", "log-choice-2"] {
         assert!(cx.debug_bounds(choice).is_some());
     }
@@ -263,7 +263,7 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     cx.simulate_input(" / {Team");
     cx.simulate_resize(size(px(640.), px(430.)));
     draw(cx);
-    assert_compact_picker_below(
+    assert_picker_below(
         cx,
         "log-add-fields",
         &[
@@ -292,7 +292,7 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     cx.simulate_keystrokes("end");
     cx.simulate_input(" · {Orders");
     draw(cx);
-    assert_compact_picker_below(
+    assert_picker_below(
         cx,
         "properties-scroll",
         &[

@@ -2,7 +2,7 @@
 // Adapted from Zed Industries' GPUI 0.3.0 examples/input.rs
 // (531fd5df2f7fb9c6f8406f885c5254dfa5755ba9).
 // Changes: Studio literal and single-line input, Windows bindings and a scrolling caret.
-use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -67,7 +67,6 @@ pub struct TextInput {
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
     log_query: bool,
-    caret_x: Cell<Pixels>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     multiline: bool,
@@ -125,7 +124,6 @@ impl TextInput {
             selected_range: 0..0,
             typed_brace: None,
             log_query: false,
-            caret_x: Cell::default(),
             selection_reversed: false,
             marked_range: None,
             multiline: false,
@@ -215,10 +213,6 @@ impl TextInput {
     pub(super) fn with_log_query(mut self) -> Self {
         self.log_query = true;
         self
-    }
-
-    pub(super) fn painted_caret_x(&self) -> Pixels {
-        self.caret_x.get()
     }
 
     /// Tell apart inputs that share one visible label.
@@ -1096,9 +1090,6 @@ impl Element for TextElement {
             } else {
                 bounds.left()
             };
-            if active && input.log_query {
-                input.caret_x.set(x + cursor_pos);
-            }
             let selection = (!selected_range.is_empty()).then(|| {
                 fill(
                     Bounds::from_corners(
