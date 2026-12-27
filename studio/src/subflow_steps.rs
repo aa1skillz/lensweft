@@ -6,7 +6,7 @@ use lensweft_runtime::runtime_v1::{Phase, RunReport};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The steps with everything inside their branches, in the order that they run.
-fn all(body: &[Node]) -> Vec<&Node> {
+pub(super) fn all(body: &[Node]) -> Vec<&Node> {
     let mut all = Vec::new();
     let mut pending: Vec<_> = body.iter().rev().collect();
     while let Some(node) = pending.pop() {

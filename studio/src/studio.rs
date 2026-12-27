@@ -90,6 +90,8 @@ mod step_name;
 mod step_open;
 #[path = "step_summary.rs"]
 mod step_summary;
+#[path = "subflow_canvas.rs"]
+mod subflow_canvas;
 #[path = "subflow_steps.rs"]
 mod subflow_steps;
 #[path = "typed_condition_editor.rs"]
@@ -633,6 +635,8 @@ pub struct Studio {
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
+    subflow_canvas: Option<subflow_canvas::Visit>,
+    open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
@@ -1089,6 +1093,8 @@ impl Studio {
             comfortable: false,
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
+            subflow_canvas: None,
+            open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
             focus_trigger: cx.focus_handle().tab_stop(true),
@@ -1247,6 +1253,12 @@ impl Studio {
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
+        }
+        // Close belongs to the parent. Leave the read-only visit before
+        // checking pending Data and before offering the normal Save action.
+        if self.subflow_canvas.take().is_some() {
+            window.focus(&self.open_subflow_focus, cx);
+            cx.notify();
         }
         // A refused value stays pending, so the question below still asks.
         self.leave_inline(window, cx);
@@ -1530,6 +1542,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subflow_canvas = None;
         self.home = None;
         self.nothing_open = false;
         self.step_name = None;
@@ -1641,7 +1654,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Result<(), WorkflowError>> {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.subflow_canvas.is_some()
+            || self.file_busy
+            || self.picker.is_some()
+            || self.property.is_some()
+        {
             return None;
         }
         self.close_menu(window, cx);
@@ -4369,13 +4386,6 @@ impl Studio {
     ) -> Div {
         let orientation = draft.editor().orientation();
 
-        let (bx, by, dx, dy) = match orientation {
-            Orientation::Vertical => (0., -7., 4., 0.),
-            Orientation::Horizontal => (-7., 0., 0., 4.),
-        };
-        // A loop's return line meets its card from the side.
-        let side = (by, bx, dy, dx);
-        let rise = (0., 7., 4., 0.);
         let passed = self.passed_arms(&graph.arms);
         let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);
         // The other arm was passed by, so the run went along this one.
@@ -4412,23 +4422,7 @@ impl Studio {
             };
             flowchart_paint::Ink { color, passed }
         };
-        let arrows = graph
-            .arrows
-            .into_iter()
-            .map(|arrow| (arrow, (bx, by, dx, dy)))
-            .chain(graph.returns.into_iter().map(|arrow| (arrow, side)))
-            .chain(graph.rises.into_iter().map(|arrow| (arrow, rise)))
-            .filter(|_| flowchart_paint::show_arrowheads(z))
-            .map(|(arrow, (bx, by, dx, dy))| {
-                let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
-                let corners = [
-                    (x, y),
-                    (x + bx + dx, y + by + dy),
-                    (x + bx - dx, y + by - dy),
-                ];
-                (corners, ink(arrow.source, arrow.arm))
-            })
-            .collect();
+        let connectors = Self::graph_paths(&graph, orientation, z, ink);
         let folds = graph.folds.clone();
         let frames = graph.frames.iter().map(|frame| {
             let passed = is_passed(frame.arm);
@@ -4463,20 +4457,6 @@ impl Studio {
                 Some(self.fold_tag(what, count, edge, theme, cx))
             })
             .collect();
-        let connectors = Self::flowchart_paths(
-            graph
-                .segments
-                .into_iter()
-                .map(|line| {
-                    let ((x1, y1), (x2, y2)) = (line.from, line.to);
-                    (
-                        ((x1 * z, y1 * z), (x2 * z, y2 * z)),
-                        ink(line.source, line.arm),
-                    )
-                })
-                .collect(),
-            arrows,
-        );
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
@@ -4684,6 +4664,52 @@ impl Studio {
             .child(icon.glyph(theme.muted).size(px(14. * z)))
             .when(z >= 0.75, |d| d.child(label))
             .into_any_element()
+    }
+
+    fn graph_paths(
+        graph: &Graph,
+        orientation: Orientation,
+        z: f32,
+        ink: impl Fn(crate::graph::Source<'_>, Option<usize>) -> flowchart_paint::Ink,
+    ) -> AnyElement {
+        let (bx, by, dx, dy) = match orientation {
+            Orientation::Vertical => (0., -7., 4., 0.),
+            Orientation::Horizontal => (-7., 0., 0., 4.),
+        };
+        // A loop's return line meets its card from the side.
+        let side = (by, bx, dy, dx);
+        let rise = (0., 7., 4., 0.);
+        let arrows = graph
+            .arrows
+            .iter()
+            .map(|arrow| (arrow, (bx, by, dx, dy)))
+            .chain(graph.returns.iter().map(|arrow| (arrow, side)))
+            .chain(graph.rises.iter().map(|arrow| (arrow, rise)))
+            .filter(|_| flowchart_paint::show_arrowheads(z))
+            .map(|(arrow, (bx, by, dx, dy))| {
+                let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
+                let corners = [
+                    (x, y),
+                    (x + bx + dx, y + by + dy),
+                    (x + bx - dx, y + by - dy),
+                ];
+                (corners, ink(arrow.source, arrow.arm))
+            })
+            .collect();
+        Self::flowchart_paths(
+            graph
+                .segments
+                .iter()
+                .map(|line| {
+                    let ((x1, y1), (x2, y2)) = (line.from, line.to);
+                    (
+                        ((x1 * z, y1 * z), (x2 * z, y2 * z)),
+                        ink(line.source, line.arm),
+                    )
+                })
+                .collect(),
+            arrows,
+        )
     }
 
     fn flowchart_paths(
@@ -5630,6 +5656,7 @@ impl Studio {
     /// Another screen lies in front of the workbench.
     fn is_covered(&self) -> bool {
         self.home.is_some()
+            || self.subflow_canvas.is_some()
             || self.smart_layout_preview.is_some()
             || self.binding_lens.is_some()
             || self.variables.is_some()
@@ -5663,6 +5690,13 @@ impl Studio {
             // The run has its own frame, without the notices.
             self.recheck_height.set(0.);
             return self.in_memory_view(panel, window, cx);
+        }
+        if let Some(visit) = &self.subflow_canvas {
+            if visit.current(self) {
+                return self.subflow_screen(visit, window, cx);
+            }
+            self.subflow_canvas = None;
+            self.focus_selection(window, cx);
         }
         if let Some(preview) = &self.smart_layout_preview {
             return self
