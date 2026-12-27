@@ -36,6 +36,7 @@ impl Picker {
             && match &self.phase {
                 Phase::Bindings(form) => !form.editing(),
                 Phase::Loop(form) => !form.editing(),
+                Phase::Call(_) => false,
                 Phase::Search(_) | Phase::Configure(..) => true,
             }
     }

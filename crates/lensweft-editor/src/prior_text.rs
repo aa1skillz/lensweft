@@ -11,6 +11,14 @@ use lensweft_catalog::{
 };
 use std::collections::HashSet;
 
+const LOG_SOURCE_TYPES: &[Scalar] = &[
+    Scalar::Text,
+    Scalar::Integer,
+    Scalar::Boolean,
+    Scalar::Date,
+    Scalar::DataTable,
+];
+
 /// Exact editor coordinate for the prior-produced Text source Picker.
 /// Studio must also keep its current document-instance and form-visit pin.
 #[derive(Clone, Copy, Debug)]
@@ -474,16 +482,7 @@ impl EditorSession {
         if (action.id(), action.version()) != ("system.log", 1) {
             return Err(EditError::InvalidBinding);
         }
-        self.known_before(
-            Cursor::Before(id),
-            &[
-                Scalar::Text,
-                Scalar::Integer,
-                Scalar::Boolean,
-                Scalar::Date,
-                Scalar::DataTable,
-            ],
-        )
+        self.known_before(Cursor::Before(id), LOG_SOURCE_TYPES)
     }
 
     /// The variables that a text put together from pieces can hold at this
@@ -516,6 +515,85 @@ impl EditorSession {
             }
         };
         self.values_before(cursor)
+    }
+
+    /// Declared values available immediately before this saved Call, in
+    /// declaration order, for whole-argument bindings of its input types.
+    pub fn saved_call_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Variable>, EditError> {
+        self.check_target(workflow, revision)?;
+        let document = self.document();
+        let Some(Node::Call {
+            id,
+            subflow,
+            outputs,
+            ..
+        }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        let signature = document
+            .signature(subflow)
+            .ok_or(EditError::InvalidBinding)?;
+        let available = self.available_at(Cursor::Before(id))?;
+        let mut input_types = Vec::new();
+        for port in signature.inputs() {
+            if !input_types.contains(&port.ty) {
+                input_types.push(port.ty);
+            }
+        }
+        let destinations: HashSet<_> = outputs.values().collect();
+        Ok(document
+            .variables()
+            .iter()
+            .filter(|variable| {
+                !matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession)
+                    && input_types.contains(&variable.ty)
+                    && !destinations.contains(&variable.id)
+                    && (variable.scope == Scope::Input || available.contains(&variable.id))
+            })
+            .collect())
+    }
+
+    /// Log-compatible pieces for a saved Call with a Text input. A piece may
+    /// use a type absent from the signature. The Call's destinations are excluded.
+    pub fn saved_call_text_piece_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Variable>, EditError> {
+        self.check_target(workflow, revision)?;
+        let document = self.document();
+        let Some(Node::Call {
+            id,
+            subflow,
+            outputs,
+            ..
+        }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        let signature = document
+            .signature(subflow)
+            .ok_or(EditError::InvalidBinding)?;
+        if !signature
+            .inputs()
+            .iter()
+            .any(|port| port.ty == Scalar::Text)
+        {
+            return Err(EditError::InvalidBinding);
+        }
+        let destinations: HashSet<_> = outputs.values().collect();
+        Ok(self
+            .known_variables_before(Cursor::Before(id), LOG_SOURCE_TYPES)?
+            .into_iter()
+            .filter(|variable| !destinations.contains(&variable.id))
+            .collect())
     }
 
     /// The variables that a script or a formula, `step`, can get at this place:
@@ -558,17 +636,27 @@ impl EditorSession {
     }
 
     fn known_before(&self, cursor: Cursor<'_>, kinds: &[Scalar]) -> Result<Vec<&Id>, EditError> {
-        let document = self.document();
-        let mut found = HashSet::new();
-        for kind in kinds {
-            found.extend(self.available_sources(cursor, *kind, None)?);
-        }
-        let given =
-            |variable: &Variable| variable.scope == Scope::Input && kinds.contains(&variable.ty);
-        let variables = document.variables().iter();
-        Ok(variables
-            .filter(|variable| given(variable) || found.contains(&variable.id))
+        Ok(self
+            .known_variables_before(cursor, kinds)?
+            .into_iter()
             .map(|variable| &variable.id)
+            .collect())
+    }
+
+    fn known_variables_before(
+        &self,
+        cursor: Cursor<'_>,
+        kinds: &[Scalar],
+    ) -> Result<Vec<&Variable>, EditError> {
+        let available = self.available_at(cursor)?;
+        Ok(self
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| {
+                kinds.contains(&variable.ty)
+                    && (variable.scope == Scope::Input || available.contains(&variable.id))
+            })
             .collect())
     }
 
@@ -578,6 +666,22 @@ impl EditorSession {
         kind: Scalar,
         excluded: Option<&Id>,
     ) -> Result<Vec<&Id>, EditError> {
+        let available = self.available_at(cursor)?;
+        Ok(self
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| {
+                variable.ty == kind
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                    && excluded != Some(&variable.id)
+                    && available.contains(&variable.id)
+            })
+            .map(|variable| &variable.id)
+            .collect())
+    }
+
+    fn available_at(&self, cursor: Cursor<'_>) -> Result<HashSet<&Id>, EditError> {
         let document = self.document();
         let mut captured = None;
         validate_sequence(
@@ -592,18 +696,7 @@ impl EditorSession {
                 }
             },
         )?;
-        let available = captured.ok_or(EditError::InvalidScope)?;
-        Ok(document
-            .variables()
-            .iter()
-            .filter(|variable| {
-                variable.ty == kind
-                    && matches!(variable.scope, Scope::Local | Scope::Output)
-                    && excluded != Some(&variable.id)
-                    && available.contains(&variable.id)
-            })
-            .map(|variable| &variable.id)
-            .collect())
+        captured.ok_or(EditError::InvalidScope)
     }
 
     /// Explain the exact existing prior-Text source query. The original query

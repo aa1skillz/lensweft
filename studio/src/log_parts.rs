@@ -1,18 +1,39 @@
-//! A staged Log keeps identifiers separate from typed words. Each chip
+//! A staged text editor keeps identifiers separate from typed words. Each chip
 //! separates two literal slots, including empty slots between adjacent chips.
 use super::*;
 use lensweft_editor::{Binding, CatalogAction, MessagePart as Part, Scalar};
+use std::cell::RefCell;
 
 pub(super) struct Editor {
     session: Rc<()>,
-    visit: Rc<()>,
+    port: Option<Id>,
+    visit: Rc<RefCell<Rc<()>>>,
     words: Vec<String>,
     chips: Vec<Part>,
     active: usize,
-    choices: Vec<(Part, String)>,
+    choices: Rc<[(Part, String)]>,
     open: bool,
     controls: Vec<FocusHandle>,
+    suggestion: Option<usize>,
+    suggestion_focus: Option<FocusHandle>,
+    picker: Option<ChoicePicker>,
     _watch: gpui::Subscription,
+}
+
+struct ChoicePicker {
+    controls: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+}
+
+impl ChoicePicker {
+    fn new(count: usize, cx: &mut Context<Studio>) -> Self {
+        Self {
+            controls: (0..count)
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            scroll: ScrollHandle::new(),
+        }
+    }
 }
 
 pub(super) fn saved(draft: &Draft) -> Option<&[Part]> {
@@ -36,11 +57,23 @@ fn name(draft: &Draft, part: &Part, locale: Locale) -> String {
             .label(Msg::Source("Missing source", "Thiếu nguồn"))
             .into();
     };
+    source_label(
+        var,
+        vars.iter().any(|v| v.id != *id && v.name == var.name),
+        locale,
+    )
+}
+
+pub(super) fn source_label(
+    var: &lensweft_editor::Variable,
+    duplicate: bool,
+    locale: Locale,
+) -> String {
     let mut label = var.name.clone();
-    if vars.iter().any(|v| v.id != *id && v.name == var.name) {
-        label.push_str(&format!(" ({})", id.as_str()))
+    if duplicate {
+        label.push_str(&format!(" ({})", var.id.as_str()));
     }
-    if ty == Scalar::DataTable {
+    if var.ty == Scalar::DataTable {
         label.push_str(locale.label(Msg::Source(" › Row count", " › Số dòng")))
     }
     label
@@ -56,7 +89,7 @@ pub(super) fn summary(draft: &Draft, parts: &[Part], locale: Locale) -> String {
         .collect()
 }
 
-fn normalized(parts: &[Part]) -> Vec<Part> {
+pub(super) fn normalized(parts: &[Part]) -> Vec<Part> {
     let mut result = Vec::new();
     for part in parts {
         match (result.last_mut(), part) {
@@ -99,16 +132,6 @@ impl Editor {
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let mut words = vec![String::new()];
-        let mut chips = vec![];
-        for part in saved(draft).unwrap_or_default() {
-            if let Part::Literal(s) = part {
-                words[chips.len()].push_str(s)
-            } else {
-                chips.push(part.clone());
-                words.push(String::new())
-            }
-        }
         let choices: Vec<_> = draft
             .selected
             .as_ref()
@@ -117,49 +140,121 @@ impl Editor {
             .into_iter()
             .filter_map(|id| {
                 let v = draft.document().variables().iter().find(|v| &v.id == id)?;
-                let part = match v.ty {
-                    Scalar::Text => Part::Text(id.clone()),
-                    Scalar::Boolean => Part::Boolean(id.clone()),
-                    Scalar::Date => Part::Date(id.clone()),
-                    Scalar::Integer => Part::Integer(id.clone()),
-                    Scalar::DataTable => Part::RowCount(id.clone()),
-                    _ => return None,
-                };
+                let part = source_part(v)?;
                 let label = name(draft, &part, locale);
                 Some((part, label))
             })
             .collect();
-        let watched_input = input.clone();
+        Self::from_parts(
+            saved(draft).unwrap_or_default(),
+            choices.into(),
+            session,
+            None,
+            input,
+            cx,
+        )
+    }
+
+    pub(super) fn from_parts(
+        parts: &[Part],
+        choices: Rc<[(Part, String)]>,
+        session: Rc<()>,
+        port: Option<Id>,
+        input: &Entity<TextInput>,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let mut words = vec![String::new()];
+        let mut chips = vec![];
+        for part in parts {
+            if let Part::Literal(s) = part {
+                words[chips.len()].push_str(s)
+            } else {
+                chips.push(part.clone());
+                words.push(String::new())
+            }
+        }
+        let visit = Rc::new(RefCell::new(Rc::new(())));
+        let observed_visit = visit.clone();
+        let observed_port = port.clone();
+        let call = port.is_some();
+        let slot_count = if call {
+            chips.len()
+        } else {
+            lensweft_editor::MAX_MESSAGE_PARTS
+        };
+        let suggestion = Self::suggestion_index(&choices, &chips);
+        let field = input.downgrade();
         Self {
-            visit: Rc::new(()),
+            visit,
             active: chips.len(),
             words,
             chips,
-            controls: (0..2 + 2 * lensweft_editor::MAX_MESSAGE_PARTS + choices.len())
+            controls: (0..2 + 2 * slot_count)
                 .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
+            suggestion,
+            suggestion_focus: (call && !choices.is_empty())
+                .then(|| cx.focus_handle().tab_stop(true)),
+            picker: (!call).then(|| ChoicePicker::new(choices.len(), cx)),
             choices,
             session,
+            port,
             open: false,
             _watch: TextInput::observe_query_changes(input, cx, move |studio, cx| {
-                if let Some(edit) = studio
-                    .property
-                    .as_mut()
-                    .filter(|edit| edit.input == watched_input)
-                    && let Some(log) = edit.log.as_mut()
-                {
-                    log.visit = Rc::new(());
+                observed_visit.replace(Rc::new(()));
+                if let (Some(port), Some(input)) = (&observed_port, field.upgrade()) {
+                    studio.sync_call_text_picker(port, &input, cx);
                 }
                 cx.notify();
             }),
         }
     }
 
-    pub(super) fn focus_order(&self, w: &Window) -> impl Iterator<Item = &FocusHandle> {
-        self.controls.iter().filter(|f| f.is_rendered(w))
+    pub(super) fn retire_query(&mut self, input: &Entity<TextInput>, cx: &mut App) {
+        self.visit.replace(Rc::new(()));
+        self.open = false;
+        if self.port.is_some() {
+            self.picker = None;
+        }
+        input.update(cx, |field, _| field.dismiss_query());
     }
 
-    fn parts(&self, value: &str) -> Vec<Part> {
+    pub(super) fn focus_order(&self, w: &Window) -> impl Iterator<Item = &FocusHandle> {
+        self.controls
+            .iter()
+            .chain(self.picker.iter().flat_map(|picker| &picker.controls))
+            .filter(|f| f.is_rendered(w))
+    }
+
+    pub(super) fn has_query(&self, field: &TextInput) -> bool {
+        self.open || field.typed_query().is_some()
+    }
+
+    pub(super) fn set_call_picker(&mut self, active: bool, cx: &mut Context<Studio>) {
+        if active {
+            self.picker
+                .get_or_insert_with(|| ChoicePicker::new(self.choices.len(), cx));
+        } else {
+            self.picker = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shares_choices(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.choices, &other.choices)
+    }
+
+    #[cfg(test)]
+    pub(super) fn control_counts(&self) -> (usize, usize) {
+        (
+            self.controls.len() + usize::from(self.suggestion_focus.is_some()),
+            self.picker
+                .as_ref()
+                .map_or(0, |picker| picker.controls.len()),
+        )
+    }
+
+    pub(super) fn parts(&self, value: &str) -> Vec<Part> {
         let mut out = Vec::new();
         for (at, word) in self.words.iter().enumerate() {
             let word = if at == self.active { value } else { word };
@@ -201,12 +296,196 @@ impl Editor {
     }
 }
 
+pub(super) fn source_part(variable: &lensweft_editor::Variable) -> Option<Part> {
+    let id = variable.id.clone();
+    Some(match variable.ty {
+        Scalar::Text => Part::Text(id),
+        Scalar::Boolean => Part::Boolean(id),
+        Scalar::Date => Part::Date(id),
+        Scalar::Integer => Part::Integer(id),
+        Scalar::DataTable => Part::RowCount(id),
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy)]
-enum Change {
+pub(super) enum Change {
     Pick(usize),
     Remove(usize),
     Focus(usize),
     Toggle,
+    Dismiss,
+}
+
+impl Editor {
+    pub(super) fn visit(&self) -> Rc<()> {
+        self.visit.borrow().clone()
+    }
+
+    fn control(&self, change: Change) -> &FocusHandle {
+        match change {
+            Change::Toggle | Change::Dismiss => &self.controls[0],
+            Change::Focus(i) => &self.controls[1 + 2 * i],
+            Change::Remove(i) => &self.controls[2 + 2 * i],
+            Change::Pick(i) => self.picker.as_ref().map_or_else(
+                || {
+                    self.suggestion_focus
+                        .as_ref()
+                        .expect("Call suggestion focus")
+                },
+                |picker| &picker.controls[i],
+            ),
+        }
+    }
+
+    fn visible_choices<'a>(
+        &'a self,
+        query: &'a Option<String>,
+    ) -> impl Iterator<Item = (usize, &'a String)> {
+        self.choices
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (_, label))| {
+                query
+                    .as_ref()
+                    .is_none_or(|q| label.to_lowercase().contains(q))
+                    .then_some((at, label))
+            })
+    }
+
+    fn suggestion_index(choices: &[(Part, String)], chips: &[Part]) -> Option<usize> {
+        // Choice IDs are unique. Only a tail of at most chips.len() + 1
+        // candidates can be visited before the first unused choice.
+        choices.iter().rposition(|(part, _)| !chips.contains(part))
+    }
+
+    fn suggestion(&self) -> Option<(usize, &String)> {
+        self.suggestion.map(|at| (at, &self.choices[at].1))
+    }
+
+    pub(super) fn field_order(&self, input: &Entity<TextInput>, cx: &App) -> Vec<FocusHandle> {
+        let mut order = Vec::new();
+        for at in 0..self.words.len() {
+            if at == self.active {
+                order.push(input.focus_handle(cx));
+            } else {
+                order.push(self.control(Change::Focus(at)).clone());
+            }
+            if at < self.chips.len() {
+                order.push(self.control(Change::Remove(at)).clone());
+            }
+        }
+        let filter = input.read(cx).typed_query().map(|(_, q)| q.to_lowercase());
+        if !self.choices.is_empty() || !self.chips.is_empty() || filter.is_some() {
+            order.push(self.control(Change::Toggle).clone());
+            if self.picker.is_some() && (self.open || filter.is_some()) {
+                order.extend(
+                    self.visible_choices(&filter)
+                        .map(|(at, _)| self.control(Change::Pick(at)).clone()),
+                );
+            } else if let Some((at, _)) = self.suggestion() {
+                order.push(self.control(Change::Pick(at)).clone());
+            }
+        }
+        order
+    }
+
+    pub(super) fn reveal_focus(&self, input: &Entity<TextInput>, window: &Window, cx: &App) {
+        let filter = input.read(cx).typed_query().map(|(_, q)| q.to_lowercase());
+        if let Some(picker) = &self.picker
+            && (self.open || filter.is_some())
+            && let Some(index) = self
+                .visible_choices(&filter)
+                .position(|(at, _)| self.control(Change::Pick(at)).is_focused(window))
+        {
+            picker.scroll.scroll_to_item(index);
+        }
+    }
+
+    // Some(None) consumes Enter when the query has no matching choice.
+    pub(super) fn key_change(&self, accept: bool, field: &TextInput) -> Option<Option<Change>> {
+        let filter = field.typed_query().map(|(_, s)| s.to_lowercase());
+        if self.picker.is_none() || field.is_composing() || (!self.open && filter.is_none()) {
+            return None;
+        }
+        Some(if accept {
+            self.visible_choices(&filter)
+                .next()
+                .map(|(at, _)| Change::Pick(at))
+        } else {
+            Some(Change::Dismiss)
+        })
+    }
+
+    pub(super) fn change(
+        &mut self,
+        change: Change,
+        input: &Entity<TextInput>,
+        visit: &Rc<()>,
+        w: &mut Window,
+        c: &mut Context<Studio>,
+    ) -> Option<Result<(), Msg>> {
+        let field = input.read(c);
+        if !Rc::ptr_eq(visit, &self.visit()) || field.is_composing() {
+            return None;
+        }
+        self.visit.replace(Rc::new(()));
+        self.words[self.active] = field.value().to_owned();
+        let mut position = None;
+        match change {
+            Change::Toggle | Change::Dismiss => {
+                self.open =
+                    matches!(change, Change::Toggle) && !self.open && field.typed_query().is_none();
+                input.update(c, |f, _| f.dismiss_query());
+                w.focus(&input.focus_handle(c), c);
+                return Some(Ok(()));
+            }
+            Change::Pick(at) => {
+                let (part, _) = self.choices.get(at)?;
+                if self.chips.len() >= lensweft_editor::MAX_MESSAGE_PARTS {
+                    return Some(Err(Msg::Source(
+                        "Remove a value before inserting another.",
+                        "Hãy bỏ một giá trị trước khi chèn thêm.",
+                    )));
+                }
+                let range = field.insertion_range();
+                let caret = range.end;
+                let start = field.typed_query().map_or(range.start, |(start, _)| start);
+                position = Some(0);
+                let tail = self.words[self.active].split_off(caret);
+                self.words[self.active].truncate(start);
+                self.chips.insert(self.active, part.clone());
+                self.active += 1;
+                self.words.insert(self.active, tail);
+            }
+            Change::Remove(at) if at < self.chips.len() => {
+                self.chips.remove(at);
+                let rest = self.words.remove(at + 1);
+                position = Some(self.words[at].len());
+                self.words[at].push_str(&rest);
+                self.active = at;
+            }
+            Change::Focus(at) if at < self.words.len() => self.active = at,
+            _ => return None,
+        }
+        self.open = false;
+        if !matches!(change, Change::Focus(_)) {
+            self.suggestion = Self::suggestion_index(&self.choices, &self.chips);
+        }
+        if self.port.is_some() {
+            let count = 2 + 2 * self.chips.len();
+            self.controls.truncate(count);
+            self.controls
+                .resize_with(count, || c.focus_handle().tab_stop(true));
+        }
+        input.update(c, |field, c| {
+            let word = &self.words[self.active];
+            field.set_inline_slot(!self.chips.is_empty());
+            field.restore_slot(word, position.unwrap_or(word.len()), w, c)
+        });
+        w.focus(&input.focus_handle(c), c);
+        Some(Ok(()))
+    }
 }
 
 impl Studio {
@@ -216,111 +495,44 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(edit) = self.property.as_mut() else {
+        let Some(edit) = &self.property else {
             return false;
         };
-        let Some(log) = edit.log.as_mut() else {
-            return false;
-        };
+        let Some(log) = &edit.log else { return false };
         let input = edit.input.clone();
-        let field = input.read(cx);
-        if edit.cancel.is_focused(w)
-            || field.is_composing()
-            || (accept && !input.focus_handle(cx).is_focused(w))
-        {
+        if edit.cancel.is_focused(w) || (accept && !input.focus_handle(cx).is_focused(w)) {
             return false;
         }
-        let filter = field.typed_query().map(|(_, s)| s.to_lowercase());
-        if !log.open && filter.is_none() {
+        let Some(change) = log.key_change(accept, input.read(cx)) else {
             return false;
-        }
-        if accept {
-            if let Some(at) = log.choices.iter().position(|(_, name)| {
-                filter
-                    .as_ref()
-                    .is_none_or(|q| name.to_lowercase().contains(q))
-            }) {
-                let visit = log.visit.clone();
-                self.change_log(Change::Pick(at), &input, &visit, w, cx);
-            }
-        } else {
-            log.visit = Rc::new(());
-            log.open = false;
-            input.update(cx, |f, _| f.dismiss_query());
-            w.focus(&input.focus_handle(cx), cx);
-            cx.notify();
+        };
+        if let Some(change) = change {
+            self.change_text_parts(change, &input, &log.visit(), w, cx);
         }
         true
     }
 
-    fn change_log(
+    fn change_text_parts(
         &mut self,
         change: Change,
         input: &Entity<TextInput>,
         visit: &Rc<()>,
         w: &mut Window,
-        c: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        let Some(edit) = self.property.as_mut().filter(|edit| edit.input == *input) else {
-            return;
-        };
-        let Some(log) = edit.log.as_mut() else { return };
-        let field = input.read(c);
-        if !Rc::ptr_eq(visit, &log.visit) || field.is_composing() || self.file_busy {
+        if self.file_busy {
             return;
         }
-        log.visit = Rc::new(());
-        log.words[log.active] = field.value().to_owned();
-        let mut position = None;
-        match change {
-            Change::Toggle => {
-                log.open = !log.open && field.typed_query().is_none();
-                input.update(c, |f, _| f.dismiss_query());
-                w.focus(&input.focus_handle(c), c);
-                c.notify();
-                return;
+        if let Some(edit) = self.property.as_mut().filter(|edit| edit.input == *input)
+            && let Some(log) = edit.log.as_mut()
+        {
+            if let Some(result) = log.change(change, input, visit, w, cx) {
+                edit.error = result.err().map(|msg| self.locale.label(msg));
+                cx.notify();
             }
-            Change::Pick(at) => {
-                let Some((part, _)) = log.choices.get(at) else {
-                    return;
-                };
-                if log.chips.len() >= lensweft_editor::MAX_MESSAGE_PARTS {
-                    edit.error = Some(self.locale.label(Msg::Source(
-                        "Remove a value before inserting another.",
-                        "Hãy bỏ một giá trị trước khi chèn thêm.",
-                    )));
-                    c.notify();
-                    return;
-                }
-                let range = field.insertion_range();
-                let caret = range.end;
-                let start = field.typed_query().map_or(range.start, |(start, _)| start);
-                position = Some(0);
-                let tail = log.words[log.active].split_off(caret);
-                log.words[log.active].truncate(start);
-                log.chips.insert(log.active, part.clone());
-                log.active += 1;
-                log.words.insert(log.active, tail);
-            }
-            Change::Remove(at) if at < log.chips.len() => {
-                log.chips.remove(at);
-                let rest = log.words.remove(at + 1);
-                position = Some(log.words[at].len());
-                log.words[at].push_str(&rest);
-                log.active = at;
-            }
-            Change::Focus(at) if at < log.words.len() => log.active = at,
-            _ => return,
+        } else {
+            self.change_call_text(change, input, visit, w, cx);
         }
-        log.open = false;
-        edit.error = None;
-        input.update(c, |field, c| {
-            let word = &log.words[log.active];
-            field.set_inline_slot(!log.chips.is_empty());
-            field.restore_slot(word, position.unwrap_or(word.len()), w, c)
-        });
-        w.focus(&input.focus_handle(c), c);
-        c.notify()
     }
 
     pub(super) fn log_controls(
@@ -331,36 +543,52 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let log = edit.log.as_ref()?;
-        let field = edit.input.read(cx);
+        let panel = self.text_parts_controls(
+            log,
+            &edit.input,
+            |part| name(draft, part, self.locale),
+            theme,
+            cx,
+        );
+        Some(self.log_preview(panel, log, edit.input.read(cx), draft, theme))
+    }
+
+    pub(super) fn text_parts_controls(
+        &self,
+        log: &Editor,
+        input: &Entity<TextInput>,
+        label_part: impl Fn(&Part) -> String,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let field = input.read(cx);
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
         let control = |key: &'static str, at: usize, label: String, change: Change| {
-            let input = edit.input.clone();
+            let input = input.clone();
             let keyboard = input.clone();
-            let visit = log.visit.clone();
+            let visit = log.visit();
             let key_visit = visit.clone();
-            let index = match change {
-                Change::Toggle => 0,
-                Change::Focus(i) => 1 + 2 * i,
-                Change::Remove(i) => 2 + 2 * i,
-                Change::Pick(i) => 2 + 2 * lensweft_editor::MAX_MESSAGE_PARTS + i,
-            };
-            button(theme, (key, at))
-                .track_focus(&log.controls[index])
+            let selector = log.port.as_ref().map_or_else(
+                || format!("log-{key}-{at}"),
+                |port| format!("call-text-{}-{key}-{at}", port.as_str()),
+            );
+            button(theme, selector.clone())
+                .track_focus(log.control(change))
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                    this.change_log(change, &keyboard, &key_visit, w, c)
+                    this.change_text_parts(change, &keyboard, &key_visit, w, c)
                 }))
-                .debug_selector(move || format!("{key}-{at}"))
+                .debug_selector(move || selector.clone())
                 .px_2()
                 .child(label)
-                .on_click(
-                    cx.listener(move |this, _, w, c| this.change_log(change, &input, &visit, w, c)),
-                )
+                .on_click(cx.listener(move |this, _, w, c| {
+                    this.change_text_parts(change, &input, &visit, w, c)
+                }))
         };
         let mut panel = div().flex().flex_col().gap_1();
         if !log.chips.is_empty() {
-            let input = edit.input.clone();
-            let visit = log.visit.clone();
+            let slot_input = input.clone();
+            let visit = log.visit();
             let active = log.active;
             let mut line = div()
                 .id("mixed-log-field")
@@ -375,12 +603,18 @@ impl Studio {
                 .border_color(rgb(theme.control_outline))
                 .capture_action(cx.listener(move |this, _: &crate::input::Backspace, w, c| {
                     if active > 0
-                        && input.focus_handle(c).is_focused(w)
-                        && !input.read(c).is_composing()
-                        && input.read(c).insertion_range() == (0..0)
+                        && slot_input.focus_handle(c).is_focused(w)
+                        && !slot_input.read(c).is_composing()
+                        && slot_input.read(c).insertion_range() == (0..0)
                     {
                         c.stop_propagation();
-                        this.change_log(Change::Remove(active - 1), &input, &visit, w, c);
+                        this.change_text_parts(
+                            Change::Remove(active - 1),
+                            &slot_input,
+                            &visit,
+                            w,
+                            c,
+                        );
                     }
                 }));
             for (at, word) in log.words.iter().enumerate() {
@@ -389,7 +623,7 @@ impl Studio {
                         div()
                             .min_w(px(if field.value().is_empty() { 14. } else { 98. }))
                             .flex_1()
-                            .child(edit.input.clone()),
+                            .child(input.clone()),
                     );
                 } else {
                     let label = if word.is_empty() {
@@ -398,7 +632,7 @@ impl Studio {
                         word.chars().take(64).collect()
                     };
                     line = line.child(
-                        control("log-word", at, label, Change::Focus(at))
+                        control("word", at, label, Change::Focus(at))
                             .aria_label(word.clone())
                             .max_w_full()
                             .h_auto()
@@ -407,9 +641,9 @@ impl Studio {
                     );
                 }
                 if let Some(part) = log.chips.get(at) {
-                    let label = name(draft, part, self.locale);
+                    let label = label_part(part);
                     line = line.child(
-                        control("log-chip", at, format!("{label} ×"), Change::Remove(at))
+                        control("chip", at, format!("{label} ×"), Change::Remove(at))
                             .max_w_full()
                             .h_auto()
                             .min_h(px(metrics::BUTTON))
@@ -421,52 +655,43 @@ impl Studio {
             }
             panel = panel.child(line);
         } else {
-            panel = panel.child(edit.input.clone());
+            panel = panel.child(input.clone());
         }
         let filter = field.typed_query().map(|(_, q)| q.to_lowercase());
         // Preserve the literal editor’s Tab → Cancel → Apply order without data.
         if log.choices.is_empty() && log.chips.is_empty() && filter.is_none() {
-            return Some(panel);
+            return panel;
         }
         let mut tools = div().flex().flex_wrap().gap_1().child(control(
-            "log-insert",
+            "insert",
             0,
             say("+ Insert data", "+ Chèn dữ liệu").into(),
             Change::Toggle,
         ));
-        if log.open || filter.is_some() {
+        if let Some(picker) = &log.picker
+            && (log.open || filter.is_some())
+        {
             let mut list = div()
-                .id("log-choices")
+                .id("text-part-choices")
                 .max_h(px(168.))
                 .overflow_y_scroll()
+                .track_scroll(&picker.scroll)
                 .flex()
                 .flex_col();
             let mut found = false;
-            for (at, (_, label)) in log.choices.iter().enumerate() {
-                if filter
-                    .as_ref()
-                    .is_none_or(|q| label.to_lowercase().contains(q))
-                {
-                    found = true;
-                    list = list.child(
-                        control("log-choice", at, label.clone(), Change::Pick(at)).flex_none(),
-                    );
-                }
+            for (at, label) in log.visible_choices(&filter) {
+                found = true;
+                list =
+                    list.child(control("choice", at, label.clone(), Change::Pick(at)).flex_none());
             }
             if !found {
                 list = list.child(say("No matching data", "Không có dữ liệu phù hợp"))
             }
             panel = panel.child(tools).child(list);
         } else {
-            if let Some((at, (_, label))) = log
-                .choices
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, (part, _))| !log.chips.contains(part))
-            {
+            if let Some((at, label)) = log.suggestion() {
                 tools = tools.child(
-                    control("log-suggestion", at, label.clone(), Change::Pick(at))
+                    control("suggestion", at, label.clone(), Change::Pick(at))
                         .bg(rgb(theme.selection)),
                 );
             }
@@ -476,6 +701,18 @@ impl Studio {
                     .child(say("Type { to find data", "Gõ { để tìm dữ liệu")),
             );
         }
+        panel
+    }
+
+    fn log_preview(
+        &self,
+        mut panel: Div,
+        log: &Editor,
+        field: &TextInput,
+        draft: &Draft,
+        theme: Theme,
+    ) -> Div {
+        let say = |en, vi| self.locale.label(Msg::Source(en, vi));
         if !log.chips.is_empty() {
             let stamp = if self.last_run_is_old() {
                 say("Last run · Out of date", "Lần chạy trước · Đã cũ")
@@ -505,7 +742,7 @@ impl Studio {
                     .child(div().child(preview)),
             );
         }
-        Some(panel)
+        panel
     }
 }
 

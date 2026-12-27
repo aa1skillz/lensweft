@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -10,7 +10,7 @@ use lensweft_editor::workflow::{
 };
 use lensweft_editor::{
     Action, Binding, Bindings, Branch, BranchStep, Command, EditError, EditorSession,
-    HistoryStateId, Id, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
+    HistoryStateId, Id, Input, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
     WorkflowDocument,
 };
 
@@ -1018,6 +1018,34 @@ impl Draft {
             revision: self.document().revision(),
             node_id: self.selected_node()?.id().clone(),
         })
+    }
+
+    pub(super) fn set_call_inputs(
+        &mut self,
+        target: &BindingTarget,
+        inputs: BTreeMap<Id, Input>,
+    ) -> Result<bool, Msg> {
+        if !self.additional_steps.is_empty() || self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        let Some(Node::Call { outputs, .. }) = self.selected_node() else {
+            return Err(Msg::FormStale);
+        };
+        self.workflow
+            .dispatch_with_diagnostic(Command::SetCall {
+                workflow: target.workflow.clone(),
+                revision: target.revision,
+                node_id: target.node_id.clone(),
+                inputs,
+                outputs: outputs.clone(),
+            })
+            .map_err(|error| match error {
+                DraftEditError::Edit(
+                    EditError::InvalidBinding | EditError::UnavailableBinding { .. },
+                ) => Msg::BindingUnavailable,
+                other => bounded_authoring_error(other),
+            })?;
+        Ok(self.document().revision() != target.revision)
     }
 
     pub(super) fn add_workflow_input_with_diagnostic(

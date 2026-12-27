@@ -34,6 +34,7 @@ impl Studio {
         let id = node.id().clone();
         let is_condition = matches!(node, Node::IfV2 { .. });
         let is_loop = matches!(node, Node::ForEach { .. });
+        let is_call = matches!(node, Node::Call { .. });
         // The keyboard comes back to the card when the form closes.
         let card = { self.canvas_controls.borrow() }
             .get(&format!("node-{}", id.as_str()))
@@ -71,6 +72,10 @@ impl Studio {
                 self.edit_every_field(entry, card, w, c);
                 return;
             }
+        }
+        if is_call {
+            self.edit_call(card, w, c);
+            return;
         }
         if is_condition && let Some(pin) = DraftPin::current(self) {
             self.reopen_condition_form(&pin, &id, card, w, c);
