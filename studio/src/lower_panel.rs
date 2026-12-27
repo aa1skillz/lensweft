@@ -302,7 +302,8 @@ impl Studio {
                 div()
                     .absolute()
                     .bottom_0()
-                    .inset_x_0()
+                    .left_0()
+                    .right_0()
                     .h(px(1.))
                     .bg(rgb(theme.border)),
             )
