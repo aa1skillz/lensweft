@@ -931,3 +931,107 @@ fn parts_need_a_text_port_and_a_bounded_typed_reference() {
     draft.dispatch(Command::Undo).unwrap();
     assert_eq!(content(&draft), content(&open(&doc).unwrap()));
 }
+
+#[test]
+fn pending_sibling_call_keeps_the_declaration_it_mapped() {
+    use lensweft_editor::MessagePart;
+    for input in [
+        Some(Input::TextParts(vec![
+            MessagePart::Text(id("s")),
+            MessagePart::Literal("/".into()),
+            MessagePart::Text(id("s")),
+        ])),
+        Some(Input::Variable(id("s"))),
+        None, // Map only the output.
+    ] {
+        check_pending_sibling(input);
+    }
+}
+
+fn check_pending_sibling(input: Option<Input>) {
+    let sibling = json!({"id":"caller","name":"Caller","layout":{"positions":{}},
+        "variables":[var("s","Text","input"),var("dest","Text","local")],"body":[]});
+    let mut parent = open(&flow(json!([tidy(), sibling]), json!([]), json!([]))).unwrap();
+    let mut target = parent.open_subflow(&id("tidy")).unwrap();
+    let declare = |draft: &WorkflowDraft, name: &str| {
+        let workflow = id("tidy");
+        let revision = draft.editor().document().revision();
+        let variable = Variable {
+            id: id("x"),
+            name: name.into(),
+            ty: Scalar::Text,
+            scope: if input.is_some() {
+                Scope::Input
+            } else {
+                Scope::Output
+            },
+        };
+        if input.is_some() {
+            Command::DeclareWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            }
+        } else {
+            Command::DeclareWorkflowOutput {
+                workflow,
+                revision,
+                variable,
+            }
+        }
+    };
+    target.dispatch(declare(&target, "Original")).unwrap();
+    let empty = parent.open_subflow(&id("caller")).unwrap().as_subflow();
+    set(&mut parent, vec![target.as_subflow(), empty.clone()]).unwrap();
+    let calling = |parent: &WorkflowDraft| {
+        let mut caller = parent.open_subflow(&id("caller")).unwrap();
+        caller
+            .dispatch(Command::InsertCall {
+                slot: after(&caller, None),
+                node_id: id("inner"),
+                subflow: id("tidy"),
+                inputs: input
+                    .clone()
+                    .map(|value| (id("x"), value))
+                    .into_iter()
+                    .collect(),
+                outputs: input
+                    .is_none()
+                    .then(|| (id("x"), id("dest")))
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap();
+        caller.as_subflow()
+    };
+    let pending = calling(&parent);
+    target.dispatch(Command::Undo).unwrap();
+    target.dispatch(declare(&target, "Replacement")).unwrap();
+    let command = Command::SetSubflows {
+        workflow: id("flow"),
+        revision: parent.editor().document().revision(),
+        subflows: vec![target.as_subflow(), pending],
+    };
+    let bytes = parent.to_bytes().unwrap();
+    let history = parent.editor().history_state();
+    let preview = parent.would_take(command.clone());
+    assert_eq!(parent.dispatch(command), Err(EditError::InvalidId));
+    assert!(preview.is_err());
+    assert_eq!(parent.to_bytes().unwrap(), bytes);
+    assert_eq!(parent.editor().history_state(), history);
+
+    // An unused port can change. A newly opened caller sees that declaration.
+    set(&mut parent, vec![target.as_subflow(), empty]).unwrap();
+    let fresh = calling(&parent);
+    set(&mut parent, vec![target.as_subflow(), fresh]).unwrap();
+    let applied = content(&parent);
+    parent.dispatch(Command::Undo).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    parent.redo().unwrap();
+    parent.redo().unwrap();
+    assert_eq!(content(&parent), applied);
+    let mut reopened = open(&saved(&parent)).unwrap();
+    let all = reopened.editor().document().subflows().to_vec();
+    set(&mut reopened, all).unwrap();
+    assert_eq!(content(&reopened), applied);
+}
