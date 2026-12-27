@@ -58,6 +58,7 @@ pub(super) fn type_label(ty: Scalar) -> &'static str {
         Scalar::FolderPath => "FolderPath",
         Scalar::ExcelSession => "ExcelSession",
         Scalar::WordSession => "WordSession",
+        Scalar::BrowserSession => "BrowserSession",
     }
 }
 

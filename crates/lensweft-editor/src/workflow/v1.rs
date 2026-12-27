@@ -583,9 +583,15 @@ fn project_node(
                                     lensweft_catalog::SET_VARIABLE_SCALAR_VERSION,
                                     "value",
                                 );
-                        let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
-                            && key == "duration")
-                            .then_some(version);
+                        let wait_duration_version = match (action, version, key.as_str()) {
+                            (lensweft_catalog::SYSTEM_WAIT_ID, _, "duration")
+                            | (
+                                super::browser::WAIT_ID,
+                                super::browser::VERSION,
+                                "timeout" | "stable_ms",
+                            ) => Some(version),
+                            _ => None,
+                        };
                         let confirm_timeout = (action, version, key.as_str())
                             == (
                                 lensweft_catalog::SYSTEM_CONFIRM_ID,
@@ -809,6 +815,7 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
         "List" => Scalar::List,
         "ExcelSession" => Scalar::ExcelSession,
         "WordSession" => Scalar::WordSession,
+        "BrowserSession" => Scalar::BrowserSession,
         _ => return Err(unsupported),
     };
     let scope = match text(required(var, "scope")?)? {
@@ -817,7 +824,11 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
-    if matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local {
+    if matches!(
+        ty,
+        Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession
+    ) && scope != Scope::Local
+    {
         return Err(unsupported);
     }
     Ok(Variable {
@@ -903,6 +914,11 @@ fn project_action_input(
             let typed = object(required(binding, "value")?)?;
             match text(required(typed, "type")?)? {
                 "Text" => Ok(Input::Text(text(literal(value, "Text")?)?.to_owned())),
+                "TargetRef" => {
+                    crate::workflow::browser::TargetRef::from_value(literal(value, "TargetRef")?)
+                        .map(Input::TargetRef)
+                        .ok_or(ProjectionError::Unsupported("TargetRef literal"))
+                }
                 "JSON" if allow_json => {
                     super::JsonLiteral::from_projected(literal(value, "JSON")?.clone())
                         .map(Input::Json)
@@ -1161,6 +1177,7 @@ fn encode_variables(document: &WorkflowDocument) -> Vec<Value> {
             Scalar::List => "List",
             Scalar::ExcelSession => "ExcelSession",
             Scalar::WordSession => "WordSession",
+            Scalar::BrowserSession => "BrowserSession",
         };
         let scope = match var.scope {
             Scope::Input => "input",
@@ -1225,6 +1242,7 @@ fn encode_body(
                             Input::Text(s) | Input::FilePath(s) | Input::FolderPath(s) => {
                                 (4, s.len())
                             }
+                            Input::TargetRef(target) => (5, target.to_value().to_string().len()),
                         };
                         levels = levels.max(extra);
                         bytes += len;
@@ -1389,7 +1407,8 @@ fn encode_body(
                             Input::Duration(_)
                             | Input::Json(_)
                             | Input::PdfPageList(_)
-                            | Input::FilePathList(_) => {
+                            | Input::FilePathList(_)
+                            | Input::TargetRef(_) => {
                                 return Err(WorkflowError::Invalid("value of a call"));
                             }
                         };
@@ -1478,6 +1497,7 @@ pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::FilePathList(files) => json!({
                             "kind": "literal", "value": files.to_typed_value()
                         }),
+                        Input::TargetRef(target) => typed_literal("TargetRef", target.to_value()),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };
                     (key.clone(), wire)
