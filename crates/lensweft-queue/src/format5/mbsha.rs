@@ -144,6 +144,7 @@ pub enum Source<'a> {
 pub const CHUNK: usize = 256 << 10;
 
 /// One lane: its message source, the unread part of the current chunk, and its padded tail.
+#[cfg(target_arch = "x86_64")]
 struct Lane<'a> {
     idx: usize,
     src: Source<'a>,
@@ -156,6 +157,7 @@ struct Lane<'a> {
     tail: Option<([u8; 128], usize, usize)>,
 }
 
+#[cfg(target_arch = "x86_64")]
 impl<'a> Lane<'a> {
     fn new(idx: usize, src: Source<'a>, buf: Vec<u8>) -> Self {
         let mut lane = Self {
@@ -242,6 +244,7 @@ impl<'a> Lane<'a> {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn load<'a, const L: usize>(
     srcs: &mut std::vec::IntoIter<Source<'a>>,
     pool: &mut Vec<Vec<u8>>,
@@ -264,6 +267,7 @@ fn load<'a, const L: usize>(
 
 /// Drive `L` lanes over all sources; `compress` advances every lane by one block.
 /// `state[w][l]` is word `w` of lane `l`.
+#[cfg(target_arch = "x86_64")]
 fn run<'a, const L: usize>(
     srcs: Vec<Source<'a>>,
     compress: impl Fn(&mut [[u32; L]; 8], [&[u8; 64]; L]),
