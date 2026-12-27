@@ -163,6 +163,16 @@ mod log_and_wait {
             assert!(cx.debug_bounds("result-viewer").is_some());
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(cx.debug_bounds("run-log-entry-2").is_none());
+            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(canvas.right() <= dock.left());
+            if locale == Locale::En {
+                assert!(studio.read_with(cx, |s, _| s.workbench.focus));
+                assert!(cx.debug_bounds("toggle-actions").is_none());
+                click_on(cx, "toggle-properties");
+                assert!(cx.debug_bounds("right-panel-content").is_none());
+                assert!(studio.read_with(cx, |s, _| s.workbench.focus));
+            }
         }
     }
 

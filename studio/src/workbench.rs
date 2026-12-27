@@ -349,7 +349,9 @@ impl State {
             "icons"
         };
         let mut p = Side::ALL.map(|s| Panel {
-            mode: if self.pref(s).open {
+            mode: if focus {
+                Mode::Hidden
+            } else if self.pref(s).open {
                 Mode::Collapsed
             } else {
                 Mode::Closed
@@ -363,12 +365,13 @@ impl State {
             requested_strip.min(avail.max(0) / 2)
         };
         let (l, r, bt) = (0usize, 1usize, 2usize);
-        if !focus {
+        if !focus || self.right_sheet {
             let mut dock_r = self.pref(Side::Right).open && (b.docks_side() || self.right_dock);
             // Keep Actions beside the canvas in the narrow band when
             // Properties was closed. When both are requested, keep the
             // existing right-dock priority instead of forcing three columns.
-            let mut dock_l = self.pref(Side::Left).open
+            let mut dock_l = !focus
+                && self.pref(Side::Left).open
                 && (matches!(b, Band::Wide | Band::Medium)
                     || (b == Band::Narrow && !self.pref(Side::Right).open));
             let used = |p: &[Panel; 3], dl: bool, dr: bool| {
@@ -420,17 +423,13 @@ impl State {
                 p[r].mode = Mode::Docked;
             }
             let body_h = h - chrome.tabs - chrome.toolbar - chrome.subflow - chrome.status;
-            if self.pref(Side::Bottom).open && b.docks_side() {
+            if !focus && self.pref(Side::Bottom).open && b.docks_side() {
                 if body_h - p[bt].size >= m::CANVAS_MIN_H {
                     p[bt].mode = Mode::Docked;
                 } else if body_h - Side::Bottom.range().0 >= m::CANVAS_MIN_H {
                     p[bt].mode = Mode::Docked;
                     p[bt].size = body_h - m::CANVAS_MIN_H;
                 }
-            }
-        } else {
-            for x in p.iter_mut() {
-                x.mode = Mode::Hidden;
             }
         }
         let mut drawer = None;

@@ -69,6 +69,7 @@ impl Studio {
         }
         if self.close_data() | std::mem::take(&mut self.sheet.results) {
             self.sheet.full = false;
+            self.show_right_dock_in_focus = false;
             window.focus(&self.focus, cx);
             cx.notify();
         }

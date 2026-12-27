@@ -1380,6 +1380,7 @@ impl Studio {
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
+            self.show_right_dock_in_focus = self.workbench.focus;
             self.show_ended_run(ended, w, c);
             return false;
         }
@@ -2520,7 +2521,10 @@ mod tests {
                 let dock = test.debug_bounds("right-panel-content").unwrap();
                 assert!(canvas.size.width > px(0.) && canvas.right() <= dock.left());
                 let viewer = test.debug_bounds("result-viewer").unwrap();
-                assert!(viewer.right() <= px(width) && viewer.bottom() <= px(height));
+                assert!(
+                    viewer.right() <= px(width) && viewer.bottom() <= px(height),
+                    "{width}x{height}: dock {dock:?}, result viewer {viewer:?}"
+                );
                 assert!(viewer.size.height > px(0.) && viewer.size.width > px(0.));
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")

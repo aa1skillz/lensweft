@@ -43,7 +43,7 @@ impl Studio {
             state.prefs[Side::Right as usize].open = true;
             state.drawer = Some(Side::Right);
         }
-        if self.lower_tab().is_some() && !state.focus {
+        if self.lower_tab().is_some() && (!state.focus || self.show_right_dock_in_focus) {
             // Data and Results share the Properties edge. Their content is
             // wider than Properties and must resize the Canvas at every width.
             state = state.with_right_sheet();
@@ -87,6 +87,14 @@ impl Studio {
         }
         let (w, h) = viewport(window);
         let mut next = self.workbench.clone();
+        if panel == Panel::Properties
+            && next.focus
+            && self.show_right_dock_in_focus
+            && self.lower_tab().is_some()
+        {
+            self.close_lower(window, cx);
+            return;
+        }
         if panel == Panel::Properties
             && !next.focus
             && self.document.editable().is_some()
@@ -293,6 +301,7 @@ impl Studio {
         }
         cx.stop_active_drag(window);
         self.workbench = self.workbench.toggle_focus();
+        self.show_right_dock_in_focus = false;
         if !self.workbench.focus {
             self.workbench.drawer = self.before_focus_drawer.take();
         }
