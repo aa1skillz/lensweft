@@ -18,6 +18,7 @@ enum Context {
     ExtractInputs,
     ExtractBinding,
     ExtractTagged,
+    BrowserWaitInputs,
     WaitInputs,
     WaitBinding,
     WaitTagged,
@@ -121,6 +122,10 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 && string_is("kind", "action")
                 && string_is("action", "system.wait")
                 && member_is_number("version", "1");
+            let browser_wait = context == Context::Node
+                && string_is("kind", "action")
+                && string_is("action", super::browser::WAIT_ID)
+                && member_is_number("version", "1");
             let wait_millis = context == Context::Node
                 && string_is("kind", "action")
                 && string_is("action", lensweft_catalog::SYSTEM_WAIT_ID)
@@ -174,7 +179,9 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                     }
                     (Context::ExtractTagged, "value") if tagged_is_json => Context::Literal,
                     (Context::Node, "inputs") if wait => Context::WaitInputs,
-                    (Context::WaitInputs, "duration") => Context::WaitBinding,
+                    (Context::Node, "inputs") if browser_wait => Context::BrowserWaitInputs,
+                    (Context::BrowserWaitInputs, "timeout" | "stable_ms")
+                    | (Context::WaitInputs, "duration") => Context::WaitBinding,
                     (Context::WaitBinding, "value") if binding_is_literal => Context::WaitTagged,
                     (Context::WaitTagged, "value") if tagged_is_duration => Context::Literal,
                     (Context::Node, "inputs") if wait_millis => Context::WaitMillisInputs,
