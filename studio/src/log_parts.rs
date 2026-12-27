@@ -2,10 +2,7 @@
 //! separates two literal slots, including empty slots between adjacent chips.
 use super::*;
 use lensweft_editor::{Binding, CatalogAction, MessagePart as Part, Scalar};
-use std::{
-    borrow::Cow,
-    cell::{Cell, RefCell},
-};
+use std::{borrow::Cow, cell::RefCell};
 
 pub(super) struct Editor {
     session: Rc<()>,
@@ -20,7 +17,7 @@ pub(super) struct Editor {
     suggestion: Option<usize>,
     suggestion_focus: Option<FocusHandle>,
     picker: Option<ChoicePicker>,
-    reveal_slot: Option<Rc<Cell<bool>>>,
+    reveal: Option<Rc<RefCell<Option<FocusHandle>>>>,
     _watch: gpui::Subscription,
 }
 
@@ -200,8 +197,9 @@ impl Editor {
         let suggestion = call
             .then(|| Self::suggestion_index(&choices, &chips))
             .flatten();
-        let reveal_slot = (!call).then(|| Rc::new(Cell::new(true)));
-        let observed_reveal = reveal_slot.clone();
+        let focus = input.focus_handle(cx);
+        let reveal = (!call).then(|| Rc::new(RefCell::new(Some(focus.clone()))));
+        let observed_reveal = reveal.clone();
         let field = input.downgrade();
         Self {
             visit,
@@ -218,12 +216,12 @@ impl Editor {
             choices,
             session,
             port,
-            reveal_slot,
+            reveal,
             open: false,
             _watch: TextInput::observe_query_changes(input, cx, move |studio, cx| {
                 observed_visit.replace(Rc::new(()));
                 if let Some(reveal) = &observed_reveal {
-                    reveal.set(true);
+                    reveal.replace(Some(focus.clone()));
                 }
                 if let (Some(port), Some(input)) = (&observed_port, field.upgrade()) {
                     studio.sync_call_text_picker(port, &input, cx);
@@ -488,10 +486,8 @@ impl Editor {
     }
 
     pub(super) fn reveal_focus(&self, input: &Entity<TextInput>, window: &Window, cx: &App) {
-        if let Some(reveal) = &self.reveal_slot
-            && input.focus_handle(cx).is_focused(window)
-        {
-            reveal.set(true);
+        if let Some(reveal) = &self.reveal {
+            reveal.replace(window.focused(cx));
         }
         let filter = input.read(cx).typed_query().map(|(_, q)| q.to_lowercase());
         if let Some(picker) = &self.picker
@@ -502,6 +498,64 @@ impl Editor {
         {
             picker.scroll.scroll_to_item(index);
         }
+    }
+
+    fn request_reveal(&self, focus: &FocusHandle) {
+        if let Some(reveal) = &self.reveal {
+            reveal.replace(Some(focus.clone()));
+        }
+    }
+
+    pub(super) fn scroll_reveal(
+        &self,
+        focus: &FocusHandle,
+        input: &Entity<TextInput>,
+        cx: &Context<Studio>,
+    ) -> Option<AnyElement> {
+        let requested = self.reveal.as_ref()?.clone();
+        if requested.borrow().as_ref() != Some(focus) {
+            return None;
+        }
+        let focus = focus.clone();
+        let input = input.clone();
+        let studio = cx.entity().downgrade();
+        Some(
+            gpui::canvas(
+                move |target, window, _| {
+                    if requested.borrow().as_ref() != Some(&focus) || !focus.is_focused(window) {
+                        return;
+                    }
+                    requested.take();
+                    let visible = window.content_mask().bounds;
+                    if target.top() >= visible.top() && target.bottom() <= visible.bottom() {
+                        return;
+                    }
+                    window.on_next_frame(move |window, cx| {
+                        let _ = studio.update(cx, |this, _| {
+                            if !focus.is_focused(window) || !focus.is_rendered(window) {
+                                return;
+                            }
+                            if this
+                                .property
+                                .as_ref()
+                                .is_some_and(|edit| edit.input == input)
+                            {
+                                this.scroll_properties_to(target, window);
+                            } else if let Some(picker) = &this.picker
+                                && let Phase::Configure(_, form) = &picker.phase
+                                && form.input == input
+                            {
+                                Studio::scroll_to_control(&form.scroll, target, window);
+                            }
+                        });
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
     }
 
     // Some(None) consumes Enter when the query has no matching choice.
@@ -534,12 +588,14 @@ impl Editor {
         self.visit.replace(Rc::new(()));
         self.words[self.active] = field.value().to_owned();
         let mut position = None;
+        let focus = input.focus_handle(c);
         match change {
             Change::Toggle | Change::Dismiss => {
                 self.open =
                     matches!(change, Change::Toggle) && !self.open && field.typed_query().is_none();
                 input.update(c, |f, _| f.dismiss_query());
-                w.focus(&input.focus_handle(c), c);
+                self.request_reveal(&focus);
+                w.focus(&focus, c);
                 return Some(Ok(()));
             }
             Change::Pick(at) => {
@@ -580,15 +636,13 @@ impl Editor {
             self.controls
                 .resize_with(count, || c.focus_handle().tab_stop(true));
         }
-        if let Some(reveal) = &self.reveal_slot {
-            reveal.set(true);
-        }
+        self.request_reveal(&focus);
         input.update(c, |field, c| {
             let word = &self.words[self.active];
             field.set_inline_slot(!self.chips.is_empty());
             field.restore_slot(word, position.unwrap_or(word.len()), w, c)
         });
-        w.focus(&input.focus_handle(c), c);
+        w.focus(&focus, c);
         Some(Ok(()))
     }
 }
@@ -706,6 +760,8 @@ impl Studio {
         let field = input.read(cx);
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
         let control = |key: &'static str, at: usize, label: String, change: Change| {
+            let focus = log.control(change);
+            let reveal = log.scroll_reveal(focus, input, cx);
             let input = input.clone();
             let keyboard = input.clone();
             let visit = log.visit();
@@ -715,7 +771,8 @@ impl Studio {
                 |port| format!("call-text-{}-{key}-{at}", port.as_str()),
             );
             button(theme, selector.clone())
-                .track_focus(log.control(change))
+                .track_focus(focus)
+                .when_some(reveal, |button, reveal| button.relative().child(reveal))
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                     this.change_text_parts(change, &keyboard, &key_visit, w, c)
@@ -788,9 +845,7 @@ impl Studio {
                         .child(input.clone()),
                 )
                 .children(picker)
-                .children(log.reveal_slot.as_ref().map(|requested| {
-                    reveal_log_field(input.clone(), cx.entity().downgrade(), requested.clone())
-                }))
+                .children(log.scroll_reveal(&input.focus_handle(cx), input, cx))
                 .into_any_element()
         } else {
             input.clone().into_any_element()
@@ -977,46 +1032,6 @@ impl Studio {
         }
         panel
     }
-}
-
-// Reveal the field and its choices inside the enclosing form's scroll area.
-fn reveal_log_field(
-    input: Entity<TextInput>,
-    studio: gpui::WeakEntity<Studio>,
-    requested: Rc<Cell<bool>>,
-) -> impl IntoElement {
-    gpui::canvas(
-        move |field, window, _| {
-            let visible = window.content_mask().bounds;
-            if requested.replace(false)
-                && (field.top() < visible.top() || field.bottom() > visible.bottom())
-            {
-                let input = input.clone();
-                window.on_next_frame(move |window, cx| {
-                    let _ = studio.update(cx, |this, cx| {
-                        if !input.focus_handle(cx).is_focused(window) {
-                            return;
-                        }
-                        if this
-                            .property
-                            .as_ref()
-                            .is_some_and(|edit| edit.input == input)
-                        {
-                            this.scroll_properties_to(field, window);
-                        } else if let Some(picker) = &this.picker
-                            && let Phase::Configure(_, form) = &picker.phase
-                            && form.input == input
-                        {
-                            Studio::scroll_to_control(&form.scroll, field, window);
-                        }
-                    });
-                });
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .inset_0()
 }
 
 #[cfg(test)]

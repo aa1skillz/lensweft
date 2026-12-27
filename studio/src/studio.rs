@@ -3200,6 +3200,12 @@ impl Studio {
                             crate::ui::dialog::secondary(theme, button(theme, "cancel-message"))
                                 .debug_selector(|| "cancel-message".into())
                                 .track_focus(&edit.cancel)
+                                .when_some(
+                                    edit.log.as_ref().and_then(|log| {
+                                        log.scroll_reveal(&edit.cancel, &edit.input, cx)
+                                    }),
+                                    |button, reveal| button.relative().child(reveal),
+                                )
                                 .key_context("PickerCancel")
                                 .px_2()
                                 .child(self.locale.label(Msg::Cancel))
@@ -3211,6 +3217,12 @@ impl Studio {
                             crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
                                 .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
+                                .when_some(
+                                    edit.log.as_ref().and_then(|log| {
+                                        log.scroll_reveal(&edit.apply, &edit.input, cx)
+                                    }),
+                                    |button, reveal| button.relative().child(reveal),
+                                )
                                 .key_context("MessageApply")
                                 .px_2()
                                 .child(self.locale.label(Msg::Apply))

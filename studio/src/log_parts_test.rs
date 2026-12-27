@@ -350,6 +350,122 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     assert_eq!(saved_snapshot(&studio, cx), edited);
 }
 
+fn mount_long_log_add(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    let variables = json!([
+        {"id":"team","name":"Team","type":"Text","scope":"input"},
+        {"id":"flag","name":"Ready","type":"Boolean","scope":"input"},
+        {"id":"table","name":"Orders","type":"DataTable","scope":"input"},
+        {"id":"count","name":"Count","type":"Integer","scope":"input"}
+    ]);
+    let (studio, cx) = mount(app, variables, json!([]));
+    drag_log_to_canvas(&studio, cx);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+    for _ in 0..6 {
+        cx.simulate_input("Prepare the review data before composing this message ");
+        cx.simulate_input("{team");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+    }
+    (studio, cx)
+}
+
+fn assert_log_control_visible(
+    cx: &mut VisualTestContext,
+    scroll: &'static str,
+    target: &'static str,
+) {
+    let viewport = cx.debug_bounds(scroll).expect(scroll);
+    let control = cx.debug_bounds(target).expect(target);
+    assert!(
+        control.top() >= viewport.top() && control.bottom() <= viewport.bottom(),
+        "{target} at {control:?} clipped by {viewport:?}"
+    );
+}
+
+#[gpui::test]
+fn log_brace_keyboard_reveals_controls_in_scrolled_compact_forms(app: &mut TestAppContext) {
+    let (studio, cx) = mount_long_log_add(app);
+    cx.update(|_, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        let Phase::Configure(_, form) = &picker.phase else {
+            panic!("Log Add");
+        };
+        assert!(form.scroll.max_offset().y > px(0.));
+    });
+
+    cx.simulate_keystrokes("shift-[->{");
+    draw(cx);
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    cx.update(|window, app| {
+        let picker = studio.read(app).picker.as_ref().unwrap();
+        let Phase::Configure(_, form) = &picker.phase else {
+            panic!("Log Add");
+        };
+        assert!(form.editor.control(Change::Toggle).is_focused(window));
+    });
+    assert_log_control_visible(cx, "log-add-fields", "log-insert-0");
+
+    // The first activation dismisses the typed query. The next opens the
+    // picker from the toggle while the mixed field is near the scroll edge.
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("log-data-list").is_none());
+    cx.simulate_keystrokes("tab enter");
+    draw(cx);
+    assert_log_control_visible(cx, "log-add-fields", "log-text-slot");
+    assert_log_control_visible(cx, "log-add-fields", "log-data-list");
+
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    draw(cx);
+    assert_log_control_visible(cx, "log-add-fields", "log-choice-3");
+    assert_log_control_visible(cx, "log-data-list", "log-choice-3");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("log-data-list").is_none());
+
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(cx);
+    click(cx, "commit-insert");
+    let before = saved_snapshot(&studio, cx);
+    log_on_card(&studio, cx);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+    cx.simulate_keystrokes("tab tab");
+    draw(cx);
+    cx.update(|window, app| {
+        assert!(
+            studio
+                .read(app)
+                .property
+                .as_ref()
+                .unwrap()
+                .cancel
+                .is_focused(window)
+        );
+    });
+    assert_log_control_visible(cx, "properties-scroll", "cancel-message");
+
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    cx.update(|window, app| {
+        assert!(
+            studio
+                .read(app)
+                .property
+                .as_ref()
+                .unwrap()
+                .apply
+                .is_focused(window)
+        );
+    });
+    assert_log_control_visible(cx, "properties-scroll", "apply-message");
+    click(cx, "cancel-message");
+    assert_eq!(saved_snapshot(&studio, cx), before);
+}
+
 #[gpui::test]
 fn log_brace_library_and_action_search_share_the_add_editor(app: &mut TestAppContext) {
     let vars = json!([{"id":"team","name":"Team","type":"Text","scope":"input"}]);
