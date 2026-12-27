@@ -1075,6 +1075,21 @@ mod tests {
             let row = &studio.read(c).library_rows[&(crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1)];
             assert!(row.is_rendered(w) && row.is_focused(w), "Choose Folder");
         });
+        let browser_rows = [
+            crate::catalog::BROWSER_LAUNCH_ID,
+            crate::catalog::BROWSER_WAIT_ID,
+            crate::catalog::BROWSER_GET_TEXT_ID,
+            crate::catalog::BROWSER_EXTRACT_TABLE_ID,
+            crate::catalog::BROWSER_CLOSE_ID,
+            crate::catalog::BROWSER_NAVIGATE_ID,
+        ];
+        for id in browser_rows {
+            cx.simulate_keystrokes("down");
+            cx.update(|w, c| {
+                let row = &studio.read(c).library_rows[&(id, 1)];
+                assert!(row.is_rendered(w) && row.is_focused(w), "focus: {id}@1");
+            });
+        }
         cx.simulate_keystrokes("down");
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -1091,7 +1106,7 @@ mod tests {
         }
         cx.simulate_keystrokes("enter escape");
         cx.update(|w, c| assert!(studio.read(c).library_rows[&("file.checksum", 1)].is_focused(w)));
-        for (id, version) in [
+        for (id, version) in browser_rows.into_iter().rev().map(|id| (id, 1)).chain([
             (crate::catalog::SYSTEM_CHOOSE_FOLDER_ID, 1),
             (crate::catalog::SYSTEM_CHOOSE_FILE_ID, 1),
             (crate::catalog::SYSTEM_SESSION_ID, 1),
@@ -1102,7 +1117,7 @@ mod tests {
             (crate::catalog::ENVIRONMENT_ID, 1),
             (crate::catalog::BUSINESS_ID, 1),
             ("system.log", 1),
-        ] {
+        ]) {
             cx.simulate_keystrokes("up");
             cx.update(|w, c| {
                 assert!(
@@ -1335,8 +1350,33 @@ mod tests {
             crate::catalog::SYSTEM_CHOOSE_FOLDER_ID,
             "library-system.choose_folder",
         );
+        let browser_rows = [
+            (crate::catalog::BROWSER_LAUNCH_ID, "library-browser.launch"),
+            (crate::catalog::BROWSER_WAIT_ID, "library-browser.wait"),
+            (
+                crate::catalog::BROWSER_GET_TEXT_ID,
+                "library-browser.get_text",
+            ),
+            (
+                crate::catalog::BROWSER_EXTRACT_TABLE_ID,
+                "library-browser.extract_table",
+            ),
+            (crate::catalog::BROWSER_CLOSE_ID, "library-browser.close"),
+            (
+                crate::catalog::BROWSER_NAVIGATE_ID,
+                "library-browser.navigate",
+            ),
+        ];
+        for (id, selector) in browser_rows {
+            cx.simulate_keystrokes("tab");
+            check(cx, id, selector);
+        }
         cx.simulate_keystrokes("tab");
         check(cx, "file.checksum", "library-file.checksum");
+        for (id, selector) in browser_rows.into_iter().rev() {
+            cx.simulate_keystrokes("shift-tab");
+            check(cx, id, selector);
+        }
         cx.simulate_keystrokes("shift-tab");
         check(
             cx,
