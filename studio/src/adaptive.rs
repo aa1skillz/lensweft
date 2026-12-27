@@ -99,11 +99,14 @@ impl Studio {
     pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
             _ if self.check_open() => self.check_focus(),
-            Some(Node::Action { action, .. })
-                if (action.id(), action.version()) == (LOG.id, LOG.version) =>
-            {
-                &self.message_focus
-            }
+            Some(Node::Action {
+                action: Action::Log { .. },
+                ..
+            }) => &self.message_focus,
+            Some(Node::Action {
+                action: Action::Catalog(action),
+                ..
+            }) if action.message_parts().is_some() => &self.message_focus,
             Some(Node::Action { action, .. })
                 if self.offers_table_edit(action)
                     || self.offers_text_edit(action)
