@@ -155,6 +155,7 @@ pub(super) fn row(field: &'static Field, draft: &Draft, cx: &mut Context<Studio>
         date_destination_scopes: None,
         lookup_destination_scopes: None,
         input: None,
+        browser_target: None,
         choices,
         index,
         focus: cx.focus_handle().tab_stop(true),

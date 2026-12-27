@@ -179,8 +179,38 @@ mod mounted {
         settle(cx);
     }
 
+    fn assert_passive_rows(
+        window: &mut Window,
+        locale: Locale,
+        entries: impl IntoIterator<Item = &'static Entry>,
+    ) {
+        let ax: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let nodes = ax["nodes"].as_object().unwrap();
+        let reason = locale.label(Msg::Source(
+            "Catalog reference only. You cannot add or configure this action in Studio.",
+            "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
+        ));
+        for entry in entries {
+            assert!(!entry.can_insert());
+            let name = format!(
+                "{} · {} · {}",
+                locale.label(entry.title),
+                locale.label(entry.group.labels()),
+                locale.label(Msg::ViewOnly),
+            );
+            let row = nodes
+                .values()
+                .find(|node| node["aria"]["label"] == name)
+                .expect("a row that says what it is");
+            assert_eq!(row["aria"]["role"], "Label");
+            assert_eq!(row["aria"]["description"], reason);
+        }
+    }
+
     #[gpui::test]
     fn a_view_only_result_list_shows_whole_and_the_search_goes_on(cx: &mut TestAppContext) {
+        const PASSIVE_QUERY: &str = "verify navigation";
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -214,7 +244,7 @@ mod mounted {
             });
             settle(cx);
             key(cx, "a", false);
-            cx.simulate_input("browser.");
+            cx.simulate_input(PASSIVE_QUERY);
             key(cx, "home", false);
             key(cx, "shift-right", false);
             let (search, slot, before) = cx.update(|w, c| {
@@ -224,14 +254,13 @@ mod mounted {
                     panic!("SETUP: native Picker Search");
                 };
                 assert!(input.focus_handle(c).is_focused(w));
-                assert_eq!(input.value(c), "browser.");
+                assert_eq!(input.value(c), PASSIVE_QUERY);
                 assert_eq!(input.selection(c), Some((0, 1)));
                 let entries = p.search_results(c);
-                assert!(
-                    entries.len() > 4 && entries.iter().all(|entry| !entry.can_insert()),
-                    "SETUP: a canonical Browser query yields only passive results"
-                );
-                assert!(entries.iter().any(|entry| entry.id == "browser.reload"));
+                for id in ["browser.back", "browser.forward"] {
+                    assert!(entries.iter().any(|entry| entry.id == id));
+                }
+                assert!(entries.iter().all(|entry| !entry.can_insert()));
                 let d = s.document.editable().unwrap();
                 (
                     input.focus_handle(c),
@@ -246,30 +275,10 @@ mod mounted {
                 let p = studio.read(c).picker.as_ref().unwrap();
                 assert_eq!(p.results_scroll.max_offset().y, px(0.));
                 assert!(p.search_stops(w, c).is_empty());
-                let ax: serde_json::Value =
-                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                let nodes = ax["nodes"].as_object().unwrap();
-                let reason = locale.label(Msg::Source(
-                    "Catalog reference only. You cannot add or configure this action in Studio.",
-                    "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
-                ));
-                for entry in p.search_results(c) {
-                    assert!(!entry.can_insert());
-                    let name = format!(
-                        "{} · {} · {}",
-                        locale.label(entry.title),
-                        locale.label(entry.group.labels()),
-                        locale.label(Msg::ViewOnly),
-                    );
-                    let row = nodes
-                        .values()
-                        .find(|node| node["aria"]["label"] == name)
-                        .expect("a row that says what it is");
-                    assert_eq!(row["aria"]["description"], reason);
-                }
+                assert_passive_rows(w, locale, p.search_results(c));
             });
             // Neither the arrows nor Enter leave the field or change a thing.
-            for press in ["down", "enter", "up"] {
+            for press in ["down", "pagedown", "enter", "pageup", "up"] {
                 key(cx, press, false);
             }
             cx.update(|w, c| {
@@ -279,10 +288,49 @@ mod mounted {
                     panic!("reading must never stage an action");
                 };
                 assert!(input.focus_handle(c) == search && search.is_focused(w));
-                assert_eq!(input.value(c), "browser.");
+                assert_eq!(input.value(c), PASSIVE_QUERY);
                 let d = s.document.editable().unwrap();
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
+
+            key(cx, "ctrl-a", false);
+            cx.simulate_input("browser.");
+            settle(cx);
+            let first = cx.update(|w, c| {
+                let p = studio.read(c).picker.as_ref().unwrap();
+                assert!(p.searching() && search.is_focused(w));
+                assert_eq!(p.value(c), "browser.");
+                let results = p.search_results(c);
+                assert!(results.len() > 4, "the broad Browser list stays long");
+                if height == 430. {
+                    assert!(p.results_scroll.max_offset().y > px(0.));
+                }
+                assert!(results.iter().all(|entry| !library::runs(entry)));
+                assert!(results.iter().any(|entry| {
+                    entry.id == crate::catalog::BROWSER_WAIT_ID && entry.can_insert()
+                }));
+                for id in ["browser.back", "browser.forward", "browser.reload"] {
+                    assert!(
+                        results
+                            .iter()
+                            .any(|entry| entry.id == id && !entry.can_insert())
+                    );
+                }
+                let (insertable, passive): (Vec<_>, Vec<_>) =
+                    results.into_iter().partition(|entry| entry.can_insert());
+                assert_passive_rows(w, locale, passive);
+                let stops: Vec<_> = insertable
+                    .iter()
+                    .map(|entry| p.result_focus(entry).clone())
+                    .collect();
+                assert_eq!(p.search_stops(w, c), stops);
+                stops.into_iter().next().unwrap()
+            });
+            key(cx, "down", false);
+            cx.update(|w, _| assert!(first.is_focused(w)));
+            key(cx, "up", false);
+            cx.update(|w, _| assert!(search.is_focused(w)));
+
             // Go on with the same native Search, then
             // explicitly configure one truly supported action and cancel it.
             key(cx, "ctrl-a", false);

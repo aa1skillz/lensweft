@@ -94,6 +94,7 @@ fn semantic_icon(name: &str) -> Option<Icon> {
         "arrow-left" => Icon::Back,
         "arrow-right" => Icon::Right,
         "bell" => Icon::NotificationBell,
+        "browser" => Icon::Globe,
         "calendar" => Icon::Calendar,
         "calendar-add" => Icon::CalendarAdd,
         "clipboard-read" => Icon::ClipboardRead,
@@ -1121,11 +1122,15 @@ mod tests {
             widen(Locale::En, "Text & date/time / file.checksum"),
             Some("file.checksum")
         );
+        assert_eq!(
+            widen(Locale::En, "Files & folders / browser.navigate"),
+            Some("browser.navigate")
+        );
         for refused in [
             "Unknown family / text.trim",
             "Files & folders /",
             "Files & folders / no-such-action",
-            "Files & folders / browser.navigate",
+            "Files & folders / browser.back",
             "Files & folders / file.checksum",
             "Origin/redirect",
             "text.trim",
@@ -1153,7 +1158,12 @@ mod tests {
                 assert_ne!(path, "validate.svg", "{}", row.id);
             } else {
                 let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
-                assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+                if row.id == crate::catalog::BROWSER_LAUNCH_ID {
+                    // The catalog's browser icon uses the bundled web glyph.
+                    assert_eq!((entry.icon, path), ("browser", "globe.svg"));
+                } else {
+                    assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+                }
             }
             let mask = Assets
                 .load(path)
@@ -1164,7 +1174,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 100); // 94 insertable and 6 view-only.
+        assert_eq!(checked, 104); // 100 insertable and 4 view-only.
     }
 
     #[test]
@@ -1283,7 +1293,7 @@ mod tests {
                 [
                     (Group::System, 10),
                     (Group::Desktop, 1),
-                    (Group::Browser, 5),
+                    (Group::Browser, 9),
                     (Group::File, 12),
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
@@ -1296,7 +1306,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                100
+                104
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1307,6 +1317,33 @@ mod tests {
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
+            let browser: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.group == Group::Browser)
+                .map(|entry| {
+                    (
+                        entry.id,
+                        entry.version,
+                        entry.can_insert(),
+                        super::RunSupport::of(entry),
+                    )
+                })
+                .collect();
+            use super::RunSupport::EditOnly;
+            assert_eq!(
+                browser,
+                [
+                    ("browser.launch", 1, true, EditOnly),
+                    ("browser.wait", 1, true, EditOnly),
+                    ("browser.get_text", 1, true, EditOnly),
+                    ("browser.extract_table", 1, true, EditOnly),
+                    ("browser.close", 1, true, EditOnly),
+                    ("browser.navigate", 1, true, EditOnly),
+                    ("browser.back", 1, false, EditOnly),
+                    ("browser.forward", 1, false, EditOnly),
+                    ("browser.reload", 1, false, EditOnly),
+                ]
+            );
             let excel: Vec<_> = entries
                 .iter()
                 .filter(|e| e.group == Group::Excel && e.can_insert())
@@ -1378,7 +1415,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 94);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 100);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -1574,7 +1611,7 @@ mod family_navigation_view_tests {
 
             // This action cannot be added, so it is not in the list at first.
             toggle_every_action(&studio, cx);
-            cx.simulate_input("browser.navigate");
+            cx.simulate_input("browser.back");
             settle(cx);
             let (search, slot, before) = cx.update(|w, c| {
                 let s = studio.read(c);
@@ -1584,7 +1621,7 @@ mod family_navigation_view_tests {
                 let [entry] = rows.as_slice() else {
                     panic!("SETUP: exact view-only browser action match");
                 };
-                assert_eq!(entry.id, "browser.navigate");
+                assert_eq!(entry.id, "browser.back");
                 assert!(!entry.can_insert());
                 let title = locale.label(entry.title);
                 let group = locale.label(entry.group.labels());
@@ -1640,7 +1677,7 @@ mod family_navigation_view_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(s.picker.is_none() && search.is_focused(w));
-                assert_eq!(s.library_search.value(c), "browser.navigate");
+                assert_eq!(s.library_search.value(c), "browser.back");
             });
 
             press(cx, "ctrl-a");
@@ -1722,14 +1759,14 @@ mod family_navigation_view_tests {
             assert!(cx.debug_bounds("library-clear-search").is_some());
             assert!(cx.debug_bounds("library-show-view-only").is_none());
             cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("browser.navigate");
+            cx.simulate_input("browser.back");
             cx.simulate_keystrokes("home shift-right");
             cx.run_until_parked();
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(search.is_focused(w) && s.library_results(c).is_empty());
                 assert!(matches!(s.library_catalog_results(c).as_slice(), [entry]
-                    if entry.id == "browser.navigate" && !entry.can_insert()));
+                    if entry.id == "browser.back" && !entry.can_insert()));
             });
             assert!(cx.debug_bounds("library-clear-search").is_none());
             let show = cx
@@ -1747,10 +1784,10 @@ mod family_navigation_view_tests {
                 let s = studio.read(c);
                 assert!(search.is_focused(w) && s.library_search.focus_handle(c) == search);
                 assert!(s.library_show_all && s.picker.is_none());
-                assert_eq!(s.library_search.value(c), "browser.navigate");
+                assert_eq!(s.library_search.value(c), "browser.back");
                 assert_eq!(s.library_search.selection(c), Some((0, 1)));
                 assert!(matches!(s.library_results(c).as_slice(), [entry]
-                    if entry.id == "browser.navigate" && !entry.can_insert()));
+                    if entry.id == "browser.back" && !entry.can_insert()));
             });
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
@@ -1868,7 +1905,9 @@ mod family_navigation_view_tests {
                 assert!(
                     s.library_results(c)
                         .iter()
-                        .any(|e| e.id == "browser.navigate")
+                        .any(|e| e.id == "browser.navigate"
+                            && e.can_insert()
+                            && RunSupport::of(e) == RunSupport::EditOnly)
                 );
                 let d = s.document.editable().unwrap();
                 (
