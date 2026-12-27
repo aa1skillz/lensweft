@@ -956,7 +956,7 @@ mod every_action_tests {
             cx.simulate_accessibility_activation();
             settle(cx);
             key(cx, "a");
-            cx.simulate_input("browser.navigate");
+            cx.simulate_input("browser.back");
             key(cx, "home");
             key(cx, "shift-right");
             let (search, slot, before) = cx.update(|w, c| {
@@ -1007,13 +1007,13 @@ mod every_action_tests {
                     panic!("the recovery is not authoring");
                 };
                 assert!(search.is_focused(w) && p.show_all && studio.read(c).library_show_all);
-                assert_eq!(input.value(c), "browser.navigate");
+                assert_eq!(input.value(c), "browser.back");
                 assert_eq!(input.selection(c), Some((0, 1)));
                 assert_eq!(p.target.slot, slot);
                 assert!(
                     p.search_results(c)
                         .iter()
-                        .any(|entry| entry.id == "browser.navigate" && !entry.can_insert())
+                        .any(|entry| entry.id == "browser.back" && !entry.can_insert())
                 );
             });
             // Switching has not touched the workflow, and the switch goes back.
