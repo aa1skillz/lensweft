@@ -8,6 +8,7 @@ pub(super) struct Visit {
     pin: DraftPin,
     caller: Id,
     child: Draft,
+    calls: Vec<(String, Vec<String>)>,
     back: FocusHandle,
     graph: ScrollHandle,
     data: ScrollHandle,
@@ -139,12 +140,15 @@ impl Studio {
             let Some(child) = parent.workflow_draft().open_subflow(subflow) else {
                 return;
             };
+            let child = Draft::new(child);
+            let calls = callers(parent, &child, studio.locale);
             let back = c.focus_handle().tab_stop(true);
             w.focus(&back, c);
             studio.subflow_canvas = Some(Visit {
                 pin: pin.clone(),
                 caller: caller.clone(),
-                child: Draft::new(child),
+                child,
+                calls,
                 back,
                 graph: ScrollHandle::new(),
                 data: ScrollHandle::new(),
@@ -270,27 +274,31 @@ impl Studio {
                             .child(self.child_graph(child, theme)),
                     )
                     .child(
-                        self.child_data(visit, parent, theme)
+                        self.child_data(visit, theme)
                             .when(narrow, |d| d.w_full().flex_1()),
                     ),
             )
             .into_any_element()
     }
 
-    fn child_data(&self, visit: &Visit, parent: &Draft, theme: Theme) -> Stateful<Div> {
+    fn child_data(&self, visit: &Visit, theme: Theme) -> Stateful<Div> {
         let locale = self.locale;
         let child = &visit.child;
         let title = locale.label(data_page::TITLE);
         let heading = |name: String| {
             div()
+                .role(Role::Label)
+                .aria_label(name.clone())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(16.))
                 .child(name)
         };
-        let calls = callers(parent, child, locale);
+        let calls = &visit.calls;
         let direct = locale.label(Msg::Source("Direct calls", "Bước gọi trực tiếp"));
         let muted = |text: String| {
             div()
+                .role(Role::Label)
+                .aria_label(text.clone())
                 .text_size(px(13.))
                 .text_color(rgb(theme.muted))
                 .child(text)
@@ -298,6 +306,7 @@ impl Studio {
         div()
             .id("subflow-data")
             .debug_selector(|| "subflow-data".into())
+            .role(Role::Group)
             .track_focus(&visit.data_focus)
             .aria_label(title)
             .w(px(326.))
@@ -322,7 +331,12 @@ impl Studio {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(theme.border))
-                    .child(v.name.clone())
+                    .child(
+                        div()
+                            .role(Role::Label)
+                            .aria_label(v.name.clone())
+                            .child(v.name.clone()),
+                    )
                     .child(muted(format!(
                         "{scope} · {} · {}",
                         data_page::type_words(v.ty, locale),
@@ -330,12 +344,18 @@ impl Studio {
                     )))
             }))
             .child(heading(format!("{direct} · {}", calls.len())).mt_3())
-            .children(calls.into_iter().map(|(name, lines)| {
+            .children(calls.iter().map(|(name, lines)| {
                 div()
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(theme.border))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(
+                        div()
+                            .role(Role::Label)
+                            .aria_label(name.clone())
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.clone()),
+                    )
                     .when(lines.is_empty(), |d| {
                         d.child(muted(
                             locale
@@ -343,7 +363,7 @@ impl Studio {
                                 .into(),
                         ))
                     })
-                    .children(lines.into_iter().map(muted))
+                    .children(lines.iter().cloned().map(muted))
             }))
     }
 
@@ -369,6 +389,8 @@ impl Studio {
                         1.,
                         theme,
                     )
+                    .role(Role::Label)
+                    .aria_label(format!("{name} · {}", node.id().as_str()))
                     .size_full()
                     .border_1()
                     .flex()
