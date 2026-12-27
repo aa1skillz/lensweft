@@ -82,8 +82,22 @@ pub(crate) struct Store {
 mod history;
 pub(super) use history::{RecentEdit, RecentStore, Recents, now};
 
+fn lock_error(error: fs::TryLockError) -> Access {
+    match error {
+        fs::TryLockError::WouldBlock => Access::Conflict,
+        fs::TryLockError::Error(_) => Access::Failed,
+    }
+}
+
+#[test]
+fn only_lock_contention_is_a_conflict() {
+    assert_eq!(lock_error(fs::TryLockError::WouldBlock), Access::Conflict);
+    let denied = std::io::Error::from(ErrorKind::PermissionDenied);
+    assert_eq!(lock_error(fs::TryLockError::Error(denied)), Access::Failed);
+}
+
 fn writer_lock(dir: &Path, name: &str) -> Result<File, Access> {
-    use Access::{Conflict, Failed};
+    use Access::Failed;
     fs::create_dir_all(dir).map_err(|_| Failed)?;
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(Failed);
@@ -99,7 +113,7 @@ fn writer_lock(dir: &Path, name: &str) -> Result<File, Access> {
         .truncate(false)
         .open(lock_path)
         .map_err(|_| Failed)?;
-    lock.try_lock().map_err(|_| Conflict)?;
+    lock.try_lock().map_err(lock_error)?;
     Ok(lock)
 }
 
