@@ -718,6 +718,9 @@ impl Studio {
                 .into_any_element(),
             // The list of the run lies here, above the locked workbench.
             (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
+            (Panel::Properties, Document::Editable(draft)) if self.check_open() => {
+                self.check_panel(draft, theme, cx).into_any_element()
+            }
             (Panel::Properties, _) if self.lower_tab().is_some() => self
                 .dock_panel_content(solved.size as f32, theme, cx)
                 .into_any_element(),
@@ -1714,7 +1717,7 @@ mod tests {
             studio.read_with(test, |s, _| assert_eq!(s.workbench.prefs, before.2));
             test.simulate_resize(size(px(640.), px(480.)));
             draw_condition_designer(test);
-            click(test, "toggle-properties");
+            assert!(test.debug_bounds("right-panel-tabs").is_some());
             studio.read_with(test, |s, _| assert!(s.workbench.drawer.is_none()));
             // The R4 title-bar command (same exact existing Focus command)
             // owns one toggle; do not create a second Focus control here.
@@ -1787,7 +1790,25 @@ mod tests {
             click(test, "flowchart-overview-toggle");
             let camera = studio.read_with(test, |s, _| s.camera);
             assert!(matches!(camera, Camera::Manual(_)));
+            studio.update_in(test, |s, w, c| {
+                let paint = s.fit_selection_paint(c).unwrap();
+                s.reveal_camera_selection(&paint, w, c);
+            });
+            draw_condition_designer(test);
 
+            let selected_is_visible = |test: &mut VisualTestContext| {
+                let canvas = test.debug_bounds("designer-scroll").unwrap();
+                studio.read_with(test, |s, _| {
+                    let card = s.canvas_controls.borrow()["node-has_attachment"]
+                        .bounds
+                        .get();
+                    assert!(
+                        canvas.contains(&card.center()),
+                        "{width}: {canvas:?}, {card:?}"
+                    );
+                });
+            };
+            selected_is_visible(test);
             let mut pan = None;
             for (selector, tab) in [
                 ("lower-data", lower_panel::Tab::Data),
@@ -1812,15 +1833,17 @@ mod tests {
                     );
                     assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
                     assert!(s.camera == camera);
-                    let card = &s.canvas_controls.borrow()["node-has_attachment"];
-                    assert!(canvas.contains(&card.bounds.get().center()));
                 });
+                selected_is_visible(test);
                 assert!(draft(test) == before);
                 if tab == lower_panel::Tab::Data {
                     studio.update(test, |s, c| {
                         let max = s.scroll.max_offset();
-                        s.scroll
-                            .set_offset(point(-max.x.min(px(12.)), -max.y.min(px(12.))));
+                        let offset = s.scroll.offset();
+                        s.scroll.set_offset(point(
+                            (offset.x - px(2.)).max(-max.x),
+                            (offset.y - px(2.)).max(-max.y),
+                        ));
                         c.notify();
                     });
                     draw_condition_designer(test);
@@ -1844,6 +1867,11 @@ mod tests {
                 assert!(s.lower_tab().is_none());
                 assert!(s.condition_focus.is_focused(w));
             });
+            click(test, "lower-data");
+            test.simulate_keystrokes("f5");
+            draw_condition_designer(test);
+            assert!(test.debug_bounds("check-panel").is_some());
+            click(test, "check-close");
             click(test, "lower-data");
             test.simulate_resize(size(px(728.), px(568.)));
             draw_condition_designer(test);

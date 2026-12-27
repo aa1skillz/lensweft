@@ -126,11 +126,39 @@ impl Studio {
         if !self.leave_inline(window, cx) {
             return;
         }
+        let previous = self.lower_tab();
+        if self.in_memory.is_some() || previous == Some(tab) {
+            return;
+        }
+        let visible_selection = self.document.editable().and_then(|draft| {
+            let id = format!("node-{}", draft.selected.as_ref()?.as_str());
+            let viewport = self.flow_bounds()?;
+            self.canvas_controls
+                .borrow()
+                .get(&id)
+                .filter(|card| card.drawn && viewport.contains(&card.bounds.get().center()))?;
+            Some((id, viewport, self.fit_selection_paint(cx)?))
+        });
         match tab {
-            _ if self.in_memory.is_some() => {}
-            _ if self.lower_tab() == Some(tab) => {}
             Tab::Data => self.toggle_data(window, cx),
             Tab::Results => self.open_results(window, cx),
+        }
+        if let Some((id, old_viewport, paint)) = visible_selection
+            && self.lower_tab() == Some(tab)
+        {
+            let zoom = self.camera;
+            camera::after_designer_layout(window, cx, move |s, w, c| {
+                if s.lower_tab() == Some(tab)
+                    && s.camera == zoom
+                    && let Some(viewport) = s.flow_bounds()
+                    && viewport.size.width < old_viewport.size.width
+                    && s.canvas_controls.borrow().get(&id).is_some_and(|card| {
+                        card.drawn && !viewport.contains(&card.bounds.get().center())
+                    })
+                {
+                    s.reveal_camera_selection(&paint, w, c);
+                }
+            });
         }
         cx.notify();
     }
