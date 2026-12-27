@@ -59,7 +59,8 @@ impl Studio {
     }
 
     pub(super) fn blocked(&self, cx: &App) -> bool {
-        self.in_memory.is_some()
+        self.subflow_canvas.is_some()
+            || self.in_memory.is_some()
             || self.property.is_some()
             || self.typed_json_edit.is_some()
             || self.library_search.is_composing(cx)
