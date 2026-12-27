@@ -2382,6 +2382,16 @@ impl Entry {
                 | BROWSER_EXTRACT_TABLE_ID
                 | BROWSER_CLOSE_ID
         ) {
+            if matches!(
+                self.id,
+                BROWSER_LAUNCH_ID
+                    | BROWSER_WAIT_ID
+                    | BROWSER_GET_TEXT_ID
+                    | BROWSER_EXTRACT_TABLE_ID
+                    | BROWSER_CLOSE_ID
+            ) {
+                return self.browser_insert();
+            }
             return self.factory_insert_only();
         }
         if !self.binding_form {
