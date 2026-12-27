@@ -1788,6 +1788,7 @@ mod tests {
             let camera = studio.read_with(test, |s, _| s.camera);
             assert!(matches!(camera, Camera::Manual(_)));
 
+            let mut pan = None;
             for (selector, tab) in [
                 ("lower-data", lower_panel::Tab::Data),
                 ("lower-results", lower_panel::Tab::Results),
@@ -1815,6 +1816,25 @@ mod tests {
                     assert!(canvas.contains(&card.bounds.get().center()));
                 });
                 assert!(draft(test) == before);
+                if tab == lower_panel::Tab::Data {
+                    studio.update(test, |s, c| {
+                        let max = s.scroll.max_offset();
+                        s.scroll
+                            .set_offset(point(-max.x.min(px(12.)), -max.y.min(px(12.))));
+                        c.notify();
+                    });
+                    draw_condition_designer(test);
+                    let offset = studio.read_with(test, |s, _| s.scroll.offset());
+                    if width == 640. {
+                        assert!(offset.x < px(0.) || offset.y < px(0.));
+                    }
+                    pan = Some(offset);
+                } else {
+                    assert_eq!(
+                        studio.read_with(test, |s, _| s.scroll.offset()),
+                        pan.unwrap()
+                    );
+                }
             }
 
             test.simulate_keystrokes("right enter");
