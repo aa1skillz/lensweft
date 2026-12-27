@@ -1,21 +1,21 @@
 //! Edit the arguments of a saved Call as one Editor transaction.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
-use lensweft_editor::{Date, Input, Scalar};
+use lensweft_editor::{Date, Input, MessagePart, Scalar, Scope};
 use std::collections::BTreeMap;
 
 pub(super) const TITLE: Msg = Msg::Source("Edit subflow inputs", "Sửa đầu vào quy trình con");
 const FIXED: Msg = Msg::Source("Fixed value", "Giá trị cố định");
 const VARIABLE: Msg = Msg::Source("Choose variable", "Chọn biến");
 const UNSET: Msg = Msg::Source("No value", "Chưa có giá trị");
-const MIXED: Msg = Msg::Source("Saved text with variables", "Văn bản đã lưu có biến");
+const COMPOSE: Msg = Msg::Source("Compose text", "Soạn văn bản");
+const ENTER_TEXT: Msg = Msg::Source("Enter text", "Nhập văn bản");
 
 #[derive(Clone, PartialEq, Eq)]
 enum Source {
     Unset,
     Fixed,
     Variable(Id),
-    Mixed,
 }
 
 #[derive(Clone)]
@@ -40,11 +40,11 @@ struct Port {
     unset: FocusHandle,
     fixed: FocusHandle,
     choose: FocusHandle,
-    mixed: FocusHandle,
+    text: Option<log_parts::Editor>,
     boolean: bool,
     boolean_focus: [FocusHandle; 2],
     field: Option<Entity<TextInput>>,
-    choices: Rc<[Choice]>,
+    choices: Vec<Choice>,
     variable_open: bool,
     variable_scroll: ScrollHandle,
 }
@@ -54,9 +54,6 @@ impl Port {
         let mut controls = vec![self.unset.clone()];
         if supports_fixed(self.ty) {
             controls.push(self.fixed.clone());
-        }
-        if matches!(self.original, Some(Input::TextParts(_))) {
-            controls.push(self.mixed.clone());
         }
         if !self.choices.is_empty() {
             controls.push(self.choose.clone());
@@ -68,7 +65,11 @@ impl Port {
             if self.ty == Scalar::Boolean {
                 controls.extend(self.boolean_focus.iter().cloned());
             } else if let Some(field) = &self.field {
-                controls.push(field.focus_handle(cx));
+                if let Some(text) = &self.text {
+                    controls.extend(text.field_order(field, cx));
+                } else {
+                    controls.push(field.focus_handle(cx));
+                }
             }
         }
         controls
@@ -77,11 +78,21 @@ impl Port {
     fn value(&self, cx: &App) -> Result<Option<Input>, Msg> {
         match &self.source {
             Source::Unset => Ok(None),
-            Source::Mixed => Ok(self.original.clone()),
             Source::Variable(id) => Ok(Some(Input::Variable(id.clone()))),
             Source::Fixed if self.ty == Scalar::Boolean => Ok(Some(Input::Boolean(self.boolean))),
             Source::Fixed => {
                 let value = self.field.as_ref().ok_or(Msg::FormStale)?.read(cx).value();
+                if let Some(text) = &self.text {
+                    let parts = text.parts(value);
+                    if let Some(Input::TextParts(original)) = &self.original
+                        && log_parts::normalized(original) == parts
+                    {
+                        return Ok(self.original.clone());
+                    }
+                    if parts.iter().any(|part| part.reference().is_some()) {
+                        return Ok(Some(Input::TextParts(parts)));
+                    }
+                }
                 parse_fixed(self.ty, value).map(Some)
             }
         }
@@ -140,13 +151,13 @@ impl CallForm {
         pin: DraftPin,
         theme: Theme,
         locale: Locale,
-        cx: &mut App,
+        cx: &mut Context<Studio>,
     ) -> Result<Self, Msg> {
         let Some(Node::Call {
             id,
             subflow,
             inputs,
-            ..
+            outputs,
         }) = draft.selected_node()
         else {
             return Err(Msg::FormStale);
@@ -164,16 +175,46 @@ impl CallForm {
             .map_err(|_| Msg::BindingUnavailable)?;
         let names = file_form::name_counts(document.variables());
         let mut ports = Vec::new();
-        let mut choices_by_type: HashMap<&str, Rc<[Choice]>> = HashMap::new();
+        let mixed_choices: Rc<[_]> = if signature
+            .inputs()
+            .iter()
+            .any(|port| port.ty == Scalar::Text)
+        {
+            let known: std::collections::HashSet<_> =
+                sources.iter().map(|source| &source.id).collect();
+            let tables = draft.editor().tables_before(id).unwrap_or_default();
+            let destinations: std::collections::HashSet<_> = outputs.values().collect();
+            document
+                .variables()
+                .iter()
+                .filter(|source| {
+                    !destinations.contains(&source.id)
+                        && (source.scope == Scope::Input
+                            || known.contains(&source.id)
+                            || tables.contains(&&source.id))
+                })
+                .filter_map(|source| log_parts::choice(draft, source, locale))
+                .collect()
+        } else {
+            Rc::from([])
+        };
         for port in signature.inputs() {
             let original = inputs.get(&port.id).cloned();
             let source = match &original {
                 None => Source::Unset,
                 Some(Input::Variable(id)) => Source::Variable(id.clone()),
-                Some(Input::TextParts(_)) => Source::Mixed,
                 Some(_) => Source::Fixed,
             };
+            let parts = match &original {
+                Some(Input::TextParts(parts)) => log_parts::normalized(parts),
+                Some(Input::Text(value)) => vec![MessagePart::Literal(value.clone())],
+                _ => Vec::new(),
+            };
             let value = match &original {
+                Some(Input::TextParts(_)) => match parts.last() {
+                    Some(MessagePart::Literal(value)) => value.clone(),
+                    _ => String::new(),
+                },
                 Some(Input::Text(value) | Input::FilePath(value) | Input::FolderPath(value)) => {
                     value.clone()
                 }
@@ -183,11 +224,21 @@ impl CallForm {
             };
             let field = (supports_fixed(port.ty) && port.ty != Scalar::Boolean).then(|| {
                 cx.new(|cx| {
+                    if port.ty == Scalar::Text {
+                        let mut input = TextInput::multiline(
+                            theme,
+                            &value,
+                            locale.label(ENTER_TEXT),
+                            locale.label(ENTER_TEXT),
+                            cx,
+                        )
+                        .with_accessible_name(port.name.clone())
+                        .with_initial_caret(value.len());
+                        input.set_inline_slot(parts.iter().any(|part| part.reference().is_some()));
+                        return input;
+                    }
                     let label = locale.label(FIXED);
-                    let input = if matches!(
-                        port.ty,
-                        Scalar::Text | Scalar::FilePath | Scalar::FolderPath
-                    ) {
+                    let input = if matches!(port.ty, Scalar::FilePath | Scalar::FolderPath) {
                         TextInput::multiline(theme, &value, "", label, cx)
                     } else {
                         TextInput::single_line(theme, &value, label, cx)
@@ -197,21 +248,29 @@ impl CallForm {
                         .with_accessible_name(format!("{} · {label}", port.name))
                 })
             });
+            let text = field
+                .as_ref()
+                .filter(|_| port.ty == Scalar::Text)
+                .map(|field| {
+                    log_parts::Editor::from_parts(
+                        &parts,
+                        mixed_choices.clone(),
+                        pin.session.clone(),
+                        Some(port.id.clone()),
+                        field,
+                        cx,
+                    )
+                });
             let focus = || cx.focus_handle().tab_stop(true);
-            let choices = choices_by_type
-                .entry(variables::type_label(port.ty))
-                .or_insert_with(|| {
-                    sources
-                        .iter()
-                        .filter(|candidate| candidate.ty == port.ty)
-                        .map(|candidate| Choice {
-                            id: candidate.id.clone(),
-                            label: file_form::variable_label(candidate, &names),
-                            focus: focus(),
-                        })
-                        .collect()
+            let choices = sources
+                .iter()
+                .filter(|candidate| candidate.ty == port.ty)
+                .map(|candidate| Choice {
+                    id: candidate.id.clone(),
+                    label: file_form::variable_label(candidate, &names),
+                    focus: focus(),
                 })
-                .clone();
+                .collect();
             ports.push(Port {
                 id: port.id.clone(),
                 name: port.name.clone(),
@@ -222,7 +281,7 @@ impl CallForm {
                 unset: focus(),
                 fixed: focus(),
                 choose: focus(),
-                mixed: focus(),
+                text,
                 boolean_focus: [focus(), focus()],
                 field,
                 choices,
@@ -280,6 +339,9 @@ impl CallForm {
                         .position(|choice| choice.focus.is_focused(window))
                 {
                     port.variable_scroll.scroll_to_item(index);
+                }
+                if let (Some(text), Some(field)) = (&port.text, &port.field) {
+                    text.reveal_focus(field, window, cx);
                 }
                 break;
             }
@@ -362,6 +424,98 @@ impl Studio {
                 cx.notify();
             }
         }
+    }
+
+    fn call_text(&self, input: &Entity<TextInput>, cx: &App) -> Option<&log_parts::Editor> {
+        let Phase::Call(form) = &self.picker.as_ref()?.phase else {
+            return None;
+        };
+        if !form.pin.matches(self) || form.is_composing(cx) {
+            return None;
+        }
+        form.ports
+            .iter()
+            .find(|port| port.source == Source::Fixed && port.field.as_ref() == Some(input))?
+            .text
+            .as_ref()
+    }
+
+    pub(super) fn change_call_text(
+        &mut self,
+        change: log_parts::Change,
+        input: &Entity<TextInput>,
+        visit: &Rc<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_busy || self.call_text(input, cx).is_none() {
+            return;
+        }
+        let picker = self.picker.as_mut().expect("open Call form");
+        let Phase::Call(form) = &mut picker.phase else {
+            return;
+        };
+        let Some(text) = form
+            .ports
+            .iter_mut()
+            .find(|port| port.field.as_ref() == Some(input))
+            .and_then(|port| port.text.as_mut())
+        else {
+            return;
+        };
+        if let Some(result) = text.change(change, input, visit, window, cx) {
+            picker.error = result.err().map(|msg| self.locale.label(msg));
+            cx.notify();
+        }
+    }
+
+    fn call_text_key(
+        &mut self,
+        accept: bool,
+        input: &Entity<TextInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(text) = self.call_text(input, cx) else {
+            return false;
+        };
+        let Some(change) = text.key_change(accept, input.read(cx)) else {
+            return false;
+        };
+        if let Some(change) = change {
+            self.change_call_text(change, input, &text.visit(), window, cx);
+        }
+        true
+    }
+
+    fn call_text_field(
+        &self,
+        text: &log_parts::Editor,
+        input: &Entity<TextInput>,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let draft = self.document.editable()?;
+        let enter_field = input.clone();
+        let escape_field = input.clone();
+        Some(
+            div()
+                .id("call-compose-text")
+                .key_context("CallText")
+                .on_action(cx.listener(
+                    move |this, _: &crate::input::AcceptTextPart, window, cx| {
+                        if !this.call_text_key(true, &enter_field, window, cx) {
+                            this.submit_call(window, cx);
+                        }
+                    },
+                ))
+                .capture_action(cx.listener(move |this, _: &Dismiss, window, cx| {
+                    if this.call_text_key(false, &escape_field, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(self.text_parts_controls(text, input, draft, theme, cx)),
+        )
     }
 
     pub(super) fn call_properties(
@@ -450,6 +604,11 @@ impl Studio {
             )
         };
         let unset = locale.label(UNSET);
+        let compose = locale.label(if port.ty == Scalar::Text {
+            COMPOSE
+        } else {
+            FIXED
+        });
         let variable = match &port.source {
             Source::Variable(id) => port
                 .choices
@@ -474,11 +633,7 @@ impl Studio {
             .child(div().flex().flex_wrap().gap_1()
                 .child(control("unset", unset, port.source == Source::Unset, &port.unset, Edit::Source(Source::Unset)))
                 .when(supports_fixed(port.ty), |row| {
-                    row.child(control("fixed", locale.label(FIXED), port.source == Source::Fixed, &port.fixed, Edit::Source(Source::Fixed)))
-                })
-                .when(matches!(port.original, Some(Input::TextParts(_))), |row| {
-                    // The staged value stays typed for the shared Log control.
-                    row.child(control("mixed", locale.label(MIXED), port.source == Source::Mixed, &port.mixed, Edit::Source(Source::Mixed)))
+                    row.child(control("fixed", compose, port.source == Source::Fixed, &port.fixed, Edit::Source(Source::Fixed)))
                 })
                 .when(!port.choices.is_empty(), |row| {
                     row.child(self.call_control(port, ("variable", variable.clone(), matches!(port.source, Source::Variable(_)), &port.choose, Edit::ChooseVariable), theme, cx))
@@ -489,7 +644,13 @@ impl Studio {
                     .child(control("false", locale.label(Msg::False), !port.boolean, &port.boolean_focus[0], Edit::Boolean(false)))
                     .child(control("true", locale.label(Msg::True), port.boolean, &port.boolean_focus[1], Edit::Boolean(true))))
             })
-            .when(port.source == Source::Fixed, |row| row.children(port.field.clone()))
+            .when(port.source == Source::Fixed, |row| {
+                if let (Some(text), Some(field)) = (&port.text, &port.field) {
+                    row.children(self.call_text_field(text, field, theme, cx))
+                } else {
+                    row.children(port.field.clone())
+                }
+            })
             .when(port.variable_open, |row| {
                 row.child(div().id("call-available-variables")
                     .flex().flex_col().gap_1().max_h(px(144.))
@@ -557,6 +718,11 @@ impl Studio {
             let port = &mut form.ports[index];
             let next = match &edit {
                 Edit::Source(source) => {
+                    if port.source != *source
+                        && let (Some(text), Some(field)) = (&mut port.text, &port.field)
+                    {
+                        text.retire_query(field, cx);
+                    }
                     port.source = source.clone();
                     match source {
                         Source::Variable(_) => port.choose.clone(),

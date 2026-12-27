@@ -19,6 +19,7 @@ actions!(
     text_input,
     [
         NewLine,
+        AcceptTextPart,
         PreviousLine,
         NextLine,
         Backspace,
@@ -83,6 +84,7 @@ pub fn bind_keys(cx: &mut App) {
     let context = Some("PickerInput");
     cx.bind_keys([
         KeyBinding::new("shift-enter", NewLine, Some("MultilineInput")),
+        KeyBinding::new("enter", AcceptTextPart, Some("CallText > PickerInput")),
         KeyBinding::new("up", PreviousLine, Some("MultilineInput")),
         KeyBinding::new("down", NextLine, Some("MultilineInput")),
         KeyBinding::new("backspace", Backspace, context),
