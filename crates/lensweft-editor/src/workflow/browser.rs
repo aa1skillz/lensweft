@@ -601,7 +601,7 @@ pub fn validate_browser_sessions(document: &crate::WorkflowDocument) -> Result<(
 mod tests {
     use super::*;
 
-    fn target() -> TargetRef {
+    pub(super) fn target() -> TargetRef {
         TargetRef::new(
             "https://fixture.invalid".into(),
             "tab-1".into(),
@@ -681,3 +681,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod draft_tests;
