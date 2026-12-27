@@ -49,6 +49,7 @@ pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarg
 pub use saved_local::saved_local_output_type;
 pub use saved_value::SavedValue;
 pub use subflow::{Signature, Subflow, MAX_SUBFLOWS};
+pub use workflow::browser::{Locator as BrowserLocator, TargetRef};
 pub mod workflow;
 
 /// Structural nesting cap. Saved payloads also obey the JSON depth bound.
@@ -762,6 +763,7 @@ pub enum EditError {
         max_bytes: usize,
     },
     ExcelSession(workflow::excel_session_lifecycle::ExcelSessionIssue),
+    BrowserSession(workflow::browser::BrowserSessionIssue),
     /// The subflow is still called by this step.
     SubflowInUse {
         call: Id,
@@ -921,6 +923,7 @@ impl WorkflowDocument {
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(&document)?;
+        workflow::browser::validate_browser_sessions(&document)?;
         prior_text::validate(&document).map_err(EditError::without_binding_detail)?;
         if_v2::validate(&document).map_err(EditError::without_binding_detail)?;
         Ok(document)
@@ -936,6 +939,12 @@ impl WorkflowDocument {
         self.variables()
             .iter()
             .any(|variable| variable.ty == Scalar::WordSession)
+    }
+
+    fn has_browser_session_local(&self) -> bool {
+        self.variables()
+            .iter()
+            .any(|variable| variable.ty == Scalar::BrowserSession)
     }
 
     pub fn revision(&self) -> u64 {
@@ -1249,6 +1258,11 @@ impl EditorSession {
             Command::InsertAction{action,..}|Command::InsertActionWithLocal{action,..}
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
+        let guarded_browser = (self.document.has_browser_session_local()
+            || matches!(&command,
+                Command::InsertAction{action,..}|Command::InsertActionWithLocal{action,..}
+                if workflow::browser::is_profile(action.id(), action.version())))
+            && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
             Command::InsertControl { .. }
             | Command::EditFields { .. }
@@ -1480,7 +1494,13 @@ impl EditorSession {
                             ..
                         }
                 ));
-        if !guarded_excel && !guarded_word && !check_wire && !guarded_text && !guarded_if {
+        if !guarded_excel
+            && !guarded_word
+            && !guarded_browser
+            && !check_wire
+            && !guarded_text
+            && !guarded_if
+        {
             return self.dispatch_command(command, origin);
         }
 
@@ -1493,6 +1513,9 @@ impl EditorSession {
                 }
                 if guarded_word {
                     workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
+                }
+                if guarded_browser {
+                    workflow::browser::validate_browser_sessions(candidate.document())?;
                 }
                 validate_wire(candidate)
             },
@@ -1637,6 +1660,12 @@ impl EditorSession {
                 if (variable.ty == Scalar::WordSession)
                     != (action.id() == workflow::word_session::OPEN_ID
                         && action.version() == workflow::word_session::VERSION)
+                {
+                    return Err(EditError::InvalidScope);
+                }
+                if (variable.ty == Scalar::BrowserSession)
+                    != (action.id() == workflow::browser::LAUNCH_ID
+                        && action.version() == workflow::browser::VERSION)
                 {
                     return Err(EditError::InvalidScope);
                 }
@@ -1982,6 +2011,7 @@ impl EditorSession {
                 | Scalar::Date
                 | Scalar::ExcelSession
                 | Scalar::WordSession
+                | Scalar::BrowserSession
         ) {
             return Err(EditError::InvalidBinding);
         }
@@ -2013,7 +2043,10 @@ impl EditorSession {
     fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
         // An ExcelSession is born with its Create/Open action, never from the
         // generic declaration dialog or from an imported runtime handle.
-        if matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession) {
+        if matches!(
+            variable.ty,
+            Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession
+        ) {
             return Err(EditError::InvalidScope);
         }
         self.validate_new_local(&variable)?;
@@ -2423,7 +2456,10 @@ impl EditorSession {
     }
 
     fn undo(&mut self) -> Result<(), EditError> {
-        if !self.document.has_excel_session_local() && !self.document.has_word_session_local() {
+        if !self.document.has_excel_session_local()
+            && !self.document.has_word_session_local()
+            && !self.document.has_browser_session_local()
+        {
             return self.undo_valid_history_entry();
         }
         // Replay only one history entry on a detached candidate, not the
@@ -2435,6 +2471,7 @@ impl EditorSession {
         workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
+        workflow::browser::validate_browser_sessions(candidate.document())?;
         self.document = candidate.document;
         self.removed_declarations = candidate.removed_declarations;
         self.undo.pop();

@@ -5,6 +5,7 @@
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
 mod blocks;
+pub mod browser;
 pub mod column_identity;
 pub mod deduplicate_binding;
 mod duration;
