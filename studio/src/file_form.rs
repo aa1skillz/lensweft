@@ -7094,8 +7094,20 @@ impl Studio {
                     row.configure_pure(draft,target,entry,current,(theme,locale),cx);
                 }
                 row.offer_computed_paths(draft, &picker.target.slot, entry, current, &names, locale);
-                if prior_text_insert && prior_text_picker::source(entry,f)
-                    && let Ok(earlier)=prior_text_picker::outputs(draft,&picker.target,entry,f,None) {
+                let earlier = if let Some(bindings) = current {
+                    prior_text_picker::saved_outputs(
+                        draft,
+                        entry,
+                        f,
+                        bindings.outputs.get("text"),
+                    )
+                    .ok()
+                } else if prior_text_insert && prior_text_picker::source(entry, f) {
+                    prior_text_picker::outputs(draft, &picker.target, entry, f, None).ok()
+                } else {
+                    None
+                };
+                if let Some(earlier) = earlier {
                     row.choices.extend(earlier.into_iter().filter_map(|id| {
                         let declared=vars.iter().find(|variable| &variable.id==id)?;
                         let caption=variable_label(declared,&names);

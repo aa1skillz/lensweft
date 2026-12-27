@@ -47,6 +47,43 @@ pub(super) fn outputs<'a>(
     Ok(sources)
 }
 
+/// Text outputs proven before the selected saved step. Workflow Inputs are
+/// already present in the ordinary row choices, while Local and future values
+/// stay excluded from this prior-result route.
+pub(super) fn saved_outputs<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+    destination: Option<&Id>,
+) -> Result<Vec<&'a Id>, EditError> {
+    if !source(entry, field) {
+        return Err(EditError::InvalidBinding);
+    }
+    let document = draft.document();
+    let node = draft.selected.as_ref().ok_or(EditError::InvalidScope)?;
+    let target = PriorTextTarget::Saved {
+        workflow: document.id(),
+        revision: document.revision(),
+        node,
+    };
+    let sources = draft.editor().prior_produced_text_sources(
+        target,
+        entry.id,
+        entry.version,
+        field,
+        destination,
+    )?;
+    Ok(sources
+        .into_iter()
+        .filter(|id| {
+            document
+                .variables()
+                .iter()
+                .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
+        })
+        .collect())
+}
+
 /// The path of a read step, which computed Text can also fill. A run then asks
 /// for a folder and refuses every path outside it.
 fn is_read_path(entry: &Entry, Field { key, role, .. }: &Field) -> bool {
