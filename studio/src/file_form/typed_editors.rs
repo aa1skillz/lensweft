@@ -5,8 +5,8 @@ use super::*;
 use lensweft_editor::{
     Date,
     workflow::{
-        BrowserLocator, BrowserTargetRef, ConfirmTimeoutMillis, DurationLiteral, FilePathList,
-        JsonLiteral, PdfPageList,
+        BrowserLocator, ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral,
+        PdfPageList, TargetRef,
     },
 };
 
@@ -268,7 +268,7 @@ fn parse_browser_target(value: &str) -> Result<Option<Input>, Msg> {
         },
         _ => return Err(Msg::Source("Choose a supported target locator.", "Chọn locator mục tiêu được hỗ trợ.")),
     };
-    BrowserTargetRef::new(origin.to_owned(), tab.to_owned(), frame, locator)
+    TargetRef::new(origin.to_owned(), tab.to_owned(), frame, locator)
         .map(|target| Some(Input::TargetRef(target)))
         .ok_or(Msg::Source("Target JSON is outside the supported bounds.", "JSON mục tiêu vượt giới hạn được hỗ trợ."))
 }
