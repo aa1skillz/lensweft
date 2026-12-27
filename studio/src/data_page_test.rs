@@ -513,14 +513,15 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
         assert!(section.contains(&action.center()));
         assert!(section.left() <= action.left() && action.right() <= section.right());
         assert!(says(cx, label));
-        cx.update(|w, c| w.focus(&studio.read(c).data.0.as_ref().unwrap().add_ports[index], c));
+        let focus = studio.read_with(cx, |s, _| {
+            s.data.0.as_ref().unwrap().add_ports[index].clone()
+        });
+        cx.update(|w, c| w.focus(&focus, c));
         keys(cx, "enter");
         assert!(cx.debug_bounds("data-port-form").is_some());
         keys(cx, "escape");
         assert!(cx.debug_bounds("data-port-form").is_none());
-        cx.update(|w, c| {
-            assert!(studio.read(c).data.0.as_ref().unwrap().add_ports[index].is_focused(w));
-        });
+        cx.update(|w, _| assert!(focus.is_focused(w)));
     }
     click(cx, "data-find");
     keys(cx, "ctrl-a backspace");
