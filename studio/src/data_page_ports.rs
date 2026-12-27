@@ -197,25 +197,25 @@ fn output_name(document: &WorkflowDocument, base: &str) -> String {
 }
 
 impl Studio {
-    pub(super) fn add_port_buttons(
+    pub(super) fn add_port_button(
         &self,
         page: &Page,
+        port: Port,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> [Stateful<Div>; 2] {
-        let p = Parts::new(theme, Density::Compact);
-        [
-            (Port::Input, "data-add-input"),
-            (Port::Output, "data-add-output"),
-        ]
-        .map(|(port, id)| {
-            let button = p
-                .button(id, Button::Quiet, port.title(self.locale), Some(Icon::Plus))
-                .flex_none()
-                .debug_selector(move || id.into())
-                .track_focus(&page.add_ports[port.index()]);
-            in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
-        })
+    ) -> Stateful<Div> {
+        let id = match port {
+            Port::Input => "data-add-input",
+            Port::Output => "data-add-output",
+        };
+        let label = port.title(self.locale);
+        let button = Parts::new(theme, Density::Compact)
+            .button(id, Button::Quiet, label, Some(Icon::Plus))
+            .aria_label(label)
+            .flex_none()
+            .debug_selector(move || id.into())
+            .track_focus(&page.add_ports[port.index()]);
+        in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
     }
 
     fn begin_add_port(&mut self, port: Port, window: &mut Window, cx: &mut Context<Self>) {

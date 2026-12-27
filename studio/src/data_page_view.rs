@@ -226,37 +226,6 @@ impl Studio {
                 })
                 .child(self.data_head(page, theme, cx))
                 .children(self.data_new_line(page, theme, cx))
-                .when(page.naming.is_none(), |list| {
-                    let manage = Parts::new(theme, Density::Compact)
-                        .button(
-                            "data-manage",
-                            Button::Icon,
-                            say(locale, "Manage data…", "Quản lý dữ liệu…"),
-                            Some(Icon::Settings),
-                        )
-                        .debug_selector(|| "data-manage".into())
-                        .track_focus(&page.manage)
-                        .text_color(rgb(theme.muted));
-                    list.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .pb_2()
-                            .gap_1()
-                            .border_b_1()
-                            .border_color(rgb(theme.border))
-                            .children(self.add_port_buttons(page, theme, cx))
-                            .child(in_memory_run::pressed(manage, cx, |s, w, c| {
-                                if !s.saved_value_holds(w, c) {
-                                    s.open_variables(w, c);
-                                }
-                            })),
-                    )
-                })
                 .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
         });
         let one = shown.filter(|_| !narrow || detail).map(|variable| {
@@ -305,30 +274,41 @@ impl Studio {
             .button(
                 "data-new",
                 Button::Secondary,
-                say(locale, "New", "Thêm"),
+                say(locale, "New value", "Thêm giá trị"),
                 Some(Icon::Plus),
             )
             .debug_selector(|| "data-new".into())
-            .aria_label(say(
+            .aria_description(say(
                 locale,
-                "New table or data item",
-                "Thêm bảng hoặc mục dữ liệu",
+                "Create a table or another workflow value",
+                "Tạo bảng hoặc giá trị khác cho quy trình",
             ))
             .flex_none()
             .track_focus(&page.new);
         let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
+        let manage = parts
+            .button(
+                "data-manage",
+                Button::Icon,
+                say(locale, "Manage data…", "Quản lý dữ liệu…"),
+                Some(Icon::Settings),
+            )
+            .debug_selector(|| "data-manage".into())
+            .track_focus(&page.manage)
+            .text_color(rgb(theme.muted));
         div()
             .flex()
-            .items_center()
+            .flex_col()
             .flex_none()
             .gap_2()
             .px_3()
             .pt_3()
             .pb_2()
+            .border_b_1()
+            .border_color(rgb(theme.border))
             .child(
                 div()
                     .relative()
-                    .flex_1()
                     .min_w_0()
                     .debug_selector(|| "data-find".into())
                     .child(page.find.clone())
@@ -343,7 +323,20 @@ impl Studio {
                             .child(Icon::Search.glyph(theme.muted)),
                     ),
             )
-            .child(new)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(new)
+                    .when(page.naming.is_none(), |actions| {
+                        actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
+                            if !s.saved_value_holds(w, c) {
+                                s.open_variables(w, c);
+                            }
+                        }))
+                    }),
+            )
     }
 
     fn data_list(
@@ -367,6 +360,54 @@ impl Studio {
             .flex_1()
             .px_2()
             .pb_3();
+        let mut at = 0;
+        for group in Part::ORDER {
+            let count = all[at..]
+                .iter()
+                .take_while(|variable| part(draft.document(), variable) == group)
+                .count();
+            let port = group.port();
+            if count == 0 && port.is_none() {
+                continue;
+            }
+            let words = match group {
+                Part::Tables => say(locale, "Tables", "Bảng"),
+                Part::Asked => say(locale, "Inputs", "Đầu vào"),
+                Part::Config => say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn"),
+                Part::Variables => say(locale, "Data", "Dữ liệu"),
+                Part::Outputs => say(locale, "Outputs", "Đầu ra"),
+            };
+            let label = heading(words, theme)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(locale.quantity(count));
+            let section = div()
+                .id(words)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .h(px(metrics::ROW_COMPACT))
+                .child(label)
+                .when_some(port, |section, port| {
+                    let id = match port {
+                        ports::Port::Input => "data-inputs-section",
+                        ports::Port::Output => "data-outputs-section",
+                    };
+                    section
+                        .debug_selector(move || id.into())
+                        .when(page.naming.is_none(), |section| {
+                            section.child(self.add_port_button(page, port, theme, cx))
+                        })
+                });
+            list = list.child(section);
+            for (offset, &variable) in all[at..at + count].iter().enumerate() {
+                list = list.child(self.data_item(page, variable, at + offset, &order, theme, cx));
+            }
+            at += count;
+        }
         if all.is_empty() {
             let words = match draft.document().variables().is_empty() {
                 true => say(
@@ -380,7 +421,7 @@ impl Studio {
                     "Không có gì mang tên này.",
                 ),
             };
-            return list.child(
+            list = list.child(
                 div()
                     .id("data-none")
                     .debug_selector(|| "data-none".into())
@@ -391,37 +432,6 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(words),
             );
-        }
-        let mut before = None;
-        for (at, &variable) in all.iter().enumerate() {
-            let part = part(draft.document(), variable);
-            if before != Some(part) {
-                before = Some(part);
-                let words = match part {
-                    Part::Tables => say(locale, "Tables", "Bảng"),
-                    Part::Asked => say(locale, "Inputs", "Đầu vào"),
-                    Part::Config => {
-                        say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn")
-                    }
-                    Part::Variables => say(locale, "Data", "Dữ liệu"),
-                    Part::Outputs => say(locale, "Outputs", "Đầu ra"),
-                };
-                let count = all[at..]
-                    .iter()
-                    .take_while(|entry| super::part(draft.document(), entry) == part)
-                    .count();
-                list = list.child(
-                    heading(words, theme)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .h(px(metrics::ROW_COMPACT))
-                        .child(locale.quantity(count)),
-                );
-            }
-            list = list.child(self.data_item(page, variable, at, &order, theme, cx));
         }
         list
     }

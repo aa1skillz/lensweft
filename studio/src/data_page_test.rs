@@ -163,12 +163,9 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
             .iter()
             .position(|variable| variable.id == added.id)
             .unwrap();
-        let mut groups = all[..=at]
-            .iter()
-            .map(|variable| part(draft.document(), variable))
-            .collect::<Vec<_>>();
-        groups.dedup();
-        let row = list.bounds_for_item(at + groups.len()).unwrap();
+        let row = list
+            .bounds_for_item(data_list_row(draft, &all, at))
+            .unwrap();
         assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
     });
     keys(cx, "ctrl-z");
@@ -507,6 +504,25 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     assert!(says(cx, "Nothing has this name."));
     assert!(cx.debug_bounds("data-main").is_none());
     assert!(cx.debug_bounds("data-from-0").is_none());
+    for (index, section, add, label) in [
+        (0, "data-inputs-section", "data-add-input", "Add input"),
+        (1, "data-outputs-section", "data-add-output", "Add output"),
+    ] {
+        let section = cx.debug_bounds(section).unwrap();
+        let action = cx.debug_bounds(add).unwrap();
+        assert!(section.contains(&action.center()));
+        assert!(section.left() <= action.left() && action.right() <= section.right());
+        assert!(says(cx, label));
+        cx.update(|w, c| w.focus(&studio.read(c).data.0.as_ref().unwrap().add_ports[index], c));
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("data-port-form").is_none());
+        cx.update(|w, c| {
+            assert!(studio.read(c).data.0.as_ref().unwrap().add_ports[index].is_focused(w));
+        });
+    }
+    click(cx, "data-find");
     keys(cx, "ctrl-a backspace");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     assert!(cx.debug_bounds("data-from-0").is_some());

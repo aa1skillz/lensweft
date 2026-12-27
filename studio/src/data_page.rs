@@ -348,6 +348,24 @@ enum Part {
     Outputs,
 }
 
+impl Part {
+    const ORDER: [Self; 5] = [
+        Self::Tables,
+        Self::Asked,
+        Self::Config,
+        Self::Variables,
+        Self::Outputs,
+    ];
+
+    fn port(self) -> Option<ports::Port> {
+        match self {
+            Self::Asked => Some(ports::Port::Input),
+            Self::Outputs => Some(ports::Port::Output),
+            _ => None,
+        }
+    }
+}
+
 fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
         (Scope::Input, _) if document.saved_value(&variable.id).is_some() => Part::Config,
@@ -356,6 +374,21 @@ fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
         (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
+}
+
+fn data_list_row(draft: &Draft, rows: &[&Variable], index: usize) -> usize {
+    let selected = part(draft.document(), rows[index]);
+    let headings = Part::ORDER
+        .into_iter()
+        .take_while(|group| *group <= selected)
+        .filter(|group| {
+            group.port().is_some()
+                || rows[..=index]
+                    .iter()
+                    .any(|variable| part(draft.document(), variable) == *group)
+        })
+        .count();
+    index + headings
 }
 
 /// The variables in the order of the list.
@@ -725,11 +758,7 @@ impl Studio {
         }
         let there = found(draft, &page.find, cx);
         if let Some(at) = there.iter().position(|one| one.id == *id) {
-            // The names of the parts stand between them.
-            let part = |one: &&Variable| part(draft.document(), one);
-            let mut parts: Vec<_> = there[..=at].iter().map(part).collect();
-            parts.dedup();
-            page.scroll[0].scroll_to_item(at + parts.len());
+            page.scroll[0].scroll_to_item(data_list_row(draft, &there, at));
         }
     }
 
