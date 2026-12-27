@@ -909,6 +909,10 @@ impl Studio {
                                     .flex_1()
                                     .min_w_0()
                                     .whitespace_normal()
+                                    .line_height(px(metrics::BODY_LINE))
+                                    // Trailing newlines can survive text clamping.
+                                    .max_h(px(3. * metrics::BODY_LINE))
+                                    .overflow_hidden()
                                     .line_clamp(3)
                                     .text_ellipsis()
                                     .child(label.to_owned()),
