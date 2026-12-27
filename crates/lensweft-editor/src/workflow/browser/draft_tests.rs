@@ -339,6 +339,12 @@ fn reject_secrets_and_invalid_origins_without_rewriting_wire() {
         "https://fixture.invalid?token=synthetic",
         "https://fixture.invalid/#access_token=synthetic",
         "https://fixture.invalid/token/synthetic",
+        "https://fixture.invalid/refresh_token/synthetic",
+        "https://fixture.invalid/access-token/synthetic",
+        "https://fixture.invalid/auth/RefreshToken/synthetic",
+        "https://fixture.invalid/ACCESS.ToKeN/synthetic",
+        "https://fixture.invalid/access~to_ken/synthetic",
+        "https://fixture.invalid/API-Key/synthetic",
         "https://fixture.invalid/%3Ftoken%3Dsynthetic",
         "https://fixture.invalid/path",
     ] {
@@ -348,6 +354,12 @@ fn reject_secrets_and_invalid_origins_without_rewriting_wire() {
         if url.ends_with("/path") {
             continue;
         }
+        let mut b = bindings(NAVIGATE_ID, "session_a");
+        b.inputs.insert("url".into(), Input::Text(url.into()));
+        assert_eq!(
+            Action::catalog(NAVIGATE_ID, VERSION, b),
+            Err(EditError::InvalidBinding)
+        );
         let mut bad = wire(&d);
         bad["body"][1]["inputs"]["url"]["value"]["value"] = json!(url);
         read_only(&bad);

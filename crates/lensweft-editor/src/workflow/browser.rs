@@ -84,6 +84,15 @@ fn valid_origin(origin: &str) -> bool {
             || host.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
+// Compare credential markers without case or separator distinctions.
+// Keep the authored path intact for serialization.
+fn credential_marker(part: &str) -> bool {
+    let folded = part.replace(['-', '_', '.', '~'], "").to_ascii_lowercase();
+    ["token", "apikey", "password", "secret", "credential"]
+        .iter()
+        .any(|marker| folded.contains(marker))
+}
+
 fn navigation_origin(url: &str) -> Option<&str> {
     let authority = url.strip_prefix("https://")?;
     let (host, path) = authority.split_once('/').unwrap_or((authority, ""));
@@ -95,10 +104,7 @@ fn navigation_origin(url: &str) -> Option<&str> {
                 && part
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-                && !matches!(
-                    part.to_ascii_lowercase().as_str(),
-                    "token" | "access_token" | "api_key" | "password" | "secret"
-                )
+                && !credential_marker(part)
         }))
     .then_some(origin)
 }
