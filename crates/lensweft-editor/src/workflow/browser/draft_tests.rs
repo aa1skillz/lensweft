@@ -278,7 +278,11 @@ fn only_canonical_local_session_fields() {
         local.validate_reference(field).unwrap();
         let forged = Field {
             key: "session",
-            role: field.role,
+            role: if action == LAUNCH_ID {
+                Role::Output
+            } else {
+                Role::VariableInput
+            },
             ty: FieldType::BrowserSession,
             required: true,
             choices: Choices::Unspecified,
@@ -288,4 +292,100 @@ fn only_canonical_local_session_fields() {
             Err(EditError::InvalidBinding)
         );
     }
+}
+
+#[test]
+fn reject_secrets_and_invalid_origins_without_rewriting_wire() {
+    let mut d = draft();
+    append(&mut d, "launch", LAUNCH_ID);
+    append(&mut d, "navigate", NAVIGATE_ID);
+    for url in [
+        "http://fixture.invalid",
+        "https://",
+        "https://fixture..invalid",
+        "https://fixture.invalid:65536",
+        "https://user:pass@fixture.invalid",
+        "https://fixture.invalid?token=synthetic",
+        "https://fixture.invalid/#access_token=synthetic",
+        "https://fixture.invalid/token/synthetic",
+        "https://fixture.invalid/%3Ftoken%3Dsynthetic",
+        "https://fixture.invalid/path",
+    ] {
+        let mut target = super::tests::target();
+        target.origin = url.into();
+        assert!(!target.is_valid());
+        if url.ends_with("/path") {
+            continue;
+        }
+        let mut bad = wire(&d);
+        bad["body"][1]["inputs"]["url"]["value"]["value"] = json!(url);
+        read_only(&bad);
+    }
+}
+
+#[test]
+fn tab_frame_and_navigation_ownership_are_atomic() {
+    let mut d = draft();
+    append(&mut d, "launch", LAUNCH_ID);
+    append(&mut d, "navigate", NAVIGATE_ID);
+    append(&mut d, "read", GET_TEXT_ID);
+    d.dispatch(insert(
+        gap(&d),
+        "second",
+        LAUNCH_ID,
+        bindings(LAUNCH_ID, "session_b"),
+    ))
+    .unwrap();
+    for (session, tab, origin) in [
+        ("session_b", "tab-1", "https://fixture.invalid"),
+        ("session_a", "tab-2", "https://fixture.invalid"),
+        ("session_a", "tab-1", "https://another.invalid"),
+    ] {
+        let mut b = bindings(WAIT_ID, session);
+        let mut target = super::tests::target();
+        target.tab = tab.into();
+        target.origin = origin.into();
+        b.inputs.insert("target".into(), Input::TargetRef(target));
+        let cmd = insert(gap(&d), "invalid", WAIT_ID, b);
+        refused(&mut d, cmd);
+    }
+}
+
+#[test]
+fn profiles_close_keys_and_bound_wait_literals() {
+    for action in ACTIONS {
+        let mut b = bindings(action, "session_a");
+        Action::catalog(action, VERSION, b.clone()).unwrap();
+        b.inputs.insert("unknown".into(), Input::Boolean(true));
+        assert_eq!(
+            Action::catalog(action, VERSION, b),
+            Err(EditError::InvalidBinding)
+        );
+    }
+    for (key, input) in [
+        ("timeout", duration("0")),
+        ("timeout", duration("3600001")),
+        ("timeout", duration("18446744073709551616")),
+        ("stable_ms", duration("0")),
+        ("stable_ms", duration("1001")),
+        ("expected", Input::Text("unused".into())),
+        ("condition", Input::Text("value_equals".into())),
+        ("condition", Input::Text("text_contains".into())),
+    ] {
+        let mut b = bindings(WAIT_ID, "session_a");
+        b.inputs.insert(key.into(), input);
+        assert_eq!(
+            Action::catalog(WAIT_ID, VERSION, b),
+            Err(EditError::InvalidBinding)
+        );
+    }
+    let mut b = bindings(WAIT_ID, "session_a");
+    b.inputs.insert("timeout".into(), duration("3600000"));
+    b.inputs.insert("stable_ms".into(), duration("60000"));
+    Action::catalog(WAIT_ID, VERSION, b.clone()).unwrap();
+    b.inputs.insert("stable_ms".into(), duration("60001"));
+    assert_eq!(
+        Action::catalog(WAIT_ID, VERSION, b),
+        Err(EditError::InvalidBinding)
+    );
 }
