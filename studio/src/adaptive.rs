@@ -740,12 +740,13 @@ impl Studio {
     ) -> impl IntoElement {
         let side = panel.side();
         let solved = layout.panel(side);
+        let progress = panel == Panel::Properties && self.progress_beside() && !self.run_on_page();
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
                 .actions_panel(self.document.editable(), theme, cx)
                 .into_any_element(),
             // The list of the run lies here, above the locked workbench.
-            (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
+            (Panel::Properties, _) if progress => div().into_any_element(),
             (Panel::Properties, Document::Editable(draft)) if self.check_open() => {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
@@ -774,9 +775,7 @@ impl Studio {
             .w(px(solved.size as f32))
             // The progress surface paints only its measured rows. The
             // underlying Properties column still reserves its original width.
-            .when(panel != Panel::Properties || !self.progress_beside(), |d| {
-                d.bg(rgb(theme.workspace))
-            })
+            .when(!progress, |d| d.bg(rgb(theme.workspace)))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))

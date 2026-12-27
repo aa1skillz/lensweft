@@ -740,6 +740,44 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    let before = named(&studio, cx);
+    click(cx, "data-new");
+    let field = cx.update(|w, c| w.focused(c).unwrap());
+    cx.simulate_input("Original delivery");
+    settle(cx);
+    click(cx, "data-kind-3");
+    click(cx, "data-name-asks");
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    cx.simulate_resize(size(px(640.), px(480.)));
+    settle(cx);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-new-line").is_some());
+    assert!(cx.debug_bounds("data-main").is_none());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-content").is_none());
+    click(cx, "lower-data");
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= cx.debug_bounds("right-panel-content").unwrap().left());
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "end");
+    cx.simulate_input(" date");
+    settle(cx);
+    keys(cx, "enter");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Original delivery date Date Input"
+    );
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
 fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
@@ -901,6 +939,49 @@ fn dock_width_controls_the_data_panes_with_the_canvas_still_visible(app: &mut Te
     assert!(canvas(cx).right() <= dock(cx).left());
     assert!(cx.debug_bounds("flowchart-title-trim").is_some());
     assert!(before == studio.read_with(cx, snapshot));
+}
+
+#[gpui::test]
+fn escape_cancels_the_live_right_splitter_without_leaving_the_dock(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let preference = |s: &Studio, _: &App| s.workbench.pref(Side::Right).size;
+    let initial = studio.read_with(cx, preference);
+    for tab in [lower_panel::Tab::Results, lower_panel::Tab::Data] {
+        match tab {
+            lower_panel::Tab::Results => click(cx, "lower-results"),
+            lower_panel::Tab::Data => {
+                click(cx, "lower-data");
+                click(cx, "data-add-input");
+                keys(cx, "ctrl-a");
+                cx.simulate_input("Original customer request");
+                settle(cx);
+            }
+        }
+        let original = cx.debug_bounds("right-panel-content").unwrap();
+        let grip = cx.debug_bounds("right-splitter").unwrap().center();
+        let moved = grip + point(px(64.), px(0.));
+        cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+        settle(cx);
+        let live = cx.debug_bounds("right-panel-content").unwrap();
+        assert!(live.size.width < original.size.width);
+        keys(cx, "escape");
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(cx.debug_bounds("right-panel-content"), Some(original));
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= original.left());
+        studio.read_with(cx, |s, _| {
+            assert!(s.workbench.drag.is_none());
+            assert_eq!(s.lower_tab(), Some(tab));
+        });
+        assert_eq!(studio.read_with(cx, preference), initial);
+    }
+    assert!(cx.debug_bounds("data-port-form").is_some());
+    click(cx, "data-port-apply");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Original customer request Text Input"
+    );
 }
 
 #[gpui::test]

@@ -327,13 +327,14 @@ struct Page {
 #[derive(Default)]
 pub(super) struct DataPage(Option<Box<Page>>, Option<Bookmark>);
 
-/// Keep navigation and the staged port form while hidden.
+/// Keep navigation and new declarations while the dock is hidden.
 struct Bookmark {
     chosen: Option<Id>,
     find: Entity<TextInput>,
     cells: bool,
     detail: bool,
     port_form: Option<ports::AddPort>,
+    naming: Option<name::Naming>,
 }
 
 /// The parts of the list.
@@ -456,6 +457,7 @@ impl Studio {
             cells: page.cells,
             detail: page.detail,
             port_form: page.port_form,
+            naming: page.naming.filter(name::Naming::is_new),
         });
         true
     }
@@ -510,7 +512,7 @@ impl Studio {
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
             list_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
-            naming: None,
+            naming: bookmark.and_then(|b| b.naming),
             saved: None,
             lit: false,
         }));
@@ -689,6 +691,10 @@ impl Studio {
         let Some(page) = &self.data.0 else { return };
         if let Some(form) = &page.port_form {
             form.focus(window, cx);
+            return;
+        }
+        if let Some(naming) = page.naming.as_ref().filter(|naming| naming.is_new()) {
+            window.focus(&naming.focus_handle(cx), cx);
             return;
         }
         let draft = self.document.editable();

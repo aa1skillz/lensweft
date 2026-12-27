@@ -558,14 +558,14 @@ fn a_narrow_dock_reopens_results_with_the_workflow_in_sight(app: &mut TestAppCon
         cx,
         vec![("first", table(2, 2)), ("second", table(3, 2))],
     );
-    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("results-page").is_some());
     let before = item(&studio, cx);
     click(cx, "toggle-properties");
     assert!(cx.debug_bounds("right-panel-tabs").is_none());
     assert!(cx.debug_bounds("flowchart-title-trim").is_some());
     click(cx, "toggle-properties");
     click(cx, "lower-results");
-    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("results-page").is_some());
     let canvas = cx.debug_bounds("designer-scroll").unwrap();
     let sheet = cx.debug_bounds("right-panel-content").unwrap();
     assert!(canvas.right() <= sheet.left());
@@ -575,18 +575,71 @@ fn a_narrow_dock_reopens_results_with_the_workflow_in_sight(app: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_narrow_dock_shows_progress_for_a_held_rerun(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (640., 480.));
+    assert!(cx.debug_bounds("results-page").is_some());
+    cx.executor().advance_clock(RUN_AFTER_STOP);
+    studio.update_in(cx, |s, w, c| s.run_and_hold(w, c));
+    settle(cx);
+    assert!(cx.debug_bounds("run-results-running").is_some());
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    let progress = cx
+        .debug_bounds("run-progress")
+        .expect("progress in the right dock");
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= progress.left());
+    assert!(cx.debug_bounds("run-progress-steps").is_some());
+    assert!(cx.debug_bounds("runtime-v1-toolbar-stop").is_some());
+    assert!(cx.debug_bounds("results-page").is_none());
+    studio.read_with(cx, |s, _| s.let_run_end());
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    assert!(cx.debug_bounds("results-page").is_some());
+    assert!(cx.debug_bounds("run-progress").is_none());
+}
+
+#[gpui::test]
+fn a_narrow_dock_puts_the_step_details_below_the_step_list(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (640., 480.));
+    click(cx, "results-tab-steps");
+    click(cx, "run-summary-step-trim");
+    let list = cx.debug_bounds("run-summary-steps").unwrap();
+    let detail = cx.debug_bounds("run-step-detail").unwrap();
+    let show = cx.debug_bounds("run-step-show").unwrap();
+    assert!(list.bottom() <= detail.top());
+    assert_eq!(list.size.width, detail.size.width);
+    assert!(detail.size.width >= px(200.));
+    assert!(detail.contains(&show.origin) && show.right() <= detail.right());
+    assert!(show.bottom() <= detail.bottom());
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= detail.left());
+    click(cx, "run-step-show");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.editable().unwrap().selected, Some(id("trim")));
+    });
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+}
+
+#[gpui::test]
 fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1000., 640.));
-    let names = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"];
-    let values = names.map(|name| (name, Value::Text(name.into())));
-    give(&studio, cx, values.into());
+    let names: Vec<_> = (0..20).map(|at| format!("r{at}")).collect();
+    let values = names
+        .iter()
+        .map(|name| (name.as_str(), Value::Text(name.clone().into())));
+    give(&studio, cx, values.collect());
     let seen = |cx: &mut VisualTestContext, name: &str| {
         let row = format!("run-results-output-{name}").leak();
         let (row, list) = (cx.debug_bounds(row), cx.debug_bounds("results-list"));
         let (row, list) = (row.unwrap(), list.unwrap());
         list.top() <= row.top() && row.bottom() <= list.bottom()
     };
-    assert!(seen(cx, "r9") && !seen(cx, "r0"));
+    assert!(seen(cx, names.last().unwrap()), "last output is revealed");
+    assert!(!seen(cx, &names[0]), "not all outputs fit in the list");
     for name in names.iter().rev().skip(1) {
         cx.simulate_keystrokes("up");
         settle(cx);

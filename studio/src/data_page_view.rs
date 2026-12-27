@@ -202,7 +202,8 @@ impl Studio {
             .iter()
             .copied()
             .find(|variable| Some(&variable.id) == page.chosen.as_ref());
-        let list = (!narrow || !page.detail || shown.is_none()).then(|| {
+        let detail = page.detail && !page.naming.as_ref().is_some_and(name::Naming::is_new);
+        let list = (!narrow || !detail || shown.is_none()).then(|| {
             div()
                 .id("data-list-region")
                 .flex()
@@ -258,7 +259,7 @@ impl Studio {
                 })
                 .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
         });
-        let one = shown.filter(|_| !narrow || page.detail).map(|variable| {
+        let one = shown.filter(|_| !narrow || detail).map(|variable| {
             let around = self.data_around(page, draft, variable, theme, cx);
             let side = wide && around.is_some();
             let before = !side && page.rows.is_none() && page.saved.is_none();

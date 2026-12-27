@@ -5984,6 +5984,15 @@ impl Studio {
                 if this.picker.is_none() && this.stop_placing(window, cx) {
                     return;
                 }
+                if this
+                    .workbench
+                    .drag
+                    .is_some_and(|drag| drag.side == Side::Right)
+                {
+                    this.cancel_resize();
+                    cx.notify();
+                    return;
+                }
                 if this.picker.is_none() && this.dismiss_results(window, cx) {
                     return;
                 }

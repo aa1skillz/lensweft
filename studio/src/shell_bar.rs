@@ -599,12 +599,7 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let page = if running {
-                self.run_on_page()
-            } else {
-                self.page_open()
-            };
-            let selected = (!page || self.results_full()) && view == Some(own);
+            let selected = view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))

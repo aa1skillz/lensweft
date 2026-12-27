@@ -40,6 +40,7 @@ impl Studio {
         self.lower_tab().filter(|_| there)
     }
 
+    #[cfg(test)]
     pub(super) fn results_full(&self) -> bool {
         self.sheet.results && self.lower_is_full()
     }
@@ -57,6 +58,13 @@ impl Studio {
             return;
         }
         if let Some(tab) = self.lower_tab() {
+            if self
+                .workbench
+                .drag
+                .is_some_and(|drag| drag.side == Side::Right)
+            {
+                self.cancel_resize();
+            }
             self.sheet.last = tab;
         }
         if self.close_data() | std::mem::take(&mut self.sheet.results) {
@@ -342,7 +350,7 @@ impl Studio {
             .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }
 
-    fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.lower_tab().is_none() && !self.check_open() {
             return;
         }

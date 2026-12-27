@@ -42,6 +42,14 @@ impl Naming {
     pub(super) fn is_of(&self, id: &Id) -> bool {
         self.old.as_ref() == Some(id)
     }
+
+    pub(super) fn is_new(&self) -> bool {
+        self.old.is_none()
+    }
+
+    pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
 }
 
 impl Studio {

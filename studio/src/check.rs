@@ -672,12 +672,18 @@ impl Studio {
 
     /// The step with its Properties, at the input that has to change.
     fn open_finding(&mut self, at: usize, w: &mut Window, c: &mut Context<Self>) {
+        if !self.check_open() || self.blocked(c) {
+            return;
+        }
         self.point_at_finding(at, w, c);
         let Some(finding) = self.check.found.get(at).filter(|one| one.step.is_some()) else {
             return;
         };
         let key = finding.field;
-        self.show_properties_tab();
+        self.show_properties_dock(w, c);
+        if self.check_open() {
+            return;
+        }
         w.focus(&self.focus, c);
         let pin = DraftPin::current(self);
         // The input has to be drawn before it can take the keyboard.

@@ -278,6 +278,38 @@ fn every_kind_of_step_opens_where_it_has_to_change(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn opening_a_set_value_finding_replaces_data_or_results_with_properties(app: &mut TestAppContext) {
+    for (tab, extent) in [
+        ("lower-data", (1440., 900.)),
+        ("lower-results", (640., 480.)),
+    ] {
+        let set = json!({"id":"set","kind":"action","action":"var.set","version":1,
+            "inputs":{"value":text(&"a".repeat(MAX_TEXT_BYTES + 1))},"outputs":{"value":"held"}});
+        let (studio, cx) = mount(app, json!([set]));
+        cx.simulate_resize(size(px(extent.0), px(extent.1)));
+        settle(cx);
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click(cx, "toggle-properties");
+        }
+        click(cx, tab);
+        assert!(studio.read_with(cx, |s, _| s.lower_tab().is_some()));
+        let before = studio.read_with(cx, work);
+        keys(cx, "f5");
+        assert!(studio.read_with(cx, |s, _| s.check_open()));
+        click(cx, "check-open-0");
+        assert_eq!(studio.read_with(cx, selected).as_deref(), Some("set"));
+        assert_eq!(studio.read_with(cx, work), before);
+        assert!(cx.debug_bounds("designer-scroll").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let field = &s.file_focus[1];
+            assert!(s.lower_tab().is_none() && !s.check_open());
+            assert!(field.is_rendered(w) && field.is_focused(w));
+        });
+    }
+}
+
+#[gpui::test]
 fn the_list_goes_with_its_panel_and_keeps_the_keyboard(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, json!([replace("one", ""), replace("two", "/")]));
     keys(cx, "f5 ctrl-alt-f");

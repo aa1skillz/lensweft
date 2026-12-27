@@ -590,15 +590,14 @@ impl Studio {
         self.run_goes_on() && !self.progress_beside()
     }
 
-    /// The view Results stays open during a run that has something to replace.
-    /// The way out of a run that does not end is beside the flowchart.
+    /// Keep the previous Results visible during a regular run in a tall window.
     pub(super) fn run_on_page(&self) -> bool {
         // Step by step goes along the flowchart.
         let leaves = |active: &Active| {
             active.disconnected || active.requested_stop || active.stepping.is_some()
         };
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
-        self.results_full() && self.results.is_some() && !active.is_some_and(leaves)
+        !self.sheet.low && self.results_sheet().is_some() && !active.is_some_and(leaves)
     }
 
     /// What the last run gave keeps its place while the next one is prepared

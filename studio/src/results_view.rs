@@ -409,7 +409,7 @@ impl Studio {
         let wide = width >= WIDE;
         let list = if wide { LIST } else { LIST_NARROW };
         let body = match results.page {
-            Page::Steps => self.run_steps(results, wide, theme, cx).into_any_element(),
+            Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
             // One result needs no list. The flowchart is there to look at the rest.
             Page::Results => self
@@ -1237,7 +1237,8 @@ impl Studio {
     }
 
     /// The steps of this run, and the first rows of the chosen one.
-    fn run_steps(&self, results: &Results, wide: bool, theme: Theme, cx: &Context<Self>) -> Div {
+    fn run_steps(&self, results: &Results, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
+        let stacked = width < 460.;
         let locale = self.locale;
         let mut message_counts = std::collections::HashMap::new();
         for entry in &results.report.log.entries {
@@ -1289,13 +1290,21 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .when(stacked, |head| head.flex_col().items_start())
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
+                                .map(|words| {
+                                    if stacked {
+                                        words.w_full()
+                                    } else {
+                                        words.flex_1()
+                                    }
+                                })
                                 .child(
                                     div()
-                                        .truncate()
+                                        .when(stacked, |title| title.whitespace_normal())
+                                        .when(!stacked, |title| title.truncate())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(results.summary.title(&step)),
                                 )
@@ -1368,18 +1377,29 @@ impl Studio {
                         )
                 }))
         });
+        let side_by_side = !stacked && peek.is_some();
         div()
             .flex()
+            .when(stacked, |steps| steps.flex_col())
             .flex_1()
             .min_h_0()
             .min_w_0()
             .child(
                 div()
-                    .flex_none()
-                    .h_full()
-                    .w(px(if wide { 420. } else { 260. }))
-                    .border_r_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
                     .border_color(rgb(theme.border))
+                    .when(peek.is_none(), |list| list.flex_1())
+                    .when(stacked && peek.is_some(), |list| {
+                        list.flex_none().h(px(114.)).border_b_1()
+                    })
+                    .when(side_by_side, |list| {
+                        list.flex_none()
+                            .h_full()
+                            .w(px(if width >= WIDE { 420. } else { 260. }))
+                            .border_r_1()
+                    })
                     .child(list),
             )
             .children(peek)
