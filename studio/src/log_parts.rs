@@ -55,16 +55,15 @@ pub(super) fn editing_parts(draft: &Draft) -> Option<Cow<'_, [Part]>> {
     if let Some(parts) = saved(draft) {
         return Some(Cow::Borrowed(parts));
     }
-    let Node::Action {
-        action: Action::Catalog(action),
-        ..
-    } = draft.selected_node()?
-    else {
+    let Node::Action { action, .. } = draft.selected_node()? else {
         return None;
     };
     if (action.id(), action.version()) != (LOG.id, LOG.version) {
         return None;
     }
+    let Action::Catalog(action) = action else {
+        return None;
+    };
     let lensweft_editor::Input::Variable(id) = action.bindings().inputs.get("message")? else {
         return None;
     };
@@ -765,6 +764,7 @@ impl Studio {
                 };
                 list = list.child(
                     div()
+                        .id("log-data-empty")
                         .debug_selector(|| "log-data-empty".into())
                         .role(Role::Alert)
                         .aria_label(label)
