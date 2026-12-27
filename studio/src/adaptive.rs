@@ -1741,6 +1741,137 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
+    fn right_dock_tabs_keep_the_workflow_and_camera_live(app: &mut TestAppContext) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 640., 480.)] {
+            let (studio, test) = mount_condition_designer(app, locale, width, height, "alt-1");
+            let click = |test: &mut VisualTestContext, selector| {
+                let bounds = test
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector}"));
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= px(width),
+                    "{selector}: {bounds:?}"
+                );
+                test.simulate_click(bounds.center(), Default::default());
+                draw_condition_designer(test);
+            };
+            let draft = |test: &mut VisualTestContext| {
+                studio.read_with(test, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    (
+                        draft.portable_test_wire().unwrap(),
+                        draft.editor().history_state(),
+                        draft.selected.clone(),
+                    )
+                })
+            };
+            if test.debug_bounds("right-panel-tabs").is_none() {
+                assert!(test.debug_bounds("lower-data").is_none());
+                click(test, "toggle-properties");
+            }
+            click(test, "if-condition");
+            let before = draft(test);
+            assert_eq!(before.2.as_ref().map(Id::as_str), Some("has_attachment"));
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+            });
+            let original_canvas = test.debug_bounds("designer-scroll").unwrap();
+            click(test, "zoom-in");
+            click(test, "flowchart-overview-toggle");
+            assert!(test.debug_bounds("flowchart-overview-map").is_some());
+            click(test, "flowchart-overview-toggle");
+            let camera = studio.read_with(test, |s, _| s.camera);
+            assert!(matches!(camera, Camera::Manual(_)));
+
+            for (selector, tab) in [
+                ("lower-data", lower_panel::Tab::Data),
+                ("lower-results", lower_panel::Tab::Results),
+            ] {
+                click(test, selector);
+                let canvas = test.debug_bounds("designer-scroll").unwrap();
+                let sheet = test.debug_bounds("right-panel-content").unwrap();
+                let camera_chip = test.debug_bounds("designer-camera-strip").unwrap();
+                assert!(canvas.right() <= sheet.left());
+                assert!(canvas.size.width < original_canvas.size.width);
+                assert!(camera_chip.right() <= sheet.left());
+                assert!(test.debug_bounds("lower-bar").is_none());
+                test.update(|w, c| {
+                    let s = studio.read(c);
+                    assert_eq!(s.lower_tab(), Some(tab));
+                    assert!(
+                        s.presentation()
+                            .solve_r4(width as i32, height as i32)
+                            .drawer
+                            .is_none()
+                    );
+                    assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
+                    assert!(s.camera == camera);
+                    let card = &s.canvas_controls.borrow()["node-has_attachment"];
+                    assert!(canvas.contains(&card.bounds.get().center()));
+                });
+                assert!(draft(test) == before);
+            }
+
+            test.simulate_keystrokes("right enter");
+            draw_condition_designer(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.lower_tab().is_none());
+                assert!(s.condition_focus.is_focused(w));
+            });
+            click(test, "lower-data");
+            test.simulate_resize(size(px(728.), px(568.)));
+            draw_condition_designer(test);
+            let sheet = test.debug_bounds("right-panel-content").unwrap();
+            assert!(test.debug_bounds("designer-scroll").unwrap().right() <= sheet.left());
+            test.simulate_resize(size(px(width), px(height)));
+            draw_condition_designer(test);
+            test.simulate_keystrokes("ctrl-alt-b");
+            draw_condition_designer(test);
+            assert!(test.debug_bounds("right-panel-tabs").is_none());
+            assert!(test.debug_bounds("lower-data").is_none());
+            assert!(test.debug_bounds("lower-results").is_none());
+            assert!(test.debug_bounds("lower-bar").is_none());
+            assert!(test.debug_bounds("flowchart-overview-toggle").is_some());
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.properties_trigger.is_focused(w));
+                assert!(s.camera == camera);
+            });
+            assert!(draft(test) == before);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn right_dock_opens_without_a_step_and_keeps_add_a_step(app: &mut TestAppContext) {
+        let (studio, test) = setup(app);
+        resize(test, 728);
+        draw_condition_designer(test);
+        assert!(test.debug_bounds("empty-workflow-add").is_some());
+        test.simulate_keystrokes("ctrl-alt-b");
+        draw_condition_designer(test);
+        for tab in ["lower-data", "lower-results", "right-properties-tab"] {
+            let bounds = test.debug_bounds(tab).unwrap();
+            test.simulate_click(bounds.center(), Default::default());
+            draw_condition_designer(test);
+            assert!(test.debug_bounds("designer-scroll").is_some());
+            assert!(test.debug_bounds("empty-workflow-add").is_some());
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(draft.selected.is_none());
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
     fn compact_designer_card_opens_live_condition_for_keyboard_edit_and_one_undo(
         app: &mut TestAppContext,
     ) {
