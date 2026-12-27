@@ -2365,6 +2365,11 @@ impl Entry {
                 | EXCEL_SESSION_CREATE_ID
                 | EXCEL_SESSION_READ_RANGE_ID
                 | EXCEL_SESSION_CLOSE_ID
+                | BROWSER_LAUNCH_ID
+                | BROWSER_WAIT_ID
+                | BROWSER_GET_TEXT_ID
+                | BROWSER_EXTRACT_TABLE_ID
+                | BROWSER_CLOSE_ID
                 | ZIP_ID
                 | PDF_MERGE_ID
                 | PDF_EXTRACT_ID
