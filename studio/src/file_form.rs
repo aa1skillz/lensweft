@@ -3328,10 +3328,22 @@ impl BindingForm {
         if matches!(
             filter.target,
             SavedFilterTarget::TrimSource | SavedFilterTarget::ReplaceSource
-        ) && let Some(item) = prior_text_picker::saved_loop_items(draft, self.entry, field)
-            .find(|item| &item.id == id)
-        {
-            return Some(item);
+        ) {
+            if self.rows.iter().any(|row| {
+                std::ptr::eq(row.field, field) && row.choices.iter().any(|(choice, _)| choice == id)
+            }) && let Some(output) = variables
+                .iter()
+                .find(|variable| &variable.id == id && variable.scope == Scope::Output)
+            {
+                // The pinned row already contains the Editor-proven intersection
+                // for a batch. Apply still validates the change in the Editor.
+                return Some(output);
+            }
+            if let Some(item) = prior_text_picker::saved_loop_items(draft, self.entry, field)
+                .find(|item| &item.id == id)
+            {
+                return Some(item);
+            }
         }
         if filter.target == SavedFilterTarget::ReplaceReplacement {
             return replacement_choice(field, variables, id);
@@ -6343,6 +6355,7 @@ impl Studio {
         } else {
             (None, None)
         };
+        let batch = matches!(mode, FormMode::Single(_)) && !draft.additional_steps.is_empty();
         let Some(fields) = saved_form_fields(entry, mode) else {
             picker.error = Some(locale.label(Msg::BindingUnavailable));
             cx.notify();
@@ -7094,14 +7107,8 @@ impl Studio {
                     row.configure_pure(draft,target,entry,current,(theme,locale),cx);
                 }
                 row.offer_computed_paths(draft, &picker.target.slot, entry, current, &names, locale);
-                let earlier = if let Some(bindings) = current {
-                    prior_text_picker::saved_outputs(
-                        draft,
-                        entry,
-                        f,
-                        bindings.outputs.get("text"),
-                    )
-                    .ok()
+                let earlier = if current.is_some() && prior_text_picker::source(entry, f) {
+                    prior_text_picker::saved_outputs(draft, entry, f, batch).ok()
                 } else if prior_text_insert && prior_text_picker::source(entry, f) {
                     prior_text_picker::outputs(draft, &picker.target, entry, f, None).ok()
                 } else {
@@ -7115,6 +7122,7 @@ impl Studio {
                     }));
                 }
                 if current.is_some()
+                    && !batch
                     && matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
                 {
                     for item in prior_text_picker::saved_loop_items(draft, entry, f) {
