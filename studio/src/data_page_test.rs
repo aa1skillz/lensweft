@@ -908,6 +908,45 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContext) {
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = mount(app, (352., 320.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-new");
+
+        let fields = cx.debug_bounds("data-new-fields").unwrap();
+        let line = cx.debug_bounds("data-new-line").unwrap();
+        assert!(fields.size.width > px(0.) && fields.size.height > px(0.));
+        assert_eq!(fields.intersect(&line), line);
+        for selector in [
+            "data-name",
+            "data-name-keep",
+            "data-name-leave",
+            "data-kinds",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.size.width > px(0.), "{locale:?}: {selector}");
+            assert!(bounds.size.height > px(0.), "{locale:?}: {selector}");
+            assert!(
+                fields.intersect(&bounds).size.width > px(0.),
+                "{locale:?}: {selector}"
+            );
+        }
+
+        // The shared naming controls retain their existing keyboard route in
+        // the narrow presentation.
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("data-new-line").is_none());
+        drop(studio);
+    }
+}
+
+#[gpui::test]
 fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
