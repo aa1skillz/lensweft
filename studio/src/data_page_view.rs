@@ -216,7 +216,6 @@ impl Studio {
                                 .gap_2()
                                 .min_w_0()
                                 .w_full()
-                                .when(width < COMPACT_LIST, |content| content.min_w(px(300.)))
                                 .when(width >= COMPACT_LIST, |content| content.max_w(px(540.)))
                                 .child(
                                     div()
