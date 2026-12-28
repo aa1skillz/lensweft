@@ -5264,7 +5264,7 @@ impl Studio {
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
                         .bottom_0()
-                        .right_2()
+                        .right(shell.camera_footer_gap())
                         .h(px(shell.canvas_bar()))
                         .flex()
                         .items_center()

@@ -22,6 +22,7 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("alt-1");
     for (width, height, locale) in [
         (1440., 900., Locale::En),
         (728., 568., Locale::Vi),
@@ -90,9 +91,8 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
         assert_eq!(nav.center().y, tabs.center().y);
         assert!(canvas.size.width > px(0.) && canvas.right() <= nav.left());
         assert!(nav.right() <= dock.left());
-        if let Some(camera) = cx.debug_bounds("designer-camera-strip") {
-            assert!(camera.right() <= nav.left());
-        }
+        let camera = cx.debug_bounds("designer-camera-strip").unwrap();
+        assert!(camera.left() >= canvas.left() && camera.right() <= canvas.right());
         let close = cx
             .debug_bounds("toggle-properties")
             .expect("hide right panel");

@@ -82,6 +82,17 @@ impl Shell {
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
+
+    pub(super) fn camera_footer_gap(&self) -> Pixels {
+        // At the smallest docked width, tighten the gaps to keep the full
+        // Layout and zoom controls within the canvas at their normal sizes.
+        if self.layout.right_navigation > 0 && self.layout.canvas.w < 160 {
+            px(2.)
+        } else {
+            px(footer::GAP)
+        }
+    }
+
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
         (rect.w as f32, (rect.h as f32 - self.canvas_bar()).max(0.))
@@ -2187,7 +2198,7 @@ impl Studio {
             .flex()
             .flex_nowrap()
             .items_center()
-            .gap(px(footer::GAP))
+            .gap(shell.camera_footer_gap())
             .text_size(px(shell.font))
             .line_height(px(shell.line))
             .when_some(scale, |bar, z| {
