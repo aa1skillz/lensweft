@@ -738,6 +738,9 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
 #[gpui::test]
 fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("ctrl-f5").unwrap(),
+    });
     // Turning the flowchart changes no step, so the results are not old.
     cx.simulate_keystrokes("escape alt-2");
     settle(cx);
@@ -788,8 +791,12 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     let before = studio.read_with(cx, draft);
     let generation = studio.read_with(cx, |s, _| s.in_memory_generation);
     cx.simulate_keystrokes("f5");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("f5").unwrap(),
+    });
     settle(cx);
     assert!(cx.debug_bounds("check-panel").is_some());
+    assert!(cx.update(|w, c| studio.read(c).check_focus().is_focused(w)));
     assert_eq!(studio.read_with(cx, draft), before);
     cx.executor().advance_clock(RUN_AFTER_STOP);
     cx.simulate_keystrokes("ctrl-f5");

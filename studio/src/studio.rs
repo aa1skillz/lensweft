@@ -409,6 +409,7 @@ pub fn bind_keys(cx: &mut App) {
         #[cfg(test)]
         KeyBinding::new("ctrl-alt-f5", SimulateDraft, Some("Results")),
         KeyBinding::new("ctrl-f5", RunInMemory, Some("Results")),
+        KeyBinding::new("ctrl-f5", RunInMemory, Some("CheckPanel")),
         KeyBinding::new("f10", StepByStep, Some("Results")),
         KeyBinding::new("ctrl-f10", RunUpToStep, Some("Results")),
         KeyBinding::new("ctrl-z", Undo, Some("Results")),

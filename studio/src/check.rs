@@ -808,7 +808,7 @@ impl Studio {
         }
         div()
             // Delete and the other keys of a step never act from this list.
-            .key_context("VariablesTab")
+            .key_context("VariablesTab CheckPanel")
             .debug_selector(|| "check-panel".into())
             .flex()
             .flex_col()
