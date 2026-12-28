@@ -38,6 +38,116 @@ mod log_and_wait {
     }
 
     #[gpui::test]
+    fn data_type_activation_never_submits_or_repeats(app: &mut TestAppContext) {
+        let mut observed = Vec::new();
+        for key in ["enter", "space"] {
+            let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+            if cx.debug_bounds("right-panel-tabs").is_none() {
+                click_on(cx, "toggle-properties");
+            }
+            click_on(cx, "lower-data");
+            click_on(cx, "data-add-input");
+            cx.simulate_input("Order count");
+            cx.simulate_keystrokes("tab");
+            loop_draw(cx);
+
+            let observe = |cx: &VisualTestContext| {
+                let open = cx.debug_bounds("dropdown-menu").is_some();
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    (
+                        open,
+                        draft.document().variables().len(),
+                        draft.editor().undo_depth(),
+                    )
+                })
+            };
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            let down = |cx: &mut VisualTestContext, is_held| {
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                loop_draw(cx);
+            };
+            down(cx, false);
+            let pressed = observe(cx);
+            down(cx, true);
+            let repeated = observe(cx);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            loop_draw(cx);
+            let released = observe(cx);
+            observed.push((key, [pressed, repeated, released]));
+            if !released.0 {
+                continue;
+            }
+
+            cx.simulate_keystrokes("end up");
+            down(cx, false);
+            assert_eq!(observe(cx), (false, 0, 0));
+            down(cx, true);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            loop_draw(cx);
+            assert_eq!(observe(cx), (false, 0, 0));
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+                (Scalar::Integer, false, false)
+            );
+            click_on(cx, "data-port-apply");
+            assert_eq!(observe(cx), (false, 1, 1));
+        }
+        assert_eq!(
+            observed,
+            [("enter", [(true, 0, 0); 3]), ("space", [(true, 0, 0); 3])]
+        );
+    }
+
+    #[gpui::test]
+    fn data_type_combobox_exposes_expand_and_collapse(app: &mut TestAppContext) {
+        let (_, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+        cx.simulate_accessibility_activation();
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Order count");
+        cx.simulate_keystrokes("tab");
+        for (keys, expanded, action) in [
+            ("", false, "Expand"),
+            ("enter", true, "Collapse"),
+            ("escape", false, "Expand"),
+        ] {
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(keys);
+            }
+            loop_draw(cx);
+            let tree: Wire =
+                cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+            let choice = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"])
+                .find(|aria| aria["role"] == "ComboBox" && aria["label"] == "Value type")
+                .expect("the Value type field should be exposed as a ComboBox");
+            assert_eq!(choice["expanded"], expanded);
+            assert!(
+                choice["on_action"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == action)
+            );
+        }
+    }
+
+    #[gpui::test]
     fn mouse_picking_a_data_input_type_keeps_the_default_unset(app: &mut TestAppContext) {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
         if cx.debug_bounds("right-panel-tabs").is_none() {
