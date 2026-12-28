@@ -37,6 +37,185 @@ mod log_and_wait {
         loop_mount(app, draft, locale, extent)
     }
 
+    #[gpui::test]
+    fn log_uses_a_reopened_input_default_and_refuses_an_invalid_replacement(
+        app: &mut TestAppContext,
+    ) {
+        use lensweft_editor::{MessagePart, SavedValue};
+
+        let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order-log.lwflow");
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Order");
+        loop_draw(cx);
+        click_on(cx, "data-port-kind-0");
+        click_on(cx, "data-port-default-set");
+        cx.simulate_input("A-17");
+        loop_draw(cx);
+        click_on(cx, "data-port-apply");
+        let input = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let [input] = draft.document().variables() else {
+                panic!("Data should declare one input");
+            };
+            assert_eq!(
+                (&*input.name, input.scope, input.ty),
+                ("Order", Scope::Input, Scalar::Text)
+            );
+            assert_eq!(
+                draft.document().saved_value(&input.id),
+                Some(&SavedValue::Text("A-17".into()))
+            );
+            assert_eq!(draft.editor().undo_depth(), 1);
+            input.id.clone()
+        });
+
+        click_on(cx, "right-properties-tab");
+        click_on(cx, "designer-scroll");
+        cx.simulate_keystrokes("a l o g enter");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-add-fields").is_some());
+        cx.simulate_input("Order ");
+        cx.simulate_keystrokes("shift-[->{");
+        cx.simulate_input("z");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-data-empty").is_some());
+        assert!(cx.debug_bounds("log-choice-0").is_none());
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("ord");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-choice-0").is_some());
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input(" queued");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-chip-0").is_some());
+        click_on(cx, "commit-insert");
+        let body = |cx: &VisualTestContext, depth| {
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.editor().undo_depth(), depth);
+                draft.document().body().to_vec()
+            })
+        };
+        let added = body(cx, 2);
+        let [Node::Action { id: log_id, action }] = added.as_slice() else {
+            panic!("Add should insert one Log step");
+        };
+        assert_eq!((action.id(), action.version()), ("system.log", 1));
+        let Action::Catalog(action) = action else {
+            panic!("Log should be a catalog action");
+        };
+        assert_eq!(
+            action.message_parts().unwrap(),
+            [
+                MessagePart::Literal("Order ".into()),
+                MessagePart::Text(input.clone()),
+                MessagePart::Literal(" queued".into()),
+            ]
+        );
+
+        click_on(cx, format!("steps-row-node-{}", log_id.as_str()).leak());
+        cx.simulate_keystrokes("shift-f10 home enter");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("apply-message").is_some());
+        cx.simulate_keystrokes("end");
+        cx.simulate_input("!");
+        loop_draw(cx);
+        click_on(cx, "apply-message");
+        let edited = body(cx, 3);
+        assert_ne!(edited, added);
+        cx.simulate_keystrokes("ctrl-z");
+        loop_draw(cx);
+        assert_eq!(body(cx, 2), added);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        loop_draw(cx);
+        assert_eq!(body(cx, 3), edited);
+
+        let authored =
+            studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
+        cx.simulate_keystrokes("ctrl-shift-s");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        loop_draw(cx);
+        let saved = std::fs::read(&path).unwrap();
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        loop_draw(cx);
+        let expected_path = path.canonicalize().unwrap();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.path(), Some(expected_path.as_path()));
+            assert_eq!(draft.document(), &authored);
+            assert!(!draft.is_dirty() && !draft.editor().can_undo());
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+        click_on(cx, "runtime-v1-run");
+        loop_finish(cx);
+        assert!(cx.debug_bounds("runtime-v1-setup-aperture").is_none());
+        assert!(cx.debug_bounds("run-results-old").is_none());
+        assert!(cx.debug_bounds("run-log-entry-1").is_some());
+        assert!(loop_tree(cx).contains("Order A-17 queued!"));
+        let generation = studio.read_with(cx, |s, _| {
+            let report = s.last_report().unwrap();
+            assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+            assert_eq!(report.log.entries.len(), 1);
+            assert_eq!(
+                (
+                    &report.log.entries[0].node,
+                    report.log.entries[0].text.as_str()
+                ),
+                (log_id, "Order A-17 queued!")
+            );
+            s.in_memory_generation
+        });
+
+        click_on(cx, "lower-data");
+        click_on(cx, format!("data-item-{}", input.as_str()).leak());
+        click_on(cx, "data-saved-ask");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .document()
+                    .saved_value(&input),
+                None
+            );
+        });
+        click_on(cx, "lower-results");
+        assert!(cx.debug_bounds("run-results-old").is_some());
+        assert!(loop_tree(cx).contains("From before your last change"));
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        click_on(cx, "runtime-v1-run");
+        assert!(cx.debug_bounds("runtime-v1-setup-aperture").is_some());
+        assert!(
+            cx.debug_bounds(format!("runtime-v1-input-{}", input.as_str()).leak())
+                .is_some()
+        );
+        cx.simulate_input(&"x".repeat(lensweft_runtime::portable_text::MAX_TEXT_BYTES + 1));
+        loop_draw(cx);
+        click_on(cx, "runtime-v1-submit");
+        assert!(
+            cx.debug_bounds(format!("runtime-v1-error-{}", input.as_str()).leak())
+                .is_some()
+        );
+        assert!(loop_tree(cx).contains("This text is too long."));
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.in_memory_generation, generation);
+            assert!(s.in_memory.as_ref().unwrap().active.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        loop_draw(cx);
+        click_on(cx, "lower-results");
+        assert!(cx.debug_bounds("run-results-old").is_some());
+    }
+
     /// On a bar that also holds the window buttons, and in a window too low for
     /// that bar.
     fn stop_stays_beside_our_own_window_buttons(
