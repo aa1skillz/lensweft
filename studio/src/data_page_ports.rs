@@ -3,7 +3,6 @@ use super::*;
 use crate::ui::parts::{Button, Density, Parts, State, Surface};
 use gpui::{ContentMask, PromptButton, PromptLevel};
 use herogpui_components::extend;
-use herogpui_theme::ActiveTheme;
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
@@ -423,8 +422,7 @@ impl Studio {
         let Some(page) = self.data.0.as_mut() else {
             return;
         };
-        // Studio's Escape binding can dispatch before the Hero menu sees the
-        // raw key. Close the active choice first and leave the draft in place.
+        // The first Escape closes the choices and leaves the draft in place.
         if let Some(form) = &mut page.port_form
             && form.kind_open()
         {
@@ -597,7 +595,7 @@ impl Studio {
         if cx.reduce_motion() {
             form.kind_picker = None;
         } else {
-            // The fading surface still catches clicks, with its rows disabled.
+            // The closing surface catches clicks while its rows are disabled.
             let focus = form.kind_focus.clone();
             picker.exit = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
