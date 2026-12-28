@@ -1290,6 +1290,9 @@ impl Studio {
                 )
                 .debug_selector(|| "run-list-clear".into())
                 .flex_none()
+                .when(list.view == ListView::Settings, |button| {
+                    button.min_w_0().max_w_full().px_2()
+                })
                 .track_focus(&list.focus.clear)
                 .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(true, w, c))),
         )
