@@ -3453,9 +3453,12 @@ impl BindingForm {
         self.edit.is_some()
     }
 
-    /// Only the existing multi-field saved editor is a sheet. Single-field
-    /// and insertion visits retain their established anchored hosts.
+    /// Edit All and Batch use the centered sheet. Other single-field and
+    /// insertion visits retain their anchored hosts.
     pub(super) fn edit_all_sheet_width(&self) -> Option<Pixels> {
+        if self.batch.is_some() {
+            return Some(px(520.));
+        }
         (self.editing() && self.rows.len() > 1)
             .then(|| px(if self.rows.len() >= 5 { 640. } else { 520. }))
     }
@@ -3782,11 +3785,15 @@ impl BindingForm {
                 .visible_indices(row, cx)
                 .into_iter()
                 .position(|index| filter.result_focus[index].is_focused(window));
-            if let Some(index) = shown {
-                filter.scroll.scroll_to_item(index);
-            }
             if shown.is_some() || filter.input.focus_handle(cx).is_focused(window) {
-                self.scroll.scroll_to_item(2);
+                if self.batch.is_none() || !prior_text_picker::operand(self.entry, row.field) {
+                    if let Some(index) = shown {
+                        filter.scroll.scroll_to_item(index);
+                    }
+                    self.reveal_row(0);
+                }
+                // In the shared Text editor, search and results reveal their
+                // exact control in the same scrollbar as the preview.
                 return;
             }
         }
@@ -8551,7 +8558,9 @@ impl Studio {
             .flatten();
         window.focus(&query_focus, cx);
         form.reveal_focus(window, cx);
-        if let Some(paint) = reveal {
+        if form.batch.is_none()
+            && let Some(paint) = reveal
+        {
             cx.on_next_frame(window, move |_, w, c| {
                 c.on_next_frame(w, move |this, w, c| {
                     if !w.is_window_active() || !query_focus.is_focused(w) || this.file_busy {
@@ -8648,6 +8657,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let input_focus = filter.input.focus_handle(cx);
+        let batch_text = form.batch.is_some() && prior_text_picker::operand(form.entry, row.field);
         let keyboard_input = input_focus.clone();
         let browse_focus = filter.browse_focus.clone();
         let keyboard_browse = browse_focus.clone();
@@ -8692,7 +8702,20 @@ impl Studio {
                     .items_center()
                     .gap_1()
                     .min_w_0()
-                    .child(div().flex_1().min_w_0().child(filter.input.clone()))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .when(batch_text, |input| {
+                                input
+                                    .debug_selector(|| "shared-text-search".into())
+                                    .children(
+                                        form.exact_control_reveal(&filter.input.focus_handle(cx)),
+                                    )
+                            })
+                            .child(filter.input.clone()),
+                    )
                     .when(browse_offer, |view| {
                         let label =
                             locale.label(if filter.has_earlier_outputs && filter.browse_all {
@@ -8750,6 +8773,7 @@ impl Studio {
             return view.into_any_element();
         }
         let total_count = indices.as_ref().map(Vec::len).unwrap_or(0);
+        let matches = if total_count == 1 { "match" } else { "matches" };
         let status = match (indices.is_none(), locale) {
             (true, Locale::En) => "Filter must be at most 256 UTF-8 bytes.".to_owned(),
             (true, Locale::Vi) => "Bộ lọc tối đa 256 byte UTF-8.".to_owned(),
@@ -8778,18 +8802,20 @@ impl Studio {
                 )
             }
             (_, Locale::En) if filter.has_earlier_outputs => {
-                format!("{total_count} matches. Select a Text source to stage it.")
+                format!("{total_count} {matches}. Select a Text source to stage it.")
             }
             (_, Locale::Vi) if filter.has_earlier_outputs => {
                 format!("{total_count} kết quả. Chọn nguồn Text trước khi áp dụng.")
             }
             (_, Locale::En) if workflow_input => {
-                format!("{total_count} matches. Select a workflow input to stage it.")
+                format!("{total_count} {matches}. Select a workflow input to stage it.")
             }
             (_, Locale::Vi) if workflow_input => {
                 format!("{total_count} kết quả. Chọn đầu vào quy trình trước khi áp dụng.")
             }
-            (_, Locale::En) => format!("{total_count} matches. Select a destination to stage it."),
+            (_, Locale::En) => {
+                format!("{total_count} {matches}. Select a destination to stage it.")
+            }
             (_, Locale::Vi) => {
                 format!("{total_count} kết quả. Chọn mục dữ liệu đích trước khi áp dụng.")
             }
@@ -8864,7 +8890,10 @@ impl Studio {
         if total_count == 0 {
             return view.into_any_element();
         }
-        if filter.supports_r4_browse() && form.destination_filter_current(self) {
+        if filter.supports_r4_browse()
+            && form.destination_filter_current(self)
+            && !(batch_text && filter.has_earlier_outputs)
+        {
             let (heading, reason) = if filter.has_earlier_outputs {
                 (
                     Msg::Source("Text sources", "Nguồn Text"),
@@ -8926,9 +8955,11 @@ impl Studio {
             })
             .role(Role::List)
             .debug_selector(|| "r4-variable-picker-list".into())
-            .track_scroll(&filter.scroll)
-            .max_h(px(96.))
-            .overflow_y_scroll()
+            .when(!batch_text, |list| {
+                list.track_scroll(&filter.scroll)
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+            })
             .flex()
             .flex_col()
             .gap_1();
@@ -8983,11 +9014,32 @@ impl Studio {
                 .then(|| filter.map_output_aliases.get(id))
                 .flatten();
             let caption = alias.cloned().unwrap_or(caption);
+            let batch_content = batch_text.then(|| {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().child(caption.clone()))
+                    .when_some(scope, |row, scope| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(scope),
+                        )
+                    })
+                    .into_any_element()
+            });
             let caption = match scope {
                 Some(scope) => format!("{caption} · {scope}"),
                 None => caption,
             };
-            let content = if alias.is_some() {
+            let content = if let Some(content) = batch_content {
+                content
+            } else if alias.is_some() {
                 saved_map_destination::with_stable_id(
                     caption.clone(),
                     id,
@@ -9015,16 +9067,23 @@ impl Studio {
             let keyboard_target = target.clone();
             let keyboard_focus = focus.clone();
             let keyboard_query_paint = query_paint.clone();
+            let selected = if filter.target.stages_text_reference() {
+                row.selected().is_some_and(|(selected, _)| selected == id)
+            } else {
+                row.index == index + 1
+            };
             results = results.child(
                 button(theme, element)
                     .debug_selector(move || selector.clone())
                     .track_focus(focus)
                     .aria_label(caption.clone())
-                    .aria_toggled(toggled(if filter.target.stages_text_reference() {
-                        row.selected().is_some_and(|(selected, _)| selected == id)
-                    } else {
-                        row.index == index + 1
-                    }))
+                    .aria_toggled(toggled(selected))
+                    .when(batch_text, |button| {
+                        button.relative()
+                            .children(form.exact_control_reveal(focus))
+                            .tooltip(super::commands::tip(theme, &caption))
+                            .when(selected, |button| button.bg(rgb(theme.selection)))
+                    })
                     .min_w_0()
                     .px_2()
                     .when(alias.is_some(), |button| {
@@ -9215,6 +9274,8 @@ impl Studio {
             "file-copy"
         };
         let grouped = form.has_saved_role_groups();
+        let batch = form.batch.is_some();
+        let field_cap = if batch { px(440.) } else { field_cap };
         let compact = grouped && field_cap < px(320.);
         // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
@@ -9259,6 +9320,7 @@ impl Studio {
             .px_3()
             .when(compact, |body| body.py_1())
             .when(!compact, |body| body.py_2())
+            .when(batch, |body| body.px_4().py_3().gap_2())
             .child(
                 if let [row] = form.rows.as_slice()
                     && form.editing()
@@ -9269,7 +9331,15 @@ impl Studio {
                         0,
                         row.field,
                         form_label(form.entry, row.field, locale),
-                        locale.label(form.entry.title),
+                        if batch {
+                            field_anatomy::caption(
+                                row.field,
+                                form_label(form.entry, row.field, locale),
+                                locale,
+                            )
+                        } else {
+                            locale.label(form.entry.title)
+                        },
                         locale,
                         theme,
                     )
@@ -9358,7 +9428,15 @@ impl Studio {
                     .when(form.entry.clipboard_write_insert(), |notice| {
                         notice.debug_selector(|| "clipboard-write-authoring-only".into())
                     })
-                    .child(notice(form.entry, locale)),
+                    .child(if batch {
+                        format!(
+                            "{} · {}",
+                            locale.label(form.entry.title),
+                            notice(form.entry, locale)
+                        )
+                    } else {
+                        notice(form.entry, locale).to_owned()
+                    }),
             );
         // A syntax status is presentation only, never a validation or Insert gate.
         let parse_syntax = if self.file_busy
@@ -10740,7 +10818,12 @@ impl Studio {
                 body.child(line)
             };
         }
-        body.children(form.batch_preview(self, locale, theme, cx))
+        let body = body.children(form.batch_preview(self, locale, theme, cx));
+        if batch {
+            shared_field_edit::scroll_body(body, &form.scroll, theme, cx).into_any_element()
+        } else {
+            body.into_any_element()
+        }
     }
 
     pub(super) fn edit_every_field(

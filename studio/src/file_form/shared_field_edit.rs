@@ -1,5 +1,6 @@
 //! One saved, directed field across a pinned selection.
 use super::*;
+use crate::ui::parts::{Density, Parts};
 use lensweft_editor::{
     BrowserLocator, DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS, TargetRef,
     workflow::DraftEditError,
@@ -12,6 +13,55 @@ const NO_SHARED: Msg = Msg::Source(
     "No editable field is shared by all selected steps.",
     "Không có trường nào có thể chỉnh sửa chung cho các bước đã chọn.",
 );
+
+pub(super) fn scroll_body(
+    fields: Stateful<Div>,
+    scroll: &ScrollHandle,
+    theme: Theme,
+    cx: &Context<Studio>,
+) -> Div {
+    let overflow = scroll.max_offset().y >= px(1.);
+    let after_layout = scroll.clone();
+    let owner = cx.entity().downgrade();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(fields)
+        .when(overflow, |body| {
+            body.child(
+                div()
+                    .id("shared-field-scrollbar")
+                    .debug_selector(|| "shared-field-scrollbar".into())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(8.))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .child(
+                        Parts::new(theme, Density::Compact)
+                            .scrollbar("shared-field-thumb".into(), scroll.clone()),
+                    ),
+            )
+        })
+        .child(
+            // ScrollHandle learns the available height during prepaint.
+            canvas(
+                move |_, w, _| {
+                    if (after_layout.max_offset().y >= px(1.)) != overflow {
+                        w.on_next_frame(move |_, app| {
+                            let _ = owner.update(app, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size(px(0.)),
+        )
+}
 
 fn selected(draft: &Draft) -> Vec<(usize, &Node)> {
     fn visit<'a>(
@@ -412,14 +462,24 @@ impl BindingForm {
         let batch = self.batch.as_ref()?;
         let draft = studio.document.editable()?;
         let row = &self.rows[0];
+        let title = locale.label(Msg::Source("Step previews", "Xem trước từng bước"));
         let mut preview = div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap_1()
-            .p_2()
+            .p_3()
             .rounded_md()
             .bg(rgb(theme.canvas))
-            .text_size(px(metrics::CAPTION));
+            .child(
+                div()
+                    .id("shared-preview-heading")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(title)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
         let nodes = selected(draft);
         if !batch.pin.matches(studio)
             || draft.binding_target() != self.edit
@@ -446,6 +506,8 @@ impl BindingForm {
                 preview.child(
                     button(theme, "shared-resolve")
                         .debug_selector(|| "shared-resolve".into())
+                        .relative()
+                        .children(self.exact_control_reveal(&batch.action_focus))
                         .key_context("ActivateChoice")
                         .track_focus(&batch.action_focus)
                         .aria_label(action.clone())
@@ -463,8 +525,9 @@ impl BindingForm {
             let incumbent = incumbent(node, row.field);
             let old = display(&incumbent, self.entry, draft, locale);
             let new = proposed_caption.as_ref().unwrap_or(&old);
+            let position = format!("{step} {ordinal:02}");
             let mut text = format!(
-                "{step} {ordinal:02} · {} · {old} → {new}",
+                "{position} · {} · {old} → {new}",
                 draft.localized_title(node, locale)
             );
             if let Some(changed) = proposed.and_then(|new| target_changes(&incumbent, new, locale))
@@ -478,11 +541,32 @@ impl BindingForm {
                     .debug_selector(move || format!("shared-preview-{i}"))
                     .role(Role::Label)
                     .aria_label(text.clone())
-                    .when(row.field.ty == FieldType::TargetRef, |line| {
-                        line.whitespace_normal()
-                    })
-                    .when(row.field.ty != FieldType::TargetRef, |line| line.truncate())
-                    .child(text),
+                    .text_size(px(metrics::CAPTION))
+                    .map(|line| {
+                        if row.field.ty == FieldType::TargetRef {
+                            return line.whitespace_normal().child(text);
+                        }
+                        line.flex()
+                            .items_center()
+                            .gap_2()
+                            .tooltip(super::super::commands::tip(theme, &text))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(position),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(theme.muted))
+                                    .child(old.clone()),
+                            )
+                            .child(div().flex_none().text_color(rgb(theme.muted)).child("→"))
+                            .child(div().flex_1().min_w_0().truncate().child(new.clone()))
+                    }),
             );
         }
         Some(preview)

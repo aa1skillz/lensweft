@@ -2041,6 +2041,171 @@ fn dv21_form(s: &Studio) -> &BindingForm {
     form
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    let assert_visible = |cx: &mut VisualTestContext, selector: &'static str| {
+        let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let control = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector}"));
+        let apply = cx.debug_bounds("commit-insert").unwrap();
+        assert!(
+            control.top() >= body.top()
+                && control.bottom() <= body.bottom()
+                && control.bottom() <= apply.top(),
+            "{selector}: control {control:?}, body {body:?}, Apply {apply:?}"
+        );
+    };
+
+    for (action, width, height) in [("text.trim", 640., 640.), ("text.replace", 1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let mut wire = dv21_trim_fixture(&studio, cx);
+        wire["variables"][0]["name"] = json!("Customer label");
+        wire["variables"][1]["name"] = json!("Customer label from international orders");
+        wire["variables"][2]["name"] = json!("Clean label");
+        wire["variables"].as_array_mut().unwrap().extend([
+            json!({"id":"left","name":"Left","scope":"output","type":"Text"}),
+            json!({"id":"right","name":"Right","scope":"output","type":"Text"}),
+        ]);
+        let steps = wire["body"].as_array_mut().unwrap();
+        for (id, output) in [("first", "left"), ("second", "right")] {
+            let mut step = steps[0].clone();
+            step["id"] = json!(id);
+            step["action"] = json!(action);
+            step["outputs"]["text"] = json!(output);
+            if action == "text.replace" {
+                step["inputs"]["from"] =
+                    json!({"kind":"literal","value":{"type":"Text","value":"0007"}});
+                step["inputs"]["to"] =
+                    json!({"kind":"literal","value":{"type":"Text","value":"done"}});
+            }
+            steps.push(step);
+        }
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable Text batch");
+        };
+        studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.select_view(View::Steps);
+            s.locale = Locale::En;
+            s.apply_theme(action == "text.replace", c);
+            s.replace_document(Document::Editable(Box::new(draft)), "Text batch", w, c);
+            w.activate_window();
+        });
+        let show_properties = |cx: &mut VisualTestContext, show| {
+            studio.update_in(cx, |s, w, c| {
+                if s.show_panel(Panel::Properties, w) != show {
+                    s.toggle_panel(Panel::Properties, w, c);
+                }
+            });
+            settle(cx);
+        };
+        show_properties(cx, width >= 900.);
+        dv21_click(cx, "steps-title-second");
+        show_properties(cx, width >= 900.);
+        cx.simulate_click(
+            cx.debug_bounds("steps-title-first").unwrap().center(),
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        show_properties(cx, true);
+        let before = snapshot(&studio, cx);
+
+        dv21_click(cx, "shared-field-0");
+        dv21_click(cx, "ea-text-mode-0");
+        cx.simulate_keystrokes("tab tab");
+        dv21_check_focus(&studio, cx, |s, app| {
+            dv21_form(s)
+                .destination_filter
+                .as_ref()
+                .unwrap()
+                .input
+                .focus_handle(app)
+        });
+        if action == "text.trim" {
+            cx.simulate_keystrokes("alt-down");
+        } else {
+            cx.simulate_input("label");
+        }
+        settle(cx);
+        assert_visible(cx, "ea-text-variable-0");
+        assert_visible(cx, "binding-source-match-trimmed");
+        assert_visible(cx, "shared-preview-1");
+
+        if action == "text.replace" {
+            cx.simulate_resize(size(px(640.), px(320.)));
+            settle(cx);
+            let apply = cx.debug_bounds("commit-insert").unwrap();
+            let cancel = cx.debug_bounds("cancel-insert").unwrap();
+            let rail = cx
+                .debug_bounds("shared-field-scrollbar")
+                .expect("short form has a scroll bar");
+            let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            assert!(rail.bottom() <= apply.top() && apply.bottom() <= px(320.));
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+                ..Default::default()
+            });
+            settle(cx);
+            assert_visible(cx, "shared-preview-1");
+            assert_eq!(cx.debug_bounds("commit-insert"), Some(apply));
+            assert_eq!(cx.debug_bounds("cancel-insert"), Some(cancel));
+            cx.simulate_keystrokes("tab tab tab");
+            settle(cx);
+            assert_visible(cx, "binding-source-match-trimmed");
+            cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+            settle(cx);
+            assert_visible(cx, "shared-text-search");
+            cx.simulate_resize(size(px(width), px(height)));
+            settle(cx);
+        }
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("clean");
+        settle(cx);
+        dv21_mode_copy(cx, "1 match. Select a Text source to stage it.");
+        assert_visible(cx, "binding-source-match-trimmed");
+        assert_visible(cx, "shared-preview-1");
+        cx.simulate_keystrokes("tab enter");
+        settle(cx);
+        assert_eq!(
+            snapshot(&studio, cx),
+            before,
+            "search and staging leave the workflow alone"
+        );
+        dv21_click(cx, "commit-insert");
+        let after = snapshot(&studio, cx);
+        assert_eq!(after.1, before.1 + 1);
+        let applied: Value = serde_json::from_slice(&after.0).unwrap();
+        for node in &applied["body"].as_array().unwrap()[1..] {
+            assert_eq!(node["inputs"]["text"]["id"], "trimmed");
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        settle(cx);
+        let undone = snapshot(&studio, cx);
+        let restored: Value = serde_json::from_slice(&undone.0).unwrap();
+        assert_eq!(undone.1, before.1);
+        assert_eq!(restored["body"], wire["body"]);
+    }
+}
+
 fn dv21_mode_copy(cx: &mut VisualTestContext, text: &str) {
     cx.update(|window, _| {
         let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
