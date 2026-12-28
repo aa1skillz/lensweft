@@ -176,17 +176,23 @@ fn trim_replace_text_sources_match_add_and_undo(cx: &mut TestAppContext) {
             for (index, value) in [(1, "before"), (2, "after")] {
                 cx.update(|w, app| {
                     let form = dv21_form(studio.read(app));
-                    w.focus(&form.rows[index].literal().unwrap().focus_handle(app), app);
-                    form.reveal_focus(w, app);
+                    let focus = form.rows[index].literal().unwrap().focus_handle(app);
+                    w.focus(&focus, app);
+                    dv21_form(studio.read(app)).reveal_focus(w, app);
                 });
                 cx.simulate_input(value);
                 cx.run_until_parked();
             }
         }
         cx.update(|w, app| {
-            let form = dv21_form(studio.read(app));
-            w.focus(&form.rows.last().unwrap().focus, app);
-            form.reveal_focus(w, app);
+            let focus = dv21_form(studio.read(app))
+                .rows
+                .last()
+                .unwrap()
+                .focus
+                .clone();
+            w.focus(&focus, app);
+            dv21_form(studio.read(app)).reveal_focus(w, app);
         });
         cx.run_until_parked();
         // Choose an existing destination different from the source.
@@ -201,12 +207,10 @@ fn trim_replace_text_sources_match_add_and_undo(cx: &mut TestAppContext) {
                 .unwrap()
                 + 1
         });
-        for _ in 0..destinations {
-            cx.simulate_keystrokes("space");
-            cx.run_until_parked();
-        }
         let before = snapshot(&studio, cx);
-        dv21_click(cx, "commit-insert");
+        let keys = "space ".repeat(destinations);
+        add_after_live_insert_destination(&studio, cx, action, keys.trim_end(), "result");
+        cx.run_until_parked();
         let after: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
         let mut body = parity_wire(action)["body"].clone();
         let mut inserted = text_step(after["body"][4]["id"].as_str().unwrap(), action, "result");
