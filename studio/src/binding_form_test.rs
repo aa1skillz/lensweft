@@ -2317,7 +2317,7 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
     });
     cx.simulate_keystrokes("tab");
     settle(cx);
-    dv21_check_focus(&studio, cx, |_| trimmed_focus.clone());
+    dv21_check_focus(&studio, cx, |_, _| trimmed_focus.clone());
     cx.simulate_keystrokes("enter");
     settle(cx);
     studio.read_with(cx, |s, _| {
