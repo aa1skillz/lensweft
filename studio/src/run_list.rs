@@ -673,6 +673,9 @@ impl Studio {
                 )))
                 .into_any_element();
         };
+        // Reserve the shortest dock for the list. Its storage controls and
+        // retention notice remain reachable from the header.
+        let tight = width < lower_panel::COMPACT_RESULTS_WIDTH && self.last_height < 380;
         let shown = list.shown();
         let chosen = shown.get(list.chosen).copied();
         let retention = say(
@@ -697,7 +700,11 @@ impl Studio {
                 .button(
                     id,
                     Button::Quiet,
-                    say("Back to runs", "Về danh sách lượt chạy"),
+                    if tight {
+                        say("Back to runs", "Về lượt chạy")
+                    } else {
+                        say("Back to runs", "Về danh sách lượt chạy")
+                    },
                     None,
                 )
                 .debug_selector(move || id.into())
@@ -713,9 +720,6 @@ impl Studio {
                 .child(content)
                 .into_any_element();
         }
-        // Reserve the shortest dock for the list. The storage controls and
-        // retention notice remain reachable from its header.
-        let tight = width < lower_panel::COMPACT_RESULTS_WIDTH && self.last_height < 380;
         let problems = list.runs.iter().filter(|run| RunList::troubled(run));
         let problems = problems.count();
         let name = self.document.title();
@@ -740,7 +744,11 @@ impl Studio {
                         list.only_problems == only,
                     )
                     .debug_selector(move || id.into())
-                    .when_else(tight, |choice| choice.px_1(), |choice| choice.flex_none())
+                    .when_else(
+                        tight,
+                        |choice| choice.flex_auto().px_1().text_size(px(metrics::CAPTION)),
+                        |choice| choice.flex_none(),
+                    )
                     .key_context("ActivateChoice")
                     .track_focus(&list.focus.which[at])
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -919,6 +927,7 @@ impl Studio {
             .text_size(px(metrics::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .when(compact, |row| row.px_2().gap_2())
+            .when(tight, |row| row.justify_end())
             .when(compact && !tight, |row| {
                 row.child(
                     div()
@@ -932,11 +941,15 @@ impl Studio {
                 row.child(cell(84.).child(say("Day", "Ngày")))
                     .child(cell(76.).child(say("Time", "Giờ")))
             })
-            .child(div().flex_1().min_w_0().truncate().child(if tight {
-                say("Runs", "Lượt chạy")
-            } else {
-                say("How it ended", "Kết thúc")
-            }))
+            .when(!tight, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(say("How it ended", "Kết thúc")),
+                )
+            })
             .when(files, |row| row.child(cell(200.).child(say("File", "Tệp"))))
             .when(counts, |row| {
                 row.child(number(84.).child(say("Rows read", "Hàng đọc")))
@@ -1258,8 +1271,14 @@ impl Studio {
                 // Until the file is read, nobody knows whether it is on.
                 .children(list.recording.map(|on| {
                     let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");
+                    let label = if list.view == ListView::Settings {
+                        say("Keep history", "Lưu lịch sử")
+                    } else {
+                        words
+                    };
                     parts
-                        .check("run-list-keep", words, on)
+                        .check("run-list-keep", label, on)
+                        .aria_label(words)
                         .debug_selector(|| "run-list-keep".into())
                         .flex_none()
                         .max_w_full()
@@ -1389,7 +1408,7 @@ impl Studio {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name),
                             )
-                            .child(parts.caption(format!("{words}, {took}"))),
+                            .child(parts.note(format!("{words}, {took}"))),
                     ),
             )
             .children(why.map(|why| {
