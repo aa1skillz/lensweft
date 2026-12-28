@@ -308,3 +308,40 @@ fn a_failing_yield_point_stops_maintenance_atomically() {
         l.restart_strict();
     }
 }
+
+#[test]
+fn spool_at_either_rotation_yield_survives_restart() {
+    for at in [1, 2] {
+        let mut l = lab(1, 1);
+        l.admit(0, 0, 1);
+        assert!(l.work());
+        let before = history(&l.dir, &l.db, &l.queues[0]).unwrap();
+
+        // The finished batch still occupies the only slot until rotation commits.
+        let (path, id) = &l.targets[0];
+        let q = "q0001-0";
+        let batch = OwnedBatch::new(q, id, q, rows("next-", 1, "1.00"));
+        let mut yields = 0;
+        let rotation = l.c.rotate_yielding(&mut l.db, 1, Fault::None, &mut |db| {
+            yields += 1;
+            if yields == at {
+                let admitted = batch.with(|b| l.c.admit_batch_detail(db, path, b)).unwrap();
+                assert!(matches!(admitted, (BatchOutcome::Admitted(_), true)));
+            }
+            Ok(())
+        });
+        assert_eq!(yields, 2);
+        l.restart_strict();
+        assert!(rotation.is_err()); // The spool took the copied segment's sequence.
+        assert_eq!(
+            l.c.rotate(&mut l.db, 1, Fault::None).unwrap().unwrap().seq,
+            2
+        );
+        assert_eq!(history(&l.dir, &l.db, &l.queues[0]).unwrap(), before);
+        assert_eq!(l.c.promote(&mut l.db).unwrap().as_deref(), Some(q));
+        l.queues.push(q.into());
+        assert!(l.work());
+        assert_eq!(l.done[q], [2]);
+        l.restart_strict();
+    }
+}
