@@ -282,7 +282,8 @@ fn replace_edit_all_preserves_prior_text_operands_without_workflow_inputs(cx: &m
         let form = dv21_form(studio.read(app));
         let find = form.rows[1].literal().unwrap().focus_handle(app);
         w.focus(&find, app);
-        form.reveal_focus(w, app);
+        drop(form);
+        dv21_form(studio.read(app)).reveal_focus(w, app);
     });
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("different");
@@ -315,7 +316,8 @@ fn trim_replace_edit_all_cycles_sources_against_the_staged_destination(cx: &mut 
                     + 1;
                 let positions = output.choices.len() + 1;
                 w.focus(&output.focus, app);
-                form.reveal_focus(w, app);
+                drop(form);
+                dv21_form(studio.read(app)).reveal_focus(w, app);
                 (to + positions - output.index) % positions
             });
             for _ in 0..presses {

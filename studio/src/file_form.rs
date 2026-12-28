@@ -9045,8 +9045,9 @@ impl Studio {
                     id,
                     format!("map-destination-filter-stable-id-{}", id.as_str()),
                 )
+                .into_any_element()
             } else {
-                div().min_w_0().truncate().child(caption.clone())
+                div().min_w_0().truncate().child(caption.clone()).into_any_element()
             };
             let json_output_enter = filter.target == SavedFilterTarget::Destination
                 && saved_parse_json_destination::field_for_entry(form.entry)

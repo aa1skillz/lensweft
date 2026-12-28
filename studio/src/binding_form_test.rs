@@ -2118,8 +2118,9 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
         show_properties(cx, width >= 900.);
         dv21_click(cx, "steps-title-second");
         show_properties(cx, width >= 900.);
+        let first_step = cx.debug_bounds("steps-title-first").unwrap().center();
         cx.simulate_click(
-            cx.debug_bounds("steps-title-first").unwrap().center(),
+            first_step,
             gpui::Modifiers {
                 control: true,
                 ..Default::default()
