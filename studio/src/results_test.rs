@@ -750,14 +750,18 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
 
     studio.update_in(cx, |s, w, c| {
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        w.focus(&s.focus, c);
         s.execute(palette::Command::Duplicate, w, c);
     });
+    let steps = |s: &Studio, _: &App| s.document.editable().unwrap().document().body().len();
+    assert_eq!(studio.read_with(cx, steps), 2);
     let texts = ["first", "second"].map(|name| (name, Value::Text(name.into())));
     give(&studio, cx, texts.into());
     studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
     settle(cx);
     cx.simulate_keystrokes("ctrl-z");
     settle(cx);
+    assert_eq!(studio.read_with(cx, steps), 1);
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
     cx.simulate_keystrokes("up");
     settle(cx);
@@ -770,10 +774,62 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert!(s.picker.is_some(), "the place to look for an action");
-        assert!(!s.results_full());
     });
+    assert!(cx.debug_bounds("designer-scroll").is_some());
     cx.simulate_keystrokes("escape");
     settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+    assert!(cx.debug_bounds("result-viewer").is_some());
+
+    let draft = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        (draft.selected.clone(), draft.workflow_bytes())
+    };
+    let before = studio.read_with(cx, draft);
+    let generation = studio.read_with(cx, |s, _| s.in_memory_generation);
+    cx.simulate_keystrokes("f5");
+    settle(cx);
+    assert!(cx.debug_bounds("check-panel").is_some());
+    assert_eq!(studio.read_with(cx, draft), before);
+    cx.executor().advance_clock(RUN_AFTER_STOP);
+    cx.simulate_keystrokes("ctrl-f5");
+    for _ in 0..40 {
+        settle(cx);
+        if studio.read_with(cx, |s, _| {
+            s.in_memory_generation > generation && s.in_memory.is_none()
+        }) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.in_memory_generation, generation + 1);
+        assert_eq!(s.last_report().unwrap().terminal, Terminal::Succeeded);
+        assert!(!s.check_open());
+    });
+    assert!(cx.debug_bounds("check-panel").is_none());
+    assert!(cx.debug_bounds("run-results-status").is_some());
+    assert_eq!(studio.read_with(cx, draft), before);
+
+    click(cx, "right-properties-tab");
+    cx.simulate_keystrokes("ctrl-alt-f ctrl-b");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.workbench.focus);
+        assert_eq!(s.workbench.drawer, Some(Side::Left));
+    });
+    cx.simulate_keystrokes("ctrl-alt-b");
+    settle(cx);
+    click(cx, "lower-results");
+    let dock = cx.debug_bounds("right-panel-content").unwrap();
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
+    assert!(cx.debug_bounds("run-results-status").is_some());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.workbench.focus && s.workbench.drawer.is_none());
+        assert!(s.results_have_keys(w, c));
+    });
+    assert_eq!(studio.read_with(cx, draft), before);
 }
 
 /// The check from the view Results shows its list beside the workflow.

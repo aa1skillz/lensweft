@@ -1380,7 +1380,6 @@ impl Studio {
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
-            self.workbench.right_dock_in_focus = self.workbench.focus;
             self.show_ended_run(ended, w, c);
             return false;
         }
@@ -2904,7 +2903,18 @@ mod tests {
             // What was entered has its own place, in the order of the fields,
             // and names nothing that the run did not ask for.
             assert!(test.debug_bounds("run-results-sent-inputs").is_none());
+            let list = test.debug_bounds("results-list").unwrap();
             let answers = test.debug_bounds("result-answers").unwrap().center();
+            if !list.contains(&answers) {
+                test.simulate_event(gpui::ScrollEvent {
+                    position: list.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), list.center().y - answers.y)),
+                    ..Default::default()
+                });
+                draw(test);
+            }
+            let answers = test.debug_bounds("result-answers").unwrap().center();
+            assert!(list.contains(&answers), "Answers is reachable in the dock");
             test.simulate_click(answers, Modifiers::default());
             draw(test);
             assert!(test.debug_bounds("run-results-sent-inputs").is_some());

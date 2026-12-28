@@ -612,6 +612,14 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
 }
 
 impl Studio {
+    fn reveal_results_dock(&mut self) {
+        self.close_data();
+        self.show_properties_tab();
+        self.sheet.results = true;
+        self.workbench.drawer = None;
+        self.workbench.right_dock_in_focus = self.workbench.focus;
+    }
+
     /// The report of the run came. The workbench is free again.
     pub(super) fn show_ended_run(
         &mut self,
@@ -629,15 +637,12 @@ impl Studio {
         results.show_item();
         // A low window has no room for both, so the results get all of it.
         self.sheet.low = !Self::sheet_fits(window);
-        self.close_data();
-        self.sheet.results = true;
+        self.reveal_results_dock();
         self.sheet.unread = true;
         self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         if !self.lower_is_full() {
             results.page = Page::Results;
         }
-        // A drawer over the flowchart would hide them.
-        self.workbench.drawer = None;
         let focus = results.first_focus(&self.sheet, cx);
         window.focus(&focus, cx);
         self.results = Some(results);
@@ -813,10 +818,8 @@ impl Studio {
         if self.saved_value_holds(window, cx) {
             return;
         }
-        self.close_data();
-        self.sheet.results = true;
+        self.reveal_results_dock();
         self.sheet.unread = false;
-        self.workbench.drawer = None;
         if let Some(results) = &self.results {
             results.show_item();
             let focus = match results.page {
