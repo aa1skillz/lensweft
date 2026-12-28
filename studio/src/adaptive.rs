@@ -90,7 +90,7 @@ impl Studio {
         let (w, h) = viewport(window);
         let mut next = self.workbench.clone();
         if panel == Panel::Properties && next.focus {
-            if next.right_dock_in_focus {
+            if next.right_dock_in_focus && next.drawer.is_none() {
                 self.close_lower(window, cx);
                 return;
             }
@@ -826,14 +826,12 @@ impl Studio {
             .flex_none()
             // In Medium the solver folds the rail into the Properties width.
             // Other bands retain the established outer rail column.
-            .w(px(
-                (solved.size
-                    + if layout.band == Band::Medium {
-                        0
-                    } else {
-                        navigation
-                    }) as f32,
-            ))
+            .w(px((solved.size
+                + if layout.band == Band::Medium {
+                    0
+                } else {
+                    navigation
+                }) as f32))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
