@@ -66,6 +66,7 @@ pub struct TextInput {
     path_focus: Option<[gpui::Subscription; 2]>,
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
+    log_query: bool,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     multiline: bool,
@@ -122,6 +123,7 @@ impl TextInput {
             path_focus: None,
             selected_range: 0..0,
             typed_brace: None,
+            log_query: false,
             selection_reversed: false,
             marked_range: None,
             multiline: false,
@@ -206,6 +208,11 @@ impl TextInput {
         input.multiline = true;
         input.content = value.to_owned().into();
         input
+    }
+
+    pub(super) fn with_log_query(mut self) -> Self {
+        self.log_query = true;
+        self
     }
 
     /// Tell apart inputs that share one visible label.
@@ -534,6 +541,9 @@ impl TextInput {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &text, window, cx);
+            if self.log_query {
+                self.dismiss_query();
+            }
         }
     }
 
@@ -805,8 +815,16 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
-        self.typed_brace = if new_text == "{" {
-            Some(range.start..range.start + 1)
+        let starts_query = if self.log_query {
+            self.marked_range.is_none()
+                && new_text
+                    .strip_prefix('{')
+                    .is_some_and(|query| !query.contains(['{', '}', '\n']))
+        } else {
+            new_text == "{"
+        };
+        self.typed_brace = if starts_query {
+            Some(range.start..range.start + new_text.len())
         } else {
             self.typed_brace.take().and_then(|query| {
                 (range.end == query.end
