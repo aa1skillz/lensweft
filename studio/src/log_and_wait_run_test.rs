@@ -53,8 +53,16 @@ mod log_and_wait {
         click_on(cx, "data-add-input");
         cx.simulate_input("Order");
         loop_draw(cx);
+        click_on(cx, "data-port-type-select");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
         click_on(cx, "data-port-kind-0");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        assert!(cx.debug_bounds("data-port-default-value").is_none());
         click_on(cx, "data-port-default-set");
+        assert!(cx.debug_bounds("data-port-default-value").is_some());
         cx.simulate_input("A-17");
         loop_draw(cx);
         click_on(cx, "data-port-apply");
