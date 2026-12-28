@@ -2117,8 +2117,14 @@ mod tests {
         };
         assert_docked(test);
 
-        test.simulate_keystrokes("ctrl-alt-f ctrl-alt-f");
+        test.simulate_keystrokes("ctrl-alt-f");
         draw_condition_designer(test);
+        studio.read_with(test, |s, _| assert!(!s.workbench.focus && s.data_open()));
+        assert!(test.debug_bounds("right-panel-content").is_some());
+
+        test.simulate_keystrokes("ctrl-alt-f");
+        draw_condition_designer(test);
+        studio.read_with(test, |s, _| assert!(s.workbench.focus && s.data_open()));
         assert!(test.debug_bounds("right-panel-content").is_none());
         test.simulate_keystrokes("ctrl-alt-b");
         draw_condition_designer(test);
