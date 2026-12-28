@@ -2888,8 +2888,7 @@ impl DestinationFilter {
         lookup_incumbent: Option<Id>,
         guard_query_paint: bool,
         has_earlier_outputs: bool,
-        theme: Theme,
-        locale: Locale,
+        (theme, locale): (Theme, Locale),
         choices: usize,
         cx: &mut Context<Studio>,
     ) -> Self {
@@ -7792,8 +7791,7 @@ impl Studio {
                             )
                             || saved_map_mapping,
                         has_earlier_outputs,
-                        theme,
-                        locale,
+                        (theme, locale),
                         row.choices.len(),
                         cx,
                     );
