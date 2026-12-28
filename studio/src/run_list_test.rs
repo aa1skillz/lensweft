@@ -101,6 +101,44 @@ fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
 }
 
 #[gpui::test]
+fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
+    settle(cx);
+    if cx.debug_bounds("right-panel-tabs").is_none() {
+        press(cx, "toggle-properties");
+    }
+    for (locale, data, results) in [
+        (Locale::En, "Data", "Results"),
+        (Locale::Vi, "Dữ liệu", "Kết quả"),
+    ] {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        for (selector, expected) in [("lower-data", data), ("lower-results", results)] {
+            press(cx, selector);
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let groups: Vec<_> = nodes
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Group")
+                .filter_map(|aria| aria["label"].as_str())
+                .collect();
+            // Data has its own nested group as well as the active sheet group.
+            let expected_groups = if selector == "lower-data" { 2 } else { 1 };
+            assert_eq!(
+                groups.iter().filter(|&&name| name == expected).count(),
+                expected_groups,
+                "{locale:?} {selector}: {groups:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn the_runs_of_this_workflow_are_listed_and_the_keyboard_walks_them(app: &mut TestAppContext) {
     let runs = vec![
         run(FLOW, HOUR * 50, End::Finished),
@@ -223,14 +261,7 @@ fn the_list_is_turned_off_and_removed_only_after_a_question(app: &mut TestAppCon
     assert!(says(cx, "No run of this workflow is in the list."));
 }
 
-#[gpui::test]
-fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestAppContext) {
-    // Another new workflow with the same first name ran yesterday.
-    let (studio, kept, cx) = listed(
-        app,
-        (1440., 900.),
-        vec![run(FLOW, HOUR * 24, End::Finished)],
-    );
+fn replace_with_log(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     studio.update_in(cx, |s, w, c| {
         let say = lensweft_editor::Action::catalog(
             "system.log",
@@ -253,17 +284,60 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
         let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc.unwrap()));
         s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
     });
-    open(&studio, cx);
-    assert!(cx.debug_bounds("run-list-row-0").is_none());
-    assert!(says(cx, "No run of this workflow is in the list."));
+}
+
+fn run_log_workflow(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("ctrl-f5");
     for _ in 0..200 {
         cx.executor().advance_clock(Duration::from_millis(20));
         settle(cx);
         if studio.read_with(cx, |s, _| s.last_report().is_some()) {
-            break;
+            return;
         }
     }
+    panic!("Log run did not produce a report");
+}
+
+#[gpui::test]
+fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
+    replace_with_log(&studio, cx);
+    run_log_workflow(&studio, cx);
+    for locale in [Locale::En, Locale::Vi] {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        press(cx, "results-tab-earlier");
+        look(&studio, cx);
+        let panel = cx.debug_bounds("results-earlier").unwrap();
+        let row = cx.debug_bounds("run-list-row-0").expect("visible run row");
+        assert_eq!(row.size.height, px(ROW));
+        assert_eq!(panel.intersect(&row), row, "{locale:?}");
+        press(cx, "run-list-row-0");
+        cx.simulate_keystrokes("tab enter");
+        settle(cx);
+        assert!(cx.debug_bounds("run-details-back").is_some(), "{locale:?}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.debug_bounds("run-list-row-0").is_some());
+    }
+}
+
+#[gpui::test]
+fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestAppContext) {
+    // Another new workflow with the same first name ran yesterday.
+    let (studio, kept, cx) = listed(
+        app,
+        (1440., 900.),
+        vec![run(FLOW, HOUR * 24, End::Finished)],
+    );
+    replace_with_log(&studio, cx);
+    open(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+    assert!(says(cx, "No run of this workflow is in the list."));
+    run_log_workflow(&studio, cx);
     press(cx, "results-tab-earlier");
     look(&studio, cx);
     assert!(cx.debug_bounds("run-list-row-0").is_some());
