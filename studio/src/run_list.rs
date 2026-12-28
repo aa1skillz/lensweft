@@ -20,6 +20,7 @@ const WITH_DETAILS: f32 = 1100.;
 const WITH_FILES: f32 = 930.;
 const WITH_TIME: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
+const WITH_SEPARATE_TIMESTAMP: f32 = 380.;
 /// Another window can add a run at any time.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
@@ -770,7 +771,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
             }))
             .child(
-                self.run_list_foot(list, theme, cx)
+                self.run_list_foot(list, width < WITH_SEPARATE_TIMESTAMP, theme, cx)
                     .when(narrow, |foot| foot.px_2().py_1()),
             );
         page.child(main)
@@ -793,6 +794,7 @@ impl Studio {
         let files = width >= WITH_FILES;
         let with_time = width >= WITH_TIME;
         let counts = width >= WITH_ROWS;
+        let compact = width < WITH_SEPARATE_TIMESTAMP;
         let cell = |width: f32| div().flex_none().w(px(width)).truncate();
         let number = move |width: f32| cell(width).text_right();
         let header = div()
@@ -807,8 +809,18 @@ impl Studio {
             .bg(rgb(theme.panel))
             .text_size(px(metrics::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(cell(84.).child(say("Day", "Ngày")))
-            .child(cell(76.).child(say("Time", "Giờ")))
+            .when_else(
+                compact,
+                |row| {
+                    row.px_2()
+                        .gap_2()
+                        .child(cell(64.).child(say("When", "Thời điểm")))
+                },
+                |row| {
+                    row.child(cell(84.).child(say("Day", "Ngày")))
+                        .child(cell(76.).child(say("Time", "Giờ")))
+                },
+            )
             .child(
                 div()
                     .flex_1()
@@ -877,10 +889,28 @@ impl Studio {
                         .when(on, |row| {
                             row.bg(rgb(theme.selection)).aria_active_descendant()
                         })
-                        .child(cell(84.).when(first, |cell| {
-                            cell.font_weight(FontWeight::SEMIBOLD).child(day)
-                        }))
-                        .child(cell(76.).child(time))
+                        .when_else(
+                            compact,
+                            |row| {
+                                row.px_2().gap_2().child(
+                                    cell(64.)
+                                        .text_size(px(metrics::CAPTION))
+                                        .line_height(px(metrics::CAPTION_LINE))
+                                        .child(div().truncate().when(first, |day_line| {
+                                            day_line
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(day.clone())
+                                        }))
+                                        .child(div().truncate().child(time.clone())),
+                                )
+                            },
+                            |row| {
+                                row.child(cell(84.).when(first, |cell| {
+                                    cell.font_weight(FontWeight::SEMIBOLD).child(day.clone())
+                                }))
+                                .child(cell(76.).child(time.clone()))
+                            },
+                        )
                         .child(
                             div()
                                 .debug_selector(move || format!("run-list-ended-{at}"))
@@ -941,7 +971,13 @@ impl Studio {
     }
 
     /// The list goes on or off here, and here it is removed.
-    fn run_list_foot(&self, list: &RunList, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn run_list_foot(
+        &self,
+        list: &RunList,
+        compact: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
@@ -974,10 +1010,14 @@ impl Studio {
                 .child(
                     div()
                         .id("run-list-question")
+                        .debug_selector(|| "run-list-question".into())
                         .role(Role::Alert)
                         .aria_label(question)
-                        .flex_1()
-                        .min_w(px(220.))
+                        .when_else(
+                            compact,
+                            |question| question.w_full().flex_none().min_w_0(),
+                            |question| question.flex_1().min_w(px(220.)),
+                        )
                         .whitespace_normal()
                         .child(question),
                 )
@@ -1007,7 +1047,7 @@ impl Studio {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .min_w(px(180.))
+                .min_w(px(if compact { 148. } else { 180. }))
                 // Until the file is read, nobody knows whether it is on.
                 .children(list.recording.map(|on| {
                     let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");
@@ -1015,6 +1055,7 @@ impl Studio {
                         .check("run-list-keep", words, on)
                         .debug_selector(|| "run-list-keep".into())
                         .flex_none()
+                        .max_w_full()
                         // A click comes when the key is let go: once, however
                         // long it was held. The same holds for the ones below.
                         .track_focus(&list.focus.keep)

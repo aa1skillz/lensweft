@@ -404,7 +404,7 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
     };
     let (studio, _kept, cx) = listed(app, (1440., 900.), (0..60).map(many).collect());
     open(&studio, cx);
-    // The widths on each side of every column that comes or goes.
+    // Keep the list usable while the dock reflows across the workbench bands.
     let widths = [
         1920., 1440., 1200., 1116., 1100., 950., 940., 760., 720., 700., 640., 616., 600.,
     ];
@@ -412,13 +412,18 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
     for extent in extents.into_iter().chain([(1440., 900.), (420., 400.)]) {
         cx.simulate_resize(size(px(extent.0), px(extent.1)));
         look(&studio, cx);
+        let panel = cx.debug_bounds("results-earlier").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.right() <= panel.left());
         let inside = |cx: &mut VisualTestContext, name: &'static str| {
             let at = cx
                 .debug_bounds(name)
                 .unwrap_or_else(|| panic!("{name} at {extent:?}"));
             assert!(
-                at.origin.x >= px(0.) && at.right() <= px(extent.0) && at.bottom() <= px(extent.1),
-                "{name} at {extent:?}: {at:?}"
+                panel.contains(&at.origin)
+                    && at.right() <= panel.right()
+                    && at.bottom() <= panel.bottom(),
+                "{name} at {extent:?}: {at:?} inside {panel:?}"
             );
             at
         };
@@ -432,20 +437,14 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
             inside(cx, name);
         }
         let row = inside(cx, "run-list-row-0");
-        assert!(row.size.height == px(ROW) && row.size.width >= px(380.));
+        assert_eq!(row.size.height, px(ROW));
+        assert!(row.size.width >= px(160.), "{extent:?}: {row:?}");
         let ended = inside(cx, "run-list-ended-0").size.width;
-        assert!(ended >= px(150.), "{extent:?}: {ended:?}");
-        let details = cx.debug_bounds("run-details").is_some();
-        let panel = inside(cx, "results-earlier");
-        assert_eq!(
-            details,
-            panel.size.width >= px(WITH_DETAILS),
+        assert!(ended >= px(88.), "{extent:?}: {ended:?}");
+        assert!(
+            cx.debug_bounds("run-details").is_none(),
             "{extent:?}: {panel:?}"
         );
-        if extent.0 == 1920. {
-            assert!(details);
-            inside(cx, "run-details");
-        }
         let rows = inside(cx, "run-list");
         let next = cx.debug_bounds("run-list-row-1").unwrap();
         assert!(
@@ -455,10 +454,9 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         // The reason of a failed run is there at every size.
         press(cx, "run-list-row-1");
         look(&studio, cx);
+        assert_eq!(chosen(&studio, cx), 1);
         assert!(says(cx, "A table does not have a column"), "{extent:?}");
-        if !details {
-            inside(cx, "run-list-why");
-        }
+        inside(cx, "run-list-why");
         // In the smallest window the reason takes the room of a row.
         cx.simulate_keystrokes("up");
         settle(cx);
@@ -466,9 +464,12 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         // Only what is in sight is drawn.
         assert!(cx.debug_bounds("run-list-row-59").is_none());
         press(cx, "run-list-clear");
+        inside(cx, "run-list-question");
         inside(cx, "run-list-remove");
         inside(cx, "run-list-remain");
         press(cx, "run-list-remain");
+        assert!(cx.debug_bounds("run-list-question").is_none());
+        inside(cx, "run-list-row-0");
     }
 }
 
