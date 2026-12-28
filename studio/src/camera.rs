@@ -5805,10 +5805,7 @@ mod r3_aperture_producer_witness {
                     true => crate::studio::adaptive::PANEL_HEAD,
                     false => 0.,
                 };
-                assert_eq!(
-                    b.size.height,
-                    px(shell.layout.canvas.h as f32 - head - shell.canvas_bar())
-                );
+                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32 - head));
                 assert!(b.bottom() <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 let rows = s.canvas_controls.borrow();
@@ -5848,25 +5845,29 @@ mod r3_aperture_producer_witness {
                 assert_eq!(s.scroll.offset(), Point::default());
                 let shell = s.measure_shell(w, c.text_scale_factor());
                 let width = shell.layout.canvas.w as f32;
-                let footer = s.footer_height(&shell);
-                let height = shell.layout.canvas.h as f32 - footer;
+                let camera_height = shell.canvas_bar();
+                let height = shell.layout.canvas.h as f32 - camera_height;
                 let canvas = s.flow_bounds().unwrap();
                 let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);
                 assert_eq!(canvas.size, size(px(width), px(height)));
-                assert_eq!(body_bottom - canvas.bottom(), px(footer));
+                assert_eq!(body_bottom - canvas.bottom(), px(camera_height));
                 assert!(body_bottom <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 assert_eq!(snapshot(s), baseline);
                 (canvas, body_bottom)
             });
-            let footer = test
+            assert!(test.debug_bounds("lower-bar").is_none());
+            let camera_strip = test.debug_bounds("designer-camera-strip").unwrap();
+            let zoom = test
                 .debug_bounds("zoom-reset")
-                .expect("mounted Camera footer");
-            assert!(footer.left() >= canvas.left() && footer.right() <= canvas.right());
-            assert!(footer.top() >= canvas.bottom() && footer.bottom() <= shell_bottom);
+                .expect("mounted zoom control");
+            assert!(camera_strip.contains(&zoom.center()));
+            assert!(camera_strip.left() >= canvas.left() && camera_strip.right() <= canvas.right());
+            assert_eq!(camera_strip.top(), canvas.bottom());
+            assert_eq!(camera_strip.bottom(), shell_bottom);
             let start = point(canvas.left() + px(16.), canvas.center().y);
             let end = start - point(px(0.), px(38.));
-            test.simulate_mouse_down(footer.center(), MouseButton::Middle, Default::default());
+            test.simulate_mouse_down(zoom.center(), MouseButton::Middle, Default::default());
             test.simulate_mouse_move(end, MouseButton::Middle, Default::default());
             test.simulate_mouse_up(end, MouseButton::Middle, Default::default());
             assert_eq!(
@@ -5919,7 +5920,7 @@ mod r3_aperture_producer_witness {
             });
             assert!(test.debug_bounds("zoom-reset").is_none());
             eprintln!(
-                "R3-APERTURE-ONLY {locale:?} {width}x{height}: Steps={steps:?} wheel={steps_scroll:?}; Flowchart={canvas:?} pan={pan:?}; footer={footer:?}; Fit and history unchanged"
+                "R3-APERTURE-ONLY {locale:?} {width}x{height}: Steps={steps:?} wheel={steps_scroll:?}; Flowchart={canvas:?} pan={pan:?}; camera={camera_strip:?}; Fit and history unchanged"
             );
         }
     }
