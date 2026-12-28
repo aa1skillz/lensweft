@@ -113,8 +113,13 @@ impl Studio {
             next = self.workbench.clone();
             if next.focus {
                 if next.drawer.is_some() {
-                    next.drawer = open.then_some(Side::Right);
-                    next.right_dock_in_focus = false;
+                    if w >= 1200 {
+                        next.drawer = None;
+                        next.right_dock_in_focus = open;
+                    } else {
+                        next.drawer = open.then_some(Side::Right);
+                        next.right_dock_in_focus = false;
+                    }
                 } else {
                     next.right_dock_in_focus = open;
                 }
