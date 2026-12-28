@@ -2,7 +2,7 @@
 //! name stands in Data.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State, Surface};
-use gpui::Modifiers;
+use gpui::{AccessibleAction, Modifiers};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command as Edit, EditError};
 use view::say;
@@ -22,6 +22,7 @@ struct NewValueRows {
     scroll: ScrollHandle,
     groups: [FocusHandle; 3],
     _reveal: [Subscription; 3],
+    _dismiss: Subscription,
     type_focus: FocusHandle,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
@@ -39,12 +40,21 @@ impl NewValueRows {
                 w.refresh();
             })
         });
+        let menu_focus = cx.focus_handle();
+        let dismiss = cx.on_focus_out(&menu_focus, window, |s, _, _, cx| {
+            if let Some(rows) = s.new_value_rows_mut()
+                && rows.cursor.take().is_some()
+            {
+                cx.notify();
+            }
+        });
         Self {
             scroll,
             groups,
             _reveal: reveal,
+            _dismiss: dismiss,
             type_focus: cx.focus_handle().tab_stop(true),
-            menu_focus: cx.focus_handle(),
+            menu_focus,
             menu_scroll: ScrollHandle::new(),
             cursor: None,
         }
@@ -80,6 +90,13 @@ impl Naming {
 
     pub(super) fn is_new(&self) -> bool {
         self.old.is_none()
+    }
+
+    pub(super) fn for_bookmark(mut self) -> Self {
+        if let Some(rows) = &mut self.rows {
+            rows.cursor = None;
+        }
+        self
     }
 
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -348,14 +365,12 @@ impl Studio {
         cx.notify();
     }
 
+    fn new_value_rows_mut(&mut self) -> Option<&mut NewValueRows> {
+        self.data.0.as_mut()?.naming.as_mut()?.rows.as_mut()
+    }
+
     fn close_name_types(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(rows) = self
-            .data
-            .0
-            .as_mut()
-            .and_then(|page| page.naming.as_mut())
-            .and_then(|naming| naming.rows.as_mut())
-        else {
+        let Some(rows) = self.new_value_rows_mut() else {
             return false;
         };
         if rows.cursor.take().is_none() {
@@ -378,13 +393,7 @@ impl Studio {
             return;
         }
         let key = event.keystroke.key.as_str();
-        let Some(rows) = self
-            .data
-            .0
-            .as_mut()
-            .and_then(|page| page.naming.as_mut())
-            .and_then(|naming| naming.rows.as_mut())
-        else {
+        let Some(rows) = self.new_value_rows_mut() else {
             return;
         };
         let Some(cursor) = rows.cursor else {
@@ -434,6 +443,8 @@ impl Studio {
         } else {
             value
         };
+        let expand = cx.entity().downgrade();
+        let collapse = expand.clone();
         let trigger = parts
             .choice_field(
                 "data-name-type-select",
@@ -447,6 +458,12 @@ impl Studio {
             .when(compact, |field| field.px_1())
             .when(visible != value, |field| {
                 field.tooltip(commands::tip(theme, value))
+            })
+            .on_a11y_action(AccessibleAction::Expand, move |_, w, c| {
+                let _ = expand.update(c, |s, c| s.open_name_types(w, c));
+            })
+            .on_a11y_action(AccessibleAction::Collapse, move |_, w, c| {
+                let _ = collapse.update(c, |s, c| s.close_name_types(w, c));
             })
             .on_key_down(cx.listener(Self::name_type_key));
         div()
@@ -567,7 +584,7 @@ impl Studio {
             .state(state)
             .check(
                 "data-name-asks",
-                say(locale, "I provide it", "Tôi nhập"),
+                say(locale, "Use as input", "Làm đầu vào"),
                 naming.asked,
             )
             .debug_selector(|| "data-name-asks".into())
@@ -632,6 +649,7 @@ impl Studio {
                                 .flex_col()
                                 .gap_1()
                                 .pt_2()
+                                .when(compact, |row| row.pt_1())
                                 .child(
                                     Parts::new(theme, Density::Comfortable)
                                         .heading(title)

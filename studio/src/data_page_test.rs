@@ -956,6 +956,16 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
             "{extent:?} {locale:?}: {selector} {bounds:?} exceeds {name:?}"
         );
     }
+    for selector in ["data-name-keep", "data-name-leave"] {
+        let action = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&action),
+            action,
+            "{extent:?} {locale:?}: {selector}"
+        );
+    }
+    assert!(says(cx, view::say(locale, "Use as input", "Làm đầu vào")));
+    check_name_type_accessibility(cx, false);
     assert!(cx.debug_bounds("data-kind-0").is_none());
     let focus = studio.read_with(cx, |s, c| {
         s.data
@@ -976,18 +986,23 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
     keys(cx, "down");
     let list = cx.debug_bounds("data-name-type-list").unwrap();
     assert_eq!(fields.intersect(&list), list, "{extent:?} {locale:?}");
-    assert!(says(cx, "ListBoxOption"));
+    check_name_type_accessibility(cx, true);
     let first = cx.debug_bounds("data-kind-0").unwrap();
     assert_eq!(list.intersect(&first), first);
     keys(cx, "end");
     let list = cx.debug_bounds("data-name-type-list").unwrap();
     let last = cx.debug_bounds("data-kind-5").unwrap();
     assert_eq!(list.intersect(&last), last);
+    check_name_type_active_option(cx, "data-kind-5");
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-name-type-list").is_none());
     cx.update(|w, _| assert!(type_focus.is_focused(w)));
 
-    keys(cx, "enter tab");
+    keys(cx, "enter shift-tab");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(focus.is_focused(w)));
+
+    keys(cx, "tab enter tab");
     assert!(cx.debug_bounds("data-name-type-list").is_none());
     cx.update(|w, _| assert!(!type_focus.is_focused(w)));
     for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
@@ -1012,6 +1027,30 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
         named(&studio, cx).last().unwrap(),
         "Delivery date Text Local"
     );
+}
+
+fn check_name_type_accessibility(cx: &mut VisualTestContext, expanded: bool) {
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let nodes = tree["nodes"].as_object().unwrap();
+    let choice = nodes
+        .values()
+        .find(|node| node["element_id"] == "data-name-type-select")
+        .unwrap();
+    let aria = &choice["aria"];
+    assert_eq!(aria["role"], "ComboBox");
+    assert_eq!(aria["expanded"], expanded);
+    let actions = aria["on_action"].as_array().unwrap();
+    assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
+}
+
+fn check_name_type_active_option(cx: &mut VisualTestContext, option: &str) {
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"].as_str().unwrap();
+    let node = &tree["nodes"][active];
+    assert_eq!(node["element_id"], option);
+    assert_eq!(node["aria"]["role"], "ListBoxOption");
 }
 
 #[gpui::test]
@@ -1067,6 +1106,16 @@ fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mu
     click(cx, "data-name-type-select");
     keys(cx, "home down down down enter");
     click(cx, "data-name-asks");
+    click(cx, "data-name-type-select");
+    keys(cx, "end ctrl-alt-b");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    keys(cx, "tab enter");
+    assert!(cx.debug_bounds("data-name-type-list").is_some());
+    check_name_type_active_option(cx, "data-kind-3");
+    keys(cx, "escape");
     click(cx, "lower-results");
     assert!(cx.debug_bounds("data-new-line").is_none());
     cx.simulate_resize(size(px(640.), px(480.)));
