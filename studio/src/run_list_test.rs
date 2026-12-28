@@ -116,17 +116,24 @@ fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) 
             c.notify();
         });
         settle(cx);
-        for (selector, expected) in [("lower-data", data), ("lower-results", results)] {
+        // Data's own group sits inside the newly labelled sheet group.
+        for (selector, expected, count) in [("lower-data", data, 2), ("lower-results", results, 1)]
+        {
             press(cx, selector);
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
             let nodes = tree["nodes"].as_object().unwrap();
-            let sheet = nodes
+            let labels: Vec<_> = nodes
                 .values()
-                .find(|node| node["element_id"] == "lower-panel")
-                .expect("active sheet in the AX tree");
-            assert_eq!(sheet["aria"]["role"], "Group");
-            assert_eq!(sheet["aria"]["label"], expected, "{locale:?} {selector}");
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Group")
+                .filter_map(|aria| aria["label"].as_str())
+                .collect();
+            assert_eq!(
+                labels.iter().filter(|&&label| label == expected).count(),
+                count,
+                "{locale:?} {selector}: {labels:?}"
+            );
         }
     }
 }
