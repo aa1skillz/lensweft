@@ -1104,7 +1104,7 @@ impl Studio {
                     answer(
                         "run-list-remain",
                         Button::Secondary,
-                        say("Keep the list", "Giữ danh sách"),
+                        locale.label(Msg::Cancel),
                         no,
                     )
                     .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(false, w, c))),
