@@ -1573,7 +1573,19 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
         click(cx, "data-add-input");
         cx.simulate_input(name);
         settle(cx);
-        pick_port_kind(cx, kind);
+        if kind == "data-port-kind-6" {
+            // Date is last and may be below the popup's scroll viewport.
+            // Up opens the picker at that row and Enter selects it.
+            keys(cx, "tab");
+            keys(cx, "up");
+            settle_type_picker(cx);
+            assert!(cx.debug_bounds(kind).is_some());
+            keys(cx, "enter");
+            settle_type_picker(cx);
+            assert!(cx.debug_bounds(kind).is_none());
+        } else {
+            pick_port_kind(cx, kind);
+        }
         click(cx, "data-port-default-set");
         if value.is_none() {
             click(cx, "data-port-default-set");
