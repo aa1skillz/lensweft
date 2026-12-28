@@ -14,6 +14,7 @@ const LIST: f32 = 248.;
 const DIMMED: f32 = 0.55;
 const LIST_NARROW: f32 = 168.;
 pub(in crate::studio) const ITEM: f32 = 44.;
+const COMPACT_ITEM: f32 = 28.;
 /// The list and the viewer stand beside each other from here on.
 const WIDE: f32 = 900.;
 
@@ -601,7 +602,7 @@ impl Studio {
                 })
                 .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
                 .h_auto()
-                .min_h(px(if compact { 28. } else { ITEM }))
+                .min_h(px(if compact { COMPACT_ITEM } else { ITEM }))
                 .w_full()
                 .flex_none()
                 .px_2()
@@ -684,7 +685,14 @@ impl Studio {
             .flex_none()
             .when_else(
                 stacked,
-                |list| list.w_full().min_h_0().max_h(relative(0.42)).border_b_1(),
+                |list| {
+                    list.w_full().min_h_0().border_b_1().when_else(
+                        compact,
+                        // Leave room for the viewer while keeping one full row scrollable.
+                        |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
+                        |list| list.max_h(relative(0.42)),
+                    )
+                },
                 |list| list.w(px(width)).h_full().border_r_1(),
             )
             .overflow_y_scroll()
