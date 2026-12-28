@@ -465,6 +465,94 @@ fn mount_multiline_log_edit(
     (studio, cx, literal)
 }
 
+const LONG_CHIP_NAME: &str = "Review note for the international shipping report";
+
+fn mount_long_chip_edit<'a>(
+    app: &'a mut TestAppContext,
+    name: &str,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    let vars = json!([
+        {"id":"team","name":"Team","type":"Text","scope":"input"},
+        {"id":"review-note","name":name,"type":"Text","scope":"input"}
+    ]);
+    let body = json!([{
+        "kind":"action","id":"log","action":"system.log","version":1,"outputs":{},
+        "inputs":{"message":{"kind":"text_parts","parts":[
+            {"kind":"literal","value":"Message: "},
+            {"kind":"text","id":"team"},
+            {"kind":"text","id":"review-note"}
+        ]}}
+    }]);
+    let (studio, cx) = mount(app, vars, body);
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new("log").unwrap());
+        if !s.show_panel(Panel::Properties, w) {
+            s.toggle_panel(Panel::Properties, w, c);
+        }
+        c.notify();
+    });
+    draw(cx);
+    click(cx, "edit-message");
+    (studio, cx)
+}
+
+#[gpui::test]
+fn log_compact_chip_bounds_keep_remove_control_and_full_accessible_name(app: &mut TestAppContext) {
+    let (studio, cx) = mount_long_chip_edit(app, LONG_CHIP_NAME);
+    let before = saved_snapshot(&studio, cx);
+    cx.simulate_resize(size(px(640.), px(480.)));
+    draw(cx);
+    let field = cx.debug_bounds("mixed-log-field").unwrap();
+    let chip = cx.debug_bounds("log-chip-1").unwrap();
+    let label = cx.debug_bounds("log-chip-label-1").unwrap();
+    let remove = cx.debug_bounds("log-chip-remove-1").unwrap();
+    assert!(chip.is_contained_within(&field), "{chip:?} in {field:?}");
+    assert!(label.is_contained_within(&chip), "{label:?} in {chip:?}");
+    assert!(remove.is_contained_within(&chip), "{remove:?} in {chip:?}");
+    assert!(label.size.width > px(0.) && label.right() <= remove.left());
+    assert!(remove.size.width > px(0.) && chip.size.height == px(metrics::BUTTON));
+    let tree: Value =
+        serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+    let full_name = format!("Remove {LONG_CHIP_NAME}");
+    assert!(
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| { node["aria"]["role"] == "Button" && node["aria"]["label"] == full_name })
+    );
+
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    cx.update(|w, c| {
+        let log = studio
+            .read(c)
+            .property
+            .as_ref()
+            .unwrap()
+            .log
+            .as_ref()
+            .unwrap();
+        assert!(log.control(Change::Remove(1)).is_focused(w));
+    });
+    cx.simulate_keystrokes("space");
+    draw(cx);
+    assert!(cx.debug_bounds("log-chip-1").is_none());
+    assert_eq!(saved_snapshot(&studio, cx), before);
+    click(cx, "apply-message");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            saved(draft).unwrap(),
+            &[
+                Part::Literal("Message: ".into()),
+                Part::Text(Id::new("team").unwrap()),
+            ]
+        );
+        assert_eq!(draft.editor().undo_depth(), before.1 + 1);
+    });
+}
+
 #[gpui::test]
 fn log_brace_compact_multiline_literal_keeps_controls_and_exact_input(app: &mut TestAppContext) {
     let (studio, cx, literal) = mount_multiline_log_edit(app);
