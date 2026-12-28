@@ -86,10 +86,30 @@ mod log_and_wait {
         loop_draw(cx);
         assert!(cx.debug_bounds("log-data-empty").is_some());
         assert!(cx.debug_bounds("log-choice-0").is_none());
-        cx.simulate_keystrokes("escape ctrl-a");
+        cx.simulate_keystrokes("backspace");
+        loop_draw(cx);
+        assert!(
+            cx.debug_bounds("log-choice-0").is_some(),
+            "deleting z should restore the choices for the opening brace"
+        );
+        cx.simulate_keystrokes("backspace");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-choice-0").is_none());
+        assert!(cx.debug_bounds("log-data-empty").is_none());
+
+        cx.simulate_keystrokes("shift-[->{");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-choice-0").is_some());
+        cx.simulate_keystrokes("escape");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-choice-0").is_none());
+        cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("Order ");
         cx.simulate_keystrokes("shift-[->{");
-        cx.simulate_input("ord");
+        cx.simulate_input("ordz");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("log-data-empty").is_some());
+        cx.simulate_keystrokes("backspace");
         loop_draw(cx);
         assert!(cx.debug_bounds("log-choice-0").is_some());
         cx.simulate_keystrokes("enter");
