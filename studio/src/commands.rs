@@ -1117,7 +1117,8 @@ mod tests {
         assert!(design.right() <= tabs.left());
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.workbench.drawer.is_none() && s.properties_trigger.is_focused(w));
+            assert!(s.workbench.drawer.is_none());
+            assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();

@@ -314,6 +314,7 @@ mod tests {
         let button = cx.debug_bounds("properties-menu").unwrap().center();
         cx.simulate_click(button, Modifiers::default());
         settle(cx);
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Step)));
         cx.simulate_keystrokes("escape");
         settle(cx);
         studio.update_in(cx, |s, w, _| {

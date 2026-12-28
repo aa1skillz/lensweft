@@ -375,8 +375,7 @@ impl State {
             // existing right-dock priority instead of forcing three columns.
             let mut dock_l = !focus
                 && self.pref(Side::Left).open
-                && (matches!(b, Band::Wide | Band::Medium)
-                    || (b == Band::Narrow && !self.pref(Side::Right).open));
+                && (matches!(b, Band::Wide | Band::Medium) || (b == Band::Narrow && !dock_r));
             let used = |p: &[Panel; 3], dl: bool, dr: bool| {
                 (if dl {
                     p[l].size + 2 * gutter
@@ -392,14 +391,15 @@ impl State {
                 p[l].size = (p[l].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
                     .max(Side::Left.range().0);
             }
+            let compact_canvas_min = (avail / 2).min(280);
             let canvas_min = if self.right_sheet {
-                (avail / 2).min(280)
+                compact_canvas_min
             } else if self.right_dock {
                 // Keep the normal canvas minimum while a compact Properties
                 // dock still has room for its tab labels.
                 m::CANVAS_MIN_W.min(
                     (avail - side_strip - 2 * gutter - m::RIGHT_TAB_LABELS_MIN_W)
-                        .max((avail / 2).min(280)),
+                        .max(compact_canvas_min),
                 )
             } else {
                 m::CANVAS_MIN_W
