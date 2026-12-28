@@ -121,19 +121,12 @@ fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) 
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
             let nodes = tree["nodes"].as_object().unwrap();
-            let groups: Vec<_> = nodes
+            let sheet = nodes
                 .values()
-                .map(|node| &node["aria"])
-                .filter(|aria| aria["role"] == "Group")
-                .filter_map(|aria| aria["label"].as_str())
-                .collect();
-            // Data has its own nested group as well as the active sheet group.
-            let expected_groups = if selector == "lower-data" { 2 } else { 1 };
-            assert_eq!(
-                groups.iter().filter(|&&name| name == expected).count(),
-                expected_groups,
-                "{locale:?} {selector}: {groups:?}"
-            );
+                .find(|node| node["element_id"] == "lower-panel")
+                .expect("active sheet in the AX tree");
+            assert_eq!(sheet["aria"]["role"], "Group");
+            assert_eq!(sheet["aria"]["label"], expected, "{locale:?} {selector}");
         }
     }
 }
@@ -314,13 +307,59 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let row = cx.debug_bounds("run-list-row-0").expect("visible run row");
         assert_eq!(row.size.height, px(ROW));
+        let viewport = studio.read_with(cx, |s, _| {
+            s.run_list
+                .as_ref()
+                .unwrap()
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .bounds()
+        });
+        assert_eq!(viewport.intersect(&row), row, "{locale:?} {viewport:?}");
         assert_eq!(panel.intersect(&row), row, "{locale:?}");
+        let details = cx.debug_bounds("run-list-details").unwrap();
+        assert_eq!(panel.intersect(&details), details, "{locale:?}");
         press(cx, "run-list-row-0");
         cx.simulate_keystrokes("tab enter");
         settle(cx);
         assert!(cx.debug_bounds("run-details-back").is_some(), "{locale:?}");
         cx.simulate_keystrokes("escape");
         settle(cx);
+        assert!(cx.debug_bounds("run-list-row-0").is_some());
+
+        // Tab reaches List settings from the list through Details.
+        cx.simulate_keystrokes("tab tab enter");
+        settle(cx);
+        let storage = cx
+            .debug_bounds("run-list-storage")
+            .expect("run history settings");
+        assert!(says(
+            cx,
+            match locale {
+                Locale::En => "90 days",
+                Locale::Vi => "90 ngày",
+            }
+        ));
+        for id in ["run-list-keep", "run-list-clear"] {
+            let control = cx.debug_bounds(id).expect(id);
+            assert_eq!(storage.intersect(&control), control, "{locale:?} {id}");
+        }
+        cx.simulate_keystrokes("tab end");
+        settle(cx);
+        let retention = cx.debug_bounds("run-list-retention").unwrap();
+        assert_eq!(storage.intersect(&retention), retention, "{locale:?}");
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        press(cx, "run-list-clear");
+        assert!(cx.debug_bounds("run-list-question").is_some());
+        let cancel = cx.debug_bounds("run-list-remain").unwrap();
+        assert_eq!(panel.intersect(&cancel), cancel, "{locale:?}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.debug_bounds("run-list-question").is_none());
+        press(cx, "run-list-settings-back");
         assert!(cx.debug_bounds("run-list-row-0").is_some());
     }
 }

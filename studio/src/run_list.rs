@@ -58,7 +58,7 @@ pub(super) struct RunList {
     today: Option<Date>,
     /// The question before the list is removed is open.
     clearing: bool,
-    reading_details: bool,
+    view: ListView,
     focus: ListFocus,
     scroll: UniformListScrollHandle,
     details: ScrollHandle,
@@ -66,11 +66,19 @@ pub(super) struct RunList {
     visit: Rc<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListView {
+    Runs,
+    Details,
+    Settings,
+}
+
 struct ListFocus {
     /// All, and only problems.
     which: [FocusHandle; 2],
     list: FocusHandle,
     open_details: FocusHandle,
+    settings: FocusHandle,
     details: FocusHandle,
     back: FocusHandle,
     keep: FocusHandle,
@@ -319,11 +327,12 @@ impl RunList {
             chosen: 0,
             today: None,
             clearing: false,
-            reading_details: false,
+            view: ListView::Runs,
             focus: ListFocus {
                 which: [stop(), stop()],
                 list: stop(),
                 open_details: stop(),
+                settings: stop(),
                 details: stop(),
                 back: stop(),
                 keep: stop(),
@@ -403,7 +412,7 @@ impl Studio {
         let visit = Rc::new(());
         list.visit = visit.clone();
         (list.chosen, list.clearing) = (0, false);
-        list.reading_details = false;
+        list.view = ListView::Runs;
         if let Some(log) = &self.run_log {
             log.refresh();
         }
@@ -481,7 +490,9 @@ impl Studio {
             .iter()
             .position(|&at| Some(list.runs[at].started) == chosen);
         list.chosen = place.unwrap_or_default();
-        list.reading_details &= place.is_some();
+        if list.view == ListView::Details && place.is_none() {
+            list.view = ListView::Runs;
+        }
         cx.notify();
     }
 
@@ -490,13 +501,13 @@ impl Studio {
             return;
         };
         list.clearing = false;
-        list.reading_details = true;
+        list.view = ListView::Details;
         list.details.set_offset(Default::default());
         window.focus(&list.focus.details, cx);
         cx.notify();
     }
 
-    pub(super) fn dismiss_run_details(
+    pub(super) fn dismiss_run_list_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -504,10 +515,14 @@ impl Studio {
         if !self.run_list_visible() {
             return false;
         }
-        let Some(list) = self.run_list.as_mut().filter(|list| list.reading_details) else {
+        let Some(list) = self
+            .run_list
+            .as_mut()
+            .filter(|list| list.view != ListView::Runs)
+        else {
             return false;
         };
-        list.reading_details = false;
+        list.view = ListView::Runs;
         list.scroll
             .scroll_to_item(list.chosen, gpui::ScrollStrategy::Nearest);
         window.focus(&list.focus.list, cx);
@@ -588,7 +603,11 @@ impl Studio {
             (list.runs, list.only_problems) = (Rc::new([]), false);
         }
         self.ask_to_clear_runs(false, window, cx);
+        let view = self.run_list.as_ref().map(|list| list.view);
         self.visit_run_list(cx);
+        if let (Some(list), Some(view)) = (&mut self.run_list, view) {
+            list.view = view;
+        }
     }
 
     /// Escape closes the question first.
@@ -654,28 +673,49 @@ impl Studio {
                 )))
                 .into_any_element();
         };
-        let clock = Clock::now();
         let shown = list.shown();
         let chosen = shown.get(list.chosen).copied();
-        if let Some(place) = chosen.filter(|_| list.reading_details) {
+        let retention = say(
+            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
+            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
+        );
+        let detail = match list.view {
+            ListView::Details => chosen.map(|place| {
+                (
+                    "run-details-back",
+                    self.run_details(list, place, &Clock::now(), theme),
+                )
+            }),
+            ListView::Settings => Some((
+                "run-list-settings-back",
+                self.run_list_settings(list, retention, theme, cx),
+            )),
+            ListView::Runs => None,
+        };
+        if let Some((id, content)) = detail {
             let back = parts
                 .button(
-                    "run-details-back",
+                    id,
                     Button::Quiet,
                     say("Back to runs", "Về danh sách lượt chạy"),
                     None,
                 )
-                .debug_selector(|| "run-details-back".into())
+                .debug_selector(move || id.into())
                 .track_focus(&list.focus.back);
             let back = in_memory_run::pressed(back, cx, |s, w, c| {
-                s.dismiss_run_details(w, c);
+                s.dismiss_run_list_page(w, c);
             });
             return page
                 .flex_col()
-                .child(div().flex().flex_none().px_2().child(back))
-                .child(self.run_details(list, place, &clock, theme))
+                .when(!list.clearing, |page| {
+                    page.child(div().flex().flex_none().px_2().child(back))
+                })
+                .child(content)
                 .into_any_element();
         }
+        // Reserve the shortest dock for the list. The storage controls and
+        // retention notice remain reachable from its header.
+        let tight = width < lower_panel::COMPACT_RESULTS_WIDTH && self.last_height < 380;
         let problems = list.runs.iter().filter(|run| RunList::troubled(run));
         let problems = problems.count();
         let name = self.document.title();
@@ -700,7 +740,7 @@ impl Studio {
                         list.only_problems == only,
                     )
                     .debug_selector(move || id.into())
-                    .flex_none()
+                    .when_else(tight, |choice| choice.px_1(), |choice| choice.flex_none())
                     .key_context("ActivateChoice")
                     .track_focus(&list.focus.which[at])
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -709,10 +749,6 @@ impl Studio {
                     .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
             });
         let narrow = width < WITH_ROWS;
-        let retention = say(
-            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
-            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
-        );
         let head = div()
             .flex()
             .flex_none()
@@ -723,29 +759,38 @@ impl Studio {
             .px_4()
             .py_3()
             .when(narrow, |head| head.py_1().px_2())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(if narrow { 0. } else { 220. }))
-                    .child(
-                        div()
-                            .id("run-list-title")
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .truncate()
-                            .text_size(px(metrics::TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .when(!narrow, |column| column.child(small(retention.into()))),
-            )
+            .when(!tight || list.runs.is_empty(), |head| {
+                head.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(if narrow { 0. } else { 220. }))
+                        .child(
+                            div()
+                                .id("run-list-title")
+                                .role(Role::Heading)
+                                .aria_label(title.clone())
+                                .truncate()
+                                .text_size(px(metrics::TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .when(!narrow, |column| column.child(small(retention.into()))),
+                )
+            })
             .when(!list.runs.is_empty(), |head| {
                 head.child(
                     parts
                         .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
-                        .flex_none()
+                        .when_else(
+                            tight,
+                            |filters| filters.flex_1(),
+                            |filters| filters.flex_none(),
+                        )
                         .children(which),
                 )
+            })
+            .when(tight && shown.is_empty(), |head| {
+                head.child(self.run_list_settings_button(list, theme, cx))
             });
         let why = chosen.and_then(|at| where_and_why(&list.runs[at], locale));
         // With the side panels docked, even a large window can have a
@@ -786,7 +831,7 @@ impl Studio {
             .flex_1()
             .into_any_element()
         } else {
-            self.run_rows(list, shown, width, theme, cx)
+            self.run_rows(list, shown, width, tight, theme, cx)
                 .into_any_element()
         };
         let main = div()
@@ -796,7 +841,7 @@ impl Studio {
             .min_h_0()
             .min_w_0()
             .child(head)
-            .when(narrow, |main| {
+            .when(narrow && !tight, |main| {
                 let brief = say(
                     "Kept by name on this device for 90 days. No row data.",
                     "Lưu theo tên 90 ngày trên máy này. Không lưu nội dung hàng.",
@@ -804,7 +849,7 @@ impl Studio {
                 main.child(small(brief.into()).px_2().flex_none())
             })
             .child(body)
-            .children(why.map(|why| {
+            .children(why.filter(|_| !tight).map(|why| {
                 small(why.clone().into())
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
@@ -825,10 +870,12 @@ impl Studio {
                     .border_t_1()
                     .border_color(rgb(theme.border))
             }))
-            .child(
-                self.run_list_foot(list, width < WITH_SEPARATE_TIMESTAMP, theme, cx)
-                    .when(narrow, |foot| foot.px_2().py_1()),
-            );
+            .when(!tight, |main| {
+                main.child(
+                    self.run_list_foot(list, width < WITH_SEPARATE_TIMESTAMP, theme, cx)
+                        .when(narrow, |foot| foot.px_2().py_1()),
+                )
+            });
         page.child(main).into_any_element()
     }
 
@@ -837,6 +884,7 @@ impl Studio {
         list: &RunList,
         shown: Vec<usize>,
         width: f32,
+        tight: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -870,29 +918,25 @@ impl Studio {
             .bg(rgb(theme.panel))
             .text_size(px(metrics::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
-            .when_else(
-                compact,
-                |row| {
-                    row.px_2().gap_2().child(
-                        div()
-                            .w(px(64.))
-                            .min_w_0()
-                            .truncate()
-                            .child(say("When", "Thời điểm")),
-                    )
-                },
-                |row| {
-                    row.child(cell(84.).child(say("Day", "Ngày")))
-                        .child(cell(76.).child(say("Time", "Giờ")))
-                },
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(say("How it ended", "Kết thúc")),
-            )
+            .when(compact, |row| row.px_2().gap_2())
+            .when(compact && !tight, |row| {
+                row.child(
+                    div()
+                        .w(px(64.))
+                        .min_w_0()
+                        .truncate()
+                        .child(say("When", "Thời điểm")),
+                )
+            })
+            .when(!compact, |row| {
+                row.child(cell(84.).child(say("Day", "Ngày")))
+                    .child(cell(76.).child(say("Time", "Giờ")))
+            })
+            .child(div().flex_1().min_w_0().truncate().child(if tight {
+                say("Runs", "Lượt chạy")
+            } else {
+                say("How it ended", "Kết thúc")
+            }))
             .when(files, |row| row.child(cell(200.).child(say("File", "Tệp"))))
             .when(counts, |row| {
                 row.child(number(84.).child(say("Rows read", "Hàng đọc")))
@@ -905,7 +949,10 @@ impl Studio {
                 details.flex_none(),
                 cx,
                 Self::open_run_details,
-            ));
+            ))
+            .when(tight, |row| {
+                row.child(self.run_list_settings_button(list, theme, cx))
+            });
         let (runs, chosen) = (list.runs.clone(), list.chosen);
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
@@ -941,6 +988,7 @@ impl Studio {
                         .id(("run-list-row", at))
                         .debug_selector(move || format!("run-list-row-{at}"))
                         .role(Role::ListItem)
+                        .when(tight, |row| row.tooltip(rail::status_tip(theme, &name)))
                         .aria_label(name)
                         .aria_selected(on)
                         .aria_position_in_set(at + 1)
@@ -959,28 +1007,26 @@ impl Studio {
                         .when(on, |row| {
                             row.bg(rgb(theme.selection)).aria_active_descendant()
                         })
-                        .when_else(
-                            compact,
-                            |row| {
-                                row.px_2().gap_2().child(
-                                    cell(64.)
-                                        .text_size(px(metrics::CAPTION))
-                                        .line_height(px(metrics::CAPTION_LINE))
-                                        .child(div().truncate().when(first, |day_line| {
-                                            day_line
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(day.clone())
-                                        }))
-                                        .child(div().truncate().child(time.clone())),
-                                )
-                            },
-                            |row| {
-                                row.child(cell(84.).when(first, |cell| {
-                                    cell.font_weight(FontWeight::SEMIBOLD).child(day.clone())
-                                }))
-                                .child(cell(76.).child(time.clone()))
-                            },
-                        )
+                        .when(compact, |row| row.px_2().gap_2())
+                        .when(compact && !tight, |row| {
+                            row.child(
+                                cell(64.)
+                                    .text_size(px(metrics::CAPTION))
+                                    .line_height(px(metrics::CAPTION_LINE))
+                                    .child(div().truncate().when(first, |day_line| {
+                                        day_line
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(day.clone())
+                                    }))
+                                    .child(div().truncate().child(time.clone())),
+                            )
+                        })
+                        .when(!compact, |row| {
+                            row.child(cell(84.).when(first, |cell| {
+                                cell.font_weight(FontWeight::SEMIBOLD).child(day.clone())
+                            }))
+                            .child(cell(76.).child(time.clone()))
+                        })
                         .child(
                             div()
                                 .debug_selector(move || format!("run-list-ended-{at}"))
@@ -989,8 +1035,18 @@ impl Studio {
                                 .min_w_0()
                                 .items_center()
                                 .gap_2()
-                                .child(icon.glyph(tone))
-                                .child(div().min_w_0().truncate().child(words)),
+                                .child(icon.glyph(tone).flex_none())
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .when(tight, |labels| {
+                                            labels.child(
+                                                small(theme)(format!("{day} · {time}").into())
+                                                    .truncate(),
+                                            )
+                                        })
+                                        .child(div().truncate().child(words)),
+                                ),
                         )
                         .when(files, |row| row.child(cell(200.).child(file)))
                         .when(counts, |row| {
@@ -1037,6 +1093,78 @@ impl Studio {
                 .track_scroll(&list.scroll)
                 .flex_1()
                 .min_h_0(),
+            )
+    }
+
+    fn run_list_settings_button(
+        &self,
+        list: &RunList,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = self
+            .locale
+            .label(Msg::Source("Run history settings", "Cài đặt lịch sử chạy"));
+        let button = Parts::new(theme, Density::Compact)
+            .button(
+                "run-list-settings",
+                Button::Icon,
+                label,
+                Some(Icon::Settings),
+            )
+            .debug_selector(|| "run-list-settings".into())
+            .tooltip(rail::status_tip(theme, label))
+            .track_focus(&list.focus.settings)
+            .flex_none();
+        in_memory_run::pressed(button, cx, |s, w, c| {
+            if let Some(list) = &mut s.run_list {
+                list.view = ListView::Settings;
+                list.details.set_offset(Default::default());
+                w.focus(&list.focus.back, c);
+                c.notify();
+            }
+        })
+    }
+
+    fn run_list_settings(
+        &self,
+        list: &RunList,
+        retention: &'static str,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id("run-list-storage")
+            .debug_selector(|| "run-list-storage".into())
+            .role(Role::Group)
+            .aria_label(
+                self.locale
+                    .label(Msg::Source("Run history settings", "Cài đặt lịch sử chạy")),
+            )
+            .aria_keyshortcuts("PageUp PageDown Home End")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&list.details)
+            .on_key_down({
+                let scroll = list.details.clone();
+                move |event, w, c| {
+                    if event.keystroke.modifiers == Modifiers::default()
+                        && run_results::scroll_reading(&scroll, &event.keystroke.key, w)
+                    {
+                        c.stop_propagation();
+                    }
+                }
+            })
+            .child(self.run_list_foot(list, true, theme, cx).px_2().py_1())
+            .child(
+                small(theme)(retention.into())
+                    .debug_selector(|| "run-list-retention".into())
+                    .px_2()
+                    .pb_2()
+                    .flex_none(),
             )
     }
 
@@ -1117,7 +1245,13 @@ impl Studio {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .min_w(px(if compact { 148. } else { 180. }))
+                .map(|controls| {
+                    if list.view == ListView::Settings {
+                        controls.w_full().min_w_0().flex_none()
+                    } else {
+                        controls.min_w(px(if compact { 148. } else { 180. }))
+                    }
+                })
                 // Until the file is read, nobody knows whether it is on.
                 .children(list.recording.map(|on| {
                     let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");

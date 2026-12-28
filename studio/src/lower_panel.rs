@@ -8,11 +8,16 @@ pub(super) enum Tab {
     Results,
 }
 
-const NAMES: [Msg; 3] = [
-    Msg::Properties,
-    data_page::TITLE,
-    Msg::Source("Results", "Kết quả"),
-];
+impl Tab {
+    const fn name(self) -> Msg {
+        match self {
+            Self::Data => data_page::TITLE,
+            Self::Results => Msg::Source("Results", "Kết quả"),
+        }
+    }
+}
+
+const NAMES: [Msg; 3] = [Msg::Properties, Tab::Data.name(), Tab::Results.name()];
 pub(super) const COMPACT_RESULTS_WIDTH: f32 = 220.;
 
 #[derive(IntoElement)]
@@ -51,32 +56,27 @@ impl RenderOnce for RailHeading {
     }
 }
 
-// Two adjustment sliders distinguish the inspector from the panel toggle.
+// Vertical sliders distinguish the inspector from the horizontal canvas controls.
 fn adjustments(ink: u32) -> Div {
-    let slider = |left| {
+    let slider = |top| {
         div()
             .relative()
-            .w(px(16.))
-            .h(px(2.))
+            .w(px(2.))
+            .h(px(16.))
             .rounded_full()
             .bg(rgb(ink))
             .child(
                 div()
                     .absolute()
-                    .top(px(-2.))
-                    .left(px(left))
-                    .w(px(4.))
-                    .h(px(6.))
+                    .left(px(-2.))
+                    .top(px(top))
+                    .w(px(6.))
+                    .h(px(4.))
                     .rounded(px(1.))
                     .bg(rgb(ink)),
             )
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(5.))
-        .child(slider(3.))
-        .child(slider(9.))
+    div().flex().gap(px(5.)).child(slider(3.)).child(slider(9.))
 }
 
 impl Studio {
@@ -203,7 +203,7 @@ impl Studio {
         if !self.results_have_keys(window, cx) {
             return false;
         }
-        if self.dismiss_run_details(window, cx) || self.dismiss_data(window, cx) {
+        if self.dismiss_run_list_page(window, cx) || self.dismiss_data(window, cx) {
             return true;
         }
         if self.sheet.full && !self.sheet.low {
@@ -480,9 +480,9 @@ impl Studio {
                 tabs: self.dock_stops().map(Clone::clone),
                 names: NAMES.map(|name| self.locale.label(name)),
                 title: match self.lower_tab() {
-                    None => self.dock_title(NAMES[0], "properties-title"),
-                    Some(Tab::Data) => self.dock_title(NAMES[1], "dock-data-title"),
-                    Some(Tab::Results) => self.dock_title(NAMES[2], "dock-results-title"),
+                    None => self.dock_title(Msg::Properties, "properties-title"),
+                    Some(tab @ Tab::Data) => self.dock_title(tab.name(), "dock-data-title"),
+                    Some(tab @ Tab::Results) => self.dock_title(tab.name(), "dock-results-title"),
                 }
                 .into_any_element(),
                 theme,
@@ -638,7 +638,7 @@ impl Studio {
             .id("lower-panel")
             .debug_selector(|| "lower-panel".into())
             .role(Role::Group)
-            .aria_label(self.locale.label(NAMES[tab as usize]))
+            .aria_label(self.locale.label(tab.name()))
             .track_focus(&self.sheet.panel)
             .occlude()
             .flex()
