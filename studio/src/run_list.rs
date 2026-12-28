@@ -764,7 +764,7 @@ impl Studio {
                     };
                     parts
                         .segment(id, label, selected)
-                        .aria_label(format!("{full_name} {count}"))
+                        .aria_label(format!("{label} {count}, {full_name}"))
                         .flex_auto()
                         .gap(px(2.))
                         .px(px(2.))

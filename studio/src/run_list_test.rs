@@ -314,9 +314,15 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let names = match locale {
-            Locale::En => ["All runs 1", "Runs with problems 0"],
-            Locale::Vi => ["Tất cả lượt chạy 1", "Lượt chạy có vấn đề 0"],
+            Locale::En => ["All 1, All runs", "Issues 0, Runs with problems"],
+            Locale::Vi => [
+                "Tất cả 1, Tất cả lượt chạy",
+                "Vấn đề 0, Lượt chạy có vấn đề",
+            ],
         };
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
         for ((id, counter), name) in [
             ("run-list-all", "run-list-all-count"),
             ("run-list-problems", "run-list-problems-count"),
@@ -329,7 +335,13 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
             assert_eq!(panel.intersect(&filter), filter, "{locale:?} {id}");
             assert_eq!(filter.intersect(&count), count, "{locale:?} {counter}");
             assert!(count.size.width > px(0.), "{locale:?} {counter}");
-            assert!(says(cx, name), "{locale:?} {name}");
+            assert!(
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Button" && aria["label"] == name
+                }),
+                "{locale:?} {id} missing accessible name {name}"
+            );
         }
         let row = cx.debug_bounds("run-list-row-0").expect("visible run row");
         assert_eq!(row.size.height, px(ROW));
