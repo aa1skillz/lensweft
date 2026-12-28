@@ -158,10 +158,16 @@ impl Studio {
             let origin = Rc::new(origin);
             div()
                 .flex()
-                .flex_wrap()
+                .flex_col()
                 .gap_1()
-                .child(self.typed_json_opener(EditKind::Json, &origin, theme, cx))
-                .child(self.typed_json_opener(EditKind::Path, &origin, theme, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(self.typed_json_opener(EditKind::Json, &origin, theme, cx))
+                        .child(self.typed_json_opener(EditKind::Path, &origin, theme, cx)),
+                )
                 .children(self.saved_extract_json_destination_button(draft, theme, cx))
                 .into_any_element()
         } else {
@@ -201,8 +207,12 @@ impl Studio {
             .debug_selector(move || selector.into())
             .track_focus(kind.focus(self))
             .aria_label(label)
+            .max_w_full()
+            .min_w_0()
+            .h_auto()
+            .min_h(px(metrics::BUTTON))
             .px_2()
-            .child(label)
+            .child(div().min_w_0().whitespace_normal().child(label))
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, w, c| {
                 if event.button == MouseButton::Left
                     && !this.can_begin_typed_json(kind, &pressed, w, c)
