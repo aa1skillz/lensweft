@@ -648,8 +648,6 @@ impl Studio {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(metrics::CARD_RADIUS))
-            .overflow_hidden()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
             .when(tab == Tab::Results && self.sheet.unread, |sheet| {

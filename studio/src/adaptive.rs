@@ -2082,12 +2082,14 @@ mod tests {
                         .bounds
                         .get();
                     assert!(
-                        card.left() >= canvas.left() && card.right() <= canvas.right(),
+                        card.left() - px(1.) >= canvas.left()
+                            && card.right() + px(1.) <= canvas.right(),
                         "{width} {tab}: {card:?} in {canvas:?}"
                     );
                     assert!(matches!(s.camera, Camera::Actual));
                     if width == 1440. {
-                        assert_eq!(card.size.width, px(272.));
+                        // CanvasControl measures inside the one-pixel border.
+                        assert_eq!(card.size.width + px(2.), px(272.));
                     }
                 });
             }
