@@ -362,8 +362,10 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         settle(cx);
         press(cx, "run-list-clear");
         assert!(cx.debug_bounds("run-list-question").is_some());
-        let cancel = cx.debug_bounds("run-list-remain").unwrap();
-        assert_eq!(panel.intersect(&cancel), cancel, "{locale:?}");
+        for id in ["run-list-remove", "run-list-remain"] {
+            let control = cx.debug_bounds(id).expect(id);
+            assert_eq!(panel.intersect(&control), control, "{locale:?} {id}");
+        }
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(cx.debug_bounds("run-list-question").is_none());

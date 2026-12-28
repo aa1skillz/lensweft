@@ -1216,7 +1216,11 @@ impl Studio {
                 parts
                     .button(id, kind, words, None)
                     .debug_selector(move || id.into())
-                    .flex_none()
+                    .when_else(
+                        list.view == ListView::Settings,
+                        |button| button.flex_1().px_1(),
+                        |button| button.flex_none(),
+                    )
                     .track_focus(focus)
             };
             let [yes, no] = &list.focus.answers;
