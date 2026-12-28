@@ -932,6 +932,7 @@ fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContex
                 "{locale:?}: {selector}"
             );
         }
+        assert!(cx.debug_bounds("data-name").unwrap().size.width >= px(100.));
 
         // The shared naming controls retain their existing keyboard route in
         // the narrow presentation.
