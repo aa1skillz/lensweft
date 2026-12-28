@@ -977,7 +977,7 @@ fn check_new_value_layout(
         let bounds = cx.debug_bounds(selector).unwrap();
         assert!(
             fields.left() <= bounds.left() && bounds.right() <= fields.right(),
-            "{extent:?} {locale:?}: {selector}"
+            "{extent:?} {locale:?}: {selector} {bounds:?} exceeds {fields:?}"
         );
     }
     let focus = studio.read_with(cx, |s, c| {

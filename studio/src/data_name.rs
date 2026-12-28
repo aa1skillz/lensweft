@@ -398,16 +398,13 @@ impl Studio {
         let ask = in_memory_run::pressed(ask, cx, |s, _, c| {
             s.change_naming(|naming| naming.asked = !naming.asked, c);
         });
+        let manage = say(locale, "Manage data…", "Quản lý dữ liệu…");
         let more = parts
-            .button(
-                "data-name-more",
-                Button::Quiet,
-                say(locale, "Manage data…", "Quản lý dữ liệu…"),
-                None,
-            )
+            .action("data-name-more", Button::Quiet, manage)
             .debug_selector(|| "data-name-more".into())
-            .flex_none()
-            .track_focus(&naming.more);
+            .max_w_full()
+            .track_focus(&naming.more)
+            .child(div().min_w_0().whitespace_normal().child(manage));
         let more = in_memory_run::pressed(more, cx, |s, w, c| {
             s.leave_data_name(w, c);
             s.open_variables(w, c);
