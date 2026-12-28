@@ -393,9 +393,18 @@ impl Studio {
     }
 
     pub(super) fn cancel_add_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.data.0
-            && let Some(form) = page.port_form.take()
+        let Some(page) = self.data.0.as_mut() else {
+            return;
+        };
+        // Studio's Escape binding can dispatch before the Hero menu sees the
+        // raw key. Close the active choice first and leave the draft in place.
+        if let Some(form) = &mut page.port_form
+            && form.kind_open
         {
+            form.kind_open = false;
+            window.focus(&form.kind_focus, cx);
+            cx.notify();
+        } else if let Some(form) = page.port_form.take() {
             window.focus(&page.add_ports[form.port.index()], cx);
             cx.notify();
         }
