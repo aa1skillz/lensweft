@@ -200,7 +200,10 @@ mod log_and_wait {
             cx.debug_bounds(format!("runtime-v1-input-{}", input.as_str()).leak())
                 .is_some()
         );
-        cx.simulate_input(&"x".repeat(lensweft_runtime::portable_text::MAX_TEXT_BYTES + 1));
+        // Paste an over-limit value as one input event.
+        let invalid = "x".repeat(lensweft_runtime::portable_text::MAX_TEXT_BYTES + 1);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(invalid));
+        cx.simulate_keystrokes("ctrl-v");
         loop_draw(cx);
         click_on(cx, "runtime-v1-submit");
         assert!(
