@@ -746,18 +746,42 @@ impl Studio {
             .enumerate()
             .map(|(at, (id, name, count))| {
                 let only = at == 1;
-                parts
-                    .segment(
-                        id,
-                        format!("{name} {}", locale.quantity(count)),
-                        list.only_problems == only,
-                    )
+                let count = locale.quantity(count);
+                let selected = list.only_problems == only;
+                let choice = if tight {
+                    let (label, full_name, count_id) = if only {
+                        (
+                            say("Issues", "Vấn đề"),
+                            say("Runs with problems", "Lượt chạy có vấn đề"),
+                            "run-list-problems-count",
+                        )
+                    } else {
+                        (
+                            name,
+                            say("All runs", "Tất cả lượt chạy"),
+                            "run-list-all-count",
+                        )
+                    };
+                    parts
+                        .segment(id, label, selected)
+                        .aria_label(format!("{full_name} {count}"))
+                        .flex_auto()
+                        .gap_1()
+                        .px_1()
+                        .text_size(px(metrics::CAPTION))
+                        .child(
+                            div()
+                                .debug_selector(move || count_id.into())
+                                .flex_none()
+                                .child(count),
+                        )
+                } else {
+                    parts
+                        .segment(id, format!("{name} {count}"), selected)
+                        .flex_none()
+                };
+                choice
                     .debug_selector(move || id.into())
-                    .when_else(
-                        tight,
-                        |choice| choice.flex_auto().px_1().text_size(px(metrics::CAPTION)),
-                        |choice| choice.flex_none(),
-                    )
                     .key_context("ActivateChoice")
                     .track_focus(&list.focus.which[at])
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {

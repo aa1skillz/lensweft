@@ -313,6 +313,24 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         press(cx, "results-tab-earlier");
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
+        let names = match locale {
+            Locale::En => ["All runs 1", "Runs with problems 0"],
+            Locale::Vi => ["Tất cả lượt chạy 1", "Lượt chạy có vấn đề 0"],
+        };
+        for ((id, counter), name) in [
+            ("run-list-all", "run-list-all-count"),
+            ("run-list-problems", "run-list-problems-count"),
+        ]
+        .into_iter()
+        .zip(names)
+        {
+            let filter = cx.debug_bounds(id).expect(id);
+            let count = cx.debug_bounds(counter).expect(counter);
+            assert_eq!(panel.intersect(&filter), filter, "{locale:?} {id}");
+            assert_eq!(filter.intersect(&count), count, "{locale:?} {counter}");
+            assert!(count.size.width > px(0.), "{locale:?} {counter}");
+            assert!(says(cx, name), "{locale:?} {name}");
+        }
         let row = cx.debug_bounds("run-list-row-0").expect("visible run row");
         assert_eq!(row.size.height, px(ROW));
         let viewport = studio.read_with(cx, |s, _| {
