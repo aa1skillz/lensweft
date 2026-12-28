@@ -87,7 +87,7 @@ impl Shell {
         // At the smallest docked width, tighten the gaps to keep the full
         // Layout and zoom controls within the canvas at their normal sizes.
         if self.layout.right_navigation > 0 && self.layout.canvas.w < 160 {
-            px(2.)
+            px(0.)
         } else {
             px(footer::GAP)
         }

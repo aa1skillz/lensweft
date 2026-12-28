@@ -92,7 +92,10 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
         assert!(canvas.size.width > px(0.) && canvas.right() <= nav.left());
         assert!(nav.right() <= dock.left());
         let camera = cx.debug_bounds("designer-camera-strip").unwrap();
-        assert!(camera.left() >= canvas.left() && camera.right() <= canvas.right());
+        assert!(
+            camera.left() >= canvas.left() && camera.right() <= canvas.right(),
+            "{width}×{height}: camera {camera:?}, canvas {canvas:?}"
+        );
         let close = cx
             .debug_bounds("toggle-properties")
             .expect("hide right panel");
