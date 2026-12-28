@@ -200,16 +200,23 @@ impl Studio {
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        // The naming line keeps its own shared controls.  On a
+                        // narrow dock its action row can be wider than the
+                        // available panel, so keep the whole draft reachable
+                        // while preserving the existing focus handles.
+                        .overflow_scroll()
                         .when(width >= COMPACT_LIST, |fields| fields.px_2().py_3())
-                        .when(width < COMPACT_LIST, |fields| fields.py_2())
+                        .when(width < COMPACT_LIST, |fields| {
+                            fields.px_1().py_2().w_full().min_w_0()
+                        })
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_2()
                                 .min_w_0()
-                                .max_w(px(540.))
+                                .w_full()
+                                .when(width >= COMPACT_LIST, |content| content.max_w(px(540.)))
                                 .child(
                                     div()
                                         .px_2()
