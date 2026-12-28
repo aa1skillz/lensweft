@@ -105,7 +105,9 @@ mod log_and_wait {
         click_on(cx, "lower-data");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order count");
-        cx.simulate_keystrokes("tab down end up enter");
+        cx.simulate_keystrokes("tab down");
+        loop_draw(cx);
+        cx.simulate_keystrokes("end up enter");
         cx.executor().advance_clock(Duration::from_millis(400));
         loop_draw(cx);
 
@@ -150,6 +152,24 @@ mod log_and_wait {
             assert_eq!((&*input.name, input.scope), ("Order count", Scope::Input));
             assert_eq!(draft.editor().undo_depth(), 1);
         });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order-count.lwflow");
+        cx.simulate_keystrokes("ctrl-shift-s");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        loop_draw(cx);
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        loop_draw(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let [input] = draft.document().variables() else {
+                panic!("the reopened workflow must declare one input");
+            };
+            assert_eq!(draft.path(), Some(path.canonicalize().unwrap().as_path()));
+            assert_eq!(input.ty, Scalar::Integer);
+            assert_eq!(draft.document().saved_value(&input.id), None);
+            assert!(!draft.editor().can_undo());
+        });
     }
 
     #[gpui::test]
@@ -169,6 +189,39 @@ mod log_and_wait {
             popup,
             "popup {popup:?}, form {form:?}"
         );
+
+        cx.simulate_resize(size(px(640.), px(380.)));
+        loop_draw(cx);
+        let form = cx.debug_bounds("data-port-form").unwrap();
+        let popup = cx.debug_bounds("dropdown-menu").unwrap();
+        assert_eq!(form.intersect(&popup), popup);
+        let first = cx.debug_bounds("data-port-kind-0").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: popup.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        loop_draw(cx);
+        assert!(cx.debug_bounds("data-port-kind-0").unwrap().top() < first.top());
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+        cx.simulate_keystrokes("home");
+        loop_draw(cx);
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-0").unwrap().center()));
+
+        let dismiss = cx.debug_bounds("data-port-cancel").unwrap().center();
+        assert!(!popup.contains(&dismiss));
+        click_on(cx, "data-port-cancel");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        assert!(cx.debug_bounds("dropdown-menu").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.simulate_keystrokes("down end enter");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        assert!(cx.debug_bounds("dropdown-menu").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
     }
 
     #[gpui::test]
@@ -527,7 +580,9 @@ mod log_and_wait {
                 studio.update_in(cx, |s, w, c| {
                     assert!(s.workbench.focus);
                     assert!(w.focused(c).unwrap().is_rendered(w));
-                    assert!(s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c));
+                    assert!(
+                        s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c)
+                    );
                 });
                 click_on(cx, "lower-results");
                 assert!(cx.debug_bounds("run-log-entry-1").is_some());
