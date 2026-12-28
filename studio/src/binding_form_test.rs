@@ -2207,6 +2207,130 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
     }
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let mut wire = dv21_trim_fixture(&studio, cx);
+    wire["variables"][0]["name"] = json!("Customer label");
+    wire["variables"][1]["name"] = json!("Customer label from international orders");
+    wire["variables"][2]["name"] = json!("Clean label");
+    wire["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"left","name":"Left","scope":"output","type":"Text"}),
+        json!({"id":"right","name":"Right","scope":"output","type":"Text"}),
+    ]);
+    let steps = wire["body"].as_array_mut().unwrap();
+    for (id, output) in [("first", "left"), ("second", "right")] {
+        let mut step = steps[0].clone();
+        step["id"] = json!(id);
+        step["action"] = json!("text.replace");
+        step["outputs"]["text"] = json!(output);
+        step["inputs"]["from"] = json!({"kind":"literal","value":{"type":"Text","value":"0007"}});
+        step["inputs"]["to"] = json!({"kind":"literal","value":{"type":"Text","value":"done"}});
+        steps.push(step);
+    }
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable Text batch");
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(workflow);
+        draft.select_view(View::Steps);
+        s.locale = Locale::En;
+        s.apply_theme(true, c);
+        s.replace_document(
+            Document::Editable(Box::new(draft)),
+            "Text keyboard batch",
+            w,
+            c,
+        );
+        w.activate_window();
+    });
+    let show_properties = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+        });
+        settle(cx);
+    };
+    show_properties(cx);
+    dv21_click(cx, "steps-title-second");
+    show_properties(cx);
+    let first_step = cx.debug_bounds("steps-title-first").unwrap().center();
+    cx.simulate_click(
+        first_step,
+        gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    show_properties(cx);
+    let before = snapshot(&studio, cx);
+    dv21_click(cx, "shared-field-0");
+    dv21_click(cx, "ea-text-mode-0");
+    cx.simulate_keystrokes("tab tab");
+    dv21_check_focus(&studio, cx, |s, app| {
+        dv21_form(s)
+            .destination_filter
+            .as_ref()
+            .unwrap()
+            .input
+            .focus_handle(app)
+    });
+    cx.simulate_resize(size(px(640.), px(320.)));
+    settle(cx);
+    let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    settle(cx);
+    cx.simulate_input("clean");
+    settle(cx);
+    assert!(cx.debug_bounds("binding-source-match-trimmed").is_some());
+    let trimmed_focus = studio.read_with(cx, |s, app| {
+        let form = dv21_form(s);
+        let filter = form.destination_filter.as_ref().unwrap();
+        let index = form.rows[0]
+            .choices
+            .iter()
+            .position(|(id, _)| id.as_str() == "trimmed")
+            .unwrap();
+        let _ = app;
+        filter.result_focus[index].clone()
+    });
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    dv21_check_focus(&studio, cx, |_| trimmed_focus.clone());
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        let form = dv21_form(s);
+        assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "trimmed");
+    });
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "keyboard staging is non-mutating"
+    );
+}
+
 fn dv21_mode_copy(cx: &mut VisualTestContext, text: &str) {
     cx.update(|window, _| {
         let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
