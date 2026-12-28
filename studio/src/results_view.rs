@@ -654,8 +654,8 @@ impl Studio {
                                     narrow_output,
                                     |name| name.w_full().truncate(),
                                     |name| {
-                                        name.whitespace_normal()
-                                            .line_clamp(if compact { 1 } else { 2 })
+                                        let lines = if compact { 1 } else { 2 };
+                                        name.whitespace_normal().line_clamp(lines)
                                     },
                                 )
                                 .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))

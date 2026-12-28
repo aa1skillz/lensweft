@@ -2578,10 +2578,10 @@ mod tests {
                             let focused = tree["gpui_focus"].as_str().unwrap();
                             let label = &tree["nodes"][focused]["aria"];
                             assert_eq!(label["role"], "ListItem");
-                            assert!(label["label"]
+                            let caption = label["label"]
                                 .as_str()
-                                .and_then(|label| label.strip_prefix(name))
-                                .is_some_and(|caption| caption.starts_with(", ")));
+                                .and_then(|label| label.strip_prefix(name));
+                            assert!(caption.is_some_and(|caption| caption.starts_with(", ")));
                         });
                     }
                 }
