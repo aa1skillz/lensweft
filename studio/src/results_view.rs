@@ -728,9 +728,16 @@ impl Studio {
                 stacked,
                 |list| {
                     list.w_full().min_h_0().border_b_1().when_else(
-                        compact,
+                        compact || self.last_height < crate::workbench::m::SHORT_H,
                         // Leave room for the viewer while keeping one full row scrollable.
-                        |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
+                        |list| {
+                            let (item, padding) = if compact {
+                                (COMPACT_ITEM, metrics::SPACE_4)
+                            } else {
+                                (ITEM, metrics::SPACE_8)
+                            };
+                            list.max_h(px(item + 2. * padding + 1.))
+                        },
                         |list| list.max_h(relative(0.42)),
                     )
                 },

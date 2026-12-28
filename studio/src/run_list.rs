@@ -489,6 +489,7 @@ impl Studio {
         let Some(list) = &mut self.run_list else {
             return;
         };
+        list.clearing = false;
         list.reading_details = true;
         list.details.set_offset(Default::default());
         window.focus(&list.focus.details, cx);
@@ -808,8 +809,13 @@ impl Studio {
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
                     .role(Role::Status)
-                    .when(narrow && comparison, |line| {
-                        line.truncate().tooltip(commands::tip(theme, &why))
+                    .when(narrow, |line| {
+                        line.when_else(
+                            comparison,
+                            |line| line.truncate(),
+                            |line| line.line_clamp(2),
+                        )
+                        .tooltip(commands::tip(theme, &why))
                     })
                     .aria_label(why)
                     .flex_none()
@@ -867,9 +873,13 @@ impl Studio {
             .when_else(
                 compact,
                 |row| {
-                    row.px_2()
-                        .gap_2()
-                        .child(cell(64.).child(say("When", "Thời điểm")))
+                    row.px_2().gap_2().child(
+                        div()
+                            .w(px(64.))
+                            .min_w_0()
+                            .truncate()
+                            .child(say("When", "Thời điểm")),
+                    )
                 },
                 |row| {
                     row.child(cell(84.).child(say("Day", "Ngày")))
@@ -891,7 +901,11 @@ impl Studio {
             .when(with_time, |row| {
                 row.child(number(84.).child(say("Took", "Chạy trong")))
             })
-            .child(in_memory_run::pressed(details, cx, Self::open_run_details));
+            .child(in_memory_run::pressed(
+                details.flex_none(),
+                cx,
+                Self::open_run_details,
+            ));
         let (runs, chosen) = (list.runs.clone(), list.chosen);
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
