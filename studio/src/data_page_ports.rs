@@ -224,6 +224,17 @@ fn output_name(document: &WorkflowDocument, base: &str) -> String {
 }
 
 impl Studio {
+    #[cfg(test)]
+    pub(in crate::studio) fn add_port_type_test_state(&self) -> (Scalar, bool, bool) {
+        let form = self
+            .data
+            .0
+            .as_ref()
+            .and_then(|page| page.port_form.as_ref())
+            .expect("the Data port form should be open");
+        (form.ty, form.kind_open, form.default.is_some())
+    }
+
     pub(super) fn add_port_button(
         &self,
         page: &Page,

@@ -38,6 +38,64 @@ mod log_and_wait {
     }
 
     #[gpui::test]
+    fn mouse_picking_a_data_input_type_keeps_the_default_unset(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Order");
+        loop_draw(cx);
+
+        let state = |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
+        let pick = |cx: &mut VisualTestContext, selector, before, after| {
+            click_on(cx, "data-port-type-select");
+            cx.executor().advance_clock(Duration::from_millis(400));
+            loop_draw(cx);
+            assert_eq!(state(cx), (before, true, false));
+            let at = cx.debug_bounds(selector).unwrap().center();
+            if selector == "data-port-kind-0" {
+                let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+                assert!(
+                    checkbox.contains(&at),
+                    "the Text option click at {at:?} should cover the checkbox at {checkbox:?}"
+                );
+            }
+
+            cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+            assert_eq!(state(cx), (before, true, false), "press on {selector}");
+            cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+            cx.executor().advance_clock(Duration::from_millis(400));
+            loop_draw(cx);
+            assert_eq!(
+                state(cx),
+                (after, false, false),
+                "releasing {selector} should pick {after:?} with the default still unset"
+            );
+            assert!(cx.debug_bounds("data-port-kind-0").is_none());
+            assert!(cx.debug_bounds("data-port-default-value").is_none());
+        };
+
+        pick(cx, "data-port-kind-5", Scalar::Text, Scalar::Integer);
+        pick(cx, "data-port-kind-0", Scalar::Integer, Scalar::Text);
+        pick(cx, "data-port-kind-0", Scalar::Text, Scalar::Text);
+        click_on(cx, "data-port-apply");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let [input] = draft.document().variables() else {
+                panic!("Data should declare one input");
+            };
+            assert_eq!(
+                (&*input.name, input.scope, input.ty),
+                ("Order", Scope::Input, Scalar::Text)
+            );
+            assert_eq!(draft.document().saved_value(&input.id), None);
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+    }
+
+    #[gpui::test]
     fn log_uses_a_reopened_input_default_and_refuses_an_invalid_replacement(
         app: &mut TestAppContext,
     ) {
