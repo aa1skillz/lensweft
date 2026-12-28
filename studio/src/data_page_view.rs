@@ -187,6 +187,9 @@ impl Studio {
         if let Some(form) = self.data_new_line(page, theme, cx) {
             let title = say(locale, "New value", "Thêm giá trị");
             let parts = Parts::new(theme, Density::Comfortable);
+            // Manage data saves the rendered opener as its return target.
+            let mut return_focus = page.new.clone();
+            return_focus.tab_stop = false;
             return Some(root().child(
                 div()
                     .id("data-new-fields")
@@ -212,6 +215,7 @@ impl Studio {
                                         parts
                                             .heading(title)
                                             .id("data-new-heading")
+                                            .track_focus(&return_focus)
                                             .role(Role::Heading)
                                             .aria_level(2)
                                             .aria_label(title),

@@ -181,6 +181,23 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
 }
 
 #[gpui::test]
+fn closing_manage_data_from_new_value_restores_the_new_value_button(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 480.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    click(cx, "data-name-more");
+    assert!(studio.read_with(cx, |s, _| s.variables.is_some()));
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    cx.update(|w, c| {
+        let page = studio.read(c).data.0.as_ref().unwrap();
+        assert!(page.new.is_rendered(w) && page.new.is_focused(w));
+    });
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-new-line").is_some());
+}
+
+#[gpui::test]
 fn file_data_opens_and_reveals_the_dock_after_check(app: &mut TestAppContext) {
     for focus in [false, true] {
         let (studio, cx) = mount(app, (640., 512.));
