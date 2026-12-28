@@ -7150,20 +7150,6 @@ impl Studio {
                         Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
                     }));
                 }
-                if matches!(mode, FormMode::All)
-                    && prior_text_picker::operand(entry, f)
-                    && let Some(Input::Variable(id)) = current.and_then(|saved| saved.inputs.get(f.key))
-                    && !row.choices.iter().any(|(choice, _)| choice == id)
-                    && let Some(variable) = prior_text_picker::saved_incumbent(draft, entry, f, id)
-                {
-                    let caption = variable_label(variable, &names);
-                    let origin = if prior_text_picker::loop_item(draft, id) {
-                        prior_text_picker::LOOP_ITEM
-                    } else {
-                        prior_text_picker::RESULT
-                    };
-                    row.choices.push((id.clone(), format!("{caption} · {}", locale.label(origin))));
-                }
                 if current.is_some()
                     && !batch
                     && matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
@@ -7178,6 +7164,19 @@ impl Studio {
                             row.index = row.options.len() + row.choices.len();
                         }
                     }
+                }
+                if prior_text_picker::operand(entry, f)
+                    && let Some(Input::Variable(id)) = current.and_then(|saved| saved.inputs.get(f.key))
+                    && !row.choices.iter().any(|(choice, _)| choice == id)
+                    && let Some(variable) = prior_text_picker::saved_incumbent(draft, entry, f, id, batch)
+                {
+                    let caption = variable_label(variable, &names);
+                    let origin = if prior_text_picker::loop_item(draft, id) {
+                        prior_text_picker::LOOP_ITEM
+                    } else {
+                        prior_text_picker::RESULT
+                    };
+                    row.choices.push((id.clone(), format!("{caption} · {}", locale.label(origin))));
                 }
                 if f.role == FieldRole::Output {
                     // A loop writes its own item, so no step may write there.
@@ -7747,15 +7746,14 @@ impl Studio {
         if rows.is_empty() {
             return;
         }
-        let loses_text_reference = matches!(mode, FormMode::All)
-            && current.is_some_and(|saved| {
-                rows.iter()
-                    .filter(|row| prior_text_picker::operand(entry, row.field))
-                    .any(|row| {
-                        matches!(saved.inputs.get(row.field.key), Some(Input::Variable(id))
+        let loses_text_reference = current.is_some_and(|saved| {
+            rows.iter()
+                .filter(|row| prior_text_picker::operand(entry, row.field))
+                .any(|row| {
+                    matches!(saved.inputs.get(row.field.key), Some(Input::Variable(id))
                         if row.selected().is_none_or(|(selected, _)| selected != id))
-                    })
-            });
+                })
+        });
         if loses_text_reference
             || (saved_all
                 && !current.is_some_and(|saved| saved_all::holds(&rows, saved, locale, cx)))

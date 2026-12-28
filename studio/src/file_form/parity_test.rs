@@ -422,7 +422,11 @@ fn replace_to_without_workflow_inputs(app: &mut TestAppContext, batch: bool) {
         select_step(cx, "steps-title-second", true);
     }
     let before = snapshot(&studio, cx);
-    let edit = if batch { "shared-field-2" } else { "file-edit-2" };
+    let edit = if batch {
+        "shared-field-2"
+    } else {
+        "file-edit-2"
+    };
     dv21_click(cx, edit);
     dv21_click(cx, "commit-insert");
     assert!(

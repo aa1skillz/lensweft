@@ -23,30 +23,36 @@ pub(super) fn operand(entry: &Entry, field: &Field) -> bool {
             .any(|canonical| std::ptr::eq(canonical, field))
 }
 
-/// Edit All must be able to round-trip a saved reference even when the
+/// A saved reference must be valid at every target, even when the
 /// ordinary choice list offers only workflow Inputs.
 pub(super) fn saved_incumbent<'a>(
     draft: &'a Draft,
     entry: &Entry,
     field: &Field,
     id: &Id,
+    batch: bool,
 ) -> Option<&'a Variable> {
     let document = draft.document();
-    let target = PriorTextTarget::Saved {
-        workflow: document.id(),
-        revision: document.revision(),
-        node: draft.selected.as_ref()?,
+    let eligible = |node| {
+        let target = PriorTextTarget::Saved {
+            workflow: document.id(),
+            revision: document.revision(),
+            node,
+        };
+        draft
+            .editor()
+            .prior_produced_text_sources(target, entry.id, entry.version, field, None)
+            .is_ok_and(|sources| sources.contains(&id))
     };
-    let outputs = draft
-        .editor()
-        .prior_produced_text_sources(target, entry.id, entry.version, field, None)
-        .ok()?;
-    outputs.contains(&id).then(|| {
-        document
-            .variables()
-            .iter()
-            .find(|variable| &variable.id == id)
-    })?
+    if !eligible(draft.selected.as_ref()?)
+        || (batch && !draft.additional_steps.iter().all(eligible))
+    {
+        return None;
+    }
+    document
+        .variables()
+        .iter()
+        .find(|variable| &variable.id == id)
 }
 
 pub(super) fn staged_destination(form: &BindingForm) -> Option<&Id> {
