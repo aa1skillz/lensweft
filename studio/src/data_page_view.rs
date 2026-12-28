@@ -184,6 +184,55 @@ impl Studio {
         if let Some(form) = &page.port_form {
             return Some(root().child(self.add_port_view(form, width, theme, cx)));
         }
+        if let Some(form) = self.data_new_line(page, theme, cx) {
+            let title = say(locale, "New value", "Thêm giá trị");
+            let parts = Parts::new(theme, Density::Comfortable);
+            return Some(root().child(
+                div()
+                    .id("data-new-fields")
+                    .debug_selector(|| "data-new-fields".into())
+                    .track_focus(&page.list_focus)
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .py_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .min_w_0()
+                            .max_w(px(540.))
+                            .child(
+                                div()
+                                    .px_2()
+                                    .child(
+                                        parts
+                                            .heading(title)
+                                            .id("data-new-heading")
+                                            .role(Role::Heading)
+                                            .aria_level(2)
+                                            .aria_label(title),
+                                    )
+                                    .child(parts.note(say(
+                                        locale,
+                                        "Name a value for steps to use. Select “I provide it” to make it an input.",
+                                        "Đặt tên cho giá trị dùng trong các bước. Chọn “Tôi nhập” để tạo đầu vào.",
+                                    )))
+                                    .child(
+                                        div().pt_3().font_weight(FontWeight::MEDIUM).child(say(
+                                            locale,
+                                            "Value name",
+                                            "Tên giá trị",
+                                        )),
+                                    ),
+                            )
+                            .child(form),
+                    ),
+            ));
+        }
         let pane = |at: usize, id: &'static str| {
             div()
                 .id(id)
@@ -202,7 +251,7 @@ impl Studio {
             .iter()
             .copied()
             .find(|variable| Some(&variable.id) == page.chosen.as_ref());
-        let detail = page.detail && !page.naming.as_ref().is_some_and(name::Naming::is_new);
+        let detail = page.detail;
         let list = (!narrow || !detail || shown.is_none()).then(|| {
             div()
                 .id("data-list-region")
@@ -225,7 +274,6 @@ impl Studio {
                         .border_color(rgb(theme.border))
                 })
                 .child(self.data_head(page, theme, cx))
-                .children(self.data_new_line(page, theme, cx))
                 .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
         });
         let one = shown.filter(|_| !narrow || detail).map(|variable| {
@@ -289,11 +337,12 @@ impl Studio {
         let manage = parts
             .button(
                 "data-manage",
-                Button::Icon,
+                Button::Quiet,
                 say(locale, "Manage data…", "Quản lý dữ liệu…"),
                 Some(Icon::Settings),
             )
             .debug_selector(|| "data-manage".into())
+            .flex_none()
             .track_focus(&page.manage)
             .text_color(rgb(theme.muted));
         div()
@@ -326,8 +375,10 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_1()
                     .child(new)
                     .when(page.naming.is_none(), |actions| {
                         actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
@@ -381,8 +432,13 @@ impl Studio {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(locale.quantity(count));
-            let section = div()
+                .when(port.is_some(), |label| {
+                    label
+                        .text_size(px(metrics::BODY))
+                        .text_color(rgb(theme.ink))
+                })
+                .child(Parts::new(theme, Density::Compact).caption(locale.quantity(count)));
+            let header = div()
                 .id(words)
                 .flex()
                 .flex_none()
@@ -390,9 +446,19 @@ impl Studio {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_2()
                 .min_h(px(metrics::ROW_COMPACT))
                 .child(label)
+                .when_some(port, |section, port| {
+                    section.when(page.naming.is_none(), |section| {
+                        section.child(self.add_port_button(page, port, theme, cx))
+                    })
+                });
+            let section = div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .px_2()
+                .child(header)
                 .when_some(port, |section, port| {
                     let id = match port {
                         ports::Port::Input => "data-inputs-section",
@@ -400,9 +466,9 @@ impl Studio {
                     };
                     section
                         .debug_selector(move || id.into())
-                        .when(page.naming.is_none(), |section| {
-                            section.child(self.add_port_button(page, port, theme, cx))
-                        })
+                        .pt_2()
+                        .pb_1()
+                        .child(Parts::new(theme, Density::Compact).note(port.purpose(locale)))
                 });
             list = list.child(section);
             for (offset, &variable) in all[at..at + count].iter().enumerate() {

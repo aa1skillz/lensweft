@@ -824,6 +824,14 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
         let before = named(&studio, cx);
         click(cx, "data-new");
         assert!(cx.debug_bounds("data-new-line").is_some(), "{extent:?}");
+        let fields = cx.debug_bounds("data-new-fields").unwrap();
+        let name = cx.debug_bounds("data-name").unwrap();
+        assert_eq!(fields.intersect(&name), name);
+        for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+            let action = cx.debug_bounds(selector).unwrap();
+            assert_eq!(fields.intersect(&action), action, "{extent:?}: {selector}");
+        }
+        assert!(cx.debug_bounds("data-new").is_none());
         // Escape takes the line away and nothing else.
         keys(cx, "escape");
         assert!(
@@ -1184,6 +1192,44 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         let remove = cx.debug_bounds("data-delete-port").unwrap();
         assert!(title.size.height > px(metrics::TITLE_LINE));
         assert!(title.bottom() < remove.top());
+    }
+}
+
+#[gpui::test]
+fn data_page_port_forms_name_the_value_and_keep_actions_in_the_dock(app: &mut TestAppContext) {
+    for (locale, input_name, output_name) in [
+        (Locale::En, "Input name", "Output name"),
+        (Locale::Vi, "Tên đầu vào", "Tên đầu ra"),
+    ] {
+        let (studio, cx) = mount(app, (640., 480.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        for (selector, name) in [
+            ("data-add-input", input_name),
+            ("data-add-output", output_name),
+        ] {
+            click(cx, selector);
+            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let fields = cx.debug_bounds("data-port-fields").unwrap();
+            let label_and_field = cx.debug_bounds("data-port-name").unwrap();
+            let heading = cx.debug_bounds("data-port-heading").unwrap();
+            assert!(canvas.right() <= dock.left() && canvas.size.width > px(0.));
+            assert!(heading.bottom() < label_and_field.top());
+            assert_eq!(fields.intersect(&label_and_field), label_and_field);
+            assert!(says(cx, name));
+            for selector in ["data-port-apply", "data-port-cancel"] {
+                let button = cx.debug_bounds(selector).unwrap();
+                assert_eq!(dock.intersect(&button), button);
+                assert!(button.top() >= fields.bottom());
+            }
+            keys(cx, "escape");
+            assert!(cx.debug_bounds("data-port-form").is_none());
+        }
     }
 }
 

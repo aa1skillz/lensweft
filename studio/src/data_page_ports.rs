@@ -42,6 +42,28 @@ impl Port {
         }
     }
 
+    pub(super) fn purpose(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Input => say(
+                locale,
+                "Values supplied to the workflow.",
+                "Giá trị cung cấp cho quy trình.",
+            ),
+            Self::Output => say(
+                locale,
+                "Results returned by the workflow.",
+                "Kết quả do quy trình trả về.",
+            ),
+        }
+    }
+
+    fn name_label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Input => say(locale, "Input name", "Tên đầu vào"),
+            Self::Output => say(locale, "Output name", "Tên đầu ra"),
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Self::Input => 0,
@@ -210,8 +232,9 @@ impl Studio {
         };
         let label = port.title(self.locale);
         let button = Parts::new(theme, Density::Compact)
-            .button(id, Button::Quiet, label, Some(Icon::Plus))
+            .button(id, Button::Secondary, label, Some(Icon::Plus))
             .aria_label(label)
+            .aria_description(port.purpose(self.locale))
             .flex_none()
             .debug_selector(move || id.into())
             .track_focus(&page.add_ports[port.index()]);
@@ -231,7 +254,7 @@ impl Studio {
             return;
         };
         let locale = self.locale;
-        let label = locale.label(Msg::VariableName);
+        let label = port.name_label(locale);
         let suggested = match port {
             Port::Input => String::new(),
             Port::Output => output_name(draft.document(), say(locale, "Output", "Đầu ra")),
@@ -483,7 +506,23 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = self.locale;
         let p = Parts::new(theme, Density::Compact);
-        let label = locale.label(Msg::VariableName);
+        let label = form.port.name_label(locale);
+        let heading = match form.port {
+            Port::Input => say(locale, "New workflow input", "Đầu vào mới của quy trình"),
+            Port::Output => say(locale, "New workflow output", "Đầu ra mới của quy trình"),
+        };
+        let purpose = match form.port {
+            Port::Input => say(
+                locale,
+                "Provide a value that steps can use.",
+                "Cung cấp giá trị để các bước sử dụng.",
+            ),
+            Port::Output => say(
+                locale,
+                "Choose this output as the destination of a step.",
+                "Chọn đầu ra này làm đích của một bước.",
+            ),
+        };
         let name = form.name.input.read(cx).value();
         let scale = cx.text_scale_factor().clamp(1., 2.25);
         let field_width = (width - 32.).min(540.);
@@ -527,19 +566,6 @@ impl Studio {
                         }
                     })
                 });
-        let help = match form.port {
-            Port::Output => say(
-                locale,
-                "Choose this output as the destination of a step.",
-                "Chọn đầu ra này làm đích của một bước.",
-            ),
-            Port::Input if form.default.is_some() => say(
-                locale,
-                "The default is saved in the workflow file.",
-                "Giá trị mặc định được lưu trong tệp quy trình.",
-            ),
-            Port::Input => input_source(form.ty, locale),
-        };
         let apply = p
             .button(
                 "data-port-apply",
@@ -548,6 +574,7 @@ impl Studio {
                 None,
             )
             .debug_selector(|| "data-port-apply".into())
+            .flex_none()
             .track_focus(&form.apply);
         let cancel = p
             .button(
@@ -556,6 +583,8 @@ impl Studio {
                 locale.label(Msg::Cancel),
                 None,
             )
+            .debug_selector(|| "data-port-cancel".into())
+            .flex_none()
             .track_focus(&form.cancel);
         let error = form.refusal.map(|msg| locale.label(msg));
         div()
@@ -564,8 +593,8 @@ impl Studio {
             .key_context("StepName")
             .track_focus(&form.group)
             .role(Role::Group)
-            .aria_label(form.port.title(locale))
-            .aria_description(help)
+            .aria_label(heading)
+            .aria_description(purpose)
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -576,6 +605,7 @@ impl Studio {
             .child(
                 div()
                     .id("data-port-fields")
+                    .debug_selector(|| "data-port-fields".into())
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -588,7 +618,21 @@ impl Studio {
                             .w_full()
                             .max_w(px(540.))
                             .when(width < 420., |fields| fields.gap_2())
-                            .child(p.heading(form.port.title(locale)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        p.heading(heading)
+                                            .id("data-port-heading")
+                                            .debug_selector(|| "data-port-heading".into())
+                                            .role(Role::Heading)
+                                            .aria_level(2)
+                                            .aria_label(heading),
+                                    )
+                                    .child(p.note(purpose)),
+                            )
                             .child(
                                 p.state(error.map_or(State::Rest, State::Error))
                                     .field_group(
@@ -597,6 +641,7 @@ impl Studio {
                                         form.name.input.clone(),
                                         None,
                                     )
+                                    .debug_selector(|| "data-port-name".into())
                                     .when(show_full_name, |field| {
                                         field.child(
                                             p.note(name.to_owned())
@@ -608,13 +653,16 @@ impl Studio {
                             .child(
                                 p.field_group(
                                     "data-port-type",
-                                    say(locale, "Type", "Kiểu"),
-                                    p.segments("data-port-types", say(locale, "Type", "Kiểu"))
-                                        .flex_wrap()
-                                        .children(choices),
-                                    (!matches!(form.port, Port::Input)
-                                        || !SavedValue::TYPES.contains(&form.ty))
-                                    .then(|| help.into()),
+                                    say(locale, "Value type", "Kiểu giá trị"),
+                                    p.segments(
+                                        "data-port-types",
+                                        say(locale, "Value type", "Kiểu giá trị"),
+                                    )
+                                    .flex_wrap()
+                                    .children(choices),
+                                    (matches!(form.port, Port::Input)
+                                        && !SavedValue::TYPES.contains(&form.ty))
+                                    .then(|| input_source(form.ty, locale).into()),
                                 ),
                             )
                             .when(
@@ -629,6 +677,7 @@ impl Studio {
                     .flex()
                     .flex_none()
                     .flex_wrap()
+                    .justify_end()
                     .gap_2()
                     .border_t_1()
                     .border_color(rgb(theme.border))
@@ -725,7 +774,17 @@ impl Studio {
                         .children(choices),
                 )
                 .children(field),
-            (form.default.is_none()).then(|| input_source(form.ty, locale).into()),
+            Some(
+                match &form.default {
+                    None => input_source(form.ty, locale),
+                    Some(_) => say(
+                        locale,
+                        "The default is saved in the workflow file.",
+                        "Giá trị mặc định được lưu trong tệp quy trình.",
+                    ),
+                }
+                .into(),
+            ),
         )
     }
 
