@@ -486,7 +486,7 @@ impl Studio {
                                 line.flex_1()
                             }
                         })
-                        .child(self.run_outcome(results, theme))
+                        .child(self.run_outcome(results, compact, theme))
                         .when(results.page == results::Page::Results, |line| {
                             line.children(self.selection_pin(theme, cx))
                         }),

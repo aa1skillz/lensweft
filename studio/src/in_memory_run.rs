@@ -2540,6 +2540,33 @@ mod tests {
                     "{locale:?} {width}x{height}: expected a full result line, got {visible:?} of {value:?}; \
                      reading {reading:?}, viewer {viewer:?}, dock {dock:?}"
                 );
+                if width == 352. {
+                    let status = test.debug_bounds("run-results-status").unwrap();
+                    let pin = test.debug_bounds("lower-follow").unwrap();
+                    assert!(status.right() <= pin.left() && pin.right() <= dock.right());
+                    let normalized = "run-results-output-normalized_label";
+                    let trimmed = "run-results-output-trimmed_label";
+                    let (next, back) = if test.debug_bounds(trimmed).unwrap().top()
+                        < test.debug_bounds(normalized).unwrap().top()
+                    {
+                        ("up", "down")
+                    } else {
+                        ("down", "up")
+                    };
+                    for (key, selector, text) in [
+                        (next, trimmed, "Đơn/2026/08"),
+                        (back, normalized, "Đơn-2026-08"),
+                    ] {
+                        test.simulate_keystrokes(key);
+                        draw(test);
+                        let list = test.debug_bounds("results-list").unwrap();
+                        let row = test.debug_bounds(selector).unwrap();
+                        assert_eq!(list.intersect(&row), row, "{locale:?}: {selector}");
+                        assert!(
+                            test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+                        );
+                    }
+                }
                 assert!(
                     test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
                 );

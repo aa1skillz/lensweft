@@ -248,11 +248,26 @@ impl Results {
 
 impl Studio {
     /// The outcome of the run, beside the tabs.
-    pub(in crate::studio) fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
+    pub(in crate::studio) fn run_outcome(
+        &self,
+        results: &Results,
+        compact: bool,
+        theme: Theme,
+    ) -> Div {
         let locale = self.locale;
         let status = results.status();
+        let (font, line, gap) = if compact {
+            (metrics::CAPTION, metrics::CAPTION_LINE, metrics::SPACE_4)
+        } else {
+            (metrics::TITLE, metrics::TITLE_LINE, 10.)
+        };
         if self.run_goes_on() {
             let heading = locale.label(Msg::Source("Running again…", "Đang chạy lại…"));
+            let title = if compact {
+                ExecutionStatus::Running.label(locale)
+            } else {
+                heading
+            };
             let mark = if self.run_progress_shows() {
                 div()
                     .debug_selector(|| "run-results-spinner".into())
@@ -270,7 +285,7 @@ impl Studio {
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(gap))
                 .child(mark)
                 .child(
                     div()
@@ -278,12 +293,15 @@ impl Studio {
                         .debug_selector(|| "run-results-running".into())
                         .role(Role::Status)
                         .aria_label(heading)
+                        .when(compact, |words| {
+                            words.tooltip(rail::status_tip(theme, heading))
+                        })
                         .min_w_0()
                         .truncate()
-                        .text_size(px(metrics::TITLE))
-                        .line_height(px(metrics::TITLE_LINE))
+                        .text_size(px(font))
+                        .line_height(px(line))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(heading),
+                        .child(title),
                 );
         }
         let mut heading = results.heading(locale);
@@ -316,12 +334,21 @@ impl Studio {
             Some(old) => format!("{heading}. {old}"),
             None => heading.clone(),
         };
+        let title = if !compact {
+            heading
+        } else if status == ExecutionStatus::BusinessException {
+            locale
+                .label(Msg::Source("Business exception", "Ngoại lệ nghiệp vụ"))
+                .to_owned()
+        } else {
+            status.label(locale).to_owned()
+        };
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(10.))
+            .gap(px(gap))
             .child(if went_on {
                 disc(Icon::Warning, theme.warning)
             } else {
@@ -332,15 +359,18 @@ impl Studio {
                     .id("run-results-status")
                     .debug_selector(|| "run-results-status".into())
                     .role(Role::Status)
+                    .when(compact, |words| {
+                        words.flex_1().tooltip(rail::status_tip(theme, &spoken))
+                    })
                     .aria_label(spoken)
                     .min_w_0()
                     .child(
                         div()
                             .line_clamp(2)
-                            .text_size(px(metrics::TITLE))
-                            .line_height(px(metrics::TITLE_LINE))
+                            .text_size(px(font))
+                            .line_height(px(line))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(heading),
+                            .child(title),
                     )
                     .when_some(old, |words, old| {
                         words.child(
