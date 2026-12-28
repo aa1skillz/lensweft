@@ -72,8 +72,35 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         };
         install(test, source("original"));
         wait_for(test, "run-export-copy");
-        // The report focuses its grid. Reverse Tab reaches the toolbar
-        // before cycling through the canvas and the rest of the window.
+        // Both export controls must be reachable moving forward from Results,
+        // before focus leaves the dock.
+        test.update(|w, c| w.focus(&studio.read(c).sheet.tabs[1].clone(), c));
+        let mut save_seen = false;
+        for _ in 0..12 {
+            test.simulate_keystrokes("tab");
+            test.run_until_parked();
+            let (in_dock, save, copy) = test.update(|w, c| {
+                let s = studio.read(c);
+                (
+                    s.panel_focus[Panel::Properties as usize].contains_focused(w, c),
+                    results::tests::save_button(s).is_focused(w),
+                    results::tests::copy_button(s).is_focused(w),
+                )
+            });
+            assert!(
+                in_dock,
+                "Tab left Results before reaching export in {locale:?}"
+            );
+            save_seen |= save;
+            if copy {
+                break;
+            }
+        }
+        assert!(
+            save_seen
+                && test.update(|w, c| results::tests::copy_button(studio.read(c)).is_focused(w))
+        );
+        // Reverse Tab also reaches the toolbar after returning from a dialog.
         let tab_to = |test: &mut VisualTestContext, selector, button: results::tests::Button| {
             let toolbar = test.debug_bounds("result-viewer").unwrap();
             let bounds = test.debug_bounds(selector).expect(selector);
@@ -117,7 +144,10 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             assert!(tree.contains(save_label));
         });
         let rows = test.debug_bounds("result-rows").unwrap();
-        assert!(rows.size.height > px(36.), "a heading and a row of {rows:?}");
+        assert!(
+            rows.size.height > px(36.),
+            "a heading and a row of {rows:?}"
+        );
         tab_to(test, "run-export-copy", results::tests::copy_button);
         enter(test);
         test.update(|_, c| {

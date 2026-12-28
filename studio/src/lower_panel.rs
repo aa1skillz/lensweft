@@ -135,7 +135,7 @@ impl Studio {
         if !self.results_have_keys(window, cx) {
             return false;
         }
-        if self.dismiss_data(window, cx) {
+        if self.dismiss_run_details(window, cx) || self.dismiss_data(window, cx) {
             return true;
         }
         if self.sheet.full && !self.sheet.low {

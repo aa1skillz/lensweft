@@ -13,10 +13,6 @@ use std::{
 };
 
 const ROW: f32 = 40.;
-const DETAILS: f32 = 320.;
-/// The details stand beside the list from here on, and the list has a column
-/// for the files, one for the time a run took, and two for the rows.
-const WITH_DETAILS: f32 = 1100.;
 const WITH_FILES: f32 = 930.;
 const WITH_TIME: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
@@ -62,6 +58,7 @@ pub(super) struct RunList {
     today: Option<Date>,
     /// The question before the list is removed is open.
     clearing: bool,
+    reading_details: bool,
     focus: ListFocus,
     scroll: UniformListScrollHandle,
     details: ScrollHandle,
@@ -73,7 +70,9 @@ struct ListFocus {
     /// All, and only problems.
     which: [FocusHandle; 2],
     list: FocusHandle,
+    open_details: FocusHandle,
     details: FocusHandle,
+    back: FocusHandle,
     keep: FocusHandle,
     clear: FocusHandle,
     /// Remove, and not.
@@ -320,10 +319,13 @@ impl RunList {
             chosen: 0,
             today: None,
             clearing: false,
+            reading_details: false,
             focus: ListFocus {
                 which: [stop(), stop()],
                 list: stop(),
+                open_details: stop(),
                 details: stop(),
+                back: stop(),
                 keep: stop(),
                 clear: stop(),
                 answers: [stop(), stop()],
@@ -401,6 +403,7 @@ impl Studio {
         let visit = Rc::new(());
         list.visit = visit.clone();
         (list.chosen, list.clearing) = (0, false);
+        list.reading_details = false;
         if let Some(log) = &self.run_log {
             log.refresh();
         }
@@ -478,7 +481,37 @@ impl Studio {
             .iter()
             .position(|&at| Some(list.runs[at].started) == chosen);
         list.chosen = place.unwrap_or_default();
+        list.reading_details &= place.is_some();
         cx.notify();
+    }
+
+    fn open_run_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.run_list else {
+            return;
+        };
+        list.reading_details = true;
+        list.details.set_offset(Default::default());
+        window.focus(&list.focus.details, cx);
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_run_details(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.run_list_visible() {
+            return false;
+        }
+        let Some(list) = self.run_list.as_mut().filter(|list| list.reading_details) else {
+            return false;
+        };
+        list.reading_details = false;
+        list.scroll
+            .scroll_to_item(list.chosen, gpui::ScrollStrategy::Nearest);
+        window.focus(&list.focus.list, cx);
+        cx.notify();
+        true
     }
 
     fn choose_run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -622,6 +655,26 @@ impl Studio {
         };
         let clock = Clock::now();
         let shown = list.shown();
+        let chosen = shown.get(list.chosen).copied();
+        if let Some(place) = chosen.filter(|_| list.reading_details) {
+            let back = parts
+                .button(
+                    "run-details-back",
+                    Button::Quiet,
+                    say("Back to runs", "Về danh sách lượt chạy"),
+                    None,
+                )
+                .debug_selector(|| "run-details-back".into())
+                .track_focus(&list.focus.back);
+            let back = in_memory_run::pressed(back, cx, |s, w, c| {
+                s.dismiss_run_details(w, c);
+            });
+            return page
+                .flex_col()
+                .child(div().flex().flex_none().px_2().child(back))
+                .child(self.run_details(list, place, &clock, theme))
+                .into_any_element();
+        }
         let problems = list.runs.iter().filter(|run| RunList::troubled(run));
         let problems = problems.count();
         let name = self.document.title();
@@ -693,15 +746,12 @@ impl Studio {
                         .children(which),
                 )
             });
-        let beside = width >= WITH_DETAILS && !shown.is_empty();
-        // Without room for the details, at least why the chosen run failed.
-        let chosen = shown.get(list.chosen).filter(|_| !beside);
-        let why = chosen.and_then(|&at| where_and_why(&list.runs[at], locale));
+        let why = chosen.and_then(|at| where_and_why(&list.runs[at], locale));
         // With the side panels docked, even a large window can have a
         // narrow results column. Keep comparisons available below the list.
         let comparison = why.is_none();
         let why = why.map(|lines| lines.join(". ")).or_else(|| {
-            let counts = list.row_counts(*chosen?, locale);
+            let counts = list.row_counts(chosen?, locale);
             // Lead with output on narrow screens where only one line fits.
             let changes = counts
                 .into_iter()
@@ -710,7 +760,6 @@ impl Studio {
                 .collect::<Vec<_>>();
             (!changes.is_empty()).then(|| changes.join(" · "))
         });
-        let room = if beside { width - DETAILS } else { width };
         let body = if shown.is_empty() {
             // The keyboard has a place here before the first run is listed.
             words(match (list.recording, list.only_problems) {
@@ -736,7 +785,7 @@ impl Studio {
             .flex_1()
             .into_any_element()
         } else {
-            self.run_rows(list, shown.clone(), room, theme, cx)
+            self.run_rows(list, shown, width, theme, cx)
                 .into_any_element()
         };
         let main = div()
@@ -774,11 +823,7 @@ impl Studio {
                 self.run_list_foot(list, width < WITH_SEPARATE_TIMESTAMP, theme, cx)
                     .when(narrow, |foot| foot.px_2().py_1()),
             );
-        page.child(main)
-            .when(beside, |page| {
-                page.child(self.run_details(list, &shown, &clock, theme))
-            })
-            .into_any_element()
+        page.child(main).into_any_element()
     }
 
     fn run_rows(
@@ -797,12 +842,22 @@ impl Studio {
         let compact = width < WITH_SEPARATE_TIMESTAMP;
         let cell = |width: f32| div().flex_none().w(px(width)).truncate();
         let number = move |width: f32| cell(width).text_right();
+        let parts = Parts::new(theme, Density::Compact);
+        let details = parts
+            .button(
+                "run-list-details",
+                Button::Quiet,
+                say("Details", "Chi tiết"),
+                None,
+            )
+            .debug_selector(|| "run-list-details".into())
+            .track_focus(&list.focus.open_details);
         let header = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_3()
-            .h(px(32.))
+            .h(px(parts.height() + 2.))
             .px_4()
             .border_b_1()
             .border_color(rgb(theme.border))
@@ -835,7 +890,8 @@ impl Studio {
             })
             .when(with_time, |row| {
                 row.child(number(84.).child(say("Took", "Chạy trong")))
-            });
+            })
+            .child(in_memory_run::pressed(details, cx, Self::open_run_details));
         let (runs, chosen) = (list.runs.clone(), list.chosen);
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
@@ -1088,18 +1144,17 @@ impl Studio {
         )
     }
 
-    /// More about the run that is chosen, where the window has room for it.
+    /// More about the chosen run, in the same dock as the list.
     fn run_details(
         &self,
         list: &RunList,
-        shown: &[usize],
+        place: usize,
         clock: &Clock,
         theme: Theme,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
-        let place = shown.get(list.chosen).copied().unwrap_or_default();
         let run = &list.runs[place];
         let (day, time) = clock.words(run.started, locale);
         let (icon, tone, words) = ended(run, locale, theme);
@@ -1112,6 +1167,7 @@ impl Studio {
             div()
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap_1()
                 .child(parts.caption(title).font_weight(FontWeight::SEMIBOLD))
         };
@@ -1157,17 +1213,16 @@ impl Studio {
             .aria_label(spoken.join(". "))
             .flex()
             .flex_col()
-            .flex_none()
+            .flex_1()
             .gap_4()
-            .w(px(DETAILS))
+            .min_w_0()
             .min_h_0()
-            .p_4()
-            .border_l_1()
-            .border_color(rgb(theme.border))
+            .p_3()
             .overflow_y_scroll()
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
                     .child(run_rows::disc(icon, tone))
@@ -1187,7 +1242,13 @@ impl Studio {
                 block(say("Where and why", "Ở đâu và vì sao")).children(why.into_iter().map(line))
             }))
             .when(!names.is_empty(), |view| {
-                view.child(block(say("Files", "Tệp")).children(names.into_iter().map(line)))
+                view.child(
+                    block(say("Files", "Tệp")).children(names.into_iter().enumerate().map(
+                        |(at, name)| {
+                            line(name).debug_selector(move || format!("run-details-file-{at}"))
+                        },
+                    )),
+                )
             })
             .children(counts.into_iter().map(|(title, rows, change)| {
                 let change = change.map(|change| small(change.into()));

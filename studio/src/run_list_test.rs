@@ -441,10 +441,56 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         assert!(row.size.width >= px(160.), "{extent:?}: {row:?}");
         let ended = inside(cx, "run-list-ended-0").size.width;
         assert!(ended >= px(88.), "{extent:?}: {ended:?}");
-        assert!(
-            cx.debug_bounds("run-details").is_none(),
-            "{extent:?}: {panel:?}"
-        );
+        inside(cx, "run-list-details");
+        press(cx, "run-list-row-0");
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        assert!(cx.update(|w, c| {
+            studio
+                .read(c)
+                .run_list
+                .as_ref()
+                .unwrap()
+                .focus
+                .open_details
+                .is_focused(w)
+        }));
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        inside(cx, "run-details-back");
+        let details = inside(cx, "run-details");
+        for (selector, name) in [
+            ("run-details-file-0", "orders.csv"),
+            ("run-details-file-1", "customers.csv"),
+        ] {
+            assert!(says(cx, name), "{extent:?}: {name}");
+            let file = cx.debug_bounds(selector).unwrap();
+            assert!(details.contains(&file.center()), "{extent:?}: {file:?}");
+        }
+        assert!(cx.update(|w, c| {
+            studio
+                .read(c)
+                .run_list
+                .as_ref()
+                .unwrap()
+                .focus
+                .details
+                .is_focused(w)
+        }));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(chosen(&studio, cx), 0);
+        assert!(cx.update(|w, c| {
+            studio
+                .read(c)
+                .run_list
+                .as_ref()
+                .unwrap()
+                .focus
+                .list
+                .is_focused(w)
+        }));
+        assert_eq!(cx.debug_bounds("designer-scroll"), Some(canvas));
         let rows = inside(cx, "run-list");
         let next = cx.debug_bounds("run-list-row-1").unwrap();
         assert!(
@@ -457,6 +503,12 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         assert_eq!(chosen(&studio, cx), 1);
         assert!(says(cx, "A table does not have a column"), "{extent:?}");
         inside(cx, "run-list-why");
+        if extent == (420., 400.) {
+            press(cx, "run-list-details");
+            assert!(says(cx, "A table does not have a column"));
+            press(cx, "run-details-back");
+            assert_eq!(chosen(&studio, cx), 1);
+        }
         // In the smallest window the reason takes the room of a row.
         cx.simulate_keystrokes("up");
         settle(cx);
@@ -471,6 +523,43 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         assert!(cx.debug_bounds("run-list-question").is_none());
         inside(cx, "run-list-row-0");
     }
+}
+
+#[gpui::test]
+fn the_run_files_can_be_read_with_the_keyboard_in_a_tiny_dock(app: &mut TestAppContext) {
+    let mut earlier = run(FLOW, HOUR, End::Finished);
+    earlier.files = Files::of(
+        [
+            "orders.csv",
+            "customers.csv",
+            "products.csv",
+            "warehouses.csv",
+            "returns.csv",
+            "invoices.csv",
+            "payments.csv",
+            "shipments.csv",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        false,
+    );
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![earlier]);
+    open(&studio, cx);
+    let details_button = cx.debug_bounds("run-list-details").unwrap();
+    let dock = cx.debug_bounds("results-earlier").unwrap();
+    assert_eq!(dock.intersect(&details_button), details_button);
+    cx.simulate_keystrokes("tab enter");
+    settle(cx);
+    let details = cx.debug_bounds("run-details").unwrap();
+    assert!(says(cx, "orders.csv") && says(cx, "customers.csv"));
+    cx.simulate_keystrokes("end");
+    settle(cx);
+    let last_file = cx.debug_bounds("run-details-file-7").unwrap();
+    assert!(details.contains(&last_file.center()));
+    cx.simulate_keystrokes("shift-tab enter");
+    settle(cx);
+    assert!(cx.debug_bounds("run-list-details").is_some());
 }
 
 #[test]
