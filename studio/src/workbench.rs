@@ -391,7 +391,10 @@ impl State {
                 } else {
                     side_strip
                 }) + (if dr {
-                    p[r].size + 2 * gutter + right_navigation
+                    // The Properties navigation rail is inside the panel's
+                    // solved width. It must not consume a second canvas
+                    // column in the horizontal budget.
+                    p[r].size + 2 * gutter
                 } else {
                     side_strip
                 })
@@ -402,13 +405,13 @@ impl State {
             }
             let compact_canvas_min = (avail / 2).min(280);
             let canvas_min = if self.right_sheet {
-                (compact_canvas_min - right_navigation).max(0)
+                compact_canvas_min
             } else if self.right_dock {
                 // Keep the normal canvas minimum while a compact Properties
                 // dock still has room for its fields.
                 m::CANVAS_MIN_W.min(
                     (avail - side_strip - 2 * gutter - m::RIGHT_COMPACT_CONTENT_W)
-                        .max(compact_canvas_min - right_navigation),
+                        .max(compact_canvas_min),
                 )
             } else {
                 m::CANVAS_MIN_W
@@ -422,15 +425,13 @@ impl State {
                 p[l].size = self.size(Side::Left);
                 if self.right_dock {
                     p[r].size = self.size(Side::Right).min(
-                        (avail - side_strip - 2 * gutter - right_navigation - canvas_min)
-                            .max(Side::Right.range().0),
+                        (avail - side_strip - 2 * gutter - canvas_min).max(Side::Right.range().0),
                     );
                 }
             }
             if dock_r && avail - used(&p, dock_l, dock_r) < canvas_min {
                 if self.right_dock {
-                    p[r].size =
-                        (avail - side_strip - 2 * gutter - right_navigation - canvas_min).max(0);
+                    p[r].size = (avail - side_strip - 2 * gutter - canvas_min).max(0);
                     dock_r = p[r].size >= 140;
                 } else {
                     dock_r = false;
@@ -482,7 +483,7 @@ impl State {
             0
         };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size + 2 * gutter + right_navigation
+            p[r].size + 2 * gutter
         } else {
             side_strip
         };

@@ -817,7 +817,9 @@ impl Studio {
             .relative()
             .flex()
             .flex_none()
-            .w(px((solved.size + navigation) as f32))
+            // The Properties navigation rail is rendered inside the solved
+            // panel width, so the canvas and panel geometry share one budget.
+            .w(px(solved.size as f32))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
