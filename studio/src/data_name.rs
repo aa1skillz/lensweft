@@ -358,9 +358,19 @@ impl Studio {
         let kinds = KINDS.into_iter().enumerate().map(|(at, ty)| {
             let id = SharedString::from(format!("data-kind-{at}"));
             let on = naming.ty == ty;
+            let label = view::type_words(ty, locale);
+            let words = if stacked && ty == Scalar::List {
+                say(locale, "List", "Danh sách")
+            } else {
+                label
+            };
             let kind = parts
-                .segment(id.clone(), view::type_words(ty, locale), on)
+                .segment(id.clone(), words, on)
                 .debug_selector(move || id.to_string())
+                .aria_label(label)
+                .when(words != label, |kind| {
+                    kind.tooltip(commands::tip(theme, label))
+                })
                 .flex_none()
                 .track_focus(&naming.kinds[at]);
             in_memory_run::pressed(kind, cx, move |s, _, c| {
