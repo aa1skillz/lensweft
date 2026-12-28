@@ -2048,6 +2048,54 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
+    fn right_dock_reflows_a_selected_card_without_changing_zoom(app: &mut TestAppContext) {
+        let (studio, test) = setup(app);
+        let mut wire: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../samples/route-request.lwflow")).unwrap();
+        wire["body"] = wire["body"][0]["then"].take();
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(flow) =
+            lensweft_editor::workflow::decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable fixture");
+        };
+        let mut draft = Draft::new(flow);
+        draft.view = View::Flowchart;
+        draft.selected = Some(Id::new("ready_for_review").unwrap());
+        studio.update_in(test, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            w.activate_window();
+        });
+        for (width, height) in [(352., 320.), (728., 568.), (1440., 900.)] {
+            test.simulate_resize(size(px(width), px(height)));
+            draw_condition_designer(test);
+            if test.debug_bounds("right-panel-tabs").is_none() {
+                test.simulate_keystrokes("ctrl-alt-b");
+                draw_condition_designer(test);
+            }
+            for tab in ["lower-data", "lower-results", "right-properties-tab"] {
+                let bounds = test.debug_bounds(tab).unwrap();
+                test.simulate_click(bounds.center(), Default::default());
+                draw_condition_designer(test);
+                let canvas = test.debug_bounds("designer-scroll").unwrap();
+                studio.read_with(test, |s, _| {
+                    let card = s.canvas_controls.borrow()["node-ready_for_review"]
+                        .bounds
+                        .get();
+                    assert!(
+                        card.left() >= canvas.left() && card.right() <= canvas.right(),
+                        "{width} {tab}: {card:?} in {canvas:?}"
+                    );
+                    assert!(matches!(s.camera, Camera::Actual));
+                    if width == 1440. {
+                        assert_eq!(card.size.width, px(272.));
+                    }
+                });
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
     fn right_dock_opens_without_a_step_and_keeps_add_a_step(app: &mut TestAppContext) {
         let (studio, test) = setup(app);
         resize(test, 728);

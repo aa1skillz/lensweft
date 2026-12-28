@@ -755,6 +755,7 @@ enum NodePresentation {
         digits: usize,
     },
     Flow {
+        width: f32,
         scale: f32,
         ordinal: usize,
         /// In a branch that the last run did not take.
@@ -4037,6 +4038,8 @@ impl Studio {
         };
         let named = flowchart_node_output::named(draft, node, self.locale);
         let output = named.as_ref().map(flowchart_node_output::Named::caption);
+        let narrow_card =
+            matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
         let selected = draft.step_selected(&id);
         let (element, control) =
@@ -4160,13 +4163,12 @@ impl Studio {
                 .on_click(names)
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
-                .mr(px(flow_ordinal.filter(|_| self.choices.numbers).map_or(
-                    0.,
-                    |ordinal| {
+                .mr(px(flow_ordinal
+                    .filter(|_| self.choices.numbers && !(narrow_card && mark.is_some()))
+                    .map_or(0., |ordinal| {
                         let digits = ordinal.to_string().len() as f32;
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
-                    },
-                )))
+                    })))
                 .truncate()
                 .into_any_element()
         };
@@ -4245,6 +4247,7 @@ impl Studio {
                         None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
                     };
                     div().flex_none().flex().items_center().justify_center()
+                        .when(narrow_card, |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
                         .when(quiet, |tile| tile.opacity(if passed { 0.4 } else { 0.6 }))
@@ -4596,6 +4599,7 @@ impl Studio {
                         node,
                         self.locale.label(scope),
                         NodePresentation::Flow {
+                            width: item.size.0,
                             scale: z,
                             ordinal,
                             passed: is_passed(item.arm),
@@ -5097,6 +5101,9 @@ impl Studio {
         let view = match draft.view {
             View::Flowchart => {
                 self.navigation.rows.set(self.row_width(draft, shell));
+                self.navigation
+                    .dock_lane
+                    .set((shell.layout.right_navigation > 0).then_some(shell.graph_viewport().0));
                 let graph = self.flow_graph(draft);
                 let z = self
                     .camera

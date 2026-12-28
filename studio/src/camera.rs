@@ -124,6 +124,8 @@ pub(super) struct Navigation {
     zoom_in: OnceCell<FocusHandle>,
     /// How wide the rows are, as painted last. None: the steps are not in rows.
     pub(super) rows: Cell<Option<f32>>,
+    /// Width available to a single vertical lane beside the right dock.
+    pub(super) dock_lane: Cell<Option<f32>>,
     /// The part of the canvas behind its footer.
     pub(super) under: Cell<f32>,
     /// The bounds of that footer, as painted last.
