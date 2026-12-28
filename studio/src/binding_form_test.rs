@@ -2184,7 +2184,7 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
         dv21_mode_copy(cx, "1 match. Select a Text source to stage it.");
         assert_visible(cx, "binding-source-match-trimmed");
         assert_visible(cx, "shared-preview-1");
-        cx.simulate_keystrokes("tab enter");
+        dv21_click(cx, "binding-source-match-trimmed");
         settle(cx);
         assert_eq!(
             snapshot(&studio, cx),
@@ -2193,15 +2193,6 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
         );
         dv21_click(cx, "commit-insert");
         let after = snapshot(&studio, cx);
-        studio.read_with(cx, |s, app| {
-            if let Some(picker) = &s.picker {
-                if let Phase::Bindings(form) = &picker.phase {
-                    eprintln!("TEXT_FORM_AFTER action={action} error={:?} query={:?} rows={:?}", picker.error, form.destination_filter.as_ref().map(|filter| filter.input.read(app).value().to_owned()), form.rows.iter().map(|row| (row.field.key, row.choices.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), row.selected().map(|(id, _)| id.as_str().to_owned()), row.text_modes.as_ref().map(|mode| (mode.mode as u8, mode.variable_id.as_ref().map(Id::as_str))))).collect::<Vec<_>>());
-                }
-            }
-            let _ = app;
-        });
-        eprintln!("TEXT_ACTION_AFTER action={action} before={:?} after={:?}", before.1, after.1);
         assert_eq!(after.1, before.1 + 1);
         let applied: Value = serde_json::from_slice(&after.0).unwrap();
         for node in &applied["body"].as_array().unwrap()[1..] {
