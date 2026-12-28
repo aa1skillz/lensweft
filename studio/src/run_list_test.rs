@@ -358,17 +358,34 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
                 Locale::Vi => "90 ngày",
             }
         ));
-        cx.simulate_keystrokes("home");
+        cx.simulate_keystrokes("tab");
         settle(cx);
-        press(cx, "run-list-clear");
-        assert!(cx.debug_bounds("run-list-question").is_some());
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.focus.clear.is_focused(w), "{locale:?}");
+        });
+        let clear = cx.debug_bounds("run-list-clear").unwrap();
+        assert_eq!(storage.intersect(&clear), clear, "{locale:?}");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let confirmation = cx.debug_bounds("run-list-storage").unwrap();
+        let warning = cx.debug_bounds("run-list-question").unwrap();
+        assert_eq!(confirmation.intersect(&warning), warning, "{locale:?}");
         for id in ["run-list-remove", "run-list-remain"] {
             let control = cx.debug_bounds(id).expect(id);
-            assert_eq!(panel.intersect(&control), control, "{locale:?} {id}");
+            assert_eq!(confirmation.intersect(&control), control, "{locale:?} {id}");
         }
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert_eq!(list.details.offset(), Default::default(), "{locale:?}");
+            assert!(list.focus.answers[1].is_focused(w), "{locale:?}");
+        });
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(cx.debug_bounds("run-list-question").is_none());
+        let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+        assert!(log.flush(Duration::from_secs(10)));
+        assert_eq!(log.snapshot().runs.len(), 1);
         press(cx, "run-list-settings-back");
         assert!(cx.debug_bounds("run-list-row-0").is_some());
     }
