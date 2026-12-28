@@ -2299,11 +2299,17 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
         ..Default::default()
     });
     settle(cx);
-    cx.simulate_resize(size(px(1440.), px(900.)));
-    settle(cx);
     cx.simulate_input("clean");
     settle(cx);
-    assert!(cx.debug_bounds("binding-source-match-trimmed").is_some());
+    let assert_result_in_aperture = |cx: &mut VisualTestContext| {
+        let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let result = cx.debug_bounds("binding-source-match-trimmed").unwrap();
+        assert!(
+            result.top() >= aperture.top() && result.bottom() <= aperture.bottom(),
+            "Text result must remain inside the compact aperture: result={result:?}, aperture={aperture:?}"
+        );
+    };
+    assert_result_in_aperture(cx);
     let trimmed_focus = studio.read_with(cx, |s, app| {
         let form = dv21_form(s);
         let filter = form.destination_filter.as_ref().unwrap();
@@ -2318,12 +2324,14 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
     cx.simulate_keystrokes("tab");
     settle(cx);
     dv21_check_focus(&studio, cx, |_, _| trimmed_focus.clone());
+    assert_result_in_aperture(cx);
     cx.simulate_keystrokes("enter");
     settle(cx);
     studio.read_with(cx, |s, _| {
         let form = dv21_form(s);
         assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "trimmed");
     });
+    assert_result_in_aperture(cx);
     assert_eq!(
         snapshot(&studio, cx),
         before,
