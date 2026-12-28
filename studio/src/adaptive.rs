@@ -1,7 +1,7 @@
 //! GPUI adapter. Keep document state and editor entities outside layout transitions.
 use super::*;
 use crate::catalog::Msg;
-use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
+use crate::workbench::{Band, Chrome, Layout, Mode, PROPERTIES_OVERLAY_WIDTHS, Side, State};
 use gpui::Size;
 
 pub(super) fn viewport(window: &Window) -> (i32, i32) {
@@ -98,10 +98,10 @@ impl Studio {
                 return;
             }
         }
-        let compact_properties_dock = (352..480).contains(&w) || w >= 520;
+        let compact_properties_dock = w >= 352 && !PROPERTIES_OVERLAY_WIDTHS.contains(&w);
         if panel == Panel::Properties
             && self.document.editable().is_some()
-            && (!next.focus || next.drawer.is_some() || w >= 520)
+            && (!next.focus || next.drawer.is_some() || w >= PROPERTIES_OVERLAY_WIDTHS.end)
             && (compact_properties_dock || next.right_dock || self.lower_tab().is_some())
         {
             let open = !self.show_panel(panel, window);
@@ -788,10 +788,10 @@ impl Studio {
     ) -> impl IntoElement {
         let side = panel.side();
         let solved = layout.panel(side);
-        let navigation = if panel == Panel::Properties {
-            layout.right_navigation
+        let (column_width, navigation) = if panel == Panel::Properties {
+            layout.right_panel_widths()
         } else {
-            0
+            (solved.size, 0)
         };
         let progress = panel == Panel::Properties && self.progress_beside() && !self.run_on_page();
         let content = match (panel, &self.document) {
@@ -804,7 +804,7 @@ impl Studio {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
             (Panel::Properties, _) if self.lower_tab().is_some() => self
-                .dock_panel_content(solved.size as f32, theme, cx)
+                .dock_panel_content((column_width - navigation) as f32, theme, cx)
                 .into_any_element(),
             (Panel::Properties, Document::Editable(draft)) => {
                 self.properties_panel(draft, theme, cx).into_any_element()
@@ -829,14 +829,7 @@ impl Studio {
             .relative()
             .flex()
             .flex_none()
-            // In Medium the solver folds the rail into the Properties width.
-            // Other bands retain the established outer rail column.
-            .w(px((solved.size
-                + if layout.band == Band::Medium {
-                    0
-                } else {
-                    navigation
-                }) as f32))
+            .w(px(column_width as f32))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
@@ -2062,6 +2055,148 @@ mod tests {
                 assert!(s.camera == camera);
             });
             assert!(draft(test) == before);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn compact_properties_overlay_opens_data_and_results_from_its_rail(app: &mut TestAppContext) {
+        use lower_panel::Tab;
+
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for (width, mode) in [
+            (479, Mode::Docked),
+            (480, Mode::Overlay),
+            (519, Mode::Overlay),
+            (520, Mode::Docked),
+        ] {
+            let (studio, test) =
+                app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            resize(test, width);
+            studio.update_in(test, |s, w, c| {
+                w.activate_window();
+                w.focus(&s.focus, c);
+            });
+            draw_condition_designer(test);
+            let snapshot = |test: &mut VisualTestContext| {
+                studio.read_with(test, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    (
+                        draft.workflow_bytes(),
+                        draft.editor().history_state(),
+                        draft.selected.clone(),
+                        s.workbench.prefs,
+                    )
+                })
+            };
+            let before = snapshot(test);
+            let open = |test: &mut VisualTestContext| {
+                test.simulate_keystrokes("ctrl-alt-b");
+                draw_condition_designer(test);
+                test.update(|w, c| {
+                    let s = studio.read(c);
+                    let layout = s.measure_shell(w, c.text_scale_factor()).layout;
+                    assert_eq!(layout.panel(Side::Right).mode, mode, "{width}");
+                    assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
+                });
+                let rail = test
+                    .debug_bounds("right-panel-tabs")
+                    .expect("visible right rail");
+                let column = test.debug_bounds("right-panel-column").unwrap();
+                assert_eq!(rail.size.width, px(crate::workbench::m::RIGHT_NAV_W as f32));
+                assert_eq!(rail.left(), column.left());
+                assert_eq!(rail.center().y, column.center().y);
+                assert_eq!(column.intersect(&rail), rail);
+                assert_eq!(
+                    test.debug_bounds("right-splitter").is_some(),
+                    mode == Mode::Docked
+                );
+            };
+            let closed = |test: &mut VisualTestContext| {
+                assert!(test.debug_bounds("right-panel-tabs").is_none(), "{width}");
+                test.update(|w, c| {
+                    let s = studio.read(c);
+                    assert!(s.workbench.drawer.is_none() && s.lower_tab().is_none());
+                    assert!(s.properties_trigger.is_focused(w));
+                });
+            };
+            assert!(test.debug_bounds("right-panel-tabs").is_none());
+            open(test);
+            if mode == Mode::Docked {
+                test.simulate_keystrokes("ctrl-alt-b");
+                draw_condition_designer(test);
+                closed(test);
+                continue;
+            }
+
+            let overlay = test.debug_bounds("right-panel-column").unwrap();
+            test.simulate_click(point(px(12.), overlay.center().y), Default::default());
+            draw_condition_designer(test);
+            closed(test);
+
+            let tab_to_rail = |test: &mut VisualTestContext| {
+                for _ in 0..32 {
+                    if test.update(|w, c| studio.read(c).dock_properties_tab.is_focused(w)) {
+                        return;
+                    }
+                    test.simulate_keystrokes("tab");
+                    draw_condition_designer(test);
+                }
+                panic!("Properties rail is not reachable with Tab at {width} DIP");
+            };
+            open(test);
+            tab_to_rail(test);
+            test.simulate_keystrokes("ctrl-alt-f");
+            draw_condition_designer(test);
+            assert!(test.debug_bounds("right-panel-tabs").is_none());
+            test.simulate_keystrokes("escape");
+            draw_condition_designer(test);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.workbench.focus && s.workbench.drawer == Some(Side::Right));
+                assert!(s.dock_properties_tab.is_focused(w));
+            });
+            test.simulate_keystrokes("escape");
+            draw_condition_designer(test);
+            closed(test);
+
+            for (tab, selector, keys) in [
+                (Tab::Data, "lower-data", "down enter"),
+                (Tab::Results, "lower-results", "end space"),
+            ] {
+                for keyboard in [false, true] {
+                    open(test);
+                    if keyboard {
+                        tab_to_rail(test);
+                        test.simulate_keystrokes(keys);
+                    } else {
+                        let target = test.debug_bounds(selector).unwrap();
+                        test.simulate_click(target.center(), Default::default());
+                    }
+                    draw_condition_designer(test);
+                    let canvas = test.debug_bounds("designer-scroll").unwrap();
+                    let rail = test.debug_bounds("right-panel-tabs").unwrap();
+                    let content = test.debug_bounds("right-panel-content").unwrap();
+                    assert!(canvas.right() <= rail.left() && rail.right() <= content.left());
+                    assert!(test.debug_bounds("lower-bar").is_none());
+                    test.update(|w, c| {
+                        let s = studio.read(c);
+                        let layout = s.measure_shell(w, c.text_scale_factor()).layout;
+                        assert_eq!(s.lower_tab(), Some(tab));
+                        assert!(s.workbench.drawer.is_none());
+                        assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
+                        assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
+                    });
+                    test.simulate_keystrokes("ctrl-alt-b");
+                    draw_condition_designer(test);
+                    closed(test);
+                }
+            }
+            assert_eq!(snapshot(test), before);
         }
     }
 
