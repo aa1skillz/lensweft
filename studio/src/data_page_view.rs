@@ -7,6 +7,8 @@ use gpui::{Modifiers, relative};
 
 const LIST: f32 = 248.;
 const COMPACT_LIST: f32 = 240.;
+/// Leave the name field its own row when the dock cannot fit the actions beside it.
+const INLINE_NAME_ACTIONS: f32 = 320.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
@@ -185,7 +187,7 @@ impl Studio {
         if let Some(form) = &page.port_form {
             return Some(root().child(self.add_port_view(form, width, theme, cx)));
         }
-        if let Some(form) = self.data_new_line(page, theme, cx) {
+        if let Some(form) = self.data_new_line(page, width < INLINE_NAME_ACTIONS, theme, cx) {
             let title = say(locale, "New value", "Thêm giá trị");
             let parts = Parts::new(theme, Density::Comfortable);
             // Manage data saves the rendered opener as its return target.
@@ -200,15 +202,10 @@ impl Studio {
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        // The naming line keeps its own shared controls.  On a
-                        // narrow dock its action row can be wider than the
-                        // available panel, so keep the whole draft reachable
-                        // while preserving the existing focus handles.
-                        .overflow_scroll()
-                        .when(width >= COMPACT_LIST, |fields| fields.px_2().py_3())
-                        .when(width < COMPACT_LIST, |fields| {
-                            fields.px_1().py_2().w_full().min_w_0()
-                        })
+                        .overflow_hidden()
+                        .overflow_y_scroll()
+                        .px_2()
+                        .py_2()
                         .child(
                             div()
                                 .flex()
@@ -216,32 +213,17 @@ impl Studio {
                                 .gap_2()
                                 .min_w_0()
                                 .w_full()
-                                .when(width >= COMPACT_LIST, |content| content.max_w(px(540.)))
+                                .max_w(px(540.))
                                 .child(
-                                    div()
-                                        .px_2()
-                                        .child(
-                                            parts
-                                                .heading(title)
-                                                .id("data-new-heading")
-                                                .track_focus(&return_focus)
-                                                .role(Role::Heading)
-                                                .aria_level(2)
-                                                .aria_label(title),
-                                        )
-                                        .child(parts.note(say(
-                                            locale,
-                                            "Use in steps or select “I provide it” for an input.",
-                                            "Dùng trong bước hoặc chọn “Tôi nhập” để tạo đầu vào.",
-                                        )))
-                                        .child(
-                                            div()
-                                                .pt_1()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(say(locale, "Value name", "Tên giá trị")),
-                                        ),
+                                    parts
+                                        .heading(title)
+                                        .id("data-new-heading")
+                                        .track_focus(&return_focus)
+                                        .role(Role::Heading)
+                                        .aria_level(2)
+                                        .aria_label(title),
                                 )
-                                .child(form.when(width < COMPACT_LIST, |form| form.mx_0().px_1())),
+                                .child(form),
                         ),
                 ),
             );

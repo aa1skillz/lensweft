@@ -77,9 +77,13 @@ impl Studio {
             _ => return,
         };
         let theme = self.theme();
-        let label = self.locale.label(Msg::VariableName);
+        let label = if old.is_some() {
+            self.locale.label(Msg::VariableName)
+        } else {
+            say(self.locale, "Name", "Tên")
+        };
         let input = cx.new(|cx| {
-            TextInput::single_line(theme, "", label, cx)
+            TextInput::new(theme, if old.is_some() { label } else { "" }, label, cx)
                 .with_offered_value(&name)
                 .for_a_form(12.)
         });
@@ -291,6 +295,7 @@ impl Studio {
     pub(super) fn data_new_line(
         &self,
         page: &Page,
+        stacked: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -363,6 +368,17 @@ impl Studio {
             s.leave_data_name(w, c);
             s.open_variables(w, c);
         });
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(in_memory_run::pressed(keep, cx, |s, w, c| {
+                s.keep_data_name(true, w, c);
+            }))
+            .child(in_memory_run::pressed(leave, cx, |s, w, c| {
+                s.leave_data_name(w, c);
+            }));
         Some(
             div()
                 .id("data-new-line")
@@ -377,23 +393,21 @@ impl Studio {
                 .flex_none()
                 .flex_col()
                 .gap_2()
-                .mx_2()
-                .mb_2()
-                .p_2()
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .bg(rgb(theme.hover))
+                .min_w_0()
+                .w_full()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(say(locale, "Name", "Tên")),
+                )
                 .child(
                     div()
                         .flex()
                         .items_start()
-                        .gap_1()
+                        .gap_2()
+                        .when(stacked, |row| row.flex_col().items_stretch())
                         .child(self.data_name_field(naming, theme, cx))
-                        .child(in_memory_run::pressed(keep, cx, |s, w, c| {
-                            s.keep_data_name(true, w, c);
-                        }))
-                        .child(in_memory_run::pressed(leave, cx, |s, w, c| {
-                            s.leave_data_name(w, c);
-                        })),
+                        .child(actions),
                 )
                 .child(
                     parts

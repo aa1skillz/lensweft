@@ -909,35 +909,90 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 
 #[gpui::test]
 fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContext) {
-    for locale in [Locale::En, Locale::Vi] {
-        let (studio, cx) = mount(app, (352., 320.));
-        studio.update(cx, |s, c| {
-            s.locale = locale;
-            c.notify();
-        });
-        settle(cx);
-        click(cx, "lower-data");
-        click(cx, "data-new");
-
-        let fields = cx.debug_bounds("data-new-fields").unwrap();
-        let line = cx.debug_bounds("data-new-line").unwrap();
-        assert!(fields.size.width > px(0.) && fields.size.height > px(0.));
-        assert!(fields.intersect(&line).size.width > px(0.));
-        for selector in ["data-name", "data-name-keep", "data-name-leave"] {
-            let bounds = cx.debug_bounds(selector).unwrap();
-            assert!(bounds.size.width > px(0.), "{locale:?}: {selector}");
-            assert!(bounds.size.height > px(0.), "{locale:?}: {selector}");
-            assert!(
-                fields.intersect(&bounds).size.width > px(0.),
-                "{locale:?}: {selector}"
-            );
+    for (extent, stacked) in [
+        ((352., 320.), true),
+        ((640., 320.), true),
+        ((1440., 900.), false),
+    ] {
+        for locale in [Locale::En, Locale::Vi] {
+            check_new_value_layout(app, extent, stacked, locale);
         }
-        // The shared naming controls retain their existing keyboard route in
-        // the narrow presentation.
-        keys(cx, "escape");
-        assert!(cx.debug_bounds("data-new-line").is_none());
-        drop(studio);
     }
+}
+
+fn check_new_value_layout(
+    app: &mut TestAppContext,
+    extent: (f32, f32),
+    stacked: bool,
+    locale: Locale,
+) {
+    let (studio, cx) = mount(app, extent);
+    studio.update(cx, |s, c| {
+        s.locale = locale;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-new");
+
+    let fields = cx.debug_bounds("data-new-fields").unwrap();
+    let name = cx.debug_bounds("data-name").unwrap();
+    assert!(
+        name.size.width >= px(120.),
+        "{extent:?} {locale:?}: {name:?}"
+    );
+    assert_eq!(fields.intersect(&name), name);
+    for selector in ["data-name-keep", "data-name-leave"] {
+        let button = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&button),
+            button,
+            "{extent:?} {locale:?}: {selector}"
+        );
+        if stacked {
+            assert!(button.top() > name.bottom());
+            assert!(name.left() <= button.left() && button.right() <= name.right());
+        } else {
+            assert_eq!(button.top(), name.top());
+            assert!(button.left() > name.right());
+        }
+    }
+    if stacked {
+        let line = cx.debug_bounds("data-new-line").unwrap();
+        assert_eq!(name.size.width, line.size.width);
+    }
+    for selector in [
+        "data-kind-0",
+        "data-kind-1",
+        "data-kind-2",
+        "data-kind-3",
+        "data-kind-4",
+        "data-kind-5",
+        "data-name-asks",
+        "data-name-more",
+    ] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        assert!(
+            fields.left() <= bounds.left() && bounds.right() <= fields.right(),
+            "{extent:?} {locale:?}: {selector}"
+        );
+    }
+    let focus = studio.read_with(cx, |s, c| {
+        s.data
+            .0
+            .as_ref()
+            .unwrap()
+            .naming
+            .as_ref()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
+    cx.simulate_input("Delivery date");
+    keys(cx, "tab shift-tab");
+    cx.update(|w, _| assert!(focus.is_focused(w)));
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-new-line").is_none());
 }
 
 #[gpui::test]
