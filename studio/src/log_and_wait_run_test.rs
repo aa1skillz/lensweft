@@ -97,6 +97,81 @@ mod log_and_wait {
     }
 
     #[gpui::test]
+    fn dismissed_data_type_rows_cannot_change_the_input_or_set_a_default(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Order count");
+        cx.simulate_keystrokes("tab down end up enter");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+
+        let state =
+            |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
+        assert_eq!(state(cx), (Scalar::Integer, false, false));
+        click_on(cx, "data-port-type-select");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        let at = cx.debug_bounds("data-port-kind-0").unwrap().center();
+        assert!(
+            cx.debug_bounds("data-port-default-set")
+                .unwrap()
+                .contains(&at),
+            "the Text row must overlap the default checkbox"
+        );
+
+        cx.simulate_keystrokes("escape");
+        loop_draw(cx);
+        assert_eq!(state(cx), (Scalar::Integer, false, false));
+        // Click the old row in the first closing frame, before advancing the clock.
+        cx.simulate_click(at, Default::default());
+        loop_draw(cx);
+        let after_click = state(cx);
+
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        click_on(cx, "data-port-apply");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let [input] = draft.document().variables() else {
+                panic!("the dismissed picker must leave a committable input: {after_click:?}");
+            };
+            assert_eq!(
+                (
+                    after_click,
+                    input.ty,
+                    draft.document().saved_value(&input.id)
+                ),
+                ((Scalar::Integer, false, false), Scalar::Integer, None)
+            );
+            assert_eq!((&*input.name, input.scope), ("Order count", Scope::Input));
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn compact_data_type_popup_stays_inside_the_form(app: &mut TestAppContext) {
+        let (_, cx) = mount(app, json!([]), Locale::Vi, (640., 480.));
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Mã giao hàng");
+        cx.simulate_keystrokes("tab down");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+
+        let form = cx.debug_bounds("data-port-form").unwrap();
+        let popup = cx.debug_bounds("dropdown-menu").unwrap();
+        assert_eq!(
+            form.intersect(&popup),
+            popup,
+            "popup {popup:?}, form {form:?}"
+        );
+    }
+
+    #[gpui::test]
     fn log_uses_a_reopened_input_default_and_refuses_an_invalid_replacement(
         app: &mut TestAppContext,
     ) {
@@ -452,9 +527,7 @@ mod log_and_wait {
                 studio.update_in(cx, |s, w, c| {
                     assert!(s.workbench.focus);
                     assert!(w.focused(c).unwrap().is_rendered(w));
-                    assert!(
-                        s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c)
-                    );
+                    assert!(s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c));
                 });
                 click_on(cx, "lower-results");
                 assert!(cx.debug_bounds("run-log-entry-1").is_some());
