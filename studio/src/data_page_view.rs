@@ -200,7 +200,7 @@ impl Studio {
                     .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
+                    .when(width >= COMPACT_LIST, |fields| fields.px_2())
                     .py_3()
                     .child(
                         div()
@@ -234,7 +234,7 @@ impl Studio {
                                         )),
                                     ),
                             )
-                            .child(form),
+                            .child(form.when(width < COMPACT_LIST, |form| form.mx_0().px_1())),
                     ),
             ));
         }

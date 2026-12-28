@@ -825,7 +825,7 @@ fn named(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
-    for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
+    for extent in [(1920., 1080.), (1024., 700.), (640., 480.), (420., 480.)] {
         let (studio, cx) = mount(app, extent);
         if extent == (1024., 700.) {
             studio.update(cx, |s, c| {
