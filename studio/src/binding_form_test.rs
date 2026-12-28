@@ -2196,7 +2196,7 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
         studio.read_with(cx, |s, app| {
             if let Some(picker) = &s.picker {
                 if let Phase::Bindings(form) = &picker.phase {
-                    eprintln!("TEXT_FORM_AFTER action={action} error={:?} filter={:?} rows={:?}", picker.error, form.destination_filter.as_ref().map(|filter| (format!("{:?}", filter.target), filter.input.read(app).value().to_owned())), form.rows.iter().map(|row| (row.field.key, row.choices.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), row.selected().map(|(id, _)| id.as_str().to_owned()), row.text_modes.as_ref().map(|mode| (mode.mode as u8, mode.variable_id.as_ref().map(Id::as_str))))).collect::<Vec<_>>());
+                    eprintln!("TEXT_FORM_AFTER action={action} error={:?} query={:?} rows={:?}", picker.error, form.destination_filter.as_ref().map(|filter| filter.input.read(app).value().to_owned()), form.rows.iter().map(|row| (row.field.key, row.choices.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), row.selected().map(|(id, _)| id.as_str().to_owned()), row.text_modes.as_ref().map(|mode| (mode.mode as u8, mode.variable_id.as_ref().map(Id::as_str))))).collect::<Vec<_>>());
                 }
             }
             let _ = app;
