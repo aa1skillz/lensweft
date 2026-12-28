@@ -486,9 +486,15 @@ impl TextInput {
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.cursor_offset());
-            if self.cursor_offset() == prev {
+            let caret = self.cursor_offset();
+            let prev = self.previous_boundary(caret);
+            if caret == prev {
                 window.play_system_bell();
+                return;
+            }
+            if self.log_query && self.typed_query().is_some() {
+                // Delete directly so select_to does not dismiss the Log query.
+                self.put_text(prev..caret, "", window, cx);
                 return;
             }
             self.select_to(prev, window, cx)
