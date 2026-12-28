@@ -22,6 +22,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
 const FIRST_LOOK: Duration = Duration::from_millis(50);
 
+type SettingBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
 /// The runs of this window since this workflow was opened, by their start. A new
 /// workflow is saved under another name after its first runs, and the list only
 /// has names.
@@ -62,6 +64,8 @@ pub(super) struct RunList {
     focus: ListFocus,
     scroll: UniformListScrollHandle,
     details: ScrollHandle,
+    settings_bounds: [SettingBounds; 2],
+    settings_focus: Option<[gpui::Subscription; 2]>,
     /// The page that looks at the list. A new visit ends the one before.
     visit: Rc<()>,
 }
@@ -341,6 +345,8 @@ impl RunList {
             },
             scroll: UniformListScrollHandle::new(),
             details: ScrollHandle::new(),
+            settings_bounds: Default::default(),
+            settings_focus: None,
             visit: Rc::new(()),
         }
     }
@@ -588,6 +594,9 @@ impl Studio {
             return;
         };
         list.clearing = open;
+        if list.view == ListView::Settings {
+            list.details = ScrollHandle::new();
+        }
         let focus = match open {
             // Not the one that removes.
             true => &list.focus.answers[1],
@@ -737,18 +746,42 @@ impl Studio {
             .enumerate()
             .map(|(at, (id, name, count))| {
                 let only = at == 1;
-                parts
-                    .segment(
-                        id,
-                        format!("{name} {}", locale.quantity(count)),
-                        list.only_problems == only,
-                    )
+                let count = locale.quantity(count);
+                let selected = list.only_problems == only;
+                let choice = if tight {
+                    let (label, full_name, count_id) = if only {
+                        (
+                            say("Issues", "Vấn đề"),
+                            say("Runs with problems", "Lượt chạy có vấn đề"),
+                            "run-list-problems-count",
+                        )
+                    } else {
+                        (
+                            name,
+                            say("All runs", "Tất cả lượt chạy"),
+                            "run-list-all-count",
+                        )
+                    };
+                    parts
+                        .segment(id, label, selected)
+                        .aria_label(format!("{label} {count}, {full_name}"))
+                        .flex_auto()
+                        .gap(px(2.))
+                        .px(px(2.))
+                        .text_size(px(metrics::CAPTION))
+                        .child(
+                            div()
+                                .debug_selector(move || count_id.into())
+                                .flex_none()
+                                .child(count),
+                        )
+                } else {
+                    parts
+                        .segment(id, format!("{name} {count}"), selected)
+                        .flex_none()
+                };
+                choice
                     .debug_selector(move || id.into())
-                    .when_else(
-                        tight,
-                        |choice| choice.flex_auto().px_1().text_size(px(metrics::CAPTION)),
-                        |choice| choice.flex_none(),
-                    )
                     .key_context("ActivateChoice")
                     .track_focus(&list.focus.which[at])
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -767,6 +800,7 @@ impl Studio {
             .px_4()
             .py_3()
             .when(narrow, |head| head.py_1().px_2())
+            .when(tight, |head| head.px_1())
             .when(!tight || list.runs.is_empty(), |head| {
                 head.child(
                     div()
@@ -791,7 +825,7 @@ impl Studio {
                         .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
                         .when_else(
                             tight,
-                            |filters| filters.flex_1(),
+                            |filters| filters.flex_1().gap(px(2.)).p(px(2.)),
                             |filters| filters.flex_none(),
                         )
                         .children(which),
@@ -1133,10 +1167,45 @@ impl Studio {
             if let Some(list) = &mut s.run_list {
                 list.view = ListView::Settings;
                 list.details.set_offset(Default::default());
+                if list.settings_focus.is_none() {
+                    let focuses = [&list.focus.keep, &list.focus.clear];
+                    list.settings_focus = Some(std::array::from_fn(|at| {
+                        c.on_focus_in(focuses[at], w, move |studio, w, _| {
+                            studio.reveal_run_list_setting(at, w);
+                        })
+                    }));
+                }
                 w.focus(&list.focus.back, c);
                 c.notify();
             }
         })
+    }
+
+    fn reveal_run_list_setting(&self, at: usize, window: &mut Window) {
+        let Some(list) = &self.run_list else { return };
+        if list.view == ListView::Settings
+            && !list.clearing
+            && let Some(bounds) = list.settings_bounds[at].get()
+        {
+            let before = list.details.offset();
+            Self::scroll_to_control(&list.details, bounds, window);
+            if list.details.offset() != before {
+                // The focus listener runs at the end of a draw.
+                window.on_next_frame(|w, _| w.refresh());
+            }
+        }
+    }
+
+    fn measure_run_list_setting(bounds: SettingBounds) -> impl IntoElement {
+        canvas(
+            move |current, _, _| {
+                // Include the border and the focus shadow outside the canvas.
+                bounds.set(Some(current.dilate(px(1. + metrics::FOCUS * 2.))));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     fn run_list_settings(
@@ -1172,16 +1241,18 @@ impl Studio {
                 }
             })
             .child(self.run_list_foot(list, true, theme, cx).px_2().py_1())
-            .child(
-                small(theme)(retention.into())
-                    .id("run-list-retention")
-                    .debug_selector(|| "run-list-retention".into())
-                    .role(Role::Note)
-                    .aria_label(retention)
-                    .px_2()
-                    .pb_2()
-                    .flex_none(),
-            )
+            .when(!list.clearing, |settings| {
+                settings.child(
+                    small(theme)(retention.into())
+                        .id("run-list-retention")
+                        .debug_selector(|| "run-list-retention".into())
+                        .role(Role::Note)
+                        .aria_label(retention)
+                        .px_2()
+                        .pb_2()
+                        .flex_none(),
+                )
+            })
     }
 
     /// The list goes on or off here, and here it is removed.
@@ -1274,18 +1345,21 @@ impl Studio {
                 })
                 // Until the file is read, nobody knows whether it is on.
                 .children(list.recording.map(|on| {
-                    let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");
                     let label = if list.view == ListView::Settings {
                         say("Keep history", "Lưu lịch sử")
                     } else {
-                        words
+                        say("Keep a list of runs", "Lưu danh sách lượt chạy")
                     };
                     parts
                         .check("run-list-keep", label, on)
-                        .aria_label(words)
                         .debug_selector(|| "run-list-keep".into())
                         .flex_none()
                         .max_w_full()
+                        .when(list.view == ListView::Settings, |button| {
+                            button.relative().child(Self::measure_run_list_setting(
+                                list.settings_bounds[0].clone(),
+                            ))
+                        })
                         // A click comes when the key is let go: once, however
                         // long it was held. The same holds for the ones below.
                         .track_focus(&list.focus.keep)
@@ -1314,7 +1388,9 @@ impl Studio {
                 .debug_selector(|| "run-list-clear".into())
                 .flex_none()
                 .when(list.view == ListView::Settings, |button| {
-                    button.min_w_0().max_w_full().px_2()
+                    button.min_w_0().max_w_full().px_2().relative().child(
+                        Self::measure_run_list_setting(list.settings_bounds[1].clone()),
+                    )
                 })
                 .track_focus(&list.focus.clear)
                 .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(true, w, c))),

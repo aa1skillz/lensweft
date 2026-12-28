@@ -313,6 +313,36 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         press(cx, "results-tab-earlier");
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
+        let names = match locale {
+            Locale::En => ["All 1, All runs", "Issues 0, Runs with problems"],
+            Locale::Vi => [
+                "Tất cả 1, Tất cả lượt chạy",
+                "Vấn đề 0, Lượt chạy có vấn đề",
+            ],
+        };
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        for ((id, counter), name) in [
+            ("run-list-all", "run-list-all-count"),
+            ("run-list-problems", "run-list-problems-count"),
+        ]
+        .into_iter()
+        .zip(names)
+        {
+            let filter = cx.debug_bounds(id).expect(id);
+            let count = cx.debug_bounds(counter).expect(counter);
+            assert_eq!(panel.intersect(&filter), filter, "{locale:?} {id}");
+            assert_eq!(filter.intersect(&count), count, "{locale:?} {counter}");
+            assert!(count.size.width > px(0.), "{locale:?} {counter}");
+            assert!(
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Button" && aria["label"] == name
+                }),
+                "{locale:?} {id} missing accessible name {name}"
+            );
+        }
         let row = cx.debug_bounds("run-list-row-0").expect("visible run row");
         assert_eq!(row.size.height, px(ROW));
         let viewport = studio.read_with(cx, |s, _| {
@@ -347,8 +377,21 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
             let control = cx.debug_bounds(id).expect(id);
             assert_eq!(storage.intersect(&control), control, "{locale:?} {id}");
         }
+        let keep_name = match locale {
+            Locale::En => "Keep history",
+            Locale::Vi => "Lưu lịch sử",
+        };
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            node["aria"]["role"] == "CheckBox" && node["aria"]["label"] == keep_name
+        }));
         cx.simulate_keystrokes("tab end");
         settle(cx);
+        cx.update(|_, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.details.offset().y < px(0.), "{locale:?}");
+        });
         let retention = cx.debug_bounds("run-list-retention").unwrap();
         assert_eq!(storage.intersect(&retention), retention, "{locale:?}");
         assert!(says(
@@ -358,17 +401,53 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
                 Locale::Vi => "90 ngày",
             }
         ));
-        cx.simulate_keystrokes("home");
+        cx.simulate_keystrokes("tab");
         settle(cx);
-        press(cx, "run-list-clear");
-        assert!(cx.debug_bounds("run-list-question").is_some());
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.focus.clear.is_focused(w), "{locale:?}");
+        });
+        let clear = cx.debug_bounds("run-list-clear").unwrap();
+        let focused = clear.dilate(px(metrics::FOCUS * 2.));
+        assert_eq!(storage.intersect(&focused), focused, "{locale:?}");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        settle(cx);
+        let confirmation = cx.debug_bounds("run-list-storage").unwrap();
+        let warning = cx.debug_bounds("run-list-question").unwrap();
+        assert_eq!(confirmation.intersect(&warning), warning, "{locale:?}");
+        assert!(says(
+            cx,
+            match locale {
+                Locale::En =>
+                    "Remove the runs of all workflows from this computer? This cannot be undone.",
+                Locale::Vi => "Xóa lượt chạy của mọi quy trình khỏi máy này? Không thể hoàn tác.",
+            }
+        ));
         for id in ["run-list-remove", "run-list-remain"] {
             let control = cx.debug_bounds(id).expect(id);
-            assert_eq!(panel.intersect(&control), control, "{locale:?} {id}");
+            assert_eq!(confirmation.intersect(&control), control, "{locale:?} {id}");
         }
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert_eq!(list.details.offset(), Default::default(), "{locale:?}");
+            assert!(list.focus.answers[1].is_focused(w), "{locale:?}");
+        });
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(cx.debug_bounds("run-list-question").is_none());
+        let storage = cx.debug_bounds("run-list-storage").unwrap();
+        let clear = cx.debug_bounds("run-list-clear").unwrap();
+        assert_eq!(storage.intersect(&clear), clear, "{locale:?}");
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.focus.clear.is_focused(w), "{locale:?}");
+        });
+        let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+        assert!(log.flush(Duration::from_secs(10)));
+        assert_eq!(log.snapshot().runs.len(), 1);
         press(cx, "run-list-settings-back");
         assert!(cx.debug_bounds("run-list-row-0").is_some());
     }
