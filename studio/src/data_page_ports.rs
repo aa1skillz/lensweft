@@ -593,6 +593,7 @@ impl Studio {
         div()
             .id("data-port-form")
             .debug_selector(|| "data-port-form".into())
+            .relative()
             .key_context("StepName")
             .track_focus(&form.group)
             .role(Role::Group)
@@ -690,6 +691,11 @@ impl Studio {
                     .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
                     .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
             )
+            .when(form.kind_open, |form| {
+                // Hero draws its menu above this hitbox. Keep the form underneath
+                // from handling the same mouse press as a menu row.
+                form.child(div().absolute().inset_0().occlude())
+            })
     }
 
     fn add_port_type_view(

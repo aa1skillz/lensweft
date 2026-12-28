@@ -48,7 +48,8 @@ mod log_and_wait {
         cx.simulate_input("Order");
         loop_draw(cx);
 
-        let state = |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
+        let state =
+            |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
         let pick = |cx: &mut VisualTestContext, selector, before, after| {
             click_on(cx, "data-port-type-select");
             cx.executor().advance_clock(Duration::from_millis(400));
@@ -71,7 +72,7 @@ mod log_and_wait {
             assert_eq!(
                 state(cx),
                 (after, false, false),
-                "releasing {selector} should pick {after:?} with the default still unset"
+                "picking {after:?} from {before:?} should keep the default unset"
             );
             assert!(cx.debug_bounds("data-port-kind-0").is_none());
             assert!(cx.debug_bounds("data-port-default-value").is_none());
