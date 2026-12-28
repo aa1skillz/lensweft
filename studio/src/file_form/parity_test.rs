@@ -189,8 +189,7 @@ fn trim_replace_text_sources_match_add_and_undo(cx: &mut TestAppContext) {
             form.reveal_focus(w, app);
         });
         cx.run_until_parked();
-        // The first destination is an existing writable Text value. Use an
-        // explicit destination other than the source to exercise typed Apply.
+        // Choose an existing destination different from the source.
         let destinations = studio.read_with(cx, |s, _| {
             dv21_form(s)
                 .rows
@@ -259,7 +258,21 @@ fn trim_replace_text_sources_match_batch_and_undo(cx: &mut TestAppContext) {
         dv21_click(cx, "shared-field-0");
         assert!(cx.debug_bounds("shared-preview-1").is_some());
         assert_text_sources(&studio, cx, action, COMMON_SOURCES);
-        stage_prior_output(&studio, cx);
+        dv21_click(cx, "ea-text-mode-0");
+        cx.simulate_keystrokes("tab tab");
+        dv21_check_focus(&studio, cx, |s, app| {
+            let filter = dv21_form(s).destination_filter.as_ref().unwrap();
+            assert!(filter.has_earlier_outputs);
+            filter.input.focus_handle(app)
+        });
+        cx.simulate_input("between_output");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("binding-source-filter-empty").is_some());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("prior_output");
+        cx.run_until_parked();
+        dv21_click(cx, "binding-source-match-prior_output");
+        assert_prior_selected(&studio, cx);
         assert_eq!(snapshot(&studio, cx), before, "preview is non-mutating");
         dv21_click(cx, "commit-insert");
 

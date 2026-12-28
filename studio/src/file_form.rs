@@ -2484,7 +2484,9 @@ fn trim_source_filter_current(entry: &Entry, draft: &Draft, field: &Field) -> bo
                 .validate_opaque_text_input(field, node.bindings(), draft.document().variables())
                 .is_some()
                 || matches!(node.bindings().inputs.get(field.key), Some(Input::Variable(id))
-                    if prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
+                    if prior_text_picker::saved_outputs(draft, entry, field, false)
+                        .is_ok_and(|outputs| outputs.contains(&id))
+                        || prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
         })
 }
 
@@ -2737,7 +2739,9 @@ impl SavedFilterTarget {
                     .validate_opaque_text_input(field, node.bindings(), vars)
                     .is_some()
                     || matches!(node.bindings().inputs.get(field.key), Some(Input::Variable(id))
-                        if prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
+                        if prior_text_picker::saved_outputs(draft, entry, field, false)
+                            .is_ok_and(|outputs| outputs.contains(&id))
+                            || prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
             }
             Self::ReplaceDestination | Self::TrimDestination => node
                 .bindings()
@@ -2861,6 +2865,7 @@ struct FilterQueryPaint {
 
 struct DestinationFilter {
     target: SavedFilterTarget,
+    has_earlier_outputs: bool,
     lookup_incumbent: Option<Box<Id>>,
     parse_source_ids: Option<Box<(Id, Id)>>,
     input: Entity<TextInput>,
@@ -2882,12 +2887,15 @@ impl DestinationFilter {
         target: SavedFilterTarget,
         lookup_incumbent: Option<Id>,
         guard_query_paint: bool,
+        has_earlier_outputs: bool,
         theme: Theme,
         locale: Locale,
         choices: usize,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let title = locale.label(if target.is_workflow_input() {
+        let title = locale.label(if has_earlier_outputs {
+            Msg::Source("Filter Text sources", "Lọc nguồn Text")
+        } else if target.is_workflow_input() {
             Msg::Source("Filter workflow inputs", "Lọc đầu vào quy trình")
         } else {
             DESTINATION_FILTER_LABEL
@@ -2935,6 +2943,7 @@ impl DestinationFilter {
         });
         Self {
             target,
+            has_earlier_outputs,
             lookup_incumbent: lookup_incumbent.map(Box::new),
             parse_source_ids: None,
             input,
@@ -7755,6 +7764,11 @@ impl Studio {
                             .is_some_and(|canonical| std::ptr::eq(canonical, field));
                     let saved_map_mapping = target == SavedFilterTarget::MapWorkflowInput
                         && matches!(MapInputRow::for_entry(entry), Some(MapInputRow::Mapping));
+                    let has_earlier_outputs = prior_text_picker::source(entry, field)
+                        && vars.iter().any(|variable| {
+                            variable.scope == Scope::Output
+                                && row.choices.iter().any(|(id, _)| id == &variable.id)
+                        });
                     let mut filter = DestinationFilter::new(
                         target,
                         lookup_incumbent,
@@ -7777,6 +7791,7 @@ impl Studio {
                                     | SavedFilterTarget::ExcelReadWorksheet
                             )
                             || saved_map_mapping,
+                        has_earlier_outputs,
                         theme,
                         locale,
                         row.choices.len(),
@@ -8623,17 +8638,28 @@ impl Studio {
                     .min_w_0()
                     .child(div().flex_1().min_w_0().child(filter.input.clone()))
                     .when(browse_offer, |view| {
-                        let label = locale.label(if filter.browse_all {
-                            Msg::Source(
-                                "Hide eligible inputs · Alt+↓",
-                                "Ẩn đầu vào phù hợp · Alt+↓",
-                            )
-                        } else {
-                            Msg::Source(
-                                "Browse eligible inputs · Alt+↓",
-                                "Duyệt đầu vào phù hợp · Alt+↓",
-                            )
-                        });
+                        let label =
+                            locale.label(if filter.has_earlier_outputs && filter.browse_all {
+                                Msg::Source(
+                                    "Hide eligible sources · Alt+↓",
+                                    "Ẩn nguồn phù hợp · Alt+↓",
+                                )
+                            } else if filter.has_earlier_outputs {
+                                Msg::Source(
+                                    "Browse eligible sources · Alt+↓",
+                                    "Duyệt nguồn phù hợp · Alt+↓",
+                                )
+                            } else if filter.browse_all {
+                                Msg::Source(
+                                    "Hide eligible inputs · Alt+↓",
+                                    "Ẩn đầu vào phù hợp · Alt+↓",
+                                )
+                            } else {
+                                Msg::Source(
+                                    "Browse eligible inputs · Alt+↓",
+                                    "Duyệt đầu vào phù hợp · Alt+↓",
+                                )
+                            });
                         let caption = locale.label(if filter.browse_all {
                             Msg::Source("Hide", "Ẩn")
                         } else {
@@ -8671,6 +8697,12 @@ impl Studio {
         let status = match (indices.is_none(), locale) {
             (true, Locale::En) => "Filter must be at most 256 UTF-8 bytes.".to_owned(),
             (true, Locale::Vi) => "Bộ lọc tối đa 256 byte UTF-8.".to_owned(),
+            (false, Locale::En) if total_count == 0 && filter.has_earlier_outputs => {
+                "No matching Text source.".to_owned()
+            }
+            (false, Locale::Vi) if total_count == 0 && filter.has_earlier_outputs => {
+                "Không có nguồn Text phù hợp.".to_owned()
+            }
             (false, Locale::En) if total_count == 0 && workflow_input => {
                 "No matching workflow input.".to_owned()
             }
@@ -8688,6 +8720,12 @@ impl Studio {
                     filter.page + 1,
                     total_count.div_ceil(DESTINATION_FILTER_VISIBLE)
                 )
+            }
+            (_, Locale::En) if filter.has_earlier_outputs => {
+                format!("{total_count} matches. Select a Text source to stage it.")
+            }
+            (_, Locale::Vi) if filter.has_earlier_outputs => {
+                format!("{total_count} kết quả. Chọn nguồn Text trước khi áp dụng.")
             }
             (_, Locale::En) if workflow_input => {
                 format!("{total_count} matches. Select a workflow input to stage it.")
@@ -8771,11 +8809,25 @@ impl Studio {
             return view.into_any_element();
         }
         if filter.supports_r4_browse() && form.destination_filter_current(self) {
-            let heading = locale.label(Msg::Source("Workflow inputs", "Đầu vào quy trình"));
-            let reason = locale.label(Msg::Source(
-                "This saved field offers workflow inputs only. Other data items or earlier-step results are not offered here.",
-                "Trường đã lưu này chỉ nhận đầu vào quy trình. Ở đây không thể chọn mục dữ liệu khác hoặc kết quả bước trước.",
-            ));
+            let (heading, reason) = if filter.has_earlier_outputs {
+                (
+                    Msg::Source("Text sources", "Nguồn Text"),
+                    Msg::Source(
+                        "Text sources available for this edit.",
+                        "Các nguồn Text dùng được cho thay đổi này.",
+                    ),
+                )
+            } else {
+                (
+                    Msg::Source("Workflow inputs", "Đầu vào quy trình"),
+                    Msg::Source(
+                        "This saved field offers workflow inputs only. Other data items or earlier-step results are not offered here.",
+                        "Trường đã lưu này chỉ nhận đầu vào quy trình. Ở đây không thể chọn mục dữ liệu khác hoặc kết quả bước trước.",
+                    ),
+                )
+            };
+            let heading = locale.label(heading);
+            let reason = locale.label(reason);
             view = view.child(
                 div()
                     .flex()
