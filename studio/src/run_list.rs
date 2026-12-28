@@ -766,8 +766,8 @@ impl Studio {
                         .segment(id, label, selected)
                         .aria_label(format!("{full_name} {count}"))
                         .flex_auto()
-                        .gap_1()
-                        .px_1()
+                        .gap(px(2.))
+                        .px(px(2.))
                         .text_size(px(metrics::CAPTION))
                         .child(
                             div()
@@ -800,6 +800,7 @@ impl Studio {
             .px_4()
             .py_3()
             .when(narrow, |head| head.py_1().px_2())
+            .when(tight, |head| head.px_1())
             .when(!tight || list.runs.is_empty(), |head| {
                 head.child(
                     div()
@@ -824,7 +825,7 @@ impl Studio {
                         .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
                         .when_else(
                             tight,
-                            |filters| filters.flex_1(),
+                            |filters| filters.flex_1().gap(px(2.)).p(px(2.)),
                             |filters| filters.flex_none(),
                         )
                         .children(which),
@@ -1197,7 +1198,10 @@ impl Studio {
 
     fn measure_run_list_setting(bounds: SettingBounds) -> impl IntoElement {
         canvas(
-            move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
+            move |current, _, _| {
+                // Include the border and the focus shadow outside the canvas.
+                bounds.set(Some(current.dilate(px(1. + metrics::FOCUS * 2.))));
+            },
             |_, (), _, _| {},
         )
         .absolute()

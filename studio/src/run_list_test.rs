@@ -396,7 +396,8 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
             assert!(list.focus.clear.is_focused(w), "{locale:?}");
         });
         let clear = cx.debug_bounds("run-list-clear").unwrap();
-        assert_eq!(storage.intersect(&clear), clear, "{locale:?}");
+        let focused = clear.dilate(px(metrics::FOCUS * 2.));
+        assert_eq!(storage.intersect(&focused), focused, "{locale:?}");
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
