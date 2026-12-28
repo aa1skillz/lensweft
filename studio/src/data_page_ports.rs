@@ -223,6 +223,7 @@ impl Studio {
         &self,
         page: &Page,
         port: Port,
+        compact: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -232,7 +233,16 @@ impl Studio {
         };
         let label = port.title(self.locale);
         let button = Parts::new(theme, Density::Compact)
-            .button(id, Button::Secondary, label, Some(Icon::Plus))
+            .button(
+                id,
+                if compact {
+                    Button::Quiet
+                } else {
+                    Button::Secondary
+                },
+                label,
+                Some(Icon::Plus),
+            )
             .aria_label(label)
             .aria_description(port.purpose(self.locale))
             .flex_none()
@@ -523,6 +533,15 @@ impl Studio {
                 "Chọn đầu ra này làm đích của một bước.",
             ),
         };
+        let details = match form.port {
+            Port::Output => purpose,
+            Port::Input if form.default.is_none() => input_source(form.ty, locale),
+            Port::Input => say(
+                locale,
+                "The default is saved in the workflow file.",
+                "Giá trị mặc định được lưu trong tệp quy trình.",
+            ),
+        };
         let name = form.name.input.read(cx).value();
         let scale = cx.text_scale_factor().clamp(1., 2.25);
         let field_width = (width - 32.).min(540.);
@@ -594,7 +613,7 @@ impl Studio {
             .track_focus(&form.group)
             .role(Role::Group)
             .aria_label(heading)
-            .aria_description(purpose)
+            .aria_description(details)
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -662,13 +681,15 @@ impl Studio {
                                     .children(choices),
                                     (matches!(form.port, Port::Input)
                                         && !SavedValue::TYPES.contains(&form.ty))
-                                    .then(|| input_source(form.ty, locale).into()),
+                                    .then(|| details.into()),
                                 ),
                             )
                             .when(
                                 matches!(form.port, Port::Input)
                                     && SavedValue::TYPES.contains(&form.ty),
-                                |fields| fields.child(self.add_port_default_view(form, p, cx)),
+                                |fields| {
+                                    fields.child(self.add_port_default_view(form, p, details, cx))
+                                },
                             ),
                     ),
             )
@@ -692,6 +713,7 @@ impl Studio {
         &self,
         form: &AddPort,
         parts: Parts,
+        details: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
@@ -774,17 +796,7 @@ impl Studio {
                         .children(choices),
                 )
                 .children(field),
-            Some(
-                match &form.default {
-                    None => input_source(form.ty, locale),
-                    Some(_) => say(
-                        locale,
-                        "The default is saved in the workflow file.",
-                        "Giá trị mặc định được lưu trong tệp quy trình.",
-                    ),
-                }
-                .into(),
-            ),
+            Some(details.into()),
         )
     }
 
