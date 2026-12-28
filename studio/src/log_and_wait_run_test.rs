@@ -174,7 +174,15 @@ mod log_and_wait {
 
     #[gpui::test]
     fn compact_data_type_popup_stays_inside_the_form(app: &mut TestAppContext) {
-        let (_, cx) = mount(app, json!([]), Locale::Vi, (640., 480.));
+        let (studio, cx) = mount(
+            app,
+            json!([log("arrival", "Delivery queued")]),
+            Locale::Vi,
+            (640., 480.),
+        );
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
         click_on(cx, "lower-data");
         click_on(cx, "data-add-input");
         cx.simulate_input("Mã giao hàng");
@@ -222,6 +230,10 @@ mod log_and_wait {
         loop_draw(cx);
         assert!(cx.debug_bounds("dropdown-menu").is_none());
         assert!(cx.debug_bounds("data-port-form").is_some());
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+            (Scalar::Date, false, false)
+        );
     }
 
     #[gpui::test]
