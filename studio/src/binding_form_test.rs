@@ -2193,6 +2193,15 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
         );
         dv21_click(cx, "commit-insert");
         let after = snapshot(&studio, cx);
+        studio.read_with(cx, |s, app| {
+            if let Some(picker) = &s.picker {
+                if let Phase::Bindings(form) = &picker.phase {
+                    eprintln!("TEXT_FORM_AFTER action={action} error={:?} rows={:?}", picker.error, form.rows.iter().map(|row| (row.field.key, row.selected().map(|(id, _)| id.as_str().to_owned()), row.text_modes.as_ref().map(|mode| (mode.mode as u8, mode.variable_id.as_ref().map(Id::as_str))))).collect::<Vec<_>>());
+                }
+            }
+            let _ = app;
+        });
+        eprintln!("TEXT_ACTION_AFTER action={action} before={:?} after={:?}", before.1, after.1);
         assert_eq!(after.1, before.1 + 1);
         let applied: Value = serde_json::from_slice(&after.0).unwrap();
         for node in &applied["body"].as_array().unwrap()[1..] {
