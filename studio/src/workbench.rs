@@ -5,6 +5,8 @@
 mod regressions;
 
 const RIGHT_SHEET: (i32, i32, i32) = (310, 584, 544);
+/// Compact widths where the Properties drawer carries the right-panel rail.
+pub(crate) const PROPERTIES_OVERLAY_WIDTHS: std::ops::Range<i32> = 480..520;
 
 pub mod m {
     pub const RAIL: i32 = 78;
@@ -205,7 +207,12 @@ impl Layout {
 
     /// The width of the rendered right column and the rail inside it.
     pub(crate) fn right_panel_widths(&self) -> (i32, i32) {
-        (self.right_column_width, self.right_navigation)
+        let navigation = if self.panel(Side::Right).mode == Mode::Overlay {
+            self.right_column_width - self.panel(Side::Right).size
+        } else {
+            self.right_navigation
+        };
+        (self.right_column_width, navigation)
     }
     /// The ground between the canvas and the window where no panel is docked.
     pub fn side_strip_width(&self, s: Side) -> i32 {
@@ -467,6 +474,14 @@ impl State {
             }
         }
         let mut drawer = None;
+        let overlay_navigation = if self.drawer == Some(Side::Right)
+            && p[r].mode != Mode::Docked
+            && PROPERTIES_OVERLAY_WIDTHS.contains(&w)
+        {
+            right_navigation
+        } else {
+            0
+        };
         if let Some(ds) = self.drawer {
             let x = &mut p[ds.idx()];
             if x.mode != Mode::Docked {
@@ -479,7 +494,9 @@ impl State {
                             .floor() as i32,
                     );
                 } else {
-                    x.size = x.size.min((avail - m::DRAWER_GAP).max(0));
+                    x.size = x
+                        .size
+                        .min((avail - m::DRAWER_GAP - overlay_navigation).max(0));
                 }
                 drawer = Some(ds);
             }
@@ -495,10 +512,10 @@ impl State {
             0
         };
         let right_column_width = p[r].size
-            + if p[r].mode == Mode::Docked {
-                navigation_budget
-            } else {
-                0
+            + match p[r].mode {
+                Mode::Docked => navigation_budget,
+                Mode::Overlay => overlay_navigation,
+                _ => 0,
             };
         let rw = if p[r].mode == Mode::Docked {
             right_column_width + 2 * gutter
