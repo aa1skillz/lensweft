@@ -2292,6 +2292,16 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
     });
     cx.simulate_resize(size(px(640.), px(320.)));
     settle(cx);
+    let assert_search_visible = |cx: &mut VisualTestContext| {
+        let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let search = cx.debug_bounds("shared-text-search").unwrap();
+        assert!(
+            search.top() >= aperture.top() && search.bottom() <= aperture.bottom(),
+            "Text search must stay inside the compact aperture: search={search:?}, aperture={aperture:?}"
+        );
+    };
+    assert_search_visible(cx);
+    let initial_search = cx.debug_bounds("shared-text-search").unwrap();
     let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
     cx.simulate_event(gpui::ScrollEvent {
         position: body.center(),
@@ -2299,6 +2309,7 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
         ..Default::default()
     });
     settle(cx);
+    assert!(cx.debug_bounds("shared-text-search").unwrap().top() < initial_search.top());
     cx.simulate_input("clean");
     settle(cx);
     let assert_result_in_aperture = |cx: &mut VisualTestContext| {
@@ -2309,6 +2320,7 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
             "Text result must remain inside the compact aperture: result={result:?}, aperture={aperture:?}"
         );
     };
+    assert_search_visible(cx);
     assert_result_in_aperture(cx);
     let trimmed_focus = studio.read_with(cx, |s, app| {
         let form = dv21_form(s);
@@ -2324,6 +2336,7 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
     cx.simulate_keystrokes("tab");
     settle(cx);
     dv21_check_focus(&studio, cx, |_, _| trimmed_focus.clone());
+    assert_search_visible(cx);
     assert_result_in_aperture(cx);
     cx.simulate_keystrokes("enter");
     settle(cx);
@@ -2331,6 +2344,7 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
         let form = dv21_form(s);
         assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "trimmed");
     });
+    assert_search_visible(cx);
     assert_result_in_aperture(cx);
     assert_eq!(
         snapshot(&studio, cx),

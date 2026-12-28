@@ -405,3 +405,55 @@ fn trim_replace_text_sources_match_batch_and_undo(cx: &mut TestAppContext) {
         assert_applied(&studio, cx, &before, &body);
     }
 }
+
+fn replace_to_without_workflow_inputs(app: &mut TestAppContext, batch: bool) {
+    let (studio, cx) = setup(app);
+    let mut wire = parity_wire("text.replace");
+    wire["variables"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|variable| variable["scope"] != "input");
+    for index in [4, 6] {
+        wire["body"][index]["inputs"]["to"] = json!({"kind":"variable","id":"prior_output"});
+    }
+    mount_parity_wire(&studio, cx, &wire);
+    select_step(cx, "steps-title-first", false);
+    if batch {
+        select_step(cx, "steps-title-second", true);
+    }
+    let before = snapshot(&studio, cx);
+    let edit = if batch { "shared-field-2" } else { "file-edit-2" };
+    dv21_click(cx, edit);
+    dv21_click(cx, "commit-insert");
+    assert!(
+        snapshot(&studio, cx) == before,
+        "unchanged Apply must preserve Replace.to, selection and undo depth"
+    );
+    assert!(cx.debug_bounds("commit-insert").is_none());
+
+    dv21_click(cx, edit);
+    assert_prior_selected(&studio, cx);
+    dv21_click(cx, "ea-text-mode-0");
+    dv21_click(cx, "cancel-insert");
+    assert_eq!(snapshot(&studio, cx), before);
+
+    dv21_click(cx, edit);
+    assert_prior_selected(&studio, cx);
+    dv21_click(cx, "ea-text-mode-0");
+    dv21_click(cx, "commit-insert");
+    wire["body"][4]["inputs"]["to"] = literal("");
+    if batch {
+        wire["body"][6]["inputs"]["to"] = literal("");
+    }
+    assert_applied(&studio, cx, &before, &wire["body"]);
+}
+
+#[gpui::test]
+fn single_replace_to_without_workflow_inputs(app: &mut TestAppContext) {
+    replace_to_without_workflow_inputs(app, false);
+}
+
+#[gpui::test]
+fn batch_replace_to_without_workflow_inputs(app: &mut TestAppContext) {
+    replace_to_without_workflow_inputs(app, true);
+}
