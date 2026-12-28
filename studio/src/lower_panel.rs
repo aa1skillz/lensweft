@@ -512,7 +512,7 @@ impl Studio {
 
     pub(super) fn dock_panel_content(
         &self,
-        width: f32,
+        content_width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -531,7 +531,7 @@ impl Studio {
             .child(self.dock_bar(theme, cx))
             .children(
                 self.lower_tab()
-                    .map(|tab| self.lower_view(tab, width, theme, cx)),
+                    .map(|tab| self.lower_view(tab, content_width, theme, cx)),
             )
     }
 

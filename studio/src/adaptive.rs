@@ -788,10 +788,10 @@ impl Studio {
     ) -> impl IntoElement {
         let side = panel.side();
         let solved = layout.panel(side);
-        let navigation = if panel == Panel::Properties {
-            layout.right_navigation
+        let (column_width, navigation) = if panel == Panel::Properties {
+            layout.right_panel_widths()
         } else {
-            0
+            (solved.size, 0)
         };
         let progress = panel == Panel::Properties && self.progress_beside() && !self.run_on_page();
         let content = match (panel, &self.document) {
@@ -804,7 +804,7 @@ impl Studio {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
             (Panel::Properties, _) if self.lower_tab().is_some() => self
-                .dock_panel_content(solved.size as f32, theme, cx)
+                .dock_panel_content((column_width - navigation) as f32, theme, cx)
                 .into_any_element(),
             (Panel::Properties, Document::Editable(draft)) => {
                 self.properties_panel(draft, theme, cx).into_any_element()
@@ -829,14 +829,7 @@ impl Studio {
             .relative()
             .flex()
             .flex_none()
-            // In Medium the solver folds the rail into the Properties width.
-            // Other bands retain the established outer rail column.
-            .w(px((solved.size
-                + if layout.band == Band::Medium {
-                    0
-                } else {
-                    navigation
-                }) as f32))
+            .w(px(column_width as f32))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))

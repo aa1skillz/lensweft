@@ -194,12 +194,18 @@ pub struct Layout {
     side_strip: i32,
     /// Ground on both sides of a docked sheet. Zero in the reference vectors.
     pub gutter: i32,
-    /// Dedicated width beside the inspector, outside its content and canvas.
+    /// Navigation inside the dock column and outside the canvas.
     pub(crate) right_navigation: i32,
+    right_column_width: i32,
 }
 impl Layout {
     pub fn panel(&self, s: Side) -> Panel {
         self.panels[s.idx()]
+    }
+
+    /// The width of the rendered right column and the rail inside it.
+    pub(crate) fn right_panel_widths(&self) -> (i32, i32) {
+        (self.right_column_width, self.right_navigation)
     }
     /// The ground between the canvas and the window where no panel is docked.
     pub fn side_strip_width(&self, s: Side) -> i32 {
@@ -488,8 +494,14 @@ impl State {
         } else {
             0
         };
+        let right_column_width = p[r].size
+            + if p[r].mode == Mode::Docked {
+                navigation_budget
+            } else {
+                0
+            };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size + 2 * gutter + navigation_budget
+            right_column_width + 2 * gutter
         } else {
             side_strip
         };
@@ -516,6 +528,7 @@ impl State {
             side_strip,
             gutter,
             right_navigation,
+            right_column_width,
         }
     }
 

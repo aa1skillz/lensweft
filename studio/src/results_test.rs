@@ -174,6 +174,58 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
 }
 
 #[gpui::test]
+fn medium_results_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1080., 800.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", Value::Text("first result".into())),
+            ("second", Value::Text("second result".into())),
+        ],
+    );
+    let before = studio.read_with(cx, |s, _| (s.workbench.prefs, s.workbench.persisted));
+    let check = |cx: &mut VisualTestContext, content_width: i32| {
+        let dock = cx.debug_bounds("right-panel-content").unwrap();
+        let list = cx.debug_bounds("results-list").unwrap();
+        let viewer = cx.debug_bounds("result-viewer").unwrap();
+        assert_eq!(dock.size.width, px(content_width as f32));
+        assert_eq!(dock.intersect(&list), list);
+        assert_eq!(dock.intersect(&viewer), viewer);
+        if content_width < 420 {
+            assert_eq!(list.left(), viewer.left());
+            assert!(list.bottom() <= viewer.top());
+        } else {
+            assert_eq!(list.top(), viewer.top());
+            assert!(list.right() <= viewer.left());
+        }
+    };
+    for (column_width, content_width) in [(432, 394), (457, 419), (458, 420)] {
+        let current = cx.debug_bounds("right-panel-column").unwrap().size.width;
+        let from = cx.debug_bounds("right-splitter").unwrap().center();
+        let to = point(from.x + current - px(column_width as f32), from.y);
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(
+            cx.debug_bounds("right-panel-column").unwrap().size.width,
+            px(column_width as f32)
+        );
+        check(cx, content_width);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.separators[crate::workbench::Side::Right as usize].is_focused(w));
+            assert!(s.workbench.drag.is_none());
+            assert_eq!((s.workbench.prefs, s.workbench.persisted), before);
+        });
+    }
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    settle(cx);
+    check(cx, 458);
+}
+
+#[gpui::test]
 fn a_large_table_draws_only_what_is_in_sight(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(100_000, 3))]);
