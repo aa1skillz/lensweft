@@ -495,13 +495,20 @@ impl Studio {
         true
     }
 
+    pub(super) fn data_needs_reveal(&self, window: &Window) -> bool {
+        self.data_open()
+            && (self.check_open()
+                || self.workbench.drawer.is_some()
+                || !self.show_panel(Panel::Properties, window))
+    }
+
     /// Opens Data and closes it again.
     pub(super) fn toggle_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
         if self.data_open() {
-            if self.workbench.drawer.is_some() || !self.show_panel(Panel::Properties, window) {
+            if self.data_needs_reveal(window) {
                 self.reveal_open_lower(window, cx);
             } else {
                 self.close_lower(window, cx);
@@ -512,6 +519,7 @@ impl Studio {
             return;
         };
         self.sheet.results = false;
+        self.show_properties_tab();
         self.workbench.drawer = None;
         self.workbench.right_dock_in_focus = self.workbench.focus;
         let mut bookmark = self.data.1.take();
@@ -571,6 +579,8 @@ impl Studio {
     pub(super) fn open_data_of(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if !self.data_open() {
             self.toggle_data(window, cx);
+        } else if self.data_needs_reveal(window) {
+            self.reveal_open_lower(window, cx);
         }
         self.choose_data(id, window, cx);
         self.show_detail(true, window, cx);

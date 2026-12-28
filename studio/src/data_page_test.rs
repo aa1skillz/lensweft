@@ -80,6 +80,14 @@ fn says(cx: &mut VisualTestContext, text: &str) -> bool {
     cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
 }
 
+fn file_data(cx: &mut VisualTestContext) {
+    click(cx, "file-trigger");
+    keys(
+        cx,
+        "home down down down down down down down down down enter",
+    );
+}
+
 fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String> {
     studio.read_with(cx, |s, _| {
         let page = s.data.0.as_ref()?;
@@ -170,6 +178,77 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
     });
     keys(cx, "ctrl-z");
     assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
+fn file_data_opens_and_reveals_the_dock_after_check(app: &mut TestAppContext) {
+    for focus in [false, true] {
+        let (studio, cx) = mount(app, (640., 512.));
+        if focus {
+            keys(cx, "ctrl-alt-f");
+        }
+        for already_open in [false, true] {
+            keys(cx, "f5");
+            assert!(cx.debug_bounds("check-panel").is_some());
+            assert_eq!(studio.read_with(cx, |s, _| s.data_open()), already_open);
+            file_data(cx);
+            assert!(cx.debug_bounds("check-panel").is_none());
+            let data = cx.debug_bounds("data-page").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(canvas.right() <= data.left());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(s.workbench.focus, focus);
+                assert!(s.results_have_keys(w, c));
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn file_data_reveals_an_invalid_saved_integer_after_entering_focus(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 512.));
+    let mut wire: serde_json::Value = serde_json::from_slice(&draft().workflow_bytes()).unwrap();
+    wire["variables"][1]["type"] = json!("Integer");
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-saved");
+    cx.simulate_input("2 5");
+    keys(cx, "ctrl-alt-f");
+    assert!(cx.debug_bounds("data-page").is_none());
+
+    file_data(cx);
+    assert!(cx.debug_bounds("data-saved").is_some());
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= cx.debug_bounds("data-page").unwrap().left());
+    studio.read_with(cx, |s, c| {
+        assert!(s.workbench.focus);
+        let page = s.data.0.as_ref().unwrap();
+        assert_eq!(page.saved.as_ref().unwrap().text(c), "2 5");
+        let draft = s.document.editable().unwrap();
+        assert!(draft.document().saved_value(&id("note")).is_none());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    keys(cx, "ctrl-a");
+    cx.simulate_input("25");
+    keys(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            draft.document().saved_value(&id("note")),
+            Some(&lensweft_editor::SavedValue::Integer(25))
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
 }
 
 #[gpui::test]

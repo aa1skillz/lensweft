@@ -63,10 +63,15 @@ impl Studio {
         let Some(tab) = self.lower_tab() else {
             return false;
         };
+        self.show_properties_tab();
         self.workbench.drawer = None;
         self.workbench.right_dock_in_focus = self.workbench.focus;
         match tab {
-            Tab::Data => self.data_takes_keys(window, cx),
+            Tab::Data => {
+                if !self.saved_value_holds(window, cx) {
+                    self.data_takes_keys(window, cx);
+                }
+            }
             Tab::Results => window.focus(&self.sheet.tabs[1], cx),
         }
         cx.notify();
