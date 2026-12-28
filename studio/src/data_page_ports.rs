@@ -999,7 +999,9 @@ impl Studio {
                 let cursor = picker.cursor;
                 field.child(
                     gpui::canvas(
-                        move |anchor, window, cx| {
+                        move |inner, window, cx| {
+                            // The absolute canvas measures inside the choice field's 1 DIP border.
+                            let anchor = inner.dilate(px(1.));
                             // The tracked fields exclude the fixed footer and have been measured
                             // by the parent scroll container before prepainting the trigger.
                             let fields = fields.bounds();
