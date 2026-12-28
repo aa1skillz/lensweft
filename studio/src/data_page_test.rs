@@ -1000,7 +1000,7 @@ fn dock_width_controls_the_data_panes_with_the_canvas_still_visible(app: &mut Te
         )
     };
     let before = studio.read_with(cx, snapshot);
-    keys(cx, "right enter");
+    keys(cx, "down enter");
     let canvas = |cx: &mut VisualTestContext| cx.debug_bounds("designer-scroll").unwrap();
     let dock = |cx: &mut VisualTestContext| cx.debug_bounds("right-panel-content").unwrap();
     let original = dock(cx);

@@ -430,12 +430,20 @@ impl Studio {
 
     pub(super) fn dock_bar(&self, theme: Theme, cx: &Context<Self>) -> Div {
         div()
+            .relative()
             .flex()
             .items_center()
             .h(px(adaptive::PANEL_HEAD))
             .flex_none()
-            .border_b_1()
-            .border_color(rgb(theme.border))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(rgb(theme.border)),
+            )
             .child(RailHeading {
                 tabs: self.dock_stops().map(Clone::clone),
                 names: NAMES.map(|name| self.locale.label(name)),

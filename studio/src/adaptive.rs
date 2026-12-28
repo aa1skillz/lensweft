@@ -99,7 +99,6 @@ impl Studio {
             }
         }
         if panel == Panel::Properties
-            && !next.focus
             && self.document.editable().is_some()
             && (w >= 352 || next.right_dock || self.lower_tab().is_some())
         {
@@ -110,12 +109,15 @@ impl Studio {
             }
             self.cancel_resize();
             next = self.workbench.clone();
-            next.right_dock = open;
-            // Opening the compact panel is a session action, like opening a
-            // drawer. Only the desktop dock toggle sets the saved preference.
-            if !Self::compact(window) && next.pref(Side::Right).open != open {
-                next.prefs[Side::Right as usize].open = open;
-                next.persisted += 1;
+            if next.focus {
+                next.right_dock_in_focus = open;
+            } else {
+                next.right_dock = open;
+                // Only the desktop dock toggle sets the saved preference.
+                if !Self::compact(window) && next.pref(Side::Right).open != open {
+                    next.prefs[Side::Right as usize].open = open;
+                    next.persisted += 1;
+                }
             }
             if open || next.drawer == Some(Side::Right) {
                 next.drawer = None;
@@ -2130,6 +2132,9 @@ mod tests {
         resize(test, 640);
         test.simulate_keystrokes("ctrl-alt-f ctrl-alt-b");
         draw_condition_designer(test);
+        studio.read_with(test, |s, _| {
+            assert!(s.workbench.focus && s.workbench.drawer.is_none());
+        });
         let data = test.debug_bounds("lower-data").unwrap().center();
         test.simulate_click(data, Default::default());
         draw_condition_designer(test);
