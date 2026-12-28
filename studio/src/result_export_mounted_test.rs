@@ -82,7 +82,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             let (in_dock, save, copy) = test.update(|w, c| {
                 let s = studio.read(c);
                 (
-                    s.panel_focus[Panel::Properties as usize].contains_focused(w, c),
+                    s.results_have_keys(w, c),
                     results::tests::save_button(s).is_focused(w),
                     results::tests::copy_button(s).is_focused(w),
                 )

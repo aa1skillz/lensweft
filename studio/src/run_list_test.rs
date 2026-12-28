@@ -491,16 +491,19 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
                 .is_focused(w)
         }));
         assert_eq!(cx.debug_bounds("designer-scroll"), Some(canvas));
+        // The reason of a failed run is there at every size, even if the list
+        // must scroll to bring the second row into view.
+        cx.simulate_keystrokes("down");
+        look(&studio, cx);
+        assert_eq!(chosen(&studio, cx), 1);
         let rows = inside(cx, "run-list");
-        let next = cx.debug_bounds("run-list-row-1").unwrap();
+        let next = cx
+            .debug_bounds("run-list-row-1")
+            .unwrap_or_else(|| panic!("second run at {extent:?}"));
         assert!(
             rows.contains(&next.center()),
             "{extent:?}: {rows:?} / {next:?}"
         );
-        // The reason of a failed run is there at every size.
-        press(cx, "run-list-row-1");
-        look(&studio, cx);
-        assert_eq!(chosen(&studio, cx), 1);
         assert!(says(cx, "A table does not have a column"), "{extent:?}");
         inside(cx, "run-list-why");
         if extent == (420., 400.) {
