@@ -9067,8 +9067,11 @@ impl Studio {
                 && saved_format_values::field_for_entry(form.entry)
                     .is_some_and(|field| std::ptr::eq(field, row.field));
             let browse_keys = filter.supports_r4_browse();
-            let exact_result_enter =
-                json_output_enter || worksheet_enter || format_values_enter || browse_keys;
+            let exact_result_enter = json_output_enter
+                || worksheet_enter
+                || format_values_enter
+                || browse_keys
+                || filter.target.stages_text_reference();
             let keyboard_target = target.clone();
             let keyboard_focus = focus.clone();
             let keyboard_query_paint = query_paint.clone();
