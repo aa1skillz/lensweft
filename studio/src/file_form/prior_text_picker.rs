@@ -25,34 +25,22 @@ pub(super) fn operand(entry: &Entry, field: &Field) -> bool {
 
 /// A saved reference must be valid at every target, even when the
 /// ordinary choice list offers only workflow Inputs.
-pub(super) fn saved_incumbent<'a>(
+pub(super) fn saved_incumbents<'a>(
     draft: &'a Draft,
     entry: &Entry,
     field: &Field,
-    id: &Id,
+    ids: &std::collections::HashSet<&Id>,
     batch: bool,
-) -> Option<&'a Variable> {
-    let document = draft.document();
-    let eligible = |node| {
-        let target = PriorTextTarget::Saved {
-            workflow: document.id(),
-            revision: document.revision(),
-            node,
-        };
-        draft
-            .editor()
-            .prior_produced_text_sources(target, entry.id, entry.version, field, None)
-            .is_ok_and(|sources| sources.contains(&id))
+) -> impl Iterator<Item = &'a Variable> {
+    let common = if ids.is_empty() {
+        Vec::new()
+    } else {
+        common_saved_sources(draft, entry, field, batch, |id| ids.contains(id)).unwrap_or_default()
     };
-    if !eligible(draft.selected.as_ref()?)
-        || (batch && !draft.additional_steps.iter().all(eligible))
-    {
-        return None;
-    }
-    document
-        .variables()
-        .iter()
-        .find(|variable| &variable.id == id)
+    let variables = draft.document().variables();
+    common
+        .into_iter()
+        .filter_map(|id| variables.iter().find(|variable| &variable.id == id))
 }
 
 pub(super) fn staged_destination(form: &BindingForm) -> Option<&Id> {
@@ -101,6 +89,22 @@ pub(super) fn saved_outputs<'a>(
     if !source(entry, field) {
         return Err(EditError::InvalidBinding);
     }
+    common_saved_sources(draft, entry, field, batch, |id| {
+        draft
+            .document()
+            .variables()
+            .iter()
+            .any(|variable| &variable.id == id && variable.scope == Scope::Output)
+    })
+}
+
+fn common_saved_sources<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+    batch: bool,
+    consider: impl Fn(&Id) -> bool,
+) -> Result<Vec<&'a Id>, EditError> {
     let document = draft.document();
     let node = draft.selected.as_ref().ok_or(EditError::InvalidScope)?;
     let at_step = |node| {
@@ -117,12 +121,7 @@ pub(super) fn saved_outputs<'a>(
         )
     };
     let mut sources = at_step(node)?;
-    sources.retain(|id| {
-        document
-            .variables()
-            .iter()
-            .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
-    });
+    sources.retain(|id| consider(id));
     if batch {
         for node in &draft.additional_steps {
             if sources.is_empty() {

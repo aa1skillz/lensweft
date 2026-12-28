@@ -3140,13 +3140,14 @@ impl BindingForm {
     }
 
     fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
-        self.control_reveal(focus, None)
+        self.control_reveal(focus, None, px(0.))
     }
 
     fn control_reveal(
         &self,
         focus: &FocusHandle,
         search: Option<&DestinationFilter>,
+        inset: Pixels,
     ) -> Option<AnyElement> {
         let pending = self.reveal_control.clone();
         let token = pending
@@ -3169,10 +3170,8 @@ impl BindingForm {
                     // Reveal search once on reflow. Wheel scrolling
                     // alone must still be able to move it outside the aperture.
                     let viewport = scroll.bounds();
-                    let margin = if layout.is_some()
-                        && viewport.size.height >= bounds.size.height + px(8.)
-                    {
-                        px(4.)
+                    let margin = if viewport.size.height >= bounds.size.height + inset * 2. {
+                        inset
                     } else {
                         px(0.)
                     };
@@ -6442,6 +6441,12 @@ impl Studio {
             (None, None)
         };
         let batch = matches!(mode, FormMode::Single(_)) && !draft.additional_steps.is_empty();
+        let mixed_text_inputs = match mode {
+            FormMode::Single(field) if batch && prior_text_picker::operand(entry, field) => {
+                shared_field_edit::mixed_text_inputs(draft, entry, field)
+            }
+            _ => None,
+        };
         let Some(fields) = saved_form_fields(entry, mode) else {
             picker.error = Some(locale.label(Msg::BindingUnavailable));
             cx.notify();
@@ -7222,18 +7227,22 @@ impl Studio {
                         }
                     }
                 }
-                if prior_text_picker::operand(entry, f)
-                    && let Some(Input::Variable(id)) = current.and_then(|saved| saved.inputs.get(f.key))
-                    && !row.choices.iter().any(|(choice, _)| choice == id)
-                    && let Some(variable) = prior_text_picker::saved_incumbent(draft, entry, f, id, batch)
-                {
-                    let caption = variable_label(variable, &names);
-                    let origin = if prior_text_picker::loop_item(draft, id) {
-                        prior_text_picker::LOOP_ITEM
-                    } else {
-                        prior_text_picker::RESULT
-                    };
-                    row.choices.push((id.clone(), format!("{caption} · {}", locale.label(origin))));
+                if prior_text_picker::operand(entry, f) && let Some(saved) = current {
+                    let primary = saved.inputs.get(f.key);
+                    let inputs = mixed_text_inputs.as_deref().unwrap_or(std::slice::from_ref(&primary));
+                    let references = inputs.iter().filter_map(|input| match input {
+                        Some(Input::Variable(id)) if !row.choices.iter().any(|(choice, _)| choice == id) => Some(id),
+                        _ => None,
+                    }).collect();
+                    for variable in prior_text_picker::saved_incumbents(draft, entry, f, &references, batch) {
+                        let caption = variable_label(variable, &names);
+                        let origin = if prior_text_picker::loop_item(draft, &variable.id) {
+                            prior_text_picker::LOOP_ITEM
+                        } else {
+                            prior_text_picker::RESULT
+                        };
+                        row.choices.push((variable.id.clone(), format!("{caption} · {}", locale.label(origin))));
+                    }
                 }
                 if f.role == FieldRole::Output {
                     // A loop writes its own item, so no step may write there.
@@ -7727,7 +7736,7 @@ impl Studio {
                     || (edit.is_some() && saved_file_transfer::field(entry, f).is_some())
                     || saved_rename_kind == Some(saved_rename::RowKind::Source))
                     && row.input.is_some()
-                    && (allow_unset || !row.choices.is_empty())
+                    && (allow_unset || !row.choices.is_empty() || mixed_text_inputs.is_some())
                 {
                     let prior = current.and_then(|bindings| bindings.inputs.get(f.key));
                     let variable_id = match prior {
@@ -7745,7 +7754,9 @@ impl Studio {
                             TextMode::Value
                         },
                         allow_unset,
-                        variable_id,
+                        // Mixed references start without a common selection.
+                        // Changing to Value can then stage an explicit empty string.
+                        variable_id: variable_id.filter(|_| mixed_text_inputs.is_none()),
                         variable_focus: cx.focus_handle().tab_stop(true),
                         clear_focus: excel_optional.then(|| cx.focus_handle()),
                     });
@@ -7806,6 +7817,7 @@ impl Studio {
         let loses_text_reference = current.is_some_and(|saved| {
             rows.iter()
                 .filter(|row| prior_text_picker::operand(entry, row.field))
+                .filter(|row| mixed_text_inputs.is_none() || row.text_modes.is_none())
                 .any(|row| {
                     matches!(saved.inputs.get(row.field.key), Some(Input::Variable(id))
                         if row.selected().is_none_or(|(selected, _)| selected != id))
@@ -8768,6 +8780,7 @@ impl Studio {
                                     .children(form.control_reveal(
                                         &filter.input.focus_handle(cx),
                                         Some(filter),
+                                        px(4.),
                                     ))
                             })
                             .child(filter.input.clone()),
@@ -9136,16 +9149,13 @@ impl Studio {
             } else {
                 row.index == index + 1
             };
-            results = results.child(
-                button(theme, element)
+            let result = button(theme, element)
                     .debug_selector(move || selector.clone())
                     .track_focus(focus)
                     .aria_label(caption.clone())
                     .aria_toggled(toggled(selected))
                     .when(batch_text, |button| {
-                        button.relative()
-                            .children(form.exact_control_reveal(focus))
-                            .tooltip(super::commands::tip(theme, &caption))
+                        button.tooltip(super::commands::tip(theme, &caption))
                             .when(selected, |button| button.bg(rgb(theme.selection)))
                     })
                     .min_w_0()
@@ -9193,8 +9203,20 @@ impl Studio {
                             w,
                             c,
                         );
-                    })),
-            );
+                    }));
+            results = if batch_text {
+                // The wrapper measures the full result, including the button border.
+                results.child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .child(result)
+                        .children(form.control_reveal(focus, None, px(4.))),
+                )
+            } else {
+                results.child(result)
+            };
         }
         view.child(results).into_any_element()
     }

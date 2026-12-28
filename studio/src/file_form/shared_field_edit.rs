@@ -134,6 +134,34 @@ fn incumbent(node: &Node, field: &Field) -> Change {
     }
 }
 
+pub(super) fn mixed_text_inputs<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+) -> Option<Vec<Option<&'a Input>>> {
+    let nodes = selected(draft);
+    if !(2..=MAX_SHARED_FIELD_EDITS).contains(&nodes.len())
+        || !shared_entry(&nodes).is_some_and(|shared| std::ptr::eq(shared, entry))
+    {
+        return None;
+    }
+    let inputs: Vec<_> = nodes
+        .into_iter()
+        .map(|(_, node)| match node {
+            Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } => action.bindings().inputs.get(field.key),
+            _ => unreachable!(),
+        })
+        .collect();
+    inputs
+        .iter()
+        .skip(1)
+        .any(|input| *input != inputs[0])
+        .then_some(inputs)
+}
+
 fn is_reference(change: &Change) -> bool {
     matches!(
         change,
@@ -592,10 +620,11 @@ impl Batch {
         {
             return Err(stale);
         }
-        let change = form.checked_change(0, locale, window, cx)?;
-        if self.mixed && Some(&change) == self.initial.as_ref() {
+        let change = form.checked_change(0, locale, window, cx);
+        if self.mixed && change.as_ref().ok() == self.initial.as_ref() {
             return Err(locale.label(KEEP));
         }
+        let change = change?;
         self.conflict.replace(None);
         let role = match form.rows[0].field.role {
             FieldRole::Input => DirectedFieldRole::Input,

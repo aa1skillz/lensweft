@@ -80,7 +80,7 @@ fn mount_parity_wire(studio: &Entity<Studio>, cx: &mut VisualTestContext, wire: 
     assert!(cx.debug_bounds("properties-scroll").is_some());
 }
 
-fn select_step(cx: &mut VisualTestContext, key: &'static str, control: bool) {
+fn click_selector(cx: &mut VisualTestContext, key: &'static str, control: bool) {
     let hit = cx.debug_bounds(key).unwrap_or_else(|| panic!("{key}"));
     cx.simulate_click(
         hit.center(),
@@ -162,7 +162,7 @@ fn trim_replace_text_sources_match_add_and_undo(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     for action in ACTIONS {
         mount_parity(&studio, cx, action);
-        select_step(cx, "steps-title-before_first", false);
+        click_selector(cx, "steps-title-before_first", false);
         cx.simulate_keystrokes("a");
         cx.simulate_input(action);
         cx.run_until_parked();
@@ -228,7 +228,7 @@ fn trim_replace_text_sources_match_edit_all_and_undo(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     for action in ACTIONS {
         mount_parity(&studio, cx, action);
-        select_step(cx, "steps-title-first", false);
+        click_selector(cx, "steps-title-first", false);
         let before = snapshot(&studio, cx);
         assert_eq!(before.2.as_ref().unwrap().as_str(), "first");
         crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
@@ -262,7 +262,7 @@ fn replace_edit_all_preserves_prior_text_operands_without_workflow_inputs(cx: &m
     wire["body"][4]["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
     wire["body"][4]["inputs"]["to"] = json!({"kind":"variable","id":"local_text"});
     mount_parity_wire(&studio, cx, &wire);
-    select_step(cx, "steps-title-first", false);
+    click_selector(cx, "steps-title-first", false);
     let before = snapshot(&studio, cx);
 
     let open = |cx: &mut VisualTestContext| {
@@ -298,7 +298,7 @@ fn trim_replace_edit_all_cycles_sources_against_the_staged_destination(cx: &mut 
     let (studio, cx) = setup(cx);
     for action in ACTIONS {
         mount_parity(&studio, cx, action);
-        select_step(cx, "steps-title-first", false);
+        click_selector(cx, "steps-title-first", false);
         let before = snapshot(&studio, cx);
         crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         stage_prior_output(&studio, cx);
@@ -373,8 +373,8 @@ fn trim_replace_text_sources_match_batch_and_undo(cx: &mut TestAppContext) {
         mount_parity(&studio, cx, action);
         // Both between_output and own_output are valid for the primary
         // consumer alone. The other consumer has neither as a valid source.
-        select_step(cx, "steps-title-second", false);
-        select_step(cx, "steps-title-first", true);
+        click_selector(cx, "steps-title-second", false);
+        click_selector(cx, "steps-title-first", true);
         let before = snapshot(&studio, cx);
         assert_eq!(before.2.as_ref().unwrap().as_str(), "second");
         dv21_click(cx, "shared-field-0");
@@ -417,9 +417,9 @@ fn replace_to_without_workflow_inputs(app: &mut TestAppContext, batch: bool) {
         wire["body"][index]["inputs"]["to"] = json!({"kind":"variable","id":"prior_output"});
     }
     mount_parity_wire(&studio, cx, &wire);
-    select_step(cx, "steps-title-first", false);
+    click_selector(cx, "steps-title-first", false);
     if batch {
-        select_step(cx, "steps-title-second", true);
+        click_selector(cx, "steps-title-second", true);
     }
     let before = snapshot(&studio, cx);
     let edit = if batch {
@@ -460,4 +460,173 @@ fn single_replace_to_without_workflow_inputs(app: &mut TestAppContext) {
 #[gpui::test]
 fn batch_replace_to_without_workflow_inputs(app: &mut TestAppContext) {
     replace_to_without_workflow_inputs(app, true);
+}
+
+#[gpui::test]
+fn batch_replace_to_keeps_mixed_references_in_either_order(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    let mut fixture = parity_wire("text.replace");
+    fixture["variables"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|variable| variable["scope"] != "input");
+    fixture["body"][4]["inputs"]["to"] = json!({"kind":"variable","id":"prior_output"});
+    fixture["body"][6]["inputs"]["to"] = json!({"kind":"variable","id":"between_output"});
+
+    // If the second consumer writes prior_output, neither incumbent can be
+    // applied to both steps. Switching to an explicit Value must still work.
+    for common_reference in [true, false] {
+        let mut wire = fixture.clone();
+        if !common_reference {
+            wire["body"][6]["outputs"]["text"] = json!("prior_output");
+        }
+        for (primary, extra) in [
+            ("steps-title-first", "steps-title-second"),
+            ("steps-title-second", "steps-title-first"),
+        ] {
+            mount_parity_wire(&studio, cx, &wire);
+            click_selector(cx, primary, false);
+            click_selector(cx, extra, true);
+            let before = snapshot(&studio, cx);
+            for id in ["shared-field-2", "commit-insert"] {
+                click_selector(cx, id, false);
+            }
+            assert!(cx.debug_bounds("shared-preview-0").is_some());
+            assert!(cx.debug_bounds("shared-preview-1").is_some());
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.picker.as_ref().unwrap().error,
+                    Some("Keep each step's value")
+                );
+                let [row] = dv21_form(s).rows.as_slice() else {
+                    panic!("one directed field");
+                };
+                assert_eq!(row.field.key, "to");
+                assert!(row.selected().is_none());
+                let offered: Vec<_> = row.choices.iter().map(|(id, _)| id.as_str()).collect();
+                let expected: &[_] = if common_reference {
+                    &["prior_output"]
+                } else {
+                    &[]
+                };
+                assert_eq!(offered, expected);
+            });
+            assert_eq!(snapshot(&studio, cx), before);
+
+            if common_reference {
+                click_selector(cx, "ea-text-variable-0", false);
+                assert_prior_selected(&studio, cx);
+                assert_eq!(snapshot(&studio, cx), before);
+            }
+            click_selector(cx, "ea-text-mode-0", false);
+            click_selector(cx, "cancel-insert", false);
+            assert_eq!(snapshot(&studio, cx), before);
+
+            click_selector(cx, "shared-field-2", false);
+            assert!(cx.debug_bounds("shared-preview-1").is_some());
+            click_selector(cx, "ea-text-mode-0", false);
+            assert_eq!(snapshot(&studio, cx), before);
+            click_selector(cx, "commit-insert", false);
+            let mut body = wire["body"].clone();
+            for index in [4, 6] {
+                body[index]["inputs"]["to"] = literal("");
+            }
+            assert_applied(&studio, cx, &before, &body);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn shared_text_picker_direct_tab_reveals_outer_result_at_640x320(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    let bounds = |cx: &mut VisualTestContext, selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector}"))
+    };
+    for action in ACTIONS {
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let mut wire = parity_wire(action);
+        wire["body"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|node| matches!(node["id"].as_str(), Some("producer" | "first" | "second")));
+        for (index, label) in [
+            "Customer label",
+            "Customer label from international orders",
+            "Clean label",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            wire["variables"][index]["name"] = json!(label);
+        }
+        mount_parity_wire(&studio, cx, &wire);
+        click_selector(cx, "steps-title-second", false);
+        click_selector(cx, "steps-title-first", true);
+        let before = snapshot(&studio, cx);
+        click_selector(cx, "shared-field-0", false);
+        click_selector(cx, "ea-text-mode-0", false);
+        cx.simulate_keystrokes("tab tab");
+        settle(cx);
+        cx.simulate_resize(size(px(640.), px(320.)));
+        settle(cx);
+        cx.simulate_input("label");
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("clean");
+        settle(cx);
+
+        let aperture = bounds(cx, "r4-config-fields-aperture");
+        let apply = bounds(cx, "commit-insert");
+        let cancel = bounds(cx, "cancel-insert");
+        let search = bounds(cx, "shared-text-search");
+        let result_selector = "binding-source-match-prior_output";
+        assert!(search.top() >= aperture.top() && search.bottom() <= aperture.bottom());
+        assert!(bounds(cx, result_selector).bottom() > aperture.bottom());
+        dv21_check_focus(&studio, cx, |s, c| {
+            dv21_form(s)
+                .destination_filter
+                .as_ref()
+                .unwrap()
+                .input
+                .focus_handle(c)
+        });
+
+        for key in ["tab", "enter"] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            dv21_check_focus(&studio, cx, |s, _| {
+                let form = dv21_form(s);
+                let index = form.rows[0]
+                    .choices
+                    .iter()
+                    .position(|(id, _)| id.as_str() == "prior_output")
+                    .unwrap();
+                form.destination_filter.as_ref().unwrap().result_focus[index].clone()
+            });
+            let result = bounds(cx, result_selector);
+            assert!(
+                result.top() >= aperture.top() && result.bottom() <= aperture.bottom(),
+                "{action} after {key}: result {result:?}, aperture {aperture:?}"
+            );
+            assert_eq!(bounds(cx, "commit-insert"), apply);
+            assert_eq!(bounds(cx, "cancel-insert"), cancel);
+        }
+        assert_prior_selected(&studio, cx);
+        assert_eq!(snapshot(&studio, cx), before);
+        click_selector(cx, "cancel-insert", false);
+        assert_eq!(snapshot(&studio, cx), before);
+    }
 }
