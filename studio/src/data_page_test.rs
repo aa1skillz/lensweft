@@ -933,6 +933,9 @@ fn check_new_value_layout(
     });
     settle(cx);
     click(cx, "lower-data");
+    if cx.debug_bounds("data-new").is_none() {
+        click(cx, "data-back");
+    }
     click(cx, "data-new");
 
     let fields = cx.debug_bounds("data-new-fields").unwrap();
@@ -958,8 +961,8 @@ fn check_new_value_layout(
         }
     }
     if stacked {
-        let line = cx.debug_bounds("data-new-line").unwrap();
-        assert_eq!(name.size.width, line.size.width);
+        assert_eq!(name.left() - fields.left(), fields.right() - name.right());
+        assert!(name.size.width >= fields.size.width - px(16.));
     }
     for selector in [
         "data-kind-0",
@@ -989,8 +992,19 @@ fn check_new_value_layout(
     });
     cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
     cx.simulate_input("Delivery date");
-    keys(cx, "tab shift-tab");
+    keys(cx, "tab");
+    cx.update(|w, _| assert!(!focus.is_focused(w)));
+    for _ in 0..9 {
+        keys(cx, "tab");
+    }
+    let more = cx.debug_bounds("data-name-more").unwrap();
+    assert_eq!(fields.intersect(&more), more, "{extent:?} {locale:?}");
+    for _ in 0..10 {
+        keys(cx, "shift-tab");
+    }
     cx.update(|w, _| assert!(focus.is_focused(w)));
+    let name = cx.debug_bounds("data-name").unwrap();
+    assert_eq!(fields.intersect(&name), name);
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-new-line").is_none());
 }

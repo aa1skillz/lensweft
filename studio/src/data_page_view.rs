@@ -8,7 +8,7 @@ use gpui::{Modifiers, relative};
 const LIST: f32 = 248.;
 const COMPACT_LIST: f32 = 240.;
 /// Leave the name field its own row when the dock cannot fit the actions beside it.
-const INLINE_NAME_ACTIONS: f32 = 320.;
+const INLINE_NAME_ACTIONS: f32 = 360.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
@@ -188,45 +188,7 @@ impl Studio {
             return Some(root().child(self.add_port_view(form, width, theme, cx)));
         }
         if let Some(form) = self.data_new_line(page, width < INLINE_NAME_ACTIONS, theme, cx) {
-            let title = say(locale, "New value", "Thêm giá trị");
-            let parts = Parts::new(theme, Density::Comfortable);
-            // Manage data saves the rendered opener as its return target.
-            let mut return_focus = page.new.clone();
-            return_focus.tab_stop = false;
-            return Some(
-                root().child(
-                    div()
-                        .id("data-new-fields")
-                        .debug_selector(|| "data-new-fields".into())
-                        .track_focus(&page.list_focus)
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .overflow_y_scroll()
-                        .px_2()
-                        .py_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .min_w_0()
-                                .w_full()
-                                .max_w(px(540.))
-                                .child(
-                                    parts
-                                        .heading(title)
-                                        .id("data-new-heading")
-                                        .track_focus(&return_focus)
-                                        .role(Role::Heading)
-                                        .aria_level(2)
-                                        .aria_label(title),
-                                )
-                                .child(form),
-                        ),
-                ),
-            );
+            return Some(root().child(form));
         }
         let pane = |at: usize, id: &'static str| {
             div()

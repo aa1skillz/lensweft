@@ -16,6 +16,32 @@ const KINDS: [Scalar; 6] = [
     Scalar::List,
 ];
 
+/// The three focus groups are also the immediate children of the vertical scroller.
+struct NewValueRows {
+    scroll: ScrollHandle,
+    groups: [FocusHandle; 3],
+    _reveal: [Subscription; 3],
+}
+
+impl NewValueRows {
+    fn new(window: &mut Window, cx: &mut Context<Studio>) -> Self {
+        let scroll = ScrollHandle::new();
+        let groups = std::array::from_fn(|_| cx.focus_handle());
+        let reveal = std::array::from_fn(|row| {
+            let scroll = scroll.clone();
+            cx.on_focus_in(&groups[row], window, move |_, w, _| {
+                scroll.scroll_to_item(row);
+                w.refresh();
+            })
+        });
+        Self {
+            scroll,
+            groups,
+            _reveal: reveal,
+        }
+    }
+}
+
 pub(super) struct Naming {
     pin: DraftPin,
     /// The one that gets another name, or none for a new one.
@@ -30,6 +56,7 @@ pub(super) struct Naming {
     keep: FocusHandle,
     leave: FocusHandle,
     more: FocusHandle,
+    rows: Option<NewValueRows>,
     _watch: [Subscription; 2],
 }
 
@@ -100,6 +127,7 @@ impl Studio {
         });
         let typed = cx.observe(&input, |_, _, cx| cx.notify());
         window.focus(&focus, cx);
+        let rows = old.is_none().then(|| NewValueRows::new(window, cx));
         let stop = || cx.focus_handle().tab_stop(true);
         let naming = Naming {
             pin,
@@ -113,6 +141,7 @@ impl Studio {
             keep: stop(),
             leave: stop(),
             more: stop(),
+            rows,
             _watch: [left, typed],
         };
         if let Some(page) = &mut self.data.0 {
@@ -299,9 +328,14 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let naming = page.naming.as_ref().filter(|naming| naming.old.is_none())?;
+        let naming = page.naming.as_ref()?;
+        let rows = naming.rows.as_ref()?;
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
+        let title = say(locale, "New value", "Thêm giá trị");
+        // Manage data saves the rendered opener as its return target.
+        let mut return_focus = page.new.clone();
+        return_focus.tab_stop = false;
         let action = |id: &'static str, kind, words, focus: &FocusHandle| {
             parts
                 .button(id, kind, words, None)
@@ -379,51 +413,86 @@ impl Studio {
             .child(in_memory_run::pressed(leave, cx, |s, w, c| {
                 s.leave_data_name(w, c);
             }));
+        let row = |id: &'static str, index: usize| {
+            div()
+                .id(id)
+                .track_focus(&rows.groups[index])
+                .flex_none()
+                .max_w(px(556.))
+                .px_2()
+        };
         Some(
             div()
                 .id("data-new-line")
                 .debug_selector(|| "data-new-line".into())
-                .role(Role::Group)
-                .aria_label(say(
-                    locale,
-                    "New table or data item",
-                    "Bảng hoặc mục dữ liệu mới",
-                ))
                 .flex()
-                .flex_none()
-                .flex_col()
-                .gap_2()
+                .flex_1()
+                .min_h_0()
                 .min_w_0()
-                .w_full()
                 .child(
                     div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(say(locale, "Name", "Tên")),
-                )
-                .child(
-                    div()
+                        .id("data-new-fields")
+                        .debug_selector(|| "data-new-fields".into())
+                        .track_focus(&page.list_focus)
+                        .track_scroll(&rows.scroll)
                         .flex()
-                        .items_start()
-                        .gap_2()
-                        .when(stacked, |row| row.flex_col().items_stretch())
-                        .child(self.data_name_field(naming, theme, cx))
-                        .child(actions),
-                )
-                .child(
-                    parts
-                        .segments("data-kinds", say(locale, "Kind", "Loại"))
-                        .flex_wrap()
-                        .h_auto()
-                        .children(kinds),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .child(ask)
-                        .child(more),
+                        .flex_1()
+                        .flex_col()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .overflow_y_scroll()
+                        .child(
+                            row("data-new-name-row", 0)
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .pt_2()
+                                .pb_1()
+                                .child(
+                                    Parts::new(theme, Density::Comfortable)
+                                        .heading(title)
+                                        .id("data-new-heading")
+                                        .track_focus(&return_focus)
+                                        .role(Role::Heading)
+                                        .aria_level(2)
+                                        .aria_label(title),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(say(locale, "Name", "Tên")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .when(stacked, |row| row.flex_col().items_stretch())
+                                        .child(self.data_name_field(naming, theme, cx))
+                                        .child(actions),
+                                ),
+                        )
+                        .child(
+                            row("data-new-kind-row", 1).py_1().child(
+                                parts
+                                    .segments("data-kinds", say(locale, "Kind", "Loại"))
+                                    .flex_wrap()
+                                    .h_auto()
+                                    .children(kinds),
+                            ),
+                        )
+                        .child(
+                            row("data-new-options-row", 2)
+                                .flex()
+                                .pt_1()
+                                .pb_2()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .child(ask)
+                                .child(more),
+                        ),
                 ),
         )
     }
