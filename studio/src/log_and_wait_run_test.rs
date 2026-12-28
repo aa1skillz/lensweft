@@ -86,7 +86,9 @@ mod log_and_wait {
         loop_draw(cx);
         assert!(cx.debug_bounds("log-data-empty").is_some());
         assert!(cx.debug_bounds("log-choice-0").is_none());
-        cx.simulate_keystrokes("backspace");
+        cx.simulate_keystrokes("escape ctrl-a");
+        cx.simulate_input("Order ");
+        cx.simulate_keystrokes("shift-[->{");
         cx.simulate_input("ord");
         loop_draw(cx);
         assert!(cx.debug_bounds("log-choice-0").is_some());
