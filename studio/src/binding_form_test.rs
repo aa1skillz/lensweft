@@ -4548,11 +4548,11 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
 #[path = "file_form/inline_edit_test.rs"]
 mod inline_edit_test;
 #[cfg(debug_assertions)]
-#[path = "file_form/shared_field_test.rs"]
-mod shared_field_test;
-#[cfg(debug_assertions)]
 #[path = "file_form/parity_test.rs"]
 mod parity_test;
+#[cfg(debug_assertions)]
+#[path = "file_form/shared_field_test.rs"]
+mod shared_field_test;
 #[cfg(all(target_os = "linux", debug_assertions))]
 #[path = "file_form/source_properties_test.rs"]
 mod source_properties_test;

@@ -1,6 +1,26 @@
 use super::*;
 
-fn parity_wire() -> Value {
+const ACTIONS: [&str; 2] = ["text.trim", "text.replace"];
+const COMMON_SOURCES: &[&str] = &["input_text", "other_input", "prior_output"];
+
+fn literal(value: &str) -> Value {
+    json!({"kind": "literal", "value": {"type": "Text", "value": value}})
+}
+
+fn text_step(id: &str, action: &str, destination: &str) -> Value {
+    let mut step = json!({
+        "kind": "action", "id": id, "action": action, "version": 1,
+        "inputs": {"text": literal("  before  ")},
+        "outputs": {"text": destination},
+    });
+    if action == "text.replace" {
+        step["inputs"]["from"] = literal("before");
+        step["inputs"]["to"] = literal("after");
+    }
+    step
+}
+
+fn parity_wire(action: &str) -> Value {
     json!({
         "schema_version": 1,
         "workflow_id": "text_parity",
@@ -11,141 +31,242 @@ fn parity_wire() -> Value {
         "layout": {"positions": {}},
         "variables": [
             {"id":"input_text","name":"Shared text","type":"Text","scope":"input"},
+            {"id":"other_input","name":"Other input","type":"Text","scope":"input"},
             {"id":"prior_output","name":"Shared text","type":"Text","scope":"output"},
-            {"id":"future_output","name":"Shared text","type":"Text","scope":"output"},
-            {"id":"local_text","name":"Shared text","type":"Text","scope":"local"},
-            {"id":"trim_result","name":"Trim result","type":"Text","scope":"local"},
-            {"id":"replace_result","name":"Replace result","type":"Text","scope":"local"}
+            {"id":"own_output","name":"A destination","type":"Text","scope":"output"},
+            {"id":"between_output","name":"Between","type":"Text","scope":"output"},
+            {"id":"future_output","name":"Future","type":"Text","scope":"output"},
+            {"id":"unwritten_output","name":"Unwritten","type":"Text","scope":"output"},
+            {"id":"local_text","name":"Produced Local","type":"Text","scope":"local"},
+            {"id":"wrong_output","name":"Length","type":"Integer","scope":"output"},
+            {"id":"result","name":"Result","type":"Text","scope":"local"}
         ],
         "body": [
-            {"kind":"action","id":"producer","action":"text.trim","version":1,
-             "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"  before  "}}},
-             "outputs":{"text":"prior_output"}},
-            {"kind":"action","id":"trim","action":"text.trim","version":1,
-             "inputs":{"text":{"kind":"variable","id":"prior_output"}},
-             "outputs":{"text":"trim_result"}},
-            {"kind":"action","id":"replace","action":"text.replace","version":1,
-             "inputs":{"text":{"kind":"variable","id":"prior_output"},
-                      "from":{"kind":"literal","value":{"type":"Text","value":"before"}},
-                      "to":{"kind":"literal","value":{"type":"Text","value":"after"}}},
-             "outputs":{"text":"replace_result"}},
-            {"kind":"action","id":"future","action":"text.trim","version":1,
-             "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" later "}}},
-             "outputs":{"text":"future_output"}}
+            text_step("producer", "text.trim", "prior_output"),
+            text_step("local_producer", "text.trim", "local_text"),
+            {"kind":"action","id":"length","action":"text.length","version":1,
+             "inputs":{"text":literal("before"),"unit":literal("unicode_scalar")},
+             "outputs":{"length":"wrong_output"}},
+            text_step("before_first", "text.trim", "own_output"),
+            text_step("first", action, "own_output"),
+            text_step("between", "text.trim", "between_output"),
+            text_step("second", action, "result"),
+            text_step("future", "text.trim", "future_output")
         ]
     })
 }
 
-fn mount_parity(
-    studio: &Entity<Studio>,
-    cx: &mut VisualTestContext,
-    selected: &str,
-) {
-    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&parity_wire()).unwrap())
-        .unwrap()
+fn mount_parity(studio: &Entity<Studio>, cx: &mut VisualTestContext, action: &str) {
+    let OpenedWorkflow::Editable(workflow) =
+        decode(&serde_json::to_vec(&parity_wire(action)).unwrap()).unwrap()
     else {
         panic!("synthetic text parity fixture")
     };
     studio.update_in(cx, |s, w, c| {
         let mut draft = Draft::new(workflow);
-        draft.selected = Some(Id::new(selected).unwrap());
+        draft.select_view(View::Steps);
         s.replace_document(Document::Editable(Box::new(draft)), "Text parity", w, c);
+        if !s.show_panel(Panel::Properties, w) {
+            s.toggle_panel(Panel::Properties, w, c);
+        }
         w.activate_window();
         w.focus(&s.focus, c);
         c.notify();
     });
-    cx.simulate_keystrokes("alt-3 home");
     cx.run_until_parked();
-    if cx.debug_bounds("properties-scroll").is_none() {
-        cx.simulate_keystrokes("ctrl-k");
-        cx.simulate_input("view.inspector");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-    }
     assert!(cx.debug_bounds("properties-scroll").is_some());
 }
 
-fn source_ids(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
-    studio.read_with(cx, |s, _| {
-        dv21_form(s).rows[0]
-            .choices
-            .iter()
-            .map(|(id, _)| id.as_str().to_owned())
-            .collect()
-    })
-}
-
-fn select_step(cx: &mut VisualTestContext, key: &'static str, control: bool, shift: bool) {
+fn select_step(cx: &mut VisualTestContext, key: &'static str, control: bool) {
     let hit = cx.debug_bounds(key).unwrap_or_else(|| panic!("{key}"));
     cx.simulate_click(
         hit.center(),
         gpui::Modifiers {
             control,
-            shift,
             ..Default::default()
         },
     );
     cx.run_until_parked();
 }
 
-fn open_properties(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    studio.update_in(cx, |s, w, c| {
-        if !s.show_panel(Panel::Properties, w) {
-            s.toggle_panel(Panel::Properties, w, c);
-        }
+fn assert_text_sources(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    action: &str,
+    expected: &[&str],
+) {
+    studio.read_with(cx, |s, _| {
+        let form = dv21_form(s);
+        assert_eq!((form.entry.id, form.entry.version), (action, 1));
+        let row = &form.rows[0];
+        assert_eq!(
+            (&row.field.role, row.field.key),
+            (&FieldRole::Input, "text")
+        );
+        let offered: Vec<_> = row.choices.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(offered, expected, "{action} Text source choices");
     });
-    cx.run_until_parked();
 }
 
-fn assert_text_sources(studio: &Entity<Studio>, cx: &mut VisualTestContext, prior_output: bool) {
-    let ids = source_ids(studio, cx);
-    assert!(ids.contains(&"input_text".to_owned()), "Input source missing: {ids:?}");
-    assert_eq!(ids.contains(&"prior_output".to_owned()), prior_output, "prior Output policy changed: {ids:?}");
-    assert!(!ids.contains(&"future_output".to_owned()), "future Output leaked: {ids:?}");
-    assert!(!ids.contains(&"local_text".to_owned()), "unproven Local leaked: {ids:?}");
+fn stage_prior_output(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    dv21_click(cx, "ea-text-mode-0");
+    // The two workflow Inputs precede the first earlier result.
+    for _ in COMMON_SOURCES {
+        dv21_click(cx, "ea-text-variable-0");
+    }
+    assert_prior_selected(studio, cx);
+}
+
+fn assert_prior_selected(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            dv21_form(s).rows[0].selected().unwrap().0.as_str(),
+            "prior_output"
+        );
+    });
+}
+
+fn assert_applied(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    before: &(Vec<u8>, usize, Option<Id>),
+    expected_body: &Value,
+) {
+    let after = snapshot(studio, cx);
+    assert_eq!(after.1, before.1 + 1);
+    let OpenedWorkflow::Editable(reopened) = decode(&after.0).unwrap() else {
+        panic!("the applied workflow must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), after.0);
+    let original: Value = serde_json::from_slice(&before.0).unwrap();
+    let mut expected = original.clone();
+    let applied: Value = serde_json::from_slice(&after.0).unwrap();
+    expected["revision"] = applied["revision"].clone();
+    expected["body"] = expected_body.clone();
+    assert_eq!(applied, expected);
+
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let undone = snapshot(studio, cx);
+    let mut restored: Value = serde_json::from_slice(&undone.0).unwrap();
+    restored["revision"] = original["revision"].clone();
+    assert_eq!(undone.1, before.1);
+    assert_eq!(restored, original);
 }
 
 #[gpui::test]
-fn trim_replace_text_sources_match_add_edit_and_batch_and_undo(cx: &mut TestAppContext) {
+fn trim_replace_text_sources_match_add_and_undo(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    for action in ACTIONS {
+        mount_parity(&studio, cx, action);
+        select_step(cx, "steps-title-before_first", false);
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(action);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_text_sources(
+            &studio,
+            cx,
+            action,
+            &["input_text", "other_input", "prior_output", "own_output"],
+        );
+        stage_prior_output(&studio, cx);
+        if action == "text.replace" {
+            for (index, value) in [(1, "before"), (2, "after")] {
+                cx.update(|w, app| {
+                    let form = dv21_form(studio.read(app));
+                    w.focus(&form.rows[index].literal().unwrap().focus_handle(app), app);
+                    form.reveal_focus(w, app);
+                });
+                cx.simulate_input(value);
+                cx.run_until_parked();
+            }
+        }
+        cx.update(|w, app| {
+            let form = dv21_form(studio.read(app));
+            w.focus(&form.rows.last().unwrap().focus, app);
+            form.reveal_focus(w, app);
+        });
+        cx.run_until_parked();
+        // The first destination is an existing writable Text value. Use an
+        // explicit destination other than the source to exercise typed Apply.
+        let destinations = studio.read_with(cx, |s, _| {
+            dv21_form(s)
+                .rows
+                .last()
+                .unwrap()
+                .choices
+                .iter()
+                .position(|(id, _)| id.as_str() == "result")
+                .unwrap()
+                + 1
+        });
+        for _ in 0..destinations {
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+        }
+        let before = snapshot(&studio, cx);
+        dv21_click(cx, "commit-insert");
+        let after: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+        let mut body = parity_wire(action)["body"].clone();
+        let mut inserted = text_step(after["body"][4]["id"].as_str().unwrap(), action, "result");
+        inserted["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
+        body.as_array_mut().unwrap().insert(4, inserted);
+        assert_applied(&studio, cx, &before, &body);
+    }
+}
 
-    // Saved Edit All exposes the saved Text source policy.
-    mount_parity(&studio, cx, "trim");
-    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
-    cx.run_until_parked();
-    studio.read_with(cx, |s, _| assert_eq!(dv21_form(s).entry.id, "text.trim"));
-    assert_text_sources(&studio, cx, false);
-    dv21_click(cx, "cancel-insert");
+#[gpui::test]
+fn trim_replace_text_sources_match_edit_all_and_undo(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    for action in ACTIONS {
+        mount_parity(&studio, cx, action);
+        select_step(cx, "steps-title-first", false);
+        let before = snapshot(&studio, cx);
+        assert_eq!(before.2.as_ref().unwrap().as_str(), "first");
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
+        assert_text_sources(&studio, cx, action, COMMON_SOURCES);
+        dv21_click(cx, "cancel-insert");
+        assert_eq!(snapshot(&studio, cx), before);
 
-    // Batch Properties uses the same source policy for Trim and Replace.
-    mount_parity(&studio, cx, "trim");
-    select_step(cx, "steps-title-trim", false, false);
-    select_step(cx, "steps-title-replace", true, false);
-    open_properties(&studio, cx);
-    dv21_click(cx, "shared-field-0");
-    studio.read_with(cx, |s, _| assert_eq!(dv21_form(s).entry.id, "text.trim"));
-    assert_text_sources(&studio, cx, false);
-    dv21_click(cx, "cancel-insert");
-    cx.simulate_keystrokes("escape");
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
+        stage_prior_output(&studio, cx);
+        dv21_click(cx, "commit-insert");
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
+        assert_prior_selected(&studio, cx);
+        let applied = snapshot(&studio, cx);
+        dv21_click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), applied, "unchanged Apply is a no-op");
 
-    // Add at the producer sees the same prior result and excludes future and Local.
-    mount_parity(&studio, cx, "producer");
-    cx.simulate_keystrokes("a t r i m enter");
-    cx.run_until_parked();
-    studio.read_with(cx, |s, _| assert_eq!(dv21_form(s).entry.id, "text.trim"));
-    assert_text_sources(&studio, cx, true);
+        let mut body = parity_wire(action)["body"].clone();
+        body[4]["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
+        assert_applied(&studio, cx, &before, &body);
+    }
+}
 
-    let before = snapshot(&studio, cx);
-    add_after_live_insert_destination(&studio, cx, "text.trim", "space", "trim_result");
-    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
-    cx.simulate_keystrokes("ctrl-z");
-    cx.run_until_parked();
-    assert_eq!(snapshot(&studio, cx).1, before.1);
-    assert_eq!(snapshot(&studio, cx).0, before.0);
+#[gpui::test]
+fn trim_replace_text_sources_match_batch_and_undo(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    for action in ACTIONS {
+        mount_parity(&studio, cx, action);
+        // Both between_output and own_output are valid for the primary
+        // consumer alone. The other consumer has neither as a valid source.
+        select_step(cx, "steps-title-second", false);
+        select_step(cx, "steps-title-first", true);
+        let before = snapshot(&studio, cx);
+        assert_eq!(before.2.as_ref().unwrap().as_str(), "second");
+        dv21_click(cx, "shared-field-0");
+        assert!(cx.debug_bounds("shared-preview-1").is_some());
+        assert_text_sources(&studio, cx, action, COMMON_SOURCES);
+        stage_prior_output(&studio, cx);
+        assert_eq!(snapshot(&studio, cx), before, "preview is non-mutating");
+        dv21_click(cx, "commit-insert");
 
-    mount_parity(&studio, cx, "producer");
-    cx.simulate_keystrokes("a r e p l a c e enter");
-    cx.run_until_parked();
-    studio.read_with(cx, |s, _| assert_eq!(dv21_form(s).entry.id, "text.replace"));
-    assert_text_sources(&studio, cx, true);
+        let mut body = parity_wire(action)["body"].clone();
+        for index in [4, 6] {
+            body[index]["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
+        }
+        assert_applied(&studio, cx, &before, &body);
+    }
 }
