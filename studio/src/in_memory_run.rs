@@ -2066,9 +2066,11 @@ mod tests {
                 size(px(1024.), px(768.))
             });
             test.simulate_accessibility_activation();
-            let output = |key| Variable {
+            let normalized_name = "Order label formatted for the regional dispatch report";
+            let trimmed_name = "Order label received from the international shipping team";
+            let output = |key, name: &str| Variable {
                 id: id(key),
-                name: "Order label".into(),
+                name: name.into(),
                 ty: Scalar::Text,
                 scope: Scope::Output,
             };
@@ -2076,7 +2078,10 @@ mod tests {
                 id("order_labels"),
                 7,
                 vec![],
-                vec![output("normalized_label"), output("trimmed_label")],
+                vec![
+                    output("normalized_label", normalized_name),
+                    output("trimmed_label", trimmed_name),
+                ],
             )
             .unwrap();
             // The fixture authors both steps through incumbent Editor commands,
@@ -2553,18 +2558,31 @@ mod tests {
                     } else {
                         ("down", "up")
                     };
-                    for (key, selector, text) in [
-                        (next, trimmed, "Đơn/2026/08"),
-                        (back, normalized, "Đơn-2026-08"),
+                    for (key, selector, name, text) in [
+                        (next, trimmed, trimmed_name, "Đơn/2026/08"),
+                        (back, normalized, normalized_name, "Đơn-2026-08"),
                     ] {
                         test.simulate_keystrokes(key);
                         draw(test);
                         let list = test.debug_bounds("results-list").unwrap();
                         let row = test.debug_bounds(selector).unwrap();
                         assert_eq!(list.intersect(&row), row, "{locale:?}: {selector}");
-                        assert!(
-                            test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
-                        );
+                        let heading = test.debug_bounds("result-name").unwrap();
+                        let copy = test.debug_bounds("run-export-copy").unwrap();
+                        assert_eq!(viewer.intersect(&heading), heading);
+                        assert!(heading.size.width > px(0.) && heading.right() <= copy.left());
+                        test.update(|w, _| {
+                            let ax = w.debug_a11y_tree_json().unwrap();
+                            assert!(ax.contains(text));
+                            let tree: serde_json::Value = serde_json::from_str(&ax).unwrap();
+                            let focused = tree["gpui_focus"].as_str().unwrap();
+                            let label = &tree["nodes"][focused]["aria"];
+                            assert_eq!(label["role"], "ListItem");
+                            assert!(label["label"]
+                                .as_str()
+                                .and_then(|label| label.strip_prefix(name))
+                                .is_some_and(|caption| caption.starts_with(", ")));
+                        });
                     }
                 }
                 assert!(

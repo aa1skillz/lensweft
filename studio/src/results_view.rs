@@ -583,6 +583,8 @@ impl Studio {
             let item = *item;
             let on = results.item == Some(item);
             let (icon, name, caption) = results.item_words(item, locale);
+            let narrow_output =
+                compact && matches!(item, Item::Output(_) | Item::Previous(_) | Item::Rows(_));
             let tone = match item {
                 Item::Problem => results.status().tone(theme),
                 Item::Caught => theme.warning,
@@ -620,6 +622,9 @@ impl Studio {
                 .role(Role::ListItem)
                 .aria_label(format!("{name}, {caption}"))
                 .aria_selected(on)
+                .when(narrow_output, |row| {
+                    row.tooltip(rail::status_tip(theme, &name))
+                })
                 .key_context("ActivateChoice")
                 // One stop for Tab. The arrows walk the list.
                 .track_focus(&focus.clone().tab_stop(on))
@@ -645,8 +650,14 @@ impl Studio {
                         .min_w_0()
                         .child(
                             div()
-                                .whitespace_normal()
-                                .line_clamp(if compact { 1 } else { 2 })
+                                .when_else(
+                                    narrow_output,
+                                    |name| name.w_full().truncate(),
+                                    |name| {
+                                        name.whitespace_normal()
+                                            .line_clamp(if compact { 1 } else { 2 })
+                                    },
+                                )
                                 .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                                 .child(name),
                         )
@@ -993,7 +1004,17 @@ impl Studio {
                                             .id("result-heading")
                                             .tooltip(rail::status_tip(theme, &name))
                                             .debug_selector(move || selector)
-                                            .line_clamp(if narrow { 1 } else { 3 })
+                                            .when_else(
+                                                narrow,
+                                                |heading| {
+                                                    heading
+                                                        .w_full()
+                                                        .truncate()
+                                                        .role(Role::Label)
+                                                        .aria_label(name.clone())
+                                                },
+                                                |heading| heading.line_clamp(3),
+                                            )
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(name),
                                     )
