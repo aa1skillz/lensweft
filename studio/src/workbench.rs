@@ -14,6 +14,7 @@ pub mod m {
     pub const BAR: i32 = 48;
     pub const CANVAS_MIN_W: i32 = 360;
     pub const CANVAS_MIN_H: i32 = 240;
+    pub const RIGHT_TAB_LABELS_MIN_W: i32 = 248;
     pub const TABS: i32 = 36;
     pub const TOOLBAR: i32 = 44;
     pub const SUBFLOW: i32 = 32;
@@ -368,7 +369,7 @@ impl State {
         };
         let (l, r, bt) = (0usize, 1usize, 2usize);
         if !focus || self.right_dock_in_focus {
-            let mut dock_r = self.pref(Side::Right).open && (b.docks_side() || self.right_dock);
+            let mut dock_r = (self.pref(Side::Right).open && b.docks_side()) || self.right_dock;
             // Keep Actions beside the canvas in the narrow band when
             // Properties was closed. When both are requested, keep the
             // existing right-dock priority instead of forcing three columns.
@@ -391,8 +392,15 @@ impl State {
                 p[l].size = (p[l].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
                     .max(Side::Left.range().0);
             }
-            let canvas_min = if self.right_dock {
+            let canvas_min = if self.right_sheet {
                 (avail / 2).min(280)
+            } else if self.right_dock {
+                // Keep the normal canvas minimum while a compact Properties
+                // dock still has room for its tab labels.
+                m::CANVAS_MIN_W.min(
+                    (avail - side_strip - 2 * gutter - m::RIGHT_TAB_LABELS_MIN_W)
+                        .max((avail / 2).min(280)),
+                )
             } else {
                 m::CANVAS_MIN_W
             };
@@ -797,12 +805,17 @@ mod r4_closed_panel_tests {
 
     #[test]
     fn transient_right_dock_resizes_canvas_at_compact_widths() {
-        let state = State::default().with_right_dock(414);
-        let layout = state.solve_r4(640, 480);
-        assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
-        assert_eq!(layout.drawer, None);
-        assert_eq!(layout.panel(Side::Right).size, 336);
-        assert!(layout.canvas.w >= 280);
+        let mut state = State::default();
+        state.prefs[Side::Right.idx()].open = false;
+        state.right_dock = true;
+        let properties = state.solve_r4(640, 480);
+        assert_eq!(properties.panel(Side::Right).mode, Mode::Docked);
+        assert!(properties.canvas.w >= m::CANVAS_MIN_W);
+        let data = state.with_right_sheet().solve_r4(640, 480);
+        assert_eq!(data.panel(Side::Right).mode, Mode::Docked);
+        assert_eq!(data.drawer, None);
+        assert_eq!(data.panel(Side::Right).size, 336);
+        assert!(data.canvas.w >= 280 && data.canvas.w < properties.canvas.w);
     }
 
     #[test]

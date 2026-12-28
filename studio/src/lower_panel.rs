@@ -283,7 +283,7 @@ impl Studio {
     pub(super) fn dock_bar(&self, width: f32, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let active = self.lower_tab().is_none() && !self.check_open();
         let name = self.locale.label(Msg::Properties);
-        let icons_only = width < 248.;
+        let icons_only = width < crate::workbench::m::RIGHT_TAB_LABELS_MIN_W as f32;
         let properties = button_base(theme, "right-properties-tab")
             .debug_selector(|| "right-properties-tab".into())
             .track_focus(&self.dock_properties_tab)
@@ -368,8 +368,7 @@ impl Studio {
         self.cancel_resize();
         self.show_properties_tab();
         if !self.workbench.focus && self.workbench.drawer != Some(Side::Right) {
-            let size = self.workbench.pref(crate::workbench::Side::Right).size;
-            self.accept_layout(self.workbench.with_right_dock(size));
+            self.workbench.right_dock = true;
         }
         self.focus_properties_entry(window, cx);
         cx.notify();

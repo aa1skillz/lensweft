@@ -96,7 +96,7 @@ impl Studio {
         if panel == Panel::Properties
             && !next.focus
             && self.document.editable().is_some()
-            && (w >= 520 || self.lower_tab().is_some())
+            && (w >= 520 || next.right_dock || self.lower_tab().is_some())
         {
             let open = !self.show_panel(panel, window);
             self.close_lower(window, cx);
@@ -106,11 +106,15 @@ impl Studio {
             self.cancel_resize();
             next = self.workbench.clone();
             next.right_dock = open;
-            next.prefs[Side::Right as usize].open = open;
+            // Opening the compact panel is a session action, like opening a
+            // drawer. Only the desktop dock toggle sets the saved preference.
+            if !Self::compact(window) && next.pref(Side::Right).open != open {
+                next.prefs[Side::Right as usize].open = open;
+                next.persisted += 1;
+            }
             if open || next.drawer == Some(Side::Right) {
                 next.drawer = None;
             }
-            next.persisted += 1;
         } else {
             self.cancel_resize();
             next = self.workbench.toggle_panel(panel.side(), w, h);
@@ -337,9 +341,17 @@ impl Studio {
 
     pub(super) fn dismiss_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let drawer = self.workbench.drawer;
-        let (next, layer) = self.workbench.escape();
+        let (mut next, layer) = self.workbench.escape();
         if layer == Some("focus") {
             self.toggle_focus(window, cx);
+            return;
+        }
+        if layer.is_none() && next.right_dock && Self::compact(window) && self.lower_tab().is_none()
+        {
+            next.right_dock = false;
+            self.workbench = next;
+            window.focus(self.trigger(Side::Right, window), cx);
+            cx.notify();
             return;
         }
         self.workbench = next;

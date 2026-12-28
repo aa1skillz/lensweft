@@ -325,7 +325,10 @@ mod tests {
         settle(cx);
         studio.update_in(cx, |s, w, _| {
             assert!(!s.show_panel(Panel::Properties, w), "the panel closes");
+            assert!(s.properties_trigger.is_focused(w));
         });
+        assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        assert!(cx.debug_bounds("designer-scroll").is_some());
     }
 
     #[gpui::test]

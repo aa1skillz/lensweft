@@ -118,22 +118,36 @@ fn deactivation_busy_and_drawers_never_publish(cx: &mut TestAppContext) {
     cx.deactivate_window();
     assert!(s.read_with(cx, |s, _| s.workbench.drag.is_none()));
     cx.simulate_mouse_up(pos(330.), MouseButton::Left, Default::default());
+    cx.update(|w, _| w.activate_window());
     for width in [640., 911., 1366.] {
         cx.simulate_resize(size(px(width), px(512.)));
         cx.run_until_parked();
-        cx.update(|w, c| {
-            s.update(c, |s, c| {
-                if width < 960. {
-                    s.toggle_panel(Panel::Properties, w, c);
-                    s.dismiss_layout(w, c);
-                }
-                s.toggle_focus(w, c);
-                s.toggle_panel(Panel::Actions, w, c);
-                s.dismiss_layout(w, c);
-                s.toggle_focus(w, c);
-                assert_eq!(s.workbench, State::default());
+        if width < 960. {
+            cx.simulate_keystrokes("ctrl-alt-b");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("right-panel-tabs").is_some());
+            s.read_with(cx, |s, _| {
+                assert_eq!(s.workbench.drawer, None);
+                assert_eq!(s.workbench.persisted, 0);
                 assert!(!s.preferences.as_ref().unwrap().dir.exists());
-            })
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        }
+        cx.simulate_keystrokes("ctrl-alt-f ctrl-b");
+        s.read_with(cx, |s, _| {
+            assert!(s.workbench.focus);
+            assert_eq!(s.workbench.drawer, Some(Side::Left));
+        });
+        cx.simulate_keystrokes("escape");
+        s.read_with(cx, |s, _| {
+            assert!(s.workbench.focus && s.workbench.drawer.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        s.read_with(cx, |s, _| {
+            assert_eq!(s.workbench, State::default());
+            assert!(!s.preferences.as_ref().unwrap().dir.exists());
         });
     }
 }
@@ -298,15 +312,13 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
         assert_eq!(before.4, orientation);
         cx.simulate_click(pos(260.), Default::default());
         cx.simulate_keystrokes("right enter");
-        cx.update(|w, c| {
-            s.update(c, |s, c| {
-                s.toggle_panel(Panel::Properties, w, c);
-                s.toggle_panel(Panel::Properties, w, c);
-            })
-        });
+        cx.simulate_keystrokes("ctrl-alt-b ctrl-alt-b");
         for width in [640., 911., 1366.] {
             cx.simulate_resize(size(px(width), px(512.)));
             cx.run_until_parked();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
+            assert!(canvas.right() <= tabs.left());
             cx.update(|w, c| {
                 s.update(c, |s, _| {
                     for locale in [Locale::En, Locale::Vi] {
