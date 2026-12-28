@@ -22,6 +22,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
 const FIRST_LOOK: Duration = Duration::from_millis(50);
 
+type SettingBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
 /// The runs of this window since this workflow was opened, by their start. A new
 /// workflow is saved under another name after its first runs, and the list only
 /// has names.
@@ -62,6 +64,8 @@ pub(super) struct RunList {
     focus: ListFocus,
     scroll: UniformListScrollHandle,
     details: ScrollHandle,
+    settings_bounds: [SettingBounds; 2],
+    settings_focus: Option<[gpui::Subscription; 2]>,
     /// The page that looks at the list. A new visit ends the one before.
     visit: Rc<()>,
 }
@@ -341,6 +345,8 @@ impl RunList {
             },
             scroll: UniformListScrollHandle::new(),
             details: ScrollHandle::new(),
+            settings_bounds: Default::default(),
+            settings_focus: None,
             visit: Rc::new(()),
         }
     }
@@ -588,6 +594,9 @@ impl Studio {
             return;
         };
         list.clearing = open;
+        if list.view == ListView::Settings {
+            list.details = ScrollHandle::new();
+        }
         let focus = match open {
             // Not the one that removes.
             true => &list.focus.answers[1],
@@ -1133,10 +1142,42 @@ impl Studio {
             if let Some(list) = &mut s.run_list {
                 list.view = ListView::Settings;
                 list.details.set_offset(Default::default());
+                if list.settings_focus.is_none() {
+                    let focuses = [&list.focus.keep, &list.focus.clear];
+                    list.settings_focus = Some(std::array::from_fn(|at| {
+                        c.on_focus_in(focuses[at], w, move |studio, w, _| {
+                            studio.reveal_run_list_setting(at, w);
+                        })
+                    }));
+                }
                 w.focus(&list.focus.back, c);
                 c.notify();
             }
         })
+    }
+
+    fn reveal_run_list_setting(&self, at: usize, window: &mut Window) {
+        let Some(list) = &self.run_list else { return };
+        if list.view == ListView::Settings
+            && !list.clearing
+            && let Some(bounds) = list.settings_bounds[at].get()
+        {
+            let before = list.details.offset();
+            Self::scroll_to_control(&list.details, bounds, window);
+            if list.details.offset() != before {
+                // The focus listener runs at the end of a draw.
+                window.on_next_frame(|w, _| w.refresh());
+            }
+        }
+    }
+
+    fn measure_run_list_setting(bounds: SettingBounds) -> impl IntoElement {
+        canvas(
+            move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     fn run_list_settings(
@@ -1172,16 +1213,18 @@ impl Studio {
                 }
             })
             .child(self.run_list_foot(list, true, theme, cx).px_2().py_1())
-            .child(
-                small(theme)(retention.into())
-                    .id("run-list-retention")
-                    .debug_selector(|| "run-list-retention".into())
-                    .role(Role::Note)
-                    .aria_label(retention)
-                    .px_2()
-                    .pb_2()
-                    .flex_none(),
-            )
+            .when(!list.clearing, |settings| {
+                settings.child(
+                    small(theme)(retention.into())
+                        .id("run-list-retention")
+                        .debug_selector(|| "run-list-retention".into())
+                        .role(Role::Note)
+                        .aria_label(retention)
+                        .px_2()
+                        .pb_2()
+                        .flex_none(),
+                )
+            })
     }
 
     /// The list goes on or off here, and here it is removed.
@@ -1274,18 +1317,21 @@ impl Studio {
                 })
                 // Until the file is read, nobody knows whether it is on.
                 .children(list.recording.map(|on| {
-                    let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");
                     let label = if list.view == ListView::Settings {
                         say("Keep history", "Lưu lịch sử")
                     } else {
-                        words
+                        say("Keep a list of runs", "Lưu danh sách lượt chạy")
                     };
                     parts
                         .check("run-list-keep", label, on)
-                        .aria_label(words)
                         .debug_selector(|| "run-list-keep".into())
                         .flex_none()
                         .max_w_full()
+                        .when(list.view == ListView::Settings, |button| {
+                            button.relative().child(Self::measure_run_list_setting(
+                                list.settings_bounds[0].clone(),
+                            ))
+                        })
                         // A click comes when the key is let go: once, however
                         // long it was held. The same holds for the ones below.
                         .track_focus(&list.focus.keep)
@@ -1314,7 +1360,9 @@ impl Studio {
                 .debug_selector(|| "run-list-clear".into())
                 .flex_none()
                 .when(list.view == ListView::Settings, |button| {
-                    button.min_w_0().max_w_full().px_2()
+                    button.min_w_0().max_w_full().px_2().relative().child(
+                        Self::measure_run_list_setting(list.settings_bounds[1].clone()),
+                    )
                 })
                 .track_focus(&list.focus.clear)
                 .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(true, w, c))),

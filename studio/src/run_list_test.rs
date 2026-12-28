@@ -347,8 +347,21 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
             let control = cx.debug_bounds(id).expect(id);
             assert_eq!(storage.intersect(&control), control, "{locale:?} {id}");
         }
+        let keep_name = match locale {
+            Locale::En => "Keep history",
+            Locale::Vi => "Lưu lịch sử",
+        };
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            node["aria"]["role"] == "CheckBox" && node["aria"]["label"] == keep_name
+        }));
         cx.simulate_keystrokes("tab end");
         settle(cx);
+        cx.update(|_, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.details.offset().y < px(0.), "{locale:?}");
+        });
         let retention = cx.debug_bounds("run-list-retention").unwrap();
         assert_eq!(storage.intersect(&retention), retention, "{locale:?}");
         assert!(says(
@@ -371,6 +384,14 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         let confirmation = cx.debug_bounds("run-list-storage").unwrap();
         let warning = cx.debug_bounds("run-list-question").unwrap();
         assert_eq!(confirmation.intersect(&warning), warning, "{locale:?}");
+        assert!(says(
+            cx,
+            match locale {
+                Locale::En =>
+                    "Remove the runs of all workflows from this computer? This cannot be undone.",
+                Locale::Vi => "Xóa lượt chạy của mọi quy trình khỏi máy này? Không thể hoàn tác.",
+            }
+        ));
         for id in ["run-list-remove", "run-list-remain"] {
             let control = cx.debug_bounds(id).expect(id);
             assert_eq!(confirmation.intersect(&control), control, "{locale:?} {id}");
@@ -383,6 +404,13 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(cx.debug_bounds("run-list-question").is_none());
+        let storage = cx.debug_bounds("run-list-storage").unwrap();
+        let clear = cx.debug_bounds("run-list-clear").unwrap();
+        assert_eq!(storage.intersect(&clear), clear, "{locale:?}");
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.focus.clear.is_focused(w), "{locale:?}");
+        });
         let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
         assert!(log.flush(Duration::from_secs(10)));
         assert_eq!(log.snapshot().runs.len(), 1);
