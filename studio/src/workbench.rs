@@ -345,6 +345,13 @@ impl State {
         let b = Band::of(w);
         let focus = self.focus;
         let rail = rail.min(w);
+        // Medium is the one band whose two docked panels must reclaim the
+        // canvas space reserved by the Properties rail.
+        let navigation_budget = if b == Band::Medium {
+            0
+        } else {
+            right_navigation
+        };
         if focus || h < m::SHORT_H {
             chrome.subflow = 0;
         }
@@ -391,10 +398,7 @@ impl State {
                 } else {
                     side_strip
                 }) + (if dr {
-                    // The Properties navigation rail is inside the panel's
-                    // solved width. It must not consume a second canvas
-                    // column in the horizontal budget.
-                    p[r].size + 2 * gutter
+                    p[r].size + 2 * gutter + navigation_budget
                 } else {
                     side_strip
                 })
@@ -405,13 +409,13 @@ impl State {
             }
             let compact_canvas_min = (avail / 2).min(280);
             let canvas_min = if self.right_sheet {
-                compact_canvas_min
+                (compact_canvas_min - navigation_budget).max(0)
             } else if self.right_dock {
                 // Keep the normal canvas minimum while a compact Properties
                 // dock still has room for its fields.
                 m::CANVAS_MIN_W.min(
                     (avail - side_strip - 2 * gutter - m::RIGHT_COMPACT_CONTENT_W)
-                        .max(compact_canvas_min),
+                        .max(compact_canvas_min - navigation_budget),
                 )
             } else {
                 m::CANVAS_MIN_W
@@ -425,13 +429,15 @@ impl State {
                 p[l].size = self.size(Side::Left);
                 if self.right_dock {
                     p[r].size = self.size(Side::Right).min(
-                        (avail - side_strip - 2 * gutter - canvas_min).max(Side::Right.range().0),
+                        (avail - side_strip - 2 * gutter - navigation_budget - canvas_min)
+                            .max(Side::Right.range().0),
                     );
                 }
             }
             if dock_r && avail - used(&p, dock_l, dock_r) < canvas_min {
                 if self.right_dock {
-                    p[r].size = (avail - side_strip - 2 * gutter - canvas_min).max(0);
+                    p[r].size =
+                        (avail - side_strip - 2 * gutter - navigation_budget - canvas_min).max(0);
                     dock_r = p[r].size >= 140;
                 } else {
                     dock_r = false;
@@ -483,7 +489,7 @@ impl State {
             0
         };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size + 2 * gutter
+            p[r].size + 2 * gutter + navigation_budget
         } else {
             side_strip
         };

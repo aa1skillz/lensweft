@@ -824,9 +824,16 @@ impl Studio {
             .relative()
             .flex()
             .flex_none()
-            // Keep the content column wide enough for the navigation rail.
-            // The solver already accounts for the rail in the canvas budget.
-            .w(px((solved.size + navigation) as f32))
+            // In Medium the solver folds the rail into the Properties width.
+            // Other bands retain the established outer rail column.
+            .w(px(
+                (solved.size
+                    + if layout.band == Band::Medium {
+                        0
+                    } else {
+                        navigation
+                    }) as f32,
+            ))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
