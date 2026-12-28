@@ -1,7 +1,7 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{PromptButton, PromptLevel};
+use gpui::{IndentAdjustment, LineFragment, PromptButton, PromptLevel};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
@@ -66,9 +66,35 @@ pub(super) struct AddPort {
     default: Option<PortDefault>,
     default_refusal: Option<Msg>,
     default_choices: [FocusHandle; 3],
+    group: FocusHandle,
+    last_focus: FocusHandle,
+    scroll: ScrollHandle,
     kinds: Vec<FocusHandle>,
     apply: FocusHandle,
     cancel: FocusHandle,
+}
+
+impl AddPort {
+    pub(super) fn remember_focus(&mut self, window: &Window, cx: &App) {
+        if self.group.contains_focused(window, cx)
+            && let Some(focus) = window.focused(cx)
+        {
+            self.last_focus = focus;
+        }
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Studio>) {
+        window.focus(&self.last_focus, cx);
+        self.reveal_focus(cx);
+    }
+
+    pub(super) fn reveal_focus(&self, cx: &App) {
+        if let Some(PortDefault::Typed(field)) = &self.default
+            && self.last_focus == field.input.focus_handle(cx)
+        {
+            self.scroll.scroll_to_bottom();
+        }
+    }
 }
 
 enum PortDefault {
@@ -171,24 +197,25 @@ fn output_name(document: &WorkflowDocument, base: &str) -> String {
 }
 
 impl Studio {
-    pub(super) fn add_port_buttons(
+    pub(super) fn add_port_button(
         &self,
         page: &Page,
+        port: Port,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> [Stateful<Div>; 2] {
-        let p = Parts::new(theme, Density::Compact);
-        [
-            (Port::Input, "data-add-input"),
-            (Port::Output, "data-add-output"),
-        ]
-        .map(|(port, id)| {
-            let button = p
-                .button(id, Button::Quiet, port.title(self.locale), None)
-                .debug_selector(move || id.into())
-                .track_focus(&page.add_ports[port.index()]);
-            in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
-        })
+    ) -> Stateful<Div> {
+        let id = match port {
+            Port::Input => "data-add-input",
+            Port::Output => "data-add-output",
+        };
+        let label = port.title(self.locale);
+        let button = Parts::new(theme, Density::Compact)
+            .button(id, Button::Quiet, label, Some(Icon::Plus))
+            .aria_label(label)
+            .flex_none()
+            .debug_selector(move || id.into())
+            .track_focus(&page.add_ports[port.index()]);
+        in_memory_run::pressed(button, cx, move |s, w, c| s.begin_add_port(port, w, c))
     }
 
     fn begin_add_port(&mut self, port: Port, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,6 +259,9 @@ impl Studio {
             default: None,
             default_refusal: None,
             default_choices: [stop(), stop(), stop()],
+            group: cx.focus_handle(),
+            last_focus: focus.clone(),
+            scroll: ScrollHandle::new(),
             kinds: port.kinds().iter().map(|_| stop()).collect(),
             apply: stop(),
             cancel: stop(),
@@ -317,6 +347,7 @@ impl Studio {
         };
         if let Some(PortDefault::Typed(field)) = &form.default {
             window.focus(&field.input.focus_handle(cx), cx);
+            form.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -446,12 +477,28 @@ impl Studio {
     pub(super) fn add_port_view(
         &self,
         form: &AddPort,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let p = Parts::new(theme, Density::Compact);
         let label = locale.label(Msg::VariableName);
+        let name = form.name.input.read(cx).value();
+        let scale = cx.text_scale_factor().clamp(1., 2.25);
+        let field_width = (width - 32.).min(540.);
+        // The entry keeps its single-line keyboard behavior. When the caret
+        // scrolls the field, the full name is still readable beneath it.
+        let show_full_name = cx
+            .text_system()
+            .line_wrapper(gpui::font(adaptive::FAMILY), px(metrics::BODY * scale))
+            .wrap_line(
+                &[LineFragment::Text { text: name }],
+                px((field_width - 28.).max(1.)),
+                IndentAdjustment::NoIndent,
+            )
+            .next()
+            .is_some();
         let choices =
             form.port
                 .kinds()
@@ -515,11 +562,13 @@ impl Studio {
             .id("data-port-form")
             .debug_selector(|| "data-port-form".into())
             .key_context("StepName")
+            .track_focus(&form.group)
             .role(Role::Group)
             .aria_label(form.port.title(locale))
             .aria_description(help)
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
             .on_action(cx.listener(|s, _: &Submit, w, c| s.commit_add_port(w, c)))
@@ -527,18 +576,18 @@ impl Studio {
             .child(
                 div()
                     .id("data-port-fields")
-                    .flex_initial()
+                    .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .overflow_y_scroll()
+                    .track_scroll(&form.scroll)
                     .px_4()
-                    .pt_3()
-                    .pb_2()
+                    .py_3()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
+                        p.fields()
+                            .w_full()
                             .max_w(px(540.))
+                            .when(width < 420., |fields| fields.gap_2())
                             .child(p.heading(form.port.title(locale)))
                             .child(
                                 p.state(error.map_or(State::Rest, State::Error))
@@ -547,7 +596,14 @@ impl Studio {
                                         label,
                                         form.name.input.clone(),
                                         None,
-                                    ),
+                                    )
+                                    .when(show_full_name, |field| {
+                                        field.child(
+                                            p.note(name.to_owned())
+                                                .id("data-port-full-name")
+                                                .debug_selector(|| "data-port-full-name".into()),
+                                        )
+                                    }),
                             )
                             .child(
                                 p.field_group(
@@ -572,9 +628,12 @@ impl Studio {
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
                     .px_4()
-                    .pb_2()
+                    .py_2()
                     .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
                     .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
             )

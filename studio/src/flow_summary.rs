@@ -330,14 +330,19 @@ mod tests {
                 test.debug_bounds("flow-next").is_none(),
                 "Run is on the bar"
             );
-            let shortcut = test.debug_bounds("flow-data");
-            assert_eq!(shortcut.is_some(), viewport.width == px(640.));
-            let data = shortcut
-                .or_else(|| test.debug_bounds("lower-data"))
-                .unwrap()
-                .center();
+            assert!(test.debug_bounds("flow-data").is_none());
+            let data = test.debug_bounds("lower-data").unwrap().center();
+            assert!(
+                test.debug_bounds("right-panel-tabs")
+                    .unwrap()
+                    .contains(&data)
+            );
             test.simulate_click(data, gpui::Modifiers::default());
             draw(test);
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            let panel = test.debug_bounds("right-panel-content").unwrap();
+            assert!(canvas.right() <= panel.left());
+            assert!(test.debug_bounds("lower-bar").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.data_open());
                 let d = s.document.editable().unwrap();

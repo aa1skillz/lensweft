@@ -81,8 +81,19 @@ fn a_run_that_went_on_after_an_error_says_so(app: &mut TestAppContext) {
             Locale::Vi => "giây, đã đi tiếp sau lỗi",
         }));
         // The step is one press away.
-        let show = test.debug_bounds("result-caught-show-0").unwrap();
-        test.simulate_click(show.center(), Modifiers::default());
+        let reading = test.debug_bounds("result-reading").unwrap();
+        let show = test.debug_bounds("result-caught-show-0").unwrap().center();
+        if !reading.contains(&show) {
+            test.simulate_event(gpui::ScrollEvent {
+                position: reading.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), reading.center().y - show.y)),
+                ..Default::default()
+            });
+            loop_draw(test);
+        }
+        let show = test.debug_bounds("result-caught-show-0").unwrap().center();
+        assert!(reading.contains(&show), "{extent:?}: {show:?} in {reading:?}");
+        test.simulate_click(show, Modifiers::default());
         loop_draw(test);
         studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();

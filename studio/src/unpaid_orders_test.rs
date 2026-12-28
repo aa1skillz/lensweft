@@ -144,12 +144,13 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     );
 
     // Back at the flowchart, a step shows the rows it gave in this run.
-    studio.update(cx, |s, c| {
-        s.uncover_workflow();
-        let draft = s.document.editable_mut().unwrap();
-        let first = draft.document().body()[0].id().clone();
-        draft.selected = Some(first);
-        c.notify();
+    click(cx, "right-properties-tab");
+    keys(cx, "ctrl-f");
+    cx.simulate_input("#1");
+    keys(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(draft.document().body()[0].id()));
     });
     settle(cx);
     assert!(cx.debug_bounds("step-rows-table").is_some());

@@ -2,6 +2,7 @@
 // in_memory_run tests.
 mod log_and_wait {
     use super::*;
+    use crate::studio::Panel as DockPanel;
     use serde_json::{Value as Wire, json};
 
     fn text(value: &str) -> Wire {
@@ -50,11 +51,21 @@ mod log_and_wait {
             loop_draw(cx);
             let at = format!("{width}x{height}");
             let buttons = cx.debug_bounds("window-buttons").expect("window buttons");
-            assert_eq!((buttons.top(), buttons.right()), (px(0.), px(width)), "{at}");
-            assert!(cx.debug_bounds("window-strip").is_none(), "{at}: the bar stays");
+            assert_eq!(
+                (buttons.top(), buttons.right()),
+                (px(0.), px(width)),
+                "{at}"
+            );
+            assert!(
+                cx.debug_bounds("window-strip").is_none(),
+                "{at}: the bar stays"
+            );
             let stop = cx.debug_bounds("runtime-v1-toolbar-stop");
             let stop = stop.unwrap_or_else(|| panic!("{at}: no Stop"));
-            assert!(stop.bottom() <= px(height) && !stop.intersects(&buttons), "{at}: {stop:?}");
+            assert!(
+                stop.bottom() <= px(height) && !stop.intersects(&buttons),
+                "{at}: {stop:?}"
+            );
             assert!(stop.right() + px(12.) <= buttons.left() || stop.top() >= buttons.bottom());
         }
         studio.update(cx, |s, _| s.own_frame = false);
@@ -122,22 +133,22 @@ mod log_and_wait {
             let tree = loop_tree(cx);
             assert!(tree.contains(waiting) && tree.contains(&shown), "{shown}");
 
-            // Focus Mode and an undocked Properties panel both put progress
-            // above the footer. The compact tabs share one row with the camera.
+            // Progress stays inside the window and clear of the usable canvas.
             for (width, height) in [extent, (520., 430.), (520., 360.)] {
                 cx.simulate_resize(size(px(width), px(height)));
                 loop_draw(cx);
                 loop_draw(cx);
                 let progress = cx.debug_bounds("run-progress").unwrap();
-                let footer = cx.debug_bounds("lower-bar").unwrap();
                 let camera = cx.debug_bounds("designer-camera-strip").unwrap();
-                let tabs = cx.debug_bounds("lower-data").unwrap();
-                assert!(progress.bottom() <= footer.top(), "{progress:?} {footer:?}");
-                assert!(footer.bottom() <= px(height));
-                assert!(!tabs.intersects(&camera));
-                assert!(tabs.top() < camera.bottom() && camera.top() < tabs.bottom());
+                assert!(progress.right() <= px(width) && progress.bottom() <= px(height));
+                assert!(!progress.intersects(&camera), "{progress:?} {camera:?}");
                 assert!(camera.right() <= px(width) && camera.bottom() <= px(height));
-                studio.read_with(cx, |s, _| assert!(s.clear_view().bottom() <= progress.top()));
+                studio.read_with(cx, |s, _| {
+                    let canvas = s.clear_view();
+                    assert!(canvas.size.width > px(0.) && canvas.size.height > px(0.));
+                    assert!(!canvas.intersects(&progress), "{canvas:?} {progress:?}");
+                });
+                assert!(cx.debug_bounds("lower-bar").is_none());
             }
             stop_stays_beside_our_own_window_buttons(&studio, cx, extent);
 
@@ -153,6 +164,39 @@ mod log_and_wait {
             assert!(cx.debug_bounds("result-viewer").is_some());
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(cx.debug_bounds("run-log-entry-2").is_none());
+            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(canvas.right() <= dock.left());
+            if locale == Locale::En {
+                assert!(studio.read_with(cx, |s, _| s.workbench.focus));
+                assert!(cx.debug_bounds("toggle-actions").is_none());
+                let selected =
+                    studio.read_with(cx, |s, _| s.document.editable().unwrap().selected.clone());
+                click_on(cx, "right-properties-tab");
+                assert!(cx.debug_bounds("result-viewer").is_none());
+                let properties = cx.debug_bounds("properties-scroll").unwrap();
+                let canvas = cx.debug_bounds("designer-scroll").unwrap();
+                assert!(canvas.size.width > px(0.) && canvas.right() <= properties.left());
+                studio.update_in(cx, |s, w, c| {
+                    assert!(s.workbench.focus);
+                    assert!(w.focused(c).unwrap().is_rendered(w));
+                    assert!(
+                        s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c)
+                    );
+                });
+                click_on(cx, "lower-results");
+                assert!(cx.debug_bounds("run-log-entry-1").is_some());
+                assert!(cx.debug_bounds("run-log-entry-2").is_none());
+                click_on(cx, "right-properties-tab");
+                click_on(cx, "toggle-properties");
+                assert!(cx.debug_bounds("properties-scroll").is_none());
+                assert!(cx.debug_bounds("right-panel-tabs").is_none());
+                studio.update_in(cx, |s, w, _| {
+                    assert!(s.focus.is_focused(w));
+                    assert!(s.workbench.focus);
+                    assert_eq!(s.document.editable().unwrap().selected, selected);
+                });
+            }
         }
     }
 
@@ -201,8 +245,9 @@ mod log_and_wait {
                 Locale::Vi => "NO_INVOICE: Ask the supplier",
             };
             assert!(tree.contains(ended) && tree.contains(reason));
-            click_on(cx, "lower-enlarge");
-            loop_draw(cx);
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            assert!(canvas.right() <= dock.left());
             assert!(log.flush(Duration::from_secs(10)));
             click_on(cx, "results-tab-earlier");
             cx.executor().advance_clock(Duration::from_secs(1));
@@ -245,7 +290,10 @@ mod log_and_wait {
             let runs = list.snapshot().runs;
             assert_eq!(runs.len(), 1);
             let run = &runs[0];
-            assert_eq!((run.end, run.error), (crate::run_log::End::WorkflowStopped, None));
+            assert_eq!(
+                (run.end, run.error),
+                (crate::run_log::End::WorkflowStopped, None)
+            );
             assert_eq!(run.stop_id.as_ref().unwrap().as_str(), "finish");
             let at = run.step.as_ref().unwrap();
             assert_eq!(at.number, 2);
@@ -315,7 +363,9 @@ mod log_and_wait {
             let first = cx.debug_bounds("run-log-entry-1").unwrap();
             let second = cx.debug_bounds("run-log-entry-3").unwrap();
             assert!(first.top() < second.top());
-            assert!(!tree.contains("unrelated"));
+            assert!(!tree.contains(&format!("{item} 1. unrelated")));
+            assert!(cx.debug_bounds("run-log-entry-2").is_none());
+            assert!(cx.debug_bounds("run-log-entry-4").is_none());
             click_on(cx, "run-summary-step-other");
             loop_draw(cx);
             assert!(loop_tree(cx).contains(&format!("{item} 1. unrelated")));

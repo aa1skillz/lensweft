@@ -192,7 +192,8 @@ fn another_choice_keeps_it_and_ask_each_time_takes_it_away(app: &mut TestAppCont
     // Leaving the page keeps it too, and an empty field asks again.
     click(cx, "data-item-many");
     write(cx, "");
-    click(cx, "lower-close");
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-content").is_none());
     assert_eq!(saved(&studio, cx, "many"), None);
 }
 
@@ -279,7 +280,7 @@ fn what_cannot_be_kept_holds_everything_until_it_is_repaired(app: &mut TestAppCo
         studio.update_in(cx, |s, w, c| s.choose_data(&id("day"), w, c));
         settle(cx);
         held(&studio, cx);
-        click(cx, "lower-close");
+        click(cx, "toggle-properties");
         held(&studio, cx);
         click(cx, "lower-results");
         held(&studio, cx);

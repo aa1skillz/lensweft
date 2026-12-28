@@ -88,13 +88,73 @@ fn log_with_team(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestCo
     (studio, cx, team)
 }
 
+fn double_click_second_log(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let at = studio.read_with(cx, |s, _| {
+        s.canvas_controls.borrow()["node-second"]
+            .bounds
+            .get()
+            .center()
+    });
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn log_double_click_waits_for_the_data_draft_to_be_valid(app: &mut TestAppContext) {
+    let (studio, cx, _) = log_with_team(app);
+    click(cx, "data-new");
+    cx.simulate_input("Count");
+    settle(cx);
+    click(cx, "data-kind-1");
+    click(cx, "data-name-asks");
+    click(cx, "data-name-keep");
+    click(cx, "data-saved");
+    let field = cx.update(|w, c| w.focused(c).unwrap());
+    let before = snapshot(&studio, cx);
+    cx.simulate_input("2 5");
+    settle(cx);
+
+    double_click_second_log(&studio, cx);
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    studio.read_with(cx, |s, _| assert!(s.property.is_none()));
+    assert_eq!(snapshot(&studio, cx), before);
+
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("25");
+    settle(cx);
+    double_click_second_log(&studio, cx);
+    assert!(cx.debug_bounds("data-page").is_none());
+    assert!(cx.debug_bounds("apply-message").is_some());
+    assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+    studio.update_in(cx, |s, w, c| {
+        let input = s.property.as_ref().unwrap().input.read(c);
+        assert_eq!(input.value(), "second");
+        let focus = input.focus_handle(c);
+        assert!(focus.is_rendered(w) && focus.is_focused(w));
+    });
+}
+
 #[gpui::test]
 fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
     app: &mut TestAppContext,
 ) {
     let (studio, cx, _) = log_with_team(app);
     let before = snapshot(&studio, cx);
-    click(cx, "edit-message");
+    assert!(cx.debug_bounds("data-page").is_some());
+    double_click_second_log(&studio, cx);
+    assert!(cx.debug_bounds("data-page").is_none());
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Team");
     cx.simulate_keystrokes("home");
@@ -124,7 +184,10 @@ fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
 #[gpui::test]
 fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut TestAppContext) {
     let (studio, cx, _) = log_with_team(app);
-    click(cx, "edit-message");
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("results-none").is_some());
+    double_click_second_log(&studio, cx);
+    assert!(cx.debug_bounds("results-none").is_none());
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("A{tea");
     settle(cx);
@@ -152,6 +215,7 @@ fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut Test
 #[gpui::test]
 fn log_parts_keyboard_preserves_braces_and_inserts_before_tail(app: &mut TestAppContext) {
     let (studio, cx, team) = log_with_team(app);
+    click(cx, "right-properties-tab");
     click(cx, "edit-message");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("A");
@@ -184,6 +248,7 @@ fn log_parts_keep_repeated_references_and_undo_once(app: &mut TestAppContext) {
     let (studio, cx, team) = log_with_team(app);
     let before = snapshot(&studio, cx);
 
+    click(cx, "right-properties-tab");
     click(cx, "edit-message");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Team ");
@@ -252,6 +317,7 @@ fn log_parts_keep_repeated_references_and_undo_once(app: &mut TestAppContext) {
 fn log_message_source_uses_saved_input_without_asking_and_undoes_once(app: &mut TestAppContext) {
     let (studio, cx, team) = log_with_team(app);
     let before = snapshot(&studio, cx);
+    click(cx, "right-properties-tab");
     click(cx, "log-message-source");
     click(cx, "log-message-choice");
     studio.read_with(cx, |s, _| {

@@ -89,6 +89,13 @@ impl Studio {
         {
             return;
         }
+        if is_log && self.lower_tab().is_some() {
+            self.show_properties_dock(w, c);
+            // A saved value that cannot be committed keeps Data open.
+            if self.lower_tab().is_some() {
+                return;
+            }
+        }
         if !self.show_panel(Panel::Properties, w) {
             self.toggle_panel(Panel::Properties, w, c);
             self.drawer_from = Some(card);

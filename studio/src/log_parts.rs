@@ -758,6 +758,12 @@ impl Studio {
     ) -> Div {
         let field = input.read(cx);
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
+        let selector = |key: &str, at: usize| {
+            log.port.as_ref().map_or_else(
+                || format!("log-{key}-{at}"),
+                |port| format!("call-text-{}-{key}-{at}", port.as_str()),
+            )
+        };
         let control = |key: &'static str, at: usize, change: Change| {
             let focus = log.control(change);
             let reveal = log.scroll_reveal(focus, input, cx);
@@ -765,10 +771,7 @@ impl Studio {
             let keyboard = input.clone();
             let visit = log.visit();
             let key_visit = visit.clone();
-            let selector = log.port.as_ref().map_or_else(
-                || format!("log-{key}-{at}"),
-                |port| format!("call-text-{}-{key}-{at}", port.as_str()),
-            );
+            let selector = selector(key, at);
             button(theme, selector.clone())
                 .track_focus(focus)
                 .when_some(reveal, |button, reveal| button.relative().child(reveal))
@@ -921,15 +924,31 @@ impl Studio {
                 }
                 if let Some(part) = log.chips.get(at) {
                     let label = label_part(part);
+                    let remove = format!("{} {label}", say("Remove", "Xóa"));
+                    let label_id = selector("chip-label", at);
+                    let remove_id = selector("chip-remove", at);
                     line = line.child(
                         control("chip", at, Change::Remove(at))
+                            .min_w_0()
                             .max_w_full()
-                            .h_auto()
-                            .min_h(px(metrics::BUTTON))
-                            .whitespace_normal()
+                            .gap_1()
                             .bg(rgb(theme.selection))
-                            .aria_label(format!("{} {label}", say("Remove", "Xóa")))
-                            .child(format!("{label} ×")),
+                            .aria_label(remove.clone())
+                            .tooltip(super::commands::tip(theme, &remove))
+                            .child(
+                                div()
+                                    .debug_selector(move || label_id.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(move || remove_id.clone())
+                                    .flex_none()
+                                    .child("×"),
+                            ),
                     );
                 }
             }

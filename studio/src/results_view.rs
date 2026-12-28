@@ -1,9 +1,10 @@
 //! The outcome, output viewer and nested pages in the Results sheet.
 use super::*;
 use crate::studio::choices::Separator;
+use crate::studio::lower_panel::COMPACT_RESULTS_WIDTH;
 use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{ClickEvent, Modifiers};
+use gpui::{ClickEvent, Modifiers, relative};
 use run_rows::disc;
 
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
@@ -13,6 +14,7 @@ const LIST: f32 = 248.;
 const DIMMED: f32 = 0.55;
 const LIST_NARROW: f32 = 168.;
 pub(in crate::studio) const ITEM: f32 = 44.;
+const COMPACT_ITEM: f32 = 28.;
 /// The list and the viewer stand beside each other from here on.
 const WIDE: f32 = 900.;
 
@@ -246,11 +248,26 @@ impl Results {
 
 impl Studio {
     /// The outcome of the run, beside the tabs.
-    pub(in crate::studio) fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
+    pub(in crate::studio) fn run_outcome(
+        &self,
+        results: &Results,
+        compact: bool,
+        theme: Theme,
+    ) -> Div {
         let locale = self.locale;
         let status = results.status();
+        let (font, line, gap) = if compact {
+            (metrics::CAPTION, metrics::CAPTION_LINE, metrics::SPACE_4)
+        } else {
+            (metrics::TITLE, metrics::TITLE_LINE, 10.)
+        };
         if self.run_goes_on() {
             let heading = locale.label(Msg::Source("Running again…", "Đang chạy lại…"));
+            let title = if compact {
+                ExecutionStatus::Running.label(locale)
+            } else {
+                heading
+            };
             let mark = if self.run_progress_shows() {
                 div()
                     .debug_selector(|| "run-results-spinner".into())
@@ -268,7 +285,7 @@ impl Studio {
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(gap))
                 .child(mark)
                 .child(
                     div()
@@ -276,12 +293,15 @@ impl Studio {
                         .debug_selector(|| "run-results-running".into())
                         .role(Role::Status)
                         .aria_label(heading)
+                        .when(compact, |words| {
+                            words.tooltip(rail::status_tip(theme, heading))
+                        })
                         .min_w_0()
                         .truncate()
-                        .text_size(px(metrics::TITLE))
-                        .line_height(px(metrics::TITLE_LINE))
+                        .text_size(px(font))
+                        .line_height(px(line))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(heading),
+                        .child(title),
                 );
         }
         let mut heading = results.heading(locale);
@@ -314,12 +334,21 @@ impl Studio {
             Some(old) => format!("{heading}. {old}"),
             None => heading.clone(),
         };
+        let title = if !compact {
+            heading
+        } else if status == ExecutionStatus::BusinessException {
+            locale
+                .label(Msg::Source("Business exception", "Ngoại lệ nghiệp vụ"))
+                .to_owned()
+        } else {
+            status.label(locale).to_owned()
+        };
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(10.))
+            .gap(px(gap))
             .child(if went_on {
                 disc(Icon::Warning, theme.warning)
             } else {
@@ -330,15 +359,18 @@ impl Studio {
                     .id("run-results-status")
                     .debug_selector(|| "run-results-status".into())
                     .role(Role::Status)
+                    .when(compact, |words| {
+                        words.flex_1().tooltip(rail::status_tip(theme, &spoken))
+                    })
                     .aria_label(spoken)
                     .min_w_0()
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(metrics::TITLE))
-                            .line_height(px(metrics::TITLE_LINE))
+                            .line_clamp(2)
+                            .text_size(px(font))
+                            .line_height(px(line))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(heading),
+                            .child(title),
                     )
                     .when_some(old, |words, old| {
                         words.child(
@@ -346,7 +378,7 @@ impl Studio {
                                 .id("run-results-old")
                                 .debug_selector(|| "run-results-old".into())
                                 .tooltip(rail::status_tip(theme, &old))
-                                .truncate()
+                                .line_clamp(2)
                                 .text_size(px(metrics::BODY))
                                 .line_height(px(metrics::BODY_LINE))
                                 .text_color(rgb(theme.muted))
@@ -400,6 +432,8 @@ impl Studio {
                     .id("results-none")
                     .debug_selector(|| "results-none".into())
                     .role(Role::Status)
+                    .px_4()
+                    .whitespace_normal()
                     .text_color(rgb(theme.muted))
                     .child(words),
             );
@@ -407,7 +441,7 @@ impl Studio {
         let wide = width >= WIDE;
         let list = if wide { LIST } else { LIST_NARROW };
         let body = match results.page {
-            Page::Steps => self.run_steps(results, wide, theme, cx).into_any_element(),
+            Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
             // One result needs no list. The flowchart is there to look at the rest.
             Page::Results => self
@@ -429,6 +463,7 @@ impl Studio {
     pub(in crate::studio) fn results_pages(
         &self,
         results: &Results,
+        compact: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -437,14 +472,28 @@ impl Studio {
         let pages =
             Page::ALL.map(|page| {
                 // Not the names of the views on the bar.
-                let (id, en, vi) = match page {
-                    Page::Results => ("results-tab-results", "Output", "Đầu ra"),
-                    Page::Steps => ("results-tab-steps", "Step log", "Nhật ký bước"),
-                    Page::Earlier => ("results-tab-earlier", "Earlier runs", "Lượt chạy trước"),
+                let (id, en, vi, icon) = match page {
+                    Page::Results => ("results-tab-results", "Output", "Đầu ra", Icon::File),
+                    Page::Steps => ("results-tab-steps", "Step log", "Nhật ký bước", Icon::Log),
+                    Page::Earlier => (
+                        "results-tab-earlier",
+                        "Earlier runs",
+                        "Lượt chạy trước",
+                        Icon::Clock,
+                    ),
                 };
-                parts
-                    .segment(id, locale.label(Msg::Source(en, vi)), results.page == page)
-                    .debug_selector(move || id.into())
+                let label = locale.label(Msg::Source(en, vi));
+                let selected = results.page == page;
+                let tab = if compact {
+                    parts
+                        .button(id, Button::Icon, label, Some(icon))
+                        .aria_toggled(toggled(selected))
+                        .when(selected, |tab| tab.bg(rgb(theme.workspace)).shadow_sm())
+                        .tooltip(rail::status_tip(theme, label))
+                } else {
+                    parts.segment(id, label, selected)
+                };
+                tab.debug_selector(move || id.into())
                     .flex_none()
                     .key_context("ActivateChoice")
                     .track_focus(&results.focus.pages[page as usize])
@@ -459,6 +508,7 @@ impl Studio {
                 locale.label(Msg::Source("What to show", "Phần hiển thị")),
             )
             .flex_none()
+            .flex_wrap()
             .children(pages)
     }
 
@@ -472,7 +522,12 @@ impl Studio {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let list = (self.lower_is_full() || results.items.len() > 1) && !results.items.is_empty();
-        let room = if list { width - list_width } else { width };
+        let stacked = list && width < 420.;
+        let room = if list && !stacked {
+            width - list_width
+        } else {
+            width
+        };
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, theme, cx),
             None => div()
@@ -497,20 +552,31 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .when(stacked, |body| body.flex_col())
             .when(list, |body| {
-                body.child(self.results_list(results, list_width, theme, cx))
+                let width = if stacked { width } else { list_width };
+                body.child(self.results_list(results, width, stacked, theme, cx))
             })
-            .child(viewer.flex_1().min_w_0().min_h_0())
+            .child(
+                viewer
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(stacked, |viewer| viewer.w_full()),
+            )
     }
 
     fn results_list(
         &self,
         results: &Results,
         width: f32,
+        stacked: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
+        let compact = stacked
+            && (width < COMPACT_RESULTS_WIDTH || self.last_height < crate::workbench::m::SHORT_H);
         let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
         let step = |(item, _): &(Item, FocusHandle)| matches!(item, Item::Rows(_));
         let first_step = results.items.iter().position(step);
@@ -518,6 +584,8 @@ impl Studio {
             let item = *item;
             let on = results.item == Some(item);
             let (icon, name, caption) = results.item_words(item, locale);
+            let narrow_output =
+                compact && matches!(item, Item::Output(_) | Item::Previous(_) | Item::Rows(_));
             let tone = match item {
                 Item::Problem => results.status().tone(theme),
                 Item::Caught => theme.warning,
@@ -555,6 +623,9 @@ impl Studio {
                 .role(Role::ListItem)
                 .aria_label(format!("{name}, {caption}"))
                 .aria_selected(on)
+                .when(narrow_output, |row| {
+                    row.tooltip(rail::status_tip(theme, &name))
+                })
                 .key_context("ActivateChoice")
                 // One stop for Tab. The arrows walk the list.
                 .track_focus(&focus.clone().tab_stop(on))
@@ -567,7 +638,7 @@ impl Studio {
                 })
                 .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
                 .h_auto()
-                .min_h(px(ITEM))
+                .min_h(px(if compact { COMPACT_ITEM } else { ITEM }))
                 .w_full()
                 .flex_none()
                 .px_2()
@@ -580,20 +651,28 @@ impl Studio {
                         .min_w_0()
                         .child(
                             div()
-                                .whitespace_normal()
-                                .line_clamp(2)
+                                .when_else(
+                                    narrow_output,
+                                    |name| name.w_full().truncate(),
+                                    |name| {
+                                        let lines = if compact { 1 } else { 2 };
+                                        name.whitespace_normal().line_clamp(lines)
+                                    },
+                                )
                                 .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                                 .child(name),
                         )
-                        .child(
-                            div()
-                                .whitespace_normal()
-                                .line_clamp(2)
-                                .text_size(px(metrics::CAPTION))
-                                .line_height(px(metrics::CAPTION_LINE))
-                                .text_color(rgb(theme.muted))
-                                .child(caption),
-                        ),
+                        .when(!compact, |words| {
+                            words.child(
+                                div()
+                                    .whitespace_normal()
+                                    .line_clamp(2)
+                                    .text_size(px(metrics::CAPTION))
+                                    .line_height(px(metrics::CAPTION_LINE))
+                                    .text_color(rgb(theme.muted))
+                                    .child(caption),
+                            )
+                        }),
                 )
                 .on_action(
                     cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -646,14 +725,23 @@ impl Studio {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(width))
-            .h_full()
+            .when_else(
+                stacked,
+                |list| {
+                    list.w_full().min_h_0().border_b_1().when_else(
+                        compact,
+                        // Leave room for the viewer while keeping one full row scrollable.
+                        |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
+                        |list| list.max_h(relative(0.42)),
+                    )
+                },
+                |list| list.w(px(width)).h_full().border_r_1(),
+            )
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
             .bg(rgb(theme.panel))
-            .p_2()
+            .when_else(compact, |list| list.p_1(), |list| list.p_2())
             .gap(px(2.))
-            .border_r_1()
             .border_color(rgb(theme.border))
             .children(rows)
     }
@@ -699,6 +787,9 @@ impl Studio {
                 None => {
                     let text = results.text.clone();
                     self.reading(results, theme)
+                        .when(room < COMPACT_RESULTS_WIDTH, |reading| {
+                            reading.px_2().py_1()
+                        })
                         .child(
                             div()
                                 .id("result-value")
@@ -762,6 +853,7 @@ impl Studio {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
         let compact = room < 700.;
+        let narrow = room < COMPACT_RESULTS_WIDTH;
         let action = if compact {
             Button::Icon
         } else {
@@ -872,8 +964,7 @@ impl Studio {
         };
         div()
             .flex_none()
-            .px_4()
-            .py_2()
+            .when_else(narrow, |bar| bar.px_2().py_1(), |bar| bar.px_4().py_2())
             .child(
                 // The buttons go under the name where both do not fit.
                 div()
@@ -885,41 +976,65 @@ impl Studio {
                         div()
                             .flex()
                             .flex_1()
-                            .min_w(px(if compact { 156. } else { 220. }))
+                            .min_w(px(if narrow && table.is_none() {
+                                0.
+                            } else if compact {
+                                (room - 2. * metrics::SPACE_16).clamp(0., 148.)
+                            } else {
+                                220.
+                            }))
+                            .min_h_0()
                             .items_center()
                             .gap_2()
-                            .child(
-                                icon.glyph(if icon == Icon::Table {
-                                    theme.tone(Family::Table).ink
-                                } else {
-                                    theme.muted
-                                })
-                                .flex_none(),
-                            )
-                            .child(
-                                div()
-                                    .id("result-heading")
-                                    .tooltip(rail::status_tip(theme, &name))
-                                    .debug_selector(move || selector)
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
+                            .when(!narrow, |heading| {
+                                heading.child(
+                                    icon.glyph(if icon == Icon::Table {
+                                        theme.tone(Family::Table).ink
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .flex_none(),
+                                )
+                            })
                             .child(
                                 div()
-                                    .debug_selector(|| "result-size".into())
+                                    .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_color(rgb(theme.muted))
-                                    .text_size(px(metrics::CAPTION))
-                                    .child(caption),
+                                    .child(
+                                        div()
+                                            .id("result-heading")
+                                            .tooltip(rail::status_tip(theme, &name))
+                                            .debug_selector(move || selector)
+                                            .when_else(
+                                                narrow,
+                                                |heading| {
+                                                    heading
+                                                        .w_full()
+                                                        .truncate()
+                                                        .role(Role::Label)
+                                                        .aria_label(name.clone())
+                                                },
+                                                |heading| heading.line_clamp(3),
+                                            )
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "result-size".into())
+                                            .line_clamp(if narrow { 1 } else { 2 })
+                                            .text_color(rgb(theme.muted))
+                                            .text_size(px(metrics::CAPTION))
+                                            .child(caption),
+                                    ),
                             ),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .flex_none()
+                            .max_w_full()
                             .gap_2()
                             .children(separators)
                             .children(save)
@@ -1219,7 +1334,8 @@ impl Studio {
     }
 
     /// The steps of this run, and the first rows of the chosen one.
-    fn run_steps(&self, results: &Results, wide: bool, theme: Theme, cx: &Context<Self>) -> Div {
+    fn run_steps(&self, results: &Results, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
+        let stacked = width < 460.;
         let locale = self.locale;
         let mut message_counts = std::collections::HashMap::new();
         for entry in &results.report.log.entries {
@@ -1271,13 +1387,21 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .when(stacked, |head| head.flex_col().items_start())
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
+                                .map(|words| {
+                                    if stacked {
+                                        words.w_full()
+                                    } else {
+                                        words.flex_1()
+                                    }
+                                })
                                 .child(
                                     div()
-                                        .truncate()
+                                        .when(stacked, |title| title.whitespace_normal())
+                                        .when(!stacked, |title| title.truncate())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(results.summary.title(&step)),
                                 )
@@ -1350,18 +1474,29 @@ impl Studio {
                         )
                 }))
         });
+        let side_by_side = !stacked && peek.is_some();
         div()
             .flex()
+            .when(stacked, |steps| steps.flex_col())
             .flex_1()
             .min_h_0()
             .min_w_0()
             .child(
                 div()
-                    .flex_none()
-                    .h_full()
-                    .w(px(if wide { 420. } else { 260. }))
-                    .border_r_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
                     .border_color(rgb(theme.border))
+                    .when(peek.is_none(), |list| list.flex_1())
+                    .when(stacked && peek.is_some(), |list| {
+                        list.flex_none().h(px(114.)).border_b_1()
+                    })
+                    .when(side_by_side, |list| {
+                        list.flex_none()
+                            .h_full()
+                            .w(px(if width >= WIDE { 420. } else { 260. }))
+                            .border_r_1()
+                    })
                     .child(list),
             )
             .children(peek)

@@ -57,6 +57,23 @@ mod run_files_journey {
         cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
     }
 
+    fn read_last_result_row(cx: &mut VisualTestContext, selector: &'static str) {
+        let rows = cx.debug_bounds("result-rows").expect("table viewer");
+        let visible = |cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector)
+                .is_some_and(|row| rows.contains(&row.center()))
+        };
+        if !visible(cx) {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(rows.center().x, rows.bottom() - px(4.)),
+                delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            });
+            settle(cx);
+        }
+        assert!(visible(cx), "{selector} is reachable inside {rows:?}");
+    }
+
     fn mount<'a>(
         app: &'a mut TestAppContext,
         wire: &Wire,
@@ -315,16 +332,17 @@ mod run_files_journey {
                 );
             });
 
-            // The table is open at once, and the keyboard walks its rows.
-            assert!(cx.debug_bounds("result-rows").is_some());
-            assert!(cx.debug_bounds("rows-row-1").is_some());
+            // The table opens at the first row even in the narrow right dock.
+            let rows = cx.debug_bounds("result-rows").expect("table viewer");
+            for text in ["Region", "Orders", "East"] {
+                assert!(says(cx, text), "missing {text} in {rows:?} at {bounds:?}");
+            }
+            read_last_result_row(cx, "rows-row-1");
+            assert!(says(cx, "North"), "last group at {bounds:?}");
             assert!(cx.debug_bounds("rows-row-2").is_none(), "Filter dropped a row");
             studio.read_with(cx, |s, c| {
                 assert_eq!(s.open_rows_text(c), ["East,1", "North,2"]);
             });
-            for text in ["Region", "Orders", "East", "North"] {
-                assert!(says(cx, text), "missing {text}");
-            }
 
             // Nothing is remembered for the next run. It asks for the file again.
             cx.executor().advance_clock(Duration::from_secs(1));

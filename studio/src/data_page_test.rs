@@ -66,6 +66,11 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    if matches!(selector, "lower-data" | "lower-results")
+        && cx.debug_bounds("right-panel-tabs").is_none()
+    {
+        click(cx, "toggle-properties");
+    }
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, Default::default());
     settle(cx);
@@ -73,6 +78,14 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
     cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+}
+
+fn file_data(cx: &mut VisualTestContext) {
+    click(cx, "file-trigger");
+    keys(
+        cx,
+        "home down down down down down down down down down enter",
+    );
 }
 
 fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String> {
@@ -158,16 +171,84 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
             .iter()
             .position(|variable| variable.id == added.id)
             .unwrap();
-        let mut groups = all[..=at]
-            .iter()
-            .map(|variable| part(draft.document(), variable))
-            .collect::<Vec<_>>();
-        groups.dedup();
-        let row = list.bounds_for_item(at + groups.len()).unwrap();
+        let row = list
+            .bounds_for_item(data_list_row(draft, &all, at))
+            .unwrap();
         assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
     });
     keys(cx, "ctrl-z");
     assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
+fn file_data_opens_and_reveals_the_dock_after_check(app: &mut TestAppContext) {
+    for focus in [false, true] {
+        let (studio, cx) = mount(app, (640., 512.));
+        if focus {
+            keys(cx, "ctrl-alt-f");
+        }
+        for already_open in [false, true] {
+            keys(cx, "f5");
+            assert!(cx.debug_bounds("check-panel").is_some());
+            assert_eq!(studio.read_with(cx, |s, _| s.data_open()), already_open);
+            file_data(cx);
+            assert!(cx.debug_bounds("check-panel").is_none());
+            let data = cx.debug_bounds("data-page").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(canvas.right() <= data.left());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(s.workbench.focus, focus);
+                assert!(s.results_have_keys(w, c));
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn file_data_reveals_an_invalid_saved_integer_after_entering_focus(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 512.));
+    let mut wire: serde_json::Value = serde_json::from_slice(&draft().workflow_bytes()).unwrap();
+    wire["variables"][1]["type"] = json!("Integer");
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-saved");
+    cx.simulate_input("2 5");
+    keys(cx, "ctrl-alt-f");
+    assert!(cx.debug_bounds("data-page").is_none());
+
+    file_data(cx);
+    assert!(cx.debug_bounds("data-saved").is_some());
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= cx.debug_bounds("data-page").unwrap().left());
+    studio.read_with(cx, |s, c| {
+        assert!(s.workbench.focus);
+        let page = s.data.0.as_ref().unwrap();
+        assert_eq!(page.saved.as_ref().unwrap().text(c), "2 5");
+        let draft = s.document.editable().unwrap();
+        assert!(draft.document().saved_value(&id("note")).is_none());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    keys(cx, "ctrl-a");
+    cx.simulate_input("25");
+    keys(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            draft.document().saved_value(&id("note")),
+            Some(&lensweft_editor::SavedValue::Integer(25))
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
 }
 
 #[gpui::test]
@@ -234,10 +315,10 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert_eq!(draft.selected, Some(id("trim")));
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    // The active tab collapses it. Reopen and close with Escape.
-    click(cx, "lower-data");
+    // Switch back to Properties, then reopen Data and close it with Escape.
+    click(cx, "right-properties-tab");
     assert!(cx.debug_bounds("data-page").is_none());
-    click(cx, "lower-reopen");
+    click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-page").is_none());
@@ -502,9 +583,62 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     assert!(says(cx, "Nothing has this name."));
     assert!(cx.debug_bounds("data-main").is_none());
     assert!(cx.debug_bounds("data-from-0").is_none());
+    for (index, section, add, label) in [
+        (0, "data-inputs-section", "data-add-input", "Add input"),
+        (1, "data-outputs-section", "data-add-output", "Add output"),
+    ] {
+        let section = cx.debug_bounds(section).unwrap();
+        let action = cx.debug_bounds(add).unwrap();
+        assert_eq!(section.intersect(&action), action);
+        assert!(says(cx, label));
+        let focus = studio.read_with(cx, |s, _| {
+            s.data.0.as_ref().unwrap().add_ports[index].clone()
+        });
+        cx.update(|w, c| w.focus(&focus, c));
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("data-port-form").is_none());
+        cx.update(|w, _| assert!(focus.is_focused(w)));
+    }
+    click(cx, "data-find");
     keys(cx, "ctrl-a backspace");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     assert!(cx.debug_bounds("data-from-0").is_some());
+}
+
+#[gpui::test]
+fn empty_port_sections_contain_their_actions_in_a_narrow_dock(app: &mut TestAppContext) {
+    for (locale, input, output) in [
+        (Locale::En, "Add input", "Add output"),
+        (Locale::Vi, "Thêm đầu vào", "Thêm đầu ra"),
+    ] {
+        let (studio, cx) = mount(app, (520., 480.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-find");
+        cx.simulate_input("zzz");
+        settle(cx);
+
+        let list = cx.debug_bounds("data-list").unwrap();
+        let inputs = cx.debug_bounds("data-inputs-section").unwrap();
+        let outputs = cx.debug_bounds("data-outputs-section").unwrap();
+        let empty = cx.debug_bounds("data-none").unwrap();
+        assert!(inputs.bottom() <= outputs.top() && outputs.bottom() <= empty.top());
+        for (section, add, label) in [
+            (inputs, "data-add-input", input),
+            (outputs, "data-add-output", output),
+        ] {
+            let action = cx.debug_bounds(add).unwrap();
+            assert_eq!(list.intersect(&section), section);
+            assert_eq!(section.intersect(&action), action);
+            assert!(says(cx, label));
+        }
+    }
 }
 
 #[gpui::test]
@@ -735,6 +869,44 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    let before = named(&studio, cx);
+    click(cx, "data-new");
+    let field = cx.update(|w, c| w.focused(c).unwrap());
+    cx.simulate_input("Original delivery");
+    settle(cx);
+    click(cx, "data-kind-3");
+    click(cx, "data-name-asks");
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    cx.simulate_resize(size(px(640.), px(480.)));
+    settle(cx);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-new-line").is_some());
+    assert!(cx.debug_bounds("data-main").is_none());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-content").is_none());
+    click(cx, "lower-data");
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= cx.debug_bounds("right-panel-content").unwrap().left());
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "end");
+    cx.simulate_input(" date");
+    settle(cx);
+    keys(cx, "enter");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Original delivery date Date Input"
+    );
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
 fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
@@ -801,7 +973,7 @@ fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
         assert!(s.lit_data(s.document.editable().unwrap()).is_none());
     });
     click(cx, "data-item-footer");
-    click(cx, "lower-close");
+    click(cx, "toggle-properties");
     assert!(cx.debug_bounds("flowchart-data-pill").is_none());
 }
 
@@ -809,74 +981,209 @@ fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
 mod saved_values;
 
 #[gpui::test]
-fn dock_keeps_tabs_and_navigation_when_resized_and_switched(app: &mut TestAppContext) {
-    for (extent, view, dark) in [
-        ((1024., 700.), View::Flowchart, false),
-        ((1920., 1080.), View::Steps, true),
-    ] {
-        let (studio, cx) = mount(app, extent);
-        studio.update_in(cx, |s, w, c| {
-            s.document.editable_mut().unwrap().view = view;
-            s.apply_theme(dark, c);
-            w.focus(&s.sheet.tabs[1], c);
-            c.notify();
-        });
-        settle(cx);
-        let snapshot = |s: &Studio, _: &App| {
-            let draft = s.document.editable().unwrap();
-            (
-                draft.workflow_bytes(),
-                draft.editor().history_state(),
-                draft.selected.clone(),
-                s.camera,
-                s.scroll.offset(),
-            )
-        };
-        let before = studio.read_with(cx, snapshot);
-        let tabs = cx.debug_bounds("lower-tabs").unwrap();
-        let bar = cx.debug_bounds("lower-bar").unwrap();
-        assert_eq!(
-            cx.debug_bounds("camera-footer").is_some(),
-            view == View::Flowchart
-        );
-        keys(cx, "left enter");
-        let area = |cx: &mut VisualTestContext| cx.debug_bounds("lower-panel").expect("panel");
-        let opened = area(cx);
-        assert_eq!(opened.bottom(), bar.top());
-        assert_eq!((opened.left(), opened.right()), (bar.left(), bar.right()));
-        let grip = cx.debug_bounds("results-edge").unwrap().center();
+fn dock_width_controls_the_data_panes_with_the_canvas_still_visible(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        w.focus(&s.dock_properties_tab, c);
+        c.notify();
+    });
+    settle(cx);
+    let snapshot = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        (
+            draft.workflow_bytes(),
+            draft.editor().history_state(),
+            draft.selected.clone(),
+            s.camera,
+            s.workbench.pref(crate::workbench::Side::Right).size,
+        )
+    };
+    let before = studio.read_with(cx, snapshot);
+    keys(cx, "down enter");
+    let canvas = |cx: &mut VisualTestContext| cx.debug_bounds("designer-scroll").unwrap();
+    let dock = |cx: &mut VisualTestContext| cx.debug_bounds("right-panel-content").unwrap();
+    let original = dock(cx);
+    let original_canvas = canvas(cx);
+    assert!(original_canvas.right() <= original.left());
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    settle(cx);
+    assert!(canvas(cx).size.width > original_canvas.size.width);
+    assert_eq!(dock(cx).size.width, original.size.width);
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    settle(cx);
+    click(cx, "data-item-footer");
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
+
+    let grip = cx.debug_bounds("right-splitter").unwrap().center();
+    let moved = grip + point(px(84.), px(0.));
+    cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+    settle(cx);
+    let narrower = dock(cx);
+    assert_eq!(narrower.size.width, original.size.width - px(84.));
+    assert!(canvas(cx).right() <= narrower.left());
+    assert!(cx.debug_bounds("data-list").is_none());
+    assert!(cx.debug_bounds("data-main").is_some());
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-back");
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_none());
+    click(cx, "data-item-footer");
+    cx.update(|w, c| assert!(studio.read(c).data.0.as_ref().unwrap().back.is_focused(w)));
+    click(cx, "data-back");
+    click(cx, "data-find");
+    cx.simulate_input("foo");
+    settle(cx);
+
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("results-none").is_some());
+    assert_eq!(dock(cx), narrower);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-item-footer").is_some());
+    assert!(cx.debug_bounds("data-item-orders").is_none());
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-content").is_none());
+    assert!(canvas(cx).size.width > px(900.));
+    cx.update(|w, c| assert!(studio.read(c).properties_trigger.is_focused(w)));
+
+    click(cx, "lower-data");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert_eq!(dock(cx), narrower);
+    assert!(cx.debug_bounds("data-item-orders").is_none());
+    let split = cx.debug_bounds("right-splitter").unwrap().center();
+    cx.simulate_mouse_down(split, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(split, MouseButton::Left, Default::default());
+    settle(cx);
+    keys(cx, "right");
+    assert!(dock(cx).size.width < narrower.size.width);
+    keys(cx, "home");
+    assert_eq!(dock(cx), original);
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
+    assert!(canvas(cx).right() <= dock(cx).left());
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+    assert!(before == studio.read_with(cx, snapshot));
+}
+
+#[gpui::test]
+fn escape_cancels_the_live_right_splitter_without_leaving_the_dock(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let preference = |s: &Studio, _: &App| s.workbench.pref(Side::Right).size;
+    let initial = studio.read_with(cx, preference);
+    for tab in [lower_panel::Tab::Results, lower_panel::Tab::Data] {
+        match tab {
+            lower_panel::Tab::Results => click(cx, "lower-results"),
+            lower_panel::Tab::Data => {
+                click(cx, "lower-data");
+                click(cx, "data-add-input");
+                keys(cx, "ctrl-a");
+                cx.simulate_input("Original customer request");
+                settle(cx);
+            }
+        }
+        let original = cx.debug_bounds("right-panel-content").unwrap();
+        let grip = cx.debug_bounds("right-splitter").unwrap().center();
+        let moved = grip + point(px(64.), px(0.));
         cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
-        let moved = grip - point(px(0.), px(32.));
         cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+        settle(cx);
+        let live = cx.debug_bounds("right-panel-content").unwrap();
+        assert!(live.size.width < original.size.width);
+        keys(cx, "escape");
         cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
         settle(cx);
-        assert_eq!(area(cx).size.height, opened.size.height + px(32.));
-        keys(cx, "up");
-        let sized = area(cx);
-        assert!(sized.size.height > opened.size.height + px(32.));
-        click(cx, "data-find");
-        cx.simulate_input("foo");
+        assert_eq!(cx.debug_bounds("right-panel-content"), Some(original));
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= original.left());
+        studio.read_with(cx, |s, _| {
+            assert!(s.workbench.drag.is_none());
+            assert_eq!(s.lower_tab(), Some(tab));
+        });
+        assert_eq!(studio.read_with(cx, preference), initial);
+    }
+    assert!(cx.debug_bounds("data-port-form").is_some());
+    click(cx, "data-port-apply");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Original customer request Text Input"
+    );
+}
+
+#[gpui::test]
+fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    for (button, name, scope) in [
+        (
+            "data-add-input",
+            "Original onboarding request for a customer collecting an international shipment",
+            Scope::Input,
+        ),
+        (
+            "data-add-output",
+            "Validated customer onboarding summary for the international shipping report",
+            Scope::Output,
+        ),
+    ] {
+        click(cx, button);
+        keys(cx, "ctrl-a");
+        cx.simulate_input(name);
         settle(cx);
-        click(cx, "data-item-footer");
-        click(cx, "lower-enlarge");
-        assert!(area(cx).size.height > sized.size.height);
-        assert_eq!(area(cx).right(), bar.right());
-        assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
+        if scope == Scope::Input {
+            click(cx, "data-port-default-set");
+            cx.simulate_input("International");
+            settle(cx);
+        }
+        let field = cx.update(|w, c| w.focused(c).unwrap());
+        cx.simulate_resize(size(px(640.), px(480.)));
+        settle(cx);
+        cx.update(|w, _| assert!(field.is_focused(w)));
+        let panel = cx.debug_bounds("right-panel-content").unwrap();
+        let apply = cx.debug_bounds("data-port-apply").unwrap();
+        let full_name = cx.debug_bounds("data-port-full-name").unwrap();
+        assert!(full_name.right() <= panel.right() && full_name.bottom() < apply.top());
+        assert!(full_name.size.height > px(metrics::CAPTION_LINE));
+        assert!(apply.right() <= panel.right() && apply.bottom() <= panel.bottom());
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= panel.left());
         click(cx, "lower-results");
-        assert!(cx.debug_bounds("results-none").is_some());
+        assert!(cx.debug_bounds("data-port-form").is_none());
         click(cx, "lower-data");
-        click(cx, "lower-enlarge");
-        assert_eq!(area(cx), sized);
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        click(cx, "toggle-properties");
+        assert!(cx.debug_bounds("right-panel-content").is_none());
         click(cx, "lower-data");
-        assert!(cx.debug_bounds("lower-panel").is_none());
-        click(cx, "lower-reopen");
-        assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
-        assert!(cx.debug_bounds("data-item-orders").is_none());
-        assert_eq!(area(cx), sized);
-        assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
-        keys(cx, "escape");
-        assert!(cx.debug_bounds("lower-panel").is_none());
-        assert!(before == studio.read_with(cx, snapshot));
+        cx.update(|w, _| assert!(field.is_focused(w)));
+        let undo = studio.read_with(cx, |s, _| {
+            s.document.editable().unwrap().editor().undo_depth()
+        });
+        click(cx, "data-port-apply");
+        let title = cx.debug_bounds("data-title").unwrap();
+        let remove = cx.debug_bounds("data-delete-port").unwrap();
+        assert!(title.size.height > px(metrics::TITLE_LINE));
+        assert!(title.bottom() < remove.top() && remove.right() <= panel.right());
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let last = draft.document().variables().last().unwrap();
+            assert_eq!(last.name, name);
+            assert_eq!(last.scope, scope);
+            if scope == Scope::Input {
+                assert_eq!(
+                    draft.document().saved_value(&last.id),
+                    Some(&lensweft_editor::SavedValue::Text("International".into()))
+                );
+            }
+            assert_eq!(draft.editor().undo_depth(), undo + 1);
+        });
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        settle(cx);
+        let title = cx.debug_bounds("data-title").unwrap();
+        let remove = cx.debug_bounds("data-delete-port").unwrap();
+        assert!(title.size.height > px(metrics::TITLE_LINE));
+        assert!(title.bottom() < remove.top());
     }
 }
 
@@ -892,9 +1199,9 @@ fn dock_announces_a_fresh_result_until_inspected(app: &mut TestAppContext) {
     assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
     assert!(cx.debug_bounds("results-mark").is_none());
     click(cx, "results-tab-steps");
-    click(cx, "lower-close");
+    click(cx, "toggle-properties");
     assert!(cx.debug_bounds("results-mark").is_none());
-    click(cx, "lower-reopen");
+    click(cx, "lower-results");
     assert!(cx.debug_bounds("run-summary-step-trim").is_some());
 }
 

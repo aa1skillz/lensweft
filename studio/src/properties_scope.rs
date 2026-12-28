@@ -331,14 +331,9 @@ impl Studio {
             return;
         }
         let (width, height) = adaptive::viewport(w);
-        if self
-            .presentation()
-            .solve(width, height)
-            .panel(Side::Right)
-            .mode
-            == Mode::Overlay
-        {
-            self.toggle_panel(Panel::Properties, w, c);
+        if self.presentation().solve_r4(width, height).drawer.is_some() {
+            self.cancel_resize();
+            self.dismiss_layout(w, c);
         }
         // The overlay may just have unmounted. Let the Designer adopt the
         // current aperture before giving its exact card keyboard focus.
@@ -727,30 +722,35 @@ mod tests {
                 });
             }
         };
-        for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
+        for (locale, width, height, mode, keyboard) in [
+            (Locale::En, 1320., 820., Mode::Docked, true),
+            (Locale::Vi, 352., 320., Mode::Docked, false),
+            (Locale::Vi, 480., 320., Mode::Overlay, false),
+        ] {
             let (studio, cx) =
                 cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
-            let geometry = if compact {
-                size(px(352.), px(320.))
-            } else {
-                size(px(1320.), px(820.))
-            };
+            let geometry = size(px(width), px(height));
             cx.simulate_resize(geometry);
             cx.simulate_accessibility_activation();
             let target = Id::new("scope-8").unwrap();
-            let (wire, history) = studio.update_in(cx, |s, w, app| {
+            let (wire, history, prefs, persisted) = studio.update_in(cx, |s, w, app| {
                 let mut draft = nested_draft();
                 draft.select_view(View::Steps);
                 draft.selected = Some(target.clone());
                 s.replace_document(Document::Editable(Box::new(draft)), "", w, app);
                 s.locale = locale;
-                s.apply_theme(compact, app);
+                s.apply_theme(locale == Locale::Vi, app);
                 w.activate_window();
                 if !s.show_panel(Panel::Properties, w) {
                     s.toggle_panel(Panel::Properties, w, app);
                 }
                 let d = s.document.editable().unwrap();
-                (d.workflow_bytes(), d.editor().history_state())
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    s.workbench.prefs,
+                    s.workbench.persisted,
+                )
             });
             let open = |cx: &mut VisualTestContext| {
                 let p = cx.debug_bounds("properties-scope-disclosure").unwrap();
@@ -763,6 +763,15 @@ mod tests {
                 control.center()
             };
             settle(cx);
+            cx.update(|w, app| {
+                let s = studio.read(app);
+                let layout = s.measure_shell(w, app.text_scale_factor()).layout;
+                assert_eq!(layout.panel(Side::Right).mode, mode, "{width} DIP");
+                assert_eq!(
+                    layout.drawer,
+                    (mode == Mode::Overlay).then_some(Side::Right)
+                );
+            });
             open(cx);
             cx.simulate_keystrokes("tab");
             settle(cx);
@@ -786,10 +795,10 @@ mod tests {
                 assert!(s.show_panel(Panel::Properties, w));
             });
             let control = open(cx);
-            if compact {
-                cx.simulate_click(control, Modifiers::default());
-            } else {
+            if keyboard {
                 cx.simulate_keystrokes("tab enter");
+            } else {
+                cx.simulate_click(control, Modifiers::default());
             }
             settle(cx);
             cx.update(|w, app| {
@@ -800,8 +809,14 @@ mod tests {
                 assert!(step.drawn && step.focus.is_focused(w));
                 let row = step.bounds.get();
                 let viewport = s.scroll.bounds();
-                assert!(row.top() < viewport.bottom() && row.bottom() > viewport.top());
-                assert_eq!(s.show_panel(Panel::Properties, w), !compact);
+                assert!(
+                    !row.intersect(&viewport).is_empty(),
+                    "{row:?} in {viewport:?}"
+                );
+                assert!(s.workbench.drawer.is_none());
+                assert_eq!(s.show_panel(Panel::Properties, w), mode == Mode::Docked);
+                assert_eq!(s.workbench.prefs, prefs);
+                assert_eq!(s.workbench.persisted, persisted);
                 assert!(s.property.is_none() && s.scope_disclosure.expanded.is_none());
                 assert_eq!(d.selected.as_ref(), Some(&target));
                 assert_eq!(d.workflow_bytes(), wire);
@@ -831,12 +846,14 @@ mod tests {
                 }
             });
             settle(cx);
+            let focus = cx.update(|w, app| w.focused(app));
             cx.simulate_mouse_up(stale, MouseButton::Left, Modifiers::default());
             settle(cx);
             cx.update(|w, app| {
                 let s = studio.read(app);
                 let d = s.document.editable().unwrap();
                 assert!(s.show_panel(Panel::Properties, w));
+                assert_eq!(w.focused(app), focus);
                 assert!(s.scope_disclosure.expanded.is_none());
                 assert_eq!(d.selected.as_ref(), Some(&target));
                 assert_eq!(d.workflow_bytes(), wire);

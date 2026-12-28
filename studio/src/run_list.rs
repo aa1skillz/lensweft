@@ -13,17 +13,16 @@ use std::{
 };
 
 const ROW: f32 = 40.;
-const DETAILS: f32 = 320.;
-/// The details stand beside the list from here on, and the list has a column
-/// for the files, one for the time a run took, and two for the rows.
-const WITH_DETAILS: f32 = 1100.;
 const WITH_FILES: f32 = 930.;
 const WITH_TIME: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
+const WITH_SEPARATE_TIMESTAMP: f32 = 380.;
 /// Another window can add a run at any time.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
 const FIRST_LOOK: Duration = Duration::from_millis(50);
+
+type SettingBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 /// The runs of this window since this workflow was opened, by their start. A new
 /// workflow is saved under another name after its first runs, and the list only
@@ -61,18 +60,31 @@ pub(super) struct RunList {
     today: Option<Date>,
     /// The question before the list is removed is open.
     clearing: bool,
+    view: ListView,
     focus: ListFocus,
     scroll: UniformListScrollHandle,
     details: ScrollHandle,
+    settings_bounds: [SettingBounds; 2],
+    settings_focus: Option<[gpui::Subscription; 2]>,
     /// The page that looks at the list. A new visit ends the one before.
     visit: Rc<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListView {
+    Runs,
+    Details,
+    Settings,
 }
 
 struct ListFocus {
     /// All, and only problems.
     which: [FocusHandle; 2],
     list: FocusHandle,
+    open_details: FocusHandle,
+    settings: FocusHandle,
     details: FocusHandle,
+    back: FocusHandle,
     keep: FocusHandle,
     clear: FocusHandle,
     /// Remove, and not.
@@ -319,16 +331,22 @@ impl RunList {
             chosen: 0,
             today: None,
             clearing: false,
+            view: ListView::Runs,
             focus: ListFocus {
                 which: [stop(), stop()],
                 list: stop(),
+                open_details: stop(),
+                settings: stop(),
                 details: stop(),
+                back: stop(),
                 keep: stop(),
                 clear: stop(),
                 answers: [stop(), stop()],
             },
             scroll: UniformListScrollHandle::new(),
             details: ScrollHandle::new(),
+            settings_bounds: Default::default(),
+            settings_focus: None,
             visit: Rc::new(()),
         }
     }
@@ -400,6 +418,7 @@ impl Studio {
         let visit = Rc::new(());
         list.visit = visit.clone();
         (list.chosen, list.clearing) = (0, false);
+        list.view = ListView::Runs;
         if let Some(log) = &self.run_log {
             log.refresh();
         }
@@ -477,7 +496,44 @@ impl Studio {
             .iter()
             .position(|&at| Some(list.runs[at].started) == chosen);
         list.chosen = place.unwrap_or_default();
+        if list.view == ListView::Details && place.is_none() {
+            list.view = ListView::Runs;
+        }
         cx.notify();
+    }
+
+    fn open_run_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.run_list else {
+            return;
+        };
+        list.clearing = false;
+        list.view = ListView::Details;
+        list.details.set_offset(Default::default());
+        window.focus(&list.focus.details, cx);
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_run_list_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.run_list_visible() {
+            return false;
+        }
+        let Some(list) = self
+            .run_list
+            .as_mut()
+            .filter(|list| list.view != ListView::Runs)
+        else {
+            return false;
+        };
+        list.view = ListView::Runs;
+        list.scroll
+            .scroll_to_item(list.chosen, gpui::ScrollStrategy::Nearest);
+        window.focus(&list.focus.list, cx);
+        cx.notify();
+        true
     }
 
     fn choose_run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -538,6 +594,9 @@ impl Studio {
             return;
         };
         list.clearing = open;
+        if list.view == ListView::Settings {
+            list.details = ScrollHandle::new();
+        }
         let focus = match open {
             // Not the one that removes.
             true => &list.focus.answers[1],
@@ -553,7 +612,11 @@ impl Studio {
             (list.runs, list.only_problems) = (Rc::new([]), false);
         }
         self.ask_to_clear_runs(false, window, cx);
+        let view = self.run_list.as_ref().map(|list| list.view);
         self.visit_run_list(cx);
+        if let (Some(list), Some(view)) = (&mut self.run_list, view) {
+            list.view = view;
+        }
     }
 
     /// Escape closes the question first.
@@ -619,8 +682,53 @@ impl Studio {
                 )))
                 .into_any_element();
         };
-        let clock = Clock::now();
+        // Reserve the shortest dock for the list. Its storage controls and
+        // retention notice remain reachable from the header.
+        let tight = width < lower_panel::COMPACT_RESULTS_WIDTH && self.last_height < 380;
         let shown = list.shown();
+        let chosen = shown.get(list.chosen).copied();
+        let retention = say(
+            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
+            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
+        );
+        let detail = match list.view {
+            ListView::Details => chosen.map(|place| {
+                (
+                    "run-details-back",
+                    self.run_details(list, place, &Clock::now(), theme),
+                )
+            }),
+            ListView::Settings => Some((
+                "run-list-settings-back",
+                self.run_list_settings(list, retention, theme, cx),
+            )),
+            ListView::Runs => None,
+        };
+        if let Some((id, content)) = detail {
+            let back = parts
+                .button(
+                    id,
+                    Button::Quiet,
+                    if tight {
+                        say("Back to runs", "Về lượt chạy")
+                    } else {
+                        say("Back to runs", "Về danh sách lượt chạy")
+                    },
+                    None,
+                )
+                .debug_selector(move || id.into())
+                .track_focus(&list.focus.back);
+            let back = in_memory_run::pressed(back, cx, |s, w, c| {
+                s.dismiss_run_list_page(w, c);
+            });
+            return page
+                .flex_col()
+                .when(!list.clearing, |page| {
+                    page.child(div().flex().flex_none().px_2().child(back))
+                })
+                .child(content)
+                .into_any_element();
+        }
         let problems = list.runs.iter().filter(|run| RunList::troubled(run));
         let problems = problems.count();
         let name = self.document.title();
@@ -638,14 +746,42 @@ impl Studio {
             .enumerate()
             .map(|(at, (id, name, count))| {
                 let only = at == 1;
-                parts
-                    .segment(
-                        id,
-                        format!("{name} {}", locale.quantity(count)),
-                        list.only_problems == only,
-                    )
+                let count = locale.quantity(count);
+                let selected = list.only_problems == only;
+                let choice = if tight {
+                    let (label, full_name, count_id) = if only {
+                        (
+                            say("Issues", "Vấn đề"),
+                            say("Runs with problems", "Lượt chạy có vấn đề"),
+                            "run-list-problems-count",
+                        )
+                    } else {
+                        (
+                            name,
+                            say("All runs", "Tất cả lượt chạy"),
+                            "run-list-all-count",
+                        )
+                    };
+                    parts
+                        .segment(id, label, selected)
+                        .aria_label(format!("{label} {count}, {full_name}"))
+                        .flex_auto()
+                        .gap(px(2.))
+                        .px(px(2.))
+                        .text_size(px(metrics::CAPTION))
+                        .child(
+                            div()
+                                .debug_selector(move || count_id.into())
+                                .flex_none()
+                                .child(count),
+                        )
+                } else {
+                    parts
+                        .segment(id, format!("{name} {count}"), selected)
+                        .flex_none()
+                };
+                choice
                     .debug_selector(move || id.into())
-                    .flex_none()
                     .key_context("ActivateChoice")
                     .track_focus(&list.focus.which[at])
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -654,10 +790,6 @@ impl Studio {
                     .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
             });
         let narrow = width < WITH_ROWS;
-        let retention = say(
-            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
-            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
-        );
         let head = div()
             .flex()
             .flex_none()
@@ -668,39 +800,46 @@ impl Studio {
             .px_4()
             .py_3()
             .when(narrow, |head| head.py_1().px_2())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(if narrow { 0. } else { 220. }))
-                    .child(
-                        div()
-                            .id("run-list-title")
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .truncate()
-                            .text_size(px(metrics::TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .when(!narrow, |column| column.child(small(retention.into()))),
-            )
+            .when(tight, |head| head.px_1())
+            .when(!tight || list.runs.is_empty(), |head| {
+                head.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(if narrow { 0. } else { 220. }))
+                        .child(
+                            div()
+                                .id("run-list-title")
+                                .role(Role::Heading)
+                                .aria_label(title.clone())
+                                .truncate()
+                                .text_size(px(metrics::TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .when(!narrow, |column| column.child(small(retention.into()))),
+                )
+            })
             .when(!list.runs.is_empty(), |head| {
                 head.child(
                     parts
                         .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
-                        .flex_none()
+                        .when_else(
+                            tight,
+                            |filters| filters.flex_1().gap(px(2.)).p(px(2.)),
+                            |filters| filters.flex_none(),
+                        )
                         .children(which),
                 )
+            })
+            .when(tight && shown.is_empty(), |head| {
+                head.child(self.run_list_settings_button(list, theme, cx))
             });
-        let beside = width >= WITH_DETAILS && !shown.is_empty();
-        // Without room for the details, at least why the chosen run failed.
-        let chosen = shown.get(list.chosen).filter(|_| !beside);
-        let why = chosen.and_then(|&at| where_and_why(&list.runs[at], locale));
+        let why = chosen.and_then(|at| where_and_why(&list.runs[at], locale));
         // With the side panels docked, even a large window can have a
         // narrow results column. Keep comparisons available below the list.
         let comparison = why.is_none();
         let why = why.map(|lines| lines.join(". ")).or_else(|| {
-            let counts = list.row_counts(*chosen?, locale);
+            let counts = list.row_counts(chosen?, locale);
             // Lead with output on narrow screens where only one line fits.
             let changes = counts
                 .into_iter()
@@ -709,7 +848,6 @@ impl Studio {
                 .collect::<Vec<_>>();
             (!changes.is_empty()).then(|| changes.join(" · "))
         });
-        let room = if beside { width - DETAILS } else { width };
         let body = if shown.is_empty() {
             // The keyboard has a place here before the first run is listed.
             words(match (list.recording, list.only_problems) {
@@ -735,7 +873,7 @@ impl Studio {
             .flex_1()
             .into_any_element()
         } else {
-            self.run_rows(list, shown.clone(), room, theme, cx)
+            self.run_rows(list, shown, width, tight, theme, cx)
                 .into_any_element()
         };
         let main = div()
@@ -745,7 +883,7 @@ impl Studio {
             .min_h_0()
             .min_w_0()
             .child(head)
-            .when(narrow, |main| {
+            .when(narrow && !tight, |main| {
                 let brief = say(
                     "Kept by name on this device for 90 days. No row data.",
                     "Lưu theo tên 90 ngày trên máy này. Không lưu nội dung hàng.",
@@ -753,13 +891,18 @@ impl Studio {
                 main.child(small(brief.into()).px_2().flex_none())
             })
             .child(body)
-            .children(why.map(|why| {
+            .children(why.filter(|_| !tight).map(|why| {
                 small(why.clone().into())
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
                     .role(Role::Status)
-                    .when(narrow && comparison, |line| {
-                        line.truncate().tooltip(commands::tip(theme, &why))
+                    .when(narrow, |line| {
+                        line.when_else(
+                            comparison,
+                            |line| line.truncate(),
+                            |line| line.line_clamp(2),
+                        )
+                        .tooltip(commands::tip(theme, &why))
                     })
                     .aria_label(why)
                     .flex_none()
@@ -769,15 +912,13 @@ impl Studio {
                     .border_t_1()
                     .border_color(rgb(theme.border))
             }))
-            .child(
-                self.run_list_foot(list, theme, cx)
-                    .when(narrow, |foot| foot.px_2().py_1()),
-            );
-        page.child(main)
-            .when(beside, |page| {
-                page.child(self.run_details(list, &shown, &clock, theme))
-            })
-            .into_any_element()
+            .when(!tight, |main| {
+                main.child(
+                    self.run_list_foot(list, width < WITH_SEPARATE_TIMESTAMP, theme, cx)
+                        .when(narrow, |foot| foot.px_2().py_1()),
+                )
+            });
+        page.child(main).into_any_element()
     }
 
     fn run_rows(
@@ -785,6 +926,7 @@ impl Studio {
         list: &RunList,
         shown: Vec<usize>,
         width: f32,
+        tight: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -793,29 +935,55 @@ impl Studio {
         let files = width >= WITH_FILES;
         let with_time = width >= WITH_TIME;
         let counts = width >= WITH_ROWS;
+        let compact = width < WITH_SEPARATE_TIMESTAMP;
         let cell = |width: f32| div().flex_none().w(px(width)).truncate();
         let number = move |width: f32| cell(width).text_right();
+        let parts = Parts::new(theme, Density::Compact);
+        let details = parts
+            .button(
+                "run-list-details",
+                Button::Quiet,
+                say("Details", "Chi tiết"),
+                None,
+            )
+            .debug_selector(|| "run-list-details".into())
+            .track_focus(&list.focus.open_details);
         let header = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_3()
-            .h(px(32.))
+            .h(px(parts.height() + 2.))
             .px_4()
             .border_b_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
             .text_size(px(metrics::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(cell(84.).child(say("Day", "Ngày")))
-            .child(cell(76.).child(say("Time", "Giờ")))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(say("How it ended", "Kết thúc")),
-            )
+            .when(compact, |row| row.px_2().gap_2())
+            .when(tight, |row| row.justify_end())
+            .when(compact && !tight, |row| {
+                row.child(
+                    div()
+                        .w(px(64.))
+                        .min_w_0()
+                        .truncate()
+                        .child(say("When", "Thời điểm")),
+                )
+            })
+            .when(!compact, |row| {
+                row.child(cell(84.).child(say("Day", "Ngày")))
+                    .child(cell(76.).child(say("Time", "Giờ")))
+            })
+            .when(!tight, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(say("How it ended", "Kết thúc")),
+                )
+            })
             .when(files, |row| row.child(cell(200.).child(say("File", "Tệp"))))
             .when(counts, |row| {
                 row.child(number(84.).child(say("Rows read", "Hàng đọc")))
@@ -823,6 +991,14 @@ impl Studio {
             })
             .when(with_time, |row| {
                 row.child(number(84.).child(say("Took", "Chạy trong")))
+            })
+            .child(in_memory_run::pressed(
+                details.flex_none(),
+                cx,
+                Self::open_run_details,
+            ))
+            .when(tight, |row| {
+                row.child(self.run_list_settings_button(list, theme, cx))
             });
         let (runs, chosen) = (list.runs.clone(), list.chosen);
         let count = shown.len();
@@ -859,6 +1035,7 @@ impl Studio {
                         .id(("run-list-row", at))
                         .debug_selector(move || format!("run-list-row-{at}"))
                         .role(Role::ListItem)
+                        .when(tight, |row| row.tooltip(rail::status_tip(theme, &name)))
                         .aria_label(name)
                         .aria_selected(on)
                         .aria_position_in_set(at + 1)
@@ -877,10 +1054,26 @@ impl Studio {
                         .when(on, |row| {
                             row.bg(rgb(theme.selection)).aria_active_descendant()
                         })
-                        .child(cell(84.).when(first, |cell| {
-                            cell.font_weight(FontWeight::SEMIBOLD).child(day)
-                        }))
-                        .child(cell(76.).child(time))
+                        .when(compact, |row| row.px_2().gap_2())
+                        .when(compact && !tight, |row| {
+                            row.child(
+                                cell(64.)
+                                    .text_size(px(metrics::CAPTION))
+                                    .line_height(px(metrics::CAPTION_LINE))
+                                    .child(div().truncate().when(first, |day_line| {
+                                        day_line
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(day.clone())
+                                    }))
+                                    .child(div().truncate().child(time.clone())),
+                            )
+                        })
+                        .when(!compact, |row| {
+                            row.child(cell(84.).when(first, |cell| {
+                                cell.font_weight(FontWeight::SEMIBOLD).child(day.clone())
+                            }))
+                            .child(cell(76.).child(time.clone()))
+                        })
                         .child(
                             div()
                                 .debug_selector(move || format!("run-list-ended-{at}"))
@@ -889,8 +1082,18 @@ impl Studio {
                                 .min_w_0()
                                 .items_center()
                                 .gap_2()
-                                .child(icon.glyph(tone))
-                                .child(div().min_w_0().truncate().child(words)),
+                                .child(icon.glyph(tone).flex_none())
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .when(tight, |labels| {
+                                            labels.child(
+                                                small(theme)(format!("{day} · {time}").into())
+                                                    .truncate(),
+                                            )
+                                        })
+                                        .child(div().truncate().child(words)),
+                                ),
                         )
                         .when(files, |row| row.child(cell(200.).child(file)))
                         .when(counts, |row| {
@@ -940,8 +1143,126 @@ impl Studio {
             )
     }
 
+    fn run_list_settings_button(
+        &self,
+        list: &RunList,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = self
+            .locale
+            .label(Msg::Source("Run history settings", "Cài đặt lịch sử chạy"));
+        let button = Parts::new(theme, Density::Compact)
+            .button(
+                "run-list-settings",
+                Button::Icon,
+                label,
+                Some(Icon::Settings),
+            )
+            .debug_selector(|| "run-list-settings".into())
+            .tooltip(rail::status_tip(theme, label))
+            .track_focus(&list.focus.settings)
+            .flex_none();
+        in_memory_run::pressed(button, cx, |s, w, c| {
+            if let Some(list) = &mut s.run_list {
+                list.view = ListView::Settings;
+                list.details.set_offset(Default::default());
+                if list.settings_focus.is_none() {
+                    let focuses = [&list.focus.keep, &list.focus.clear];
+                    list.settings_focus = Some(std::array::from_fn(|at| {
+                        c.on_focus_in(focuses[at], w, move |studio, w, _| {
+                            studio.reveal_run_list_setting(at, w);
+                        })
+                    }));
+                }
+                w.focus(&list.focus.back, c);
+                c.notify();
+            }
+        })
+    }
+
+    fn reveal_run_list_setting(&self, at: usize, window: &mut Window) {
+        let Some(list) = &self.run_list else { return };
+        if list.view == ListView::Settings
+            && !list.clearing
+            && let Some(bounds) = list.settings_bounds[at].get()
+        {
+            let before = list.details.offset();
+            Self::scroll_to_control(&list.details, bounds, window);
+            if list.details.offset() != before {
+                // The focus listener runs at the end of a draw.
+                window.on_next_frame(|w, _| w.refresh());
+            }
+        }
+    }
+
+    fn measure_run_list_setting(bounds: SettingBounds) -> impl IntoElement {
+        canvas(
+            move |current, _, _| {
+                // Include the border and the focus shadow outside the canvas.
+                bounds.set(Some(current.dilate(px(1. + metrics::FOCUS * 2.))));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn run_list_settings(
+        &self,
+        list: &RunList,
+        retention: &'static str,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id("run-list-storage")
+            .debug_selector(|| "run-list-storage".into())
+            .role(Role::Group)
+            .aria_label(
+                self.locale
+                    .label(Msg::Source("Run history settings", "Cài đặt lịch sử chạy")),
+            )
+            .aria_keyshortcuts("PageUp PageDown Home End")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&list.details)
+            .on_key_down({
+                let scroll = list.details.clone();
+                move |event, w, c| {
+                    if event.keystroke.modifiers == Modifiers::default()
+                        && run_results::scroll_reading(&scroll, &event.keystroke.key, w)
+                    {
+                        c.stop_propagation();
+                    }
+                }
+            })
+            .child(self.run_list_foot(list, true, theme, cx).px_2().py_1())
+            .when(!list.clearing, |settings| {
+                settings.child(
+                    small(theme)(retention.into())
+                        .id("run-list-retention")
+                        .debug_selector(|| "run-list-retention".into())
+                        .role(Role::Note)
+                        .aria_label(retention)
+                        .px_2()
+                        .pb_2()
+                        .flex_none(),
+                )
+            })
+    }
+
     /// The list goes on or off here, and here it is removed.
-    fn run_list_foot(&self, list: &RunList, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn run_list_foot(
+        &self,
+        list: &RunList,
+        compact: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
@@ -966,7 +1287,11 @@ impl Studio {
                 parts
                     .button(id, kind, words, None)
                     .debug_selector(move || id.into())
-                    .flex_none()
+                    .when_else(
+                        list.view == ListView::Settings,
+                        |button| button.flex_1().px_1(),
+                        |button| button.flex_none(),
+                    )
                     .track_focus(focus)
             };
             let [yes, no] = &list.focus.answers;
@@ -974,10 +1299,14 @@ impl Studio {
                 .child(
                     div()
                         .id("run-list-question")
+                        .debug_selector(|| "run-list-question".into())
                         .role(Role::Alert)
                         .aria_label(question)
-                        .flex_1()
-                        .min_w(px(220.))
+                        .when_else(
+                            compact,
+                            |question| question.w_full().flex_none().min_w_0(),
+                            |question| question.flex_1().min_w(px(220.)),
+                        )
                         .whitespace_normal()
                         .child(question),
                 )
@@ -994,7 +1323,7 @@ impl Studio {
                     answer(
                         "run-list-remain",
                         Button::Secondary,
-                        say("Keep the list", "Giữ danh sách"),
+                        locale.label(Msg::Cancel),
                         no,
                     )
                     .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(false, w, c))),
@@ -1007,14 +1336,30 @@ impl Studio {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .min_w(px(180.))
+                .map(|controls| {
+                    if list.view == ListView::Settings {
+                        controls.w_full().min_w_0().flex_none()
+                    } else {
+                        controls.min_w(px(if compact { 148. } else { 180. }))
+                    }
+                })
                 // Until the file is read, nobody knows whether it is on.
                 .children(list.recording.map(|on| {
-                    let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");
+                    let label = if list.view == ListView::Settings {
+                        say("Keep history", "Lưu lịch sử")
+                    } else {
+                        say("Keep a list of runs", "Lưu danh sách lượt chạy")
+                    };
                     parts
-                        .check("run-list-keep", words, on)
+                        .check("run-list-keep", label, on)
                         .debug_selector(|| "run-list-keep".into())
                         .flex_none()
+                        .max_w_full()
+                        .when(list.view == ListView::Settings, |button| {
+                            button.relative().child(Self::measure_run_list_setting(
+                                list.settings_bounds[0].clone(),
+                            ))
+                        })
                         // A click comes when the key is let go: once, however
                         // long it was held. The same holds for the ones below.
                         .track_focus(&list.focus.keep)
@@ -1042,23 +1387,27 @@ impl Studio {
                 )
                 .debug_selector(|| "run-list-clear".into())
                 .flex_none()
+                .when(list.view == ListView::Settings, |button| {
+                    button.min_w_0().max_w_full().px_2().relative().child(
+                        Self::measure_run_list_setting(list.settings_bounds[1].clone()),
+                    )
+                })
                 .track_focus(&list.focus.clear)
                 .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(true, w, c))),
         )
     }
 
-    /// More about the run that is chosen, where the window has room for it.
+    /// More about the chosen run, in the same dock as the list.
     fn run_details(
         &self,
         list: &RunList,
-        shown: &[usize],
+        place: usize,
         clock: &Clock,
         theme: Theme,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
-        let place = shown.get(list.chosen).copied().unwrap_or_default();
         let run = &list.runs[place];
         let (day, time) = clock.words(run.started, locale);
         let (icon, tone, words) = ended(run, locale, theme);
@@ -1071,6 +1420,7 @@ impl Studio {
             div()
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap_1()
                 .child(parts.caption(title).font_weight(FontWeight::SEMIBOLD))
         };
@@ -1116,17 +1466,16 @@ impl Studio {
             .aria_label(spoken.join(". "))
             .flex()
             .flex_col()
-            .flex_none()
+            .flex_1()
             .gap_4()
-            .w(px(DETAILS))
+            .min_w_0()
             .min_h_0()
-            .p_4()
-            .border_l_1()
-            .border_color(rgb(theme.border))
+            .p_3()
             .overflow_y_scroll()
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
                     .child(run_rows::disc(icon, tone))
@@ -1139,14 +1488,20 @@ impl Studio {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name),
                             )
-                            .child(parts.caption(format!("{words}, {took}"))),
+                            .child(parts.note(format!("{words}, {took}"))),
                     ),
             )
             .children(why.map(|why| {
                 block(say("Where and why", "Ở đâu và vì sao")).children(why.into_iter().map(line))
             }))
             .when(!names.is_empty(), |view| {
-                view.child(block(say("Files", "Tệp")).children(names.into_iter().map(line)))
+                view.child(
+                    block(say("Files", "Tệp")).children(names.into_iter().enumerate().map(
+                        |(at, name)| {
+                            line(name).debug_selector(move || format!("run-details-file-{at}"))
+                        },
+                    )),
+                )
             })
             .children(counts.into_iter().map(|(title, rows, change)| {
                 let change = change.map(|change| small(change.into()));

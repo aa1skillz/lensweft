@@ -988,6 +988,8 @@ impl Studio {
         // A value of the workflow that cannot be is still there to repair.
         let held = match command {
             Undo => self.undo_in_saved_value(window, cx),
+            // Show a hidden draft before validation can send focus to it.
+            Data if self.data_needs_reveal(window) => false,
             _ => self.saved_value_holds(window, cx),
         };
         if held {

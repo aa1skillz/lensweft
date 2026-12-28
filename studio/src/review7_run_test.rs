@@ -257,23 +257,27 @@ mod review7 {
             let shown = if low { "results-page" } else { "results-sheet" };
             let area = cx.debug_bounds(shown).expect("the results");
             assert!(area.right() <= px(viewport.0) && area.bottom() <= px(viewport.1));
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(canvas.size.width > px(0.) && canvas.right() <= area.left());
             // The keys of the flowchart do nothing on the text of a result.
             keys(cx, "delete");
-            if !low {
-                let close = cx.debug_bounds("lower-close").unwrap();
-                assert!(close.top() >= area.bottom() && close.right() <= area.right());
-                cx.simulate_click(close.center(), Modifiers::default());
-                settle(cx);
-                assert!(cx.debug_bounds(shown).is_none());
-                let tab = cx.debug_bounds("lower-results").unwrap();
-                cx.simulate_click(tab.center(), Modifiers::default());
-                settle(cx);
-                assert!(cx.debug_bounds("results-sheet").is_some());
-                studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
-                settle(cx);
-            }
+            let close = cx.debug_bounds("toggle-properties").unwrap();
+            assert!(close.bottom() <= area.top() && close.right() <= area.right());
+            cx.simulate_click(close.center(), Modifiers::default());
+            settle(cx);
+            assert!(cx.debug_bounds(shown).is_none());
+            assert!(cx.debug_bounds("right-panel-tabs").is_none());
+            cx.update(|w, c| assert!(studio.read(c).properties_trigger.is_focused(w)));
+            keys(cx, "enter");
+            let tab = cx.debug_bounds("lower-results").unwrap();
+            cx.simulate_click(tab.center(), Modifiers::default());
+            settle(cx);
+            assert!(cx.debug_bounds(shown).is_some());
+            cx.update(|w, c| assert!(studio.read(c).results_have_keys(w, c)));
             keys(cx, "escape");
+            assert!(cx.debug_bounds("results-sheet").is_none());
             assert!(cx.debug_bounds("results-page").is_none());
+            cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
             studio.read_with(cx, |s, _| {
                 assert!(s.last_report().is_some());
                 assert_eq!(s.document.editable().unwrap().workflow_bytes(), start);
