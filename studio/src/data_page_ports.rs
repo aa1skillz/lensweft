@@ -903,14 +903,16 @@ impl Studio {
             .when_some(form.kind_picker.as_ref(), |field, picker| {
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
                 let kinds = form.port.kinds();
-                let desired_height = row_height * kinds.len() as f32 + px(10.);
+                let border = px(1.);
+                let menu_insets = px(8.) + border * 2.;
+                let desired_height = row_height * kinds.len() as f32 + menu_insets;
                 let popup = if open {
                     parts
                         .surface("data-port-type-list", Surface::Menu, label)
                         .debug_selector(|| "dropdown-menu".into())
                         .relative()
                         .size_full()
-                        .border_1()
+                        .border(border)
                         .border_color(rgb(theme.border))
                         .occlude()
                         .on_mouse_down_out(cx.listener(|s, _, w, c| {
@@ -963,6 +965,7 @@ impl Studio {
                 };
                 let fields = form.scroll.clone();
                 let options = picker.scroll.clone();
+                let cursor = picker.cursor;
                 field.child(
                     gpui::canvas(
                         move |anchor, window, cx| {
@@ -976,11 +979,21 @@ impl Studio {
                             let below = (fields.bottom() - margin - lower).max(px(0.));
                             let above = (upper - fields.top() - margin).max(px(0.));
                             let opens_below = below
-                                >= desired_height.min(row_height * 3. + px(10.))
+                                >= desired_height.min(row_height * 3. + menu_insets)
                                 || below >= above;
                             let height =
                                 desired_height.min(if opens_below { below } else { above });
                             let y = if opens_below { lower } else { upper - height };
+                            let previous = options.bounds().size;
+                            let viewport =
+                                size(anchor.size.width - border * 2., height - border * 2.);
+                            if open
+                                && ((viewport.height - previous.height).abs() >= px(1.)
+                                    || (viewport.width - previous.width).abs() >= px(1.))
+                            {
+                                // Keep keyboard focus in view when the viewport resizes.
+                                options.scroll_to_item(cursor);
+                            }
                             let mut popup = popup
                                 .when(open && height < desired_height, |popup| {
                                     popup.child(

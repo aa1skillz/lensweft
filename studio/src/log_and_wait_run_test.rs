@@ -251,11 +251,17 @@ mod log_and_wait {
             "popup {popup:?}, form {form:?}"
         );
 
+        cx.simulate_keystrokes("end");
+        loop_draw(cx);
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
         cx.simulate_resize(size(px(640.), px(380.)));
         loop_draw(cx);
         let form = cx.debug_bounds("data-port-form").unwrap();
         let popup = cx.debug_bounds("dropdown-menu").unwrap();
         assert_eq!(form.intersect(&popup), popup);
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+        cx.simulate_keystrokes("home");
+        loop_draw(cx);
         let first = cx.debug_bounds("data-port-kind-0").unwrap();
         cx.simulate_event(gpui::ScrollEvent {
             position: popup.center(),
