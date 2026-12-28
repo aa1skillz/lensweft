@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{PromptButton, PromptLevel};
-use herogpui_components::{Dropdown, DropdownPlacement, MenuItem, SelectionMode};
+use herogpui_components::{Dropdown, DropdownPlacement, MenuItem, SelectionMode, extend};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
@@ -592,6 +592,17 @@ impl Studio {
             .min_w_0()
             .flex()
             .flex_col()
+            // Parts uses GPUI's focus state. The floating Hero menu has a
+            // separate modality flag for the row under the keyboard cursor.
+            .capture_any_mouse_down(|_, _, cx| extend::set_focus_visible(false, cx))
+            .capture_key_down(|event, _, cx| {
+                if matches!(
+                    event.keystroke.key.as_str(),
+                    "enter" | "space" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                ) {
+                    extend::set_focus_visible(true, cx);
+                }
+            })
             .on_action(cx.listener(|s, _: &Submit, w, c| s.commit_add_port(w, c)))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.cancel_add_port(w, c)))
             .child(

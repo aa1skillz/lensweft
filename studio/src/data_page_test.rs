@@ -1494,6 +1494,7 @@ fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut T
         keys(cx, "down");
         assert!(cx.debug_bounds("data-port-kind-0").is_some());
         assert!(says(cx, "MenuItemRadio"));
+        cx.update(|_, c| assert!(herogpui_components::extend::focus_visible(c)));
         keys(cx, "escape");
         settle_type_picker(cx);
         assert!(cx.debug_bounds("data-port-kind-0").is_none());
