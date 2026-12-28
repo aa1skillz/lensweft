@@ -98,10 +98,11 @@ impl Studio {
                 return;
             }
         }
+        let compact_properties_dock = (352..480).contains(&w) || w >= 520;
         if panel == Panel::Properties
             && self.document.editable().is_some()
-            && !next.focus
-            && (w >= 520 || next.right_dock || self.lower_tab().is_some())
+            && (!next.focus || next.drawer.is_some() || w >= 520)
+            && (compact_properties_dock || next.right_dock || self.lower_tab().is_some())
         {
             let open = !self.show_panel(panel, window);
             self.close_lower(window, cx);
@@ -110,13 +111,22 @@ impl Studio {
             }
             self.cancel_resize();
             next = self.workbench.clone();
-            next.right_dock = open;
-            // Only the desktop dock toggle sets the saved preference.
-            if !Self::compact(window) && next.pref(Side::Right).open != open {
-                next.prefs[Side::Right as usize].open = open;
-                next.persisted += 1;
+            if next.focus {
+                if next.drawer.is_some() {
+                    next.drawer = open.then_some(Side::Right);
+                    next.right_dock_in_focus = false;
+                } else {
+                    next.right_dock_in_focus = open;
+                }
+            } else {
+                next.right_dock = open;
+                // Only the desktop dock toggle sets the saved preference.
+                if !Self::compact(window) && next.pref(Side::Right).open != open {
+                    next.prefs[Side::Right as usize].open = open;
+                    next.persisted += 1;
+                }
             }
-            if open || next.drawer == Some(Side::Right) {
+            if !next.focus && (open || next.drawer == Some(Side::Right)) {
                 next.drawer = None;
             }
         } else {
