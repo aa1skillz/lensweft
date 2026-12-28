@@ -76,12 +76,17 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     settle(cx);
 }
 
-fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
-    click(cx, "data-port-type-select");
+fn settle_type_picker(cx: &mut VisualTestContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(400));
     settle(cx);
+}
+
+fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
+    click(cx, "data-port-type-select");
+    settle_type_picker(cx);
     click(cx, selector);
+    settle_type_picker(cx);
     assert!(cx.debug_bounds(selector).is_none());
 }
 
@@ -1490,11 +1495,17 @@ fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut T
         assert!(cx.debug_bounds("data-port-kind-0").is_some());
         assert!(says(cx, "MenuItemRadio"));
         keys(cx, "escape");
+        settle_type_picker(cx);
         assert!(cx.debug_bounds("data-port-kind-0").is_none());
         assert!(cx.debug_bounds("data-port-form").is_some());
         cx.update(|w, _| assert!(trigger.is_focused(w)));
 
-        keys(cx, "down down down down down enter");
+        keys(cx, "down");
+        for _ in 0..4 {
+            keys(cx, "down");
+        }
+        keys(cx, "enter");
+        settle_type_picker(cx);
         assert!(cx.debug_bounds("data-port-kind-4").is_none());
         assert!(cx.debug_bounds("data-port-form").is_some());
         cx.update(|w, _| assert!(trigger.is_focused(w)));

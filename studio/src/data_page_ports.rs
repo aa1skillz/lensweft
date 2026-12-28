@@ -704,7 +704,7 @@ impl Studio {
                     .child(type_words(kinds[index], locale))
                     .into_any_element()
             })
-            .on_open_change(move |open, _, cx| {
+            .on_open_change(move |&open, window, cx| {
                 let _ = opened.update(cx, |studio, cx| {
                     if let Some(form) = studio
                         .data
@@ -717,6 +717,29 @@ impl Studio {
                         cx.notify();
                     }
                 });
+                if !open {
+                    let (studio, focus) = (opened.clone(), opened_focus.clone());
+                    // Hero gives the keys back to the wrapper; restore the
+                    // actual tab stop after the dropdown has closed.
+                    window.defer(cx, move |window, cx| {
+                        let Some(studio) = studio.upgrade() else {
+                            return;
+                        };
+                        let form = studio
+                            .read(cx)
+                            .data
+                            .0
+                            .as_ref()
+                            .and_then(|page| page.port_form.as_ref());
+                        if form.is_some_and(|form| {
+                            form.kind_focus == focus
+                                && !form.kind_open
+                                && form.group.contains_focused(window, cx)
+                        }) {
+                            window.focus(&focus, cx);
+                        }
+                    });
+                }
             })
             .on_action(move |key, window, cx| {
                 let Some(&kind) = key.parse::<usize>().ok().and_then(|index| kinds.get(index))
