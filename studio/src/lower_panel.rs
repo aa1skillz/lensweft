@@ -19,7 +19,7 @@ pub(super) const COMPACT_RESULTS_WIDTH: f32 = 220.;
 struct RailHeading {
     tabs: [FocusHandle; 3],
     names: [&'static str; 3],
-    default: Option<AnyElement>,
+    title: AnyElement,
     theme: Theme,
 }
 
@@ -34,7 +34,7 @@ impl RenderOnce for RailHeading {
             .flex_1()
             .min_w_0()
             .pl_3()
-            .children(self.default.filter(|_| label.is_none()))
+            .when(label.is_none(), |line| line.child(self.title))
             .when_some(label, |line, name| {
                 line.child(
                     div()
@@ -49,6 +49,34 @@ impl RenderOnce for RailHeading {
                 )
             })
     }
+}
+
+// Two adjustment sliders distinguish the inspector from the panel toggle.
+fn adjustments(ink: u32) -> Div {
+    let slider = |left| {
+        div()
+            .relative()
+            .w(px(16.))
+            .h(px(2.))
+            .rounded_full()
+            .bg(rgb(ink))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .left(px(left))
+                    .w(px(4.))
+                    .h(px(6.))
+                    .rounded(px(1.))
+                    .bg(rgb(ink)),
+            )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(slider(3.))
+        .child(slider(9.))
 }
 
 impl Studio {
@@ -283,7 +311,11 @@ impl Studio {
             results_hint
         };
         let stops = self.dock_stops();
-        let face = |index: usize, id: &'static str, selected, icon: Icon, description: &str| {
+        let face = |index: usize,
+                    id: &'static str,
+                    selected,
+                    glyph: fn(u32) -> AnyElement,
+                    description: &str| {
             let name = locale.label(NAMES[index]);
             let description = if waits { stop_first } else { description };
             let tip = if description.is_empty() {
@@ -306,7 +338,7 @@ impl Studio {
                 .size(px(32.))
                 .flex_none()
                 .justify_center()
-                .child(icon.glyph(ink))
+                .child(glyph(ink))
                 .when(selected, |button| {
                     button.bg(rgb(theme.selection)).child(
                         div()
@@ -330,7 +362,7 @@ impl Studio {
             0,
             "right-properties-tab",
             open.is_none() && !checking,
-            Icon::Properties,
+            |ink| adjustments(ink).into_any_element(),
             "",
         )
         .when(!waits, |button| {
@@ -340,7 +372,7 @@ impl Studio {
             1,
             "lower-data",
             open == Some(Tab::Data),
-            Icon::Table,
+            |ink| Icon::Table.glyph(ink).into_any_element(),
             &data_hint,
         )
         .when(!waits, |button| {
@@ -350,7 +382,7 @@ impl Studio {
             2,
             "lower-results",
             open == Some(Tab::Results),
-            Icon::Runs,
+            |ink| Icon::Runs.glyph(ink).into_any_element(),
             &results_hint,
         )
         .when(unread, |face| {
@@ -447,10 +479,12 @@ impl Studio {
             .child(RailHeading {
                 tabs: self.dock_stops().map(Clone::clone),
                 names: NAMES.map(|name| self.locale.label(name)),
-                default: self
-                    .lower_tab()
-                    .is_none()
-                    .then(|| self.properties_title().into_any_element()),
+                title: match self.lower_tab() {
+                    None => self.dock_title(NAMES[0], "properties-title"),
+                    Some(Tab::Data) => self.dock_title(NAMES[1], "dock-data-title"),
+                    Some(Tab::Results) => self.dock_title(NAMES[2], "dock-results-title"),
+                }
+                .into_any_element(),
                 theme,
             })
             .pr(px(adaptive::TOGGLE_INSET))
@@ -490,6 +524,8 @@ impl Studio {
             .size_full()
             .min_h_0()
             .min_w_0()
+            .rounded(px(metrics::CARD_RADIUS))
+            .overflow_hidden()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
             .child(self.dock_bar(theme, cx))
@@ -611,6 +647,8 @@ impl Studio {
             .size_full()
             .min_h_0()
             .min_w_0()
+            .overflow_hidden()
+            .rounded(px(metrics::CARD_RADIUS))
             .overflow_hidden()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))

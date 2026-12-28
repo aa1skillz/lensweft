@@ -1958,6 +1958,16 @@ mod tests {
                 click(test, selector);
                 let canvas = test.debug_bounds("designer-scroll").unwrap();
                 let sheet = test.debug_bounds("right-panel-content").unwrap();
+                let title = test
+                    .debug_bounds(match tab {
+                        lower_panel::Tab::Data => "dock-data-title",
+                        lower_panel::Tab::Results => "dock-results-title",
+                    })
+                    .expect("active sheet heading");
+                assert!(
+                    title.left() >= sheet.left()
+                        && title.right() <= test.debug_bounds("toggle-properties").unwrap().left()
+                );
                 let camera_chip = test.debug_bounds("designer-camera-strip").unwrap();
                 assert!(canvas.right() <= sheet.left());
                 assert!(canvas.size.width < original_canvas.size.width);
