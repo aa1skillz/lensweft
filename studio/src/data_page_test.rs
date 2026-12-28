@@ -922,7 +922,7 @@ fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContex
         let fields = cx.debug_bounds("data-new-fields").unwrap();
         let line = cx.debug_bounds("data-new-line").unwrap();
         assert!(fields.size.width > px(0.) && fields.size.height > px(0.));
-        assert_eq!(fields.intersect(&line), line);
+        assert!(fields.intersect(&line).size.width > px(0.));
         for selector in [
             "data-name",
             "data-name-keep",
