@@ -14,7 +14,8 @@ pub mod m {
     pub const BAR: i32 = 48;
     pub const CANVAS_MIN_W: i32 = 360;
     pub const CANVAS_MIN_H: i32 = 240;
-    pub const RIGHT_TAB_LABELS_MIN_W: i32 = 248;
+    pub const RIGHT_NAV_W: i32 = 38;
+    pub(super) const RIGHT_COMPACT_CONTENT_W: i32 = 248;
     pub const TABS: i32 = 36;
     pub const TOOLBAR: i32 = 44;
     pub const SUBFLOW: i32 = 32;
@@ -193,6 +194,8 @@ pub struct Layout {
     side_strip: i32,
     /// Ground on both sides of a docked sheet. Zero in the reference vectors.
     pub gutter: i32,
+    /// Dedicated width beside the inspector, outside its content and canvas.
+    pub(crate) right_navigation: i32,
 }
 impl Layout {
     pub fn panel(&self, s: Side) -> Panel {
@@ -295,7 +298,7 @@ impl State {
         } else {
             m::RAIL_COMPACT
         };
-        self.solve_with_strip(w, h, chrome, (full, overflow), (rail, 0, 0))
+        self.solve_with_strip(w, h, chrome, (full, overflow), (rail, 0, 0, 0))
     }
     pub fn solve_r4(&self, w: i32, h: i32) -> Layout {
         self.solve_r4_measured(
@@ -322,7 +325,13 @@ impl State {
         overflow: i32,
     ) -> Layout {
         let gutter = if self.focus { 0 } else { m::GUTTER };
-        self.solve_with_strip(w, h, chrome, (full, overflow), (0, gutter, gutter))
+        self.solve_with_strip(
+            w,
+            h,
+            chrome,
+            (full, overflow),
+            (0, gutter, gutter, m::RIGHT_NAV_W),
+        )
     }
     fn solve_with_strip(
         &self,
@@ -330,7 +339,7 @@ impl State {
         h: i32,
         mut chrome: Chrome,
         (full, overflow): (i32, i32),
-        (rail, requested_strip, gutter): (i32, i32, i32),
+        (rail, requested_strip, gutter, right_navigation): (i32, i32, i32, i32),
     ) -> Layout {
         let (w, h) = (w.max(0), h.max(0));
         let b = Band::of(w);
@@ -382,7 +391,7 @@ impl State {
                 } else {
                     side_strip
                 }) + (if dr {
-                    p[r].size + 2 * gutter
+                    p[r].size + 2 * gutter + right_navigation
                 } else {
                     side_strip
                 })
@@ -393,13 +402,13 @@ impl State {
             }
             let compact_canvas_min = (avail / 2).min(280);
             let canvas_min = if self.right_sheet {
-                compact_canvas_min
+                (compact_canvas_min - right_navigation).max(0)
             } else if self.right_dock {
                 // Keep the normal canvas minimum while a compact Properties
-                // dock still has room for its tab labels.
+                // dock still has room for its fields.
                 m::CANVAS_MIN_W.min(
-                    (avail - side_strip - 2 * gutter - m::RIGHT_TAB_LABELS_MIN_W)
-                        .max(compact_canvas_min),
+                    (avail - side_strip - 2 * gutter - m::RIGHT_COMPACT_CONTENT_W)
+                        .max(compact_canvas_min - right_navigation),
                 )
             } else {
                 m::CANVAS_MIN_W
@@ -413,13 +422,15 @@ impl State {
                 p[l].size = self.size(Side::Left);
                 if self.right_dock {
                     p[r].size = self.size(Side::Right).min(
-                        (avail - side_strip - 2 * gutter - canvas_min).max(Side::Right.range().0),
+                        (avail - side_strip - 2 * gutter - right_navigation - canvas_min)
+                            .max(Side::Right.range().0),
                     );
                 }
             }
             if dock_r && avail - used(&p, dock_l, dock_r) < canvas_min {
                 if self.right_dock {
-                    p[r].size = (avail - side_strip - 2 * gutter - canvas_min).max(0);
+                    p[r].size =
+                        (avail - side_strip - 2 * gutter - right_navigation - canvas_min).max(0);
                     dock_r = p[r].size >= 140;
                 } else {
                     dock_r = false;
@@ -465,8 +476,13 @@ impl State {
         } else {
             side_strip
         };
+        let right_navigation = if p[r].mode == Mode::Docked {
+            right_navigation
+        } else {
+            0
+        };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size + 2 * gutter
+            p[r].size + 2 * gutter + right_navigation
         } else {
             side_strip
         };
@@ -492,6 +508,7 @@ impl State {
             focus,
             side_strip,
             gutter,
+            right_navigation,
         }
     }
 
@@ -795,7 +812,10 @@ mod r4_closed_panel_tests {
         assert_eq!(solved.canvas.w, 1288 - solved.rail - 2 * m::GUTTER);
         assert_eq!(
             solved.canvas.w - opened.canvas.w,
-            opened.panel(Side::Left).size + opened.panel(Side::Right).size + 2 * m::GUTTER
+            opened.panel(Side::Left).size
+                + opened.panel(Side::Right).size
+                + 2 * m::GUTTER
+                + opened.right_navigation
         );
         let focused = closed.toggle_focus().solve_r4(1288, 712);
         assert_eq!(focused.canvas.w, 1288);
@@ -815,7 +835,7 @@ mod r4_closed_panel_tests {
         assert_eq!(data.panel(Side::Right).mode, Mode::Docked);
         assert_eq!(data.drawer, None);
         assert_eq!(data.panel(Side::Right).size, 336);
-        assert!(data.canvas.w >= 280 && data.canvas.w < properties.canvas.w);
+        assert!(data.canvas.w >= 280 - m::RIGHT_NAV_W && data.canvas.w < properties.canvas.w);
     }
 
     #[test]

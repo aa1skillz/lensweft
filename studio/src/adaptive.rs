@@ -101,7 +101,7 @@ impl Studio {
         if panel == Panel::Properties
             && !next.focus
             && self.document.editable().is_some()
-            && (w >= 520 || next.right_dock || self.lower_tab().is_some())
+            && (w >= 352 || next.right_dock || self.lower_tab().is_some())
         {
             let open = !self.show_panel(panel, window);
             self.close_lower(window, cx);
@@ -774,6 +774,11 @@ impl Studio {
     ) -> impl IntoElement {
         let side = panel.side();
         let solved = layout.panel(side);
+        let navigation = if panel == Panel::Properties {
+            layout.right_navigation
+        } else {
+            0
+        };
         let progress = panel == Panel::Properties && self.progress_beside() && !self.run_on_page();
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
@@ -787,9 +792,9 @@ impl Studio {
             (Panel::Properties, _) if self.lower_tab().is_some() => self
                 .dock_panel_content(solved.size as f32, theme, cx)
                 .into_any_element(),
-            (Panel::Properties, Document::Editable(draft)) => self
-                .properties_panel(draft, solved.size as f32, theme, cx)
-                .into_any_element(),
+            (Panel::Properties, Document::Editable(draft)) => {
+                self.properties_panel(draft, theme, cx).into_any_element()
+            }
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .child(self.panel_header(
@@ -803,13 +808,14 @@ impl Studio {
         };
         div()
             .id(("workbench-panel", panel as usize))
+            .when(panel == Panel::Properties, |d| {
+                d.debug_selector(|| "right-panel-column".into())
+            })
             .track_focus(&self.panel_focus[panel as usize])
             .relative()
+            .flex()
             .flex_none()
-            .w(px(solved.size as f32))
-            // The progress surface paints only its measured rows. The
-            // underlying Properties column still reserves its original width.
-            .when(!progress, |d| d.bg(rgb(theme.workspace)))
+            .w(px((solved.size + navigation) as f32))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
@@ -828,7 +834,29 @@ impl Studio {
                     .when(panel == Panel::Actions, |d| d.left(px(8.)))
                     .when(panel == Panel::Properties, |d| d.right(px(8.)))
             })
-            .child(div().size_full().overflow_hidden().child(content))
+            .when(navigation > 0, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .w(px(navigation as f32))
+                        .min_h_0()
+                        .items_center()
+                        .when(!progress && self.document.editable().is_some(), |well| {
+                            well.child(self.dock_rail(theme, cx))
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(!progress, |d| {
+                        d.bg(rgb(theme.workspace)).rounded(px(metrics::CARD_RADIUS))
+                    })
+                    .child(content),
+            )
             .when(solved.mode == Mode::Docked, |d| {
                 d.child(self.separator(side, solved.size, cx))
             })
@@ -1971,7 +1999,7 @@ mod tests {
                 }
             }
 
-            test.simulate_keystrokes("right enter");
+            test.simulate_keystrokes("down enter");
             settle_dock(test);
             test.update(|w, c| {
                 let s = studio.read(c);

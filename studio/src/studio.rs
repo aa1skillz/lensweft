@@ -3373,7 +3373,6 @@ impl Studio {
     fn properties_panel(
         &self,
         draft: &Draft,
-        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -3387,7 +3386,7 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.dock_bar(width, theme, cx))
+                .child(self.dock_bar(theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
         let content = if let Some(parts) = log_parts::editing_parts(draft) {
@@ -3666,7 +3665,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.dock_bar(width, theme, cx))
+            .child(self.dock_bar(theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),

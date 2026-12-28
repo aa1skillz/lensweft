@@ -1,4 +1,4 @@
-//! Tabs in the right panel beside the workflow.
+//! Navigation and sheets in the right panel beside the workflow.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 
@@ -8,8 +8,48 @@ pub(super) enum Tab {
     Results,
 }
 
-const NAMES: [Msg; 2] = [data_page::TITLE, Msg::Source("Results", "Kết quả")];
+const NAMES: [Msg; 3] = [
+    Msg::Properties,
+    data_page::TITLE,
+    Msg::Source("Results", "Kết quả"),
+];
 pub(super) const COMPACT_RESULTS_WIDTH: f32 = 220.;
+
+#[derive(IntoElement)]
+struct RailHeading {
+    tabs: [FocusHandle; 3],
+    names: [&'static str; 3],
+    default: Option<AnyElement>,
+    theme: Theme,
+}
+
+impl RenderOnce for RailHeading {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // The close button shares this reserved line. A keyboard label never
+        // needs to cover the canvas or the controls in the sheet.
+        let label = self.tabs.iter().zip(self.names).find_map(|(tab, name)| {
+            (window.last_input_was_keyboard() && tab.is_focused(window)).then_some(name)
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .pl_3()
+            .children(self.default.filter(|_| label.is_none()))
+            .when_some(label, |line, name| {
+                line.child(
+                    div()
+                        .id("right-panel-focus-tip")
+                        .debug_selector(|| "right-panel-focus-tip".into())
+                        .role(Role::Tooltip)
+                        .aria_label(name)
+                        .truncate()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(self.theme.muted))
+                        .child(name),
+                )
+            })
+    }
+}
 
 impl Studio {
     pub(super) fn lower_tab(&self) -> Option<Tab> {
@@ -155,10 +195,14 @@ impl Studio {
         if self.in_memory.is_some() {
             self.leave_run(window, cx);
         }
-        if !self.leave_inline(window, cx) {
+        if self.in_memory.is_some() {
             return;
         }
-        if self.in_memory.is_some() || self.lower_tab() == Some(tab) {
+        if self.lower_tab() == Some(tab) && (self.check_open() || self.workbench.drawer.is_some()) {
+            self.reveal_open_lower(window, cx);
+            return;
+        }
+        if !self.leave_inline(window, cx) || self.lower_tab() == Some(tab) {
             return;
         }
         self.cancel_resize();
@@ -200,100 +244,180 @@ impl Studio {
         cx.notify();
     }
 
-    fn lower_tabs(&self, icons_only: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn dock_stops(&self) -> [&FocusHandle; 3] {
+        [
+            &self.dock_properties_tab,
+            &self.sheet.tabs[0],
+            &self.sheet.tabs[1],
+        ]
+    }
+
+    pub(super) fn dock_rail(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
-        let open = { self.lower_tab() }
-            .filter(|_| self.lower_is_full() || self.workbench.drawer.is_none());
+        let checking = self.check_open();
+        let open = self.lower_tab().filter(|_| !checking);
         let waits = self.in_memory.is_some() && !self.can_leave_run();
         let mark = self.results.as_ref().filter(|_| self.in_memory.is_none());
         let unread = self.sheet.unread && open != Some(Tab::Results) && mark.is_some();
-        let last = mark.map(|results| {
-            let words = results.heading(locale);
-            let last = locale.label(Msg::Source("Last run", "Lượt chạy gần nhất"));
-            if unread {
-                let new = locale.label(Msg::Source("New results", "Kết quả mới"));
-                format!("{new} · {last}: {words}")
+        let no_results = locale.label(Msg::Source(
+            "Run the workflow to see its results",
+            "Chạy quy trình để xem kết quả",
+        ));
+        let results_hint = mark.map_or_else(
+            || no_results.to_owned(),
+            |results| {
+                let last = locale.label(Msg::Source("Last run", "Lượt chạy gần nhất"));
+                format!("{last}: {}", results.heading(locale))
+            },
+        );
+        let data_hint = format!(
+            "{} · {}",
+            locale.label(super::shell_bar::DATA_HINT),
+            palette::Command::Data.shortcut()
+        );
+        let stop_first = locale.label(super::shell_bar::STOP_FIRST);
+        let new_results = locale.label(Msg::Source("New results", "Kết quả mới"));
+        let results_hint = if unread {
+            format!("{new_results} · {results_hint}")
+        } else {
+            results_hint
+        };
+        let stops = self.dock_stops();
+        let face = |index: usize, id: &'static str, selected, icon: Icon, description: &str| {
+            let name = locale.label(NAMES[index]);
+            let description = if waits { stop_first } else { description };
+            let tip = if description.is_empty() {
+                name.to_owned()
             } else {
-                format!("{last}: {words}")
-            }
-        });
-        let tab = |tab: Tab, id: &'static str| {
-            let name = locale.label(NAMES[tab as usize]);
-            let words = match tab {
-                _ if waits => locale.label(super::shell_bar::STOP_FIRST).to_owned(),
-                Tab::Data => format!(
-                    "{} · {}",
-                    locale.label(super::shell_bar::DATA_HINT),
-                    palette::Command::Data.shortcut()
-                ),
-                Tab::Results => last.clone().unwrap_or_else(|| {
-                    let words = Msg::Source(
-                        "Run the workflow to see its results",
-                        "Chạy quy trình để xem kết quả",
-                    );
-                    locale.label(words).to_owned()
-                }),
+                format!("{name} · {description}")
             };
-            let on = open == Some(tab);
-            let ink = if on { theme.ink } else { theme.muted };
-            let icon = match tab {
-                Tab::Data => Icon::Table,
-                Tab::Results => Icon::File,
-            };
-            let face = button_base(theme, id)
-                .relative()
-                .when(on, |face| face.bg(rgb(theme.selection)))
-                .when(!on && !waits, |face| {
-                    face.hover(move |face| face.bg(rgb(theme.hover)))
-                })
-                .px_2()
-                .h(px(adaptive::PANEL_HEAD))
-                .text_color(rgb(ink))
-                .font_weight(FontWeight::SEMIBOLD);
-            face.debug_selector(move || id.into())
-                .track_focus(&self.sheet.tabs[tab as usize])
+            let ink = if selected { theme.accent } else { theme.muted };
+            button_base(theme, id)
+                .debug_selector(move || id.into())
+                .track_focus(stops[index])
                 .role(Role::Tab)
                 .aria_label(name)
-                .aria_selected(on)
-                .aria_expanded(on)
-                .tooltip(rail::status_tip(theme, &format!("{name} · {words}")))
-                .aria_description(words)
+                .aria_selected(selected)
+                .when(!description.is_empty(), |button| {
+                    button.aria_description(description.to_owned())
+                })
+                .tooltip(rail::status_tip(theme, &tip))
+                .relative()
+                .size(px(32.))
                 .flex_none()
-                .gap_2()
-                .when(icons_only, |tab| {
-                    tab.w(px(34.)).justify_center().child(icon.glyph(ink))
+                .justify_center()
+                .child(icon.glyph(ink))
+                .when(selected, |button| {
+                    button.bg(rgb(theme.selection)).child(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .top(px(9.))
+                            .h(px(14.))
+                            .w(px(2.))
+                            .rounded_full()
+                            .bg(rgb(theme.accent)),
+                    )
                 })
-                .when(!icons_only, |tab| tab.child(name))
-                .when(waits, |tab| {
-                    tab.cursor_default().tab_stop(false).opacity(0.65)
+                .when(!selected && !waits, |button| {
+                    button.hover(move |button| button.bg(rgb(theme.hover)))
                 })
-                .when(!waits, |face| {
-                    in_memory_run::pressed(face, cx, move |s, w, c| s.show_tab(tab, w, c))
+                .when(waits, |button| {
+                    button.cursor_default().tab_stop(false).opacity(0.65)
                 })
         };
-        let results = tab(Tab::Results, "lower-results").when(unread, |tab| {
-            let new = locale.label(Msg::Source("New results", "Kết quả mới"));
-            tab.child(
+        let properties = face(
+            0,
+            "right-properties-tab",
+            open.is_none() && !checking,
+            Icon::Properties,
+            "",
+        )
+        .when(!waits, |button| {
+            in_memory_run::pressed(button, cx, Self::show_properties_dock)
+        });
+        let data = face(
+            1,
+            "lower-data",
+            open == Some(Tab::Data),
+            Icon::Table,
+            &data_hint,
+        )
+        .when(!waits, |button| {
+            in_memory_run::pressed(button, cx, |s, w, c| s.show_tab(Tab::Data, w, c))
+        });
+        let results = face(
+            2,
+            "lower-results",
+            open == Some(Tab::Results),
+            Icon::Runs,
+            &results_hint,
+        )
+        .when(unread, |face| {
+            face.child(
                 div()
                     .id("results-mark")
                     .debug_selector(|| "results-mark".into())
-                    .role(Role::Label)
-                    .aria_label(new)
                     .absolute()
-                    .right_0()
-                    .top_0()
-                    .size(px(metrics::SPACE_8))
+                    .right(px(3.))
+                    .top(px(3.))
+                    .size(px(6.))
                     .rounded_full()
-                    .bg(rgb(theme.tone(crate::style::Family::Table).ink)),
+                    .bg(rgb(theme.accent)),
             )
+        })
+        .when(!waits, |button| {
+            in_memory_run::pressed(button, cx, |s, w, c| s.show_tab(Tab::Results, w, c))
         });
         div()
-            .id("lower-tabs")
-            .debug_selector(|| "lower-tabs".into())
+            .id("right-panel-tabs")
+            .debug_selector(|| "right-panel-tabs".into())
+            .role(Role::TabList)
+            .aria_orientation(gpui::Orientation::Vertical)
+            .aria_label(locale.label(Msg::Source("Right panel", "Bảng bên phải")))
+            .key_context("PanelHeader")
+            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
+                if waits || e.keystroke.modifiers != gpui::Modifiers::default() {
+                    return;
+                }
+                let tabs = s.dock_stops();
+                let Some(index) = tabs.iter().position(|tab| tab.is_focused(w)) else {
+                    return;
+                };
+                let next = match e.keystroke.key.as_str() {
+                    "up" => (index + 2) % 3,
+                    "down" => (index + 1) % 3,
+                    "home" => 0,
+                    "end" => 2,
+                    _ => return,
+                };
+                w.focus(tabs[next], c);
+                w.prevent_default();
+                c.stop_propagation();
+                c.notify();
+            }))
             .flex()
+            .flex_col()
             .flex_none()
-            .child(tab(Tab::Data, "lower-data"))
-            .child(results)
+            .items_center()
+            .gap(px(2.))
+            .py(px(3.))
+            .w(px(crate::workbench::m::RIGHT_NAV_W as f32))
+            .rounded(px(metrics::CARD_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.workspace))
+            .child(properties)
+            .child(
+                div()
+                    .id("lower-tabs")
+                    .debug_selector(|| "lower-tabs".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(data)
+                    .child(results),
+            )
     }
 
     pub(super) fn footer_controls_width(&self, _shell: &Shell) -> f32 {
@@ -304,77 +428,23 @@ impl Studio {
         false
     }
 
-    pub(super) fn dock_bar(&self, width: f32, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let active = self.lower_tab().is_none() && !self.check_open();
-        let name = self.locale.label(Msg::Properties);
-        let icons_only = width < crate::workbench::m::RIGHT_TAB_LABELS_MIN_W as f32;
-        let properties = button_base(theme, "right-properties-tab")
-            .debug_selector(|| "right-properties-tab".into())
-            .track_focus(&self.dock_properties_tab)
-            .role(Role::Tab)
-            .aria_label(name)
-            .aria_selected(active)
-            .tooltip(rail::status_tip(theme, name))
-            .when(active, |button| {
-                button
-                    .bg(rgb(theme.selection))
-                    .font_weight(FontWeight::SEMIBOLD)
-            })
-            .px_2()
-            .h(px(adaptive::PANEL_HEAD))
-            .flex_none()
-            .when(icons_only, |button| {
-                button
-                    .w(px(34.))
-                    .justify_center()
-                    .child(Icon::Properties.glyph(theme.ink))
-            })
-            .when(!icons_only, |button| button.child(self.properties_title()));
-        let properties = in_memory_run::pressed(properties, cx, Self::show_properties_dock);
+    pub(super) fn dock_bar(&self, theme: Theme, cx: &Context<Self>) -> Div {
         div()
-            .id("right-panel-tabs")
-            .debug_selector(|| "right-panel-tabs".into())
-            .role(Role::TabList)
-            .aria_label(
-                self.locale
-                    .label(Msg::Source("Right panel", "Bảng bên phải")),
-            )
-            .key_context("PanelHeader")
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
-                let key = &e.keystroke;
-                if key.modifiers != gpui::Modifiers::default() {
-                    return;
-                }
-                let tabs = [&s.dock_properties_tab, &s.sheet.tabs[0], &s.sheet.tabs[1]];
-                let Some(index) = tabs.iter().position(|tab| tab.is_focused(w)) else {
-                    return;
-                };
-                let next = match &*key.key {
-                    "left" => (index + 2) % 3,
-                    "right" => (index + 1) % 3,
-                    _ => return,
-                };
-                w.focus(tabs[next], c);
-                w.prevent_default();
-                c.stop_propagation();
-            }))
             .flex()
             .items_center()
             .h(px(adaptive::PANEL_HEAD))
             .flex_none()
-            .relative()
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.border)),
-            )
-            .child(properties)
-            .child(self.lower_tabs(icons_only, theme, cx))
-            .child(div().flex_1())
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(RailHeading {
+                tabs: self.dock_stops().map(Clone::clone),
+                names: NAMES.map(|name| self.locale.label(name)),
+                default: self
+                    .lower_tab()
+                    .is_none()
+                    .then(|| self.properties_title().into_any_element()),
+                theme,
+            })
             .pr(px(adaptive::TOGGLE_INSET))
             .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }
@@ -414,7 +484,7 @@ impl Studio {
             .min_w_0()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .child(self.dock_bar(width, theme, cx))
+            .child(self.dock_bar(theme, cx))
             .children(
                 self.lower_tab()
                     .map(|tab| self.lower_view(tab, width, theme, cx)),

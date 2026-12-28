@@ -13,18 +13,19 @@ use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
 #[gpui::test]
-fn right_dock_tabs_fit_beside_the_canvas_and_open_from_the_keyboard(cx: &mut gpui::TestAppContext) {
-    use super::{Locale, lower_panel::Tab};
+fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppContext) {
+    use super::{Locale, Msg, data_page, lower_panel::Tab};
 
     cx.update(|app| {
         bind_keys(app);
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_accessibility_activation();
     for (width, height, locale) in [
-        (1920., 1080., Locale::En),
-        (1024., 700., Locale::Vi),
-        (352., 430., Locale::Vi),
+        (1440., 900., Locale::En),
+        (728., 568., Locale::Vi),
+        (352., 320., Locale::En),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
@@ -38,29 +39,60 @@ fn right_dock_tabs_fit_beside_the_canvas_and_open_from_the_keyboard(cx: &mut gpu
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.apply_theme(locale == Locale::Vi, c);
-            w.focus(&s.sheet.tabs[0], c);
+            w.focus(&s.dock_properties_tab, c);
             c.notify();
         });
         cx.run_until_parked();
         let tabs = cx
             .debug_bounds("right-panel-tabs")
             .expect("right panel tab group");
+        let column = cx.debug_bounds("right-panel-column").unwrap();
+        let properties = cx.debug_bounds("right-properties-tab").unwrap();
         let data = cx.debug_bounds("lower-data").expect("Data");
         let results = cx.debug_bounds("lower-results").expect("Results");
         assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
         assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
-        assert!(data.right() <= results.left());
-        assert!(tabs.contains(&data.center()) && tabs.contains(&results.center()));
-        for tab in [data, results] {
+        assert!((f32::from(tabs.center().y - column.center().y)).abs() <= 1.);
+        assert!(properties.bottom() <= data.top() && data.bottom() <= results.top());
+        for tab in [properties, data, results] {
+            assert!(tabs.contains(&tab.center()));
+            assert!((f32::from(tab.center().x - tabs.center().x)).abs() <= 1.);
             assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
         }
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= tabs.left());
 
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            assert!(studio.read(c).sheet.tabs[0].is_focused(w));
+            let tree = w.debug_a11y_tree_json().unwrap();
+            for name in [
+                Msg::Properties,
+                data_page::TITLE,
+                Msg::Source("Results", "Kết quả"),
+            ]
+            .map(|message| locale.label(message))
+            {
+                assert!(
+                    tree.contains(name),
+                    "missing {name} in the accessibility tree"
+                );
+            }
+        });
+        let tip = cx.debug_bounds("right-panel-focus-tip").unwrap();
+        assert!(tip.left() >= tabs.right() && tip.right() <= px(width));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Data)));
         let dock = cx.debug_bounds("right-panel-content").unwrap();
         let canvas = cx.debug_bounds("designer-scroll").unwrap();
-        assert!(canvas.size.width > px(0.) && canvas.right() <= dock.left());
+        let nav = cx.debug_bounds("right-panel-tabs").unwrap();
+        assert_eq!(nav.center().y, tabs.center().y);
+        assert!(canvas.size.width > px(0.) && canvas.right() <= nav.left());
+        assert!(nav.right() <= dock.left());
+        if let Some(camera) = cx.debug_bounds("designer-camera-strip") {
+            assert!(camera.right() <= nav.left());
+        }
         let close = cx
             .debug_bounds("toggle-properties")
             .expect("hide right panel");
@@ -71,10 +103,11 @@ fn right_dock_tabs_fit_beside_the_canvas_and_open_from_the_keyboard(cx: &mut gpu
         studio.update_in(cx, |s, w, _| assert!(s.properties_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        studio.update_in(cx, |s, w, c| w.focus(&s.sheet.tabs[1], c));
-        cx.simulate_keystrokes("space");
+        studio.update_in(cx, |s, w, c| w.focus(&s.dock_properties_tab, c));
+        cx.simulate_keystrokes("end space");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Results)));
+        assert_eq!(cx.debug_bounds("right-panel-tabs"), Some(nav));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), None));
