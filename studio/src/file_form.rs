@@ -2876,6 +2876,7 @@ struct DestinationFilter {
     browse_all: bool,
     page: usize,
     page_query: String,
+    search_aperture: Rc<Cell<Option<gpui::Size<Pixels>>>>,
     page_controls: [FocusHandle; 2],
     browse_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -2935,6 +2936,7 @@ impl DestinationFilter {
                 }
                 if query != filter.page_query {
                     filter.page_query = query.to_owned();
+                    filter.search_aperture.set(None);
                     filter.reset_page(0, cx);
                 }
                 cx.notify();
@@ -2954,6 +2956,7 @@ impl DestinationFilter {
             browse_all: false,
             page: 0,
             page_query: String::new(),
+            search_aperture: Rc::default(),
             page_controls: [cx.focus_handle(), cx.focus_handle()],
             browse_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -3122,11 +3125,23 @@ impl BindingForm {
     }
 
     fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
+        self.control_reveal(focus, None)
+    }
+
+    fn control_reveal(
+        &self,
+        focus: &FocusHandle,
+        search: Option<&DestinationFilter>,
+    ) -> Option<AnyElement> {
         let pending = self.reveal_control.clone();
         let token = pending
             .borrow()
             .as_ref()
-            .and_then(|request| (request.focus == *focus).then(|| request.token.clone()))?;
+            .and_then(|request| (request.focus == *focus).then(|| request.token.clone()));
+        let aperture = search.map(|filter| filter.search_aperture.clone());
+        if token.is_none() && aperture.is_none() {
+            return None;
+        }
         let focus = focus.clone();
         let scroll = self.scroll.clone();
         Some(
@@ -3135,9 +3150,25 @@ impl BindingForm {
                     if !focus.is_focused(window) {
                         return;
                     }
-                    // The parent ScrollHandle has resolved its row request before
-                    // this exact child's prepaint. Use its actual visible aperture.
+                    // The parent has resolved its scroll request before prepaint.
+                    // Reveal search once on resize or a query edit. Wheel scrolling
+                    // alone must still be able to move it outside the aperture.
                     let viewport = scroll.bounds();
+                    let resized = aperture.is_some_and(|last| {
+                        last.replace(Some(viewport.size)) != Some(viewport.size)
+                    });
+                    let token = match token {
+                        Some(token) => token,
+                        None if resized => {
+                            let token = Rc::new(());
+                            pending.replace(Some(ControlRevealRequest {
+                                focus: focus.clone(),
+                                token: token.clone(),
+                            }));
+                            token
+                        }
+                        None => return,
+                    };
                     let delta = if bounds.top() < viewport.top() {
                         viewport.top() - bounds.top()
                     } else {
@@ -8708,9 +8739,10 @@ impl Studio {
                             .when(batch_text, |input| {
                                 input
                                     .debug_selector(|| "shared-text-search".into())
-                                    .children(
-                                        form.exact_control_reveal(&filter.input.focus_handle(cx)),
-                                    )
+                                    .children(form.control_reveal(
+                                        &filter.input.focus_handle(cx),
+                                        Some(filter),
+                                    ))
                             })
                             .child(filter.input.clone()),
                     )

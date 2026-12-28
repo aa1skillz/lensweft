@@ -2155,6 +2155,7 @@ fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut Te
             settle(cx);
             let apply = cx.debug_bounds("commit-insert").unwrap();
             let cancel = cx.debug_bounds("cancel-insert").unwrap();
+            assert_visible(cx, "shared-text-search");
             let rail = cx
                 .debug_bounds("shared-field-scrollbar")
                 .expect("short form has a scroll bar");
@@ -2301,6 +2302,9 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
         );
     };
     assert_search_visible(cx);
+    cx.simulate_input("label");
+    settle(cx);
+    assert_search_visible(cx);
     let initial_search = cx.debug_bounds("shared-text-search").unwrap();
     let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
     cx.simulate_event(gpui::ScrollEvent {
@@ -2310,6 +2314,7 @@ fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppCo
     });
     settle(cx);
     assert!(cx.debug_bounds("shared-text-search").unwrap().top() < initial_search.top());
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("clean");
     settle(cx);
     let assert_result_in_aperture = |cx: &mut VisualTestContext| {
