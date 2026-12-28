@@ -279,8 +279,7 @@ fn replace_with_log(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     });
 }
 
-fn run_log_workflow(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    cx.simulate_keystrokes("ctrl-f5");
+fn wait_for_log_report(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     for _ in 0..200 {
         cx.executor().advance_clock(Duration::from_millis(20));
         settle(cx);
@@ -295,7 +294,9 @@ fn run_log_workflow(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppContext) {
     let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
     replace_with_log(&studio, cx);
-    run_log_workflow(&studio, cx);
+    settle(cx);
+    press(cx, "runtime-v1-run");
+    wait_for_log_report(&studio, cx);
     for locale in [Locale::En, Locale::Vi] {
         studio.update(cx, |s, c| {
             s.locale = locale;
@@ -376,7 +377,8 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
     open(&studio, cx);
     assert!(cx.debug_bounds("run-list-row-0").is_none());
     assert!(says(cx, "No run of this workflow is in the list."));
-    run_log_workflow(&studio, cx);
+    cx.simulate_keystrokes("ctrl-f5");
+    wait_for_log_report(&studio, cx);
     press(cx, "results-tab-earlier");
     look(&studio, cx);
     assert!(cx.debug_bounds("run-list-row-0").is_some());
