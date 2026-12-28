@@ -363,7 +363,9 @@ mod log_and_wait {
             let first = cx.debug_bounds("run-log-entry-1").unwrap();
             let second = cx.debug_bounds("run-log-entry-3").unwrap();
             assert!(first.top() < second.top());
-            assert!(!tree.contains("unrelated"));
+            assert!(!tree.contains(&format!("{item} 1. unrelated")));
+            assert!(cx.debug_bounds("run-log-entry-2").is_none());
+            assert!(cx.debug_bounds("run-log-entry-4").is_none());
             click_on(cx, "run-summary-step-other");
             loop_draw(cx);
             assert!(loop_tree(cx).contains(&format!("{item} 1. unrelated")));

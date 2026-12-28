@@ -72,16 +72,21 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         };
         install(test, source("original"));
         wait_for(test, "run-export-copy");
-        // Tab alone reaches the buttons of the table.
-        let tab_to = |test: &mut VisualTestContext, button: results::tests::Button| {
+        // The report focuses its grid. Reverse Tab reaches the toolbar
+        // before cycling through the canvas and the rest of the window.
+        let tab_to = |test: &mut VisualTestContext, selector, button: results::tests::Button| {
+            let toolbar = test.debug_bounds("result-viewer").unwrap();
+            let bounds = test.debug_bounds(selector).expect(selector);
+            assert!(toolbar.contains(&bounds.center()), "{selector}: {bounds:?}");
+            assert!(test.update(|w, c| button(studio.read(c)).is_rendered(w)));
             for _ in 0..30 {
                 if test.update(|w, c| button(studio.read(c)).is_focused(w)) {
                     return;
                 }
-                test.simulate_keystrokes("tab");
+                test.simulate_keystrokes("shift-tab");
                 test.run_until_parked();
             }
-            panic!("could not Tab to result control");
+            panic!("could not reach {selector} with Shift+Tab in {locale:?}");
         };
         let enter = |test: &mut VisualTestContext| {
             test.simulate_keystrokes("enter");
@@ -113,7 +118,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         });
         let rows = test.debug_bounds("result-rows").unwrap();
         assert!(rows.size.height > px(36.), "a heading and a row of {rows:?}");
-        tab_to(test, results::tests::copy_button);
+        tab_to(test, "run-export-copy", results::tests::copy_button);
         enter(test);
         test.update(|_, c| {
             let copied = c.read_from_clipboard().unwrap().text().unwrap();
@@ -124,14 +129,14 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Báo cáo.csv");
-        tab_to(test, results::tests::save_button);
+        tab_to(test, "run-export-save", results::tests::save_button);
         enter(test);
         assert!(test.did_prompt_for_new_path());
         test.simulate_new_path_selection(|_| None);
         wait_for_save(test);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
-        tab_to(test, results::tests::save_button);
+        tab_to(test, "run-export-save", results::tests::save_button);
         enter(test);
         assert!(test.did_prompt_for_new_path());
         install(test, source("replacement"));
@@ -150,7 +155,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         // The second Save As still chooses a path, even though the first just used it.
         for replace in [false, true] {
-            tab_to(test, results::tests::save_button);
+            tab_to(test, "run-export-save", results::tests::save_button);
             enter(test);
             assert!(test.did_prompt_for_new_path());
             test.simulate_new_path_selection(|_| Some(path.clone()));
