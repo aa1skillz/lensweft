@@ -10,13 +10,51 @@ pub(super) fn action(entry: &Entry) -> bool {
     matches!((entry.id, entry.version), ("text.trim" | "text.replace", 1))
 }
 pub(super) fn source(entry: &Entry, field: &Field) -> bool {
+    field.key == "text" && operand(entry, field)
+}
+
+pub(super) fn operand(entry: &Entry, field: &Field) -> bool {
     action(entry)
         && field.role == FieldRole::Input
         && field.ty == FieldType::Text
-        && field.key == "text"
+        && (field.key == "text" || entry.id == "text.replace" && matches!(field.key, "from" | "to"))
         && entry
             .fields()
             .any(|canonical| std::ptr::eq(canonical, field))
+}
+
+/// Edit All must be able to round-trip a saved reference even when the
+/// ordinary choice list offers only workflow Inputs.
+pub(super) fn saved_incumbent<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+    id: &Id,
+) -> Option<&'a Variable> {
+    let document = draft.document();
+    let target = PriorTextTarget::Saved {
+        workflow: document.id(),
+        revision: document.revision(),
+        node: draft.selected.as_ref()?,
+    };
+    let outputs = draft
+        .editor()
+        .prior_produced_text_sources(target, entry.id, entry.version, field, None)
+        .ok()?;
+    outputs.contains(&id).then(|| {
+        document
+            .variables()
+            .iter()
+            .find(|variable| &variable.id == id)
+    })?
+}
+
+pub(super) fn staged_destination(form: &BindingForm) -> Option<&Id> {
+    form.rows
+        .iter()
+        .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
+        .and_then(Row::selected)
+        .map(|(id, _)| id)
 }
 pub(super) fn outputs<'a>(
     draft: &'a Draft,
@@ -176,12 +214,7 @@ pub(super) fn eligible_indices(
     index: usize,
 ) -> Result<Vec<usize>, EditError> {
     let row = form.rows.get(index).ok_or(EditError::InvalidBinding)?;
-    let destination = form
-        .rows
-        .iter()
-        .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
-        .and_then(Row::selected)
-        .map(|(id, _)| id);
+    let destination = staged_destination(form);
     let eligible = outputs(draft, target, form.entry, row.field, destination)?;
     let variables = draft.document().variables();
     Ok(row

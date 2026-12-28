@@ -3115,6 +3115,12 @@ impl BindingForm {
 }
 
 impl BindingForm {
+    fn saved_text_destination(&self, row: &Row) -> Option<&Id> {
+        (self.editing() && prior_text_picker::operand(self.entry, row.field))
+            .then(|| prior_text_picker::staged_destination(self))
+            .flatten()
+    }
+
     fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
         let pending = self.reveal_control.clone();
         let token = pending
@@ -5316,6 +5322,14 @@ impl BindingForm {
             .flatten()
             .map(|[_, values, _]| values);
         for (index, row) in self.rows.iter().enumerate() {
+            if let Some(destination) = self.saved_text_destination(row)
+                && row
+                    .selected()
+                    .is_some_and(|(source, _)| source == destination)
+            {
+                self.focus_refused_row(index, window, cx);
+                return Err(locale.label(prior_text_picker::CHANGED));
+            }
             // Only add guidance to the refusal for the first failing field.
             // A compatible but unselected input keeps its choose-variable prompt.
             let change = if self.entry.typed_pure_form() {
@@ -7129,6 +7143,20 @@ impl Studio {
                         Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
                     }));
                 }
+                if matches!(mode, FormMode::All)
+                    && prior_text_picker::operand(entry, f)
+                    && let Some(Input::Variable(id)) = current.and_then(|saved| saved.inputs.get(f.key))
+                    && !row.choices.iter().any(|(choice, _)| choice == id)
+                    && let Some(variable) = prior_text_picker::saved_incumbent(draft, entry, f, id)
+                {
+                    let caption = variable_label(variable, &names);
+                    let origin = if prior_text_picker::loop_item(draft, id) {
+                        prior_text_picker::LOOP_ITEM
+                    } else {
+                        prior_text_picker::RESULT
+                    };
+                    row.choices.push((id.clone(), format!("{caption} · {}", locale.label(origin))));
+                }
                 if current.is_some()
                     && !batch
                     && matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
@@ -7712,7 +7740,19 @@ impl Studio {
         if rows.is_empty() {
             return;
         }
-        if saved_all && !current.is_some_and(|saved| saved_all::holds(&rows, saved, locale, cx)) {
+        let loses_text_reference = matches!(mode, FormMode::All)
+            && current.is_some_and(|saved| {
+                rows.iter()
+                    .filter(|row| prior_text_picker::operand(entry, row.field))
+                    .any(|row| {
+                        matches!(saved.inputs.get(row.field.key), Some(Input::Variable(id))
+                        if row.selected().is_none_or(|(selected, _)| selected != id))
+                    })
+            });
+        if loses_text_reference
+            || (saved_all
+                && !current.is_some_and(|saved| saved_all::holds(&rows, saved, locale, cx)))
+        {
             picker.error = Some(locale.label(Msg::BindingUnavailable));
             cx.notify();
             return;
@@ -8177,6 +8217,11 @@ impl Studio {
         } else {
             None
         };
+        let saved_destination = form
+            .rows
+            .get(index)
+            .and_then(|row| form.saved_text_destination(row))
+            .cloned();
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
@@ -8210,7 +8255,11 @@ impl Studio {
             return;
         }
         if let Some(mode) = &mut row.text_modes {
-            let has_variables = prior_available.unwrap_or(!row.choices.is_empty());
+            let has_variables = prior_available.unwrap_or_else(|| {
+                row.choices
+                    .iter()
+                    .any(|(id, _)| Some(id) != saved_destination.as_ref())
+            });
             if let Some(requested) = requested_mode {
                 if !mode.choose_mode(requested, has_variables) {
                     return;
@@ -8380,7 +8429,16 @@ impl Studio {
             };
             Some(eligible)
         } else {
-            None
+            form.rows.get(index).and_then(|row| {
+                let destination = form.saved_text_destination(row)?;
+                Some(
+                    row.choices
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, (id, _))| (id != destination).then_some(i))
+                        .collect(),
+                )
+            })
         };
         let Some(row) = form.rows.get_mut(index) else {
             return;
@@ -9347,16 +9405,23 @@ impl Studio {
             }
             prior_text_picker::eligible_indices(draft, &picker.target, form, index).ok()
         });
-        let prior_warning = prior_eligible.as_ref().and_then(|eligible| {
-            let row = form.rows.get(prior_source_index?)?;
-            let mode = row.text_modes.as_ref()?;
-            let selected = mode.variable_id.as_ref()?;
-            (mode.mode == TextMode::Variable && !eligible.iter().any(|&index| &row.choices[index].0 == selected))
-                .then_some(locale.label(Msg::Source(
-                    "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
-                    "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
-                )))
+        let prior_warning = prior_eligible.as_ref().is_some_and(|eligible| {
+            let Some(row) = prior_source_index.and_then(|index| form.rows.get(index)) else {
+                return false;
+            };
+            row.selected().is_some_and(|(selected, _)| {
+                !eligible
+                    .iter()
+                    .any(|&index| &row.choices[index].0 == selected)
+            })
+        }) || form.rows.iter().any(|row| {
+            row.selected()
+                .is_some_and(|(id, _)| form.saved_text_destination(row) == Some(id))
         });
+        let prior_warning = prior_warning.then_some(locale.label(Msg::Source(
+            "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
+            "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
+        )));
         for (i, row) in form.rows.iter().enumerate() {
             let excel_row = ExcelSessionRow::for_field(form.entry, row.field);
             let parse_first_local = !form.editing()
@@ -9380,7 +9445,8 @@ impl Studio {
                     .as_ref()
                     .is_some_and(|eligible| !eligible.is_empty())
             } else {
-                !row.choices.is_empty()
+                let destination = form.saved_text_destination(row);
+                row.choices.iter().any(|(id, _)| Some(id) != destination)
             };
             let file_list_insert = form.entry.file_list_insert() && !form.editing();
             let file_list_output = file_list_insert && file_list_output_field(row.field);

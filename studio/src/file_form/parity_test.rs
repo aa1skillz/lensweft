@@ -57,8 +57,11 @@ fn parity_wire(action: &str) -> Value {
 }
 
 fn mount_parity(studio: &Entity<Studio>, cx: &mut VisualTestContext, action: &str) {
-    let OpenedWorkflow::Editable(workflow) =
-        decode(&serde_json::to_vec(&parity_wire(action)).unwrap()).unwrap()
+    mount_parity_wire(studio, cx, &parity_wire(action));
+}
+
+fn mount_parity_wire(studio: &Entity<Studio>, cx: &mut VisualTestContext, wire: &Value) {
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(wire).unwrap()).unwrap()
     else {
         panic!("synthetic text parity fixture")
     };
@@ -242,6 +245,121 @@ fn trim_replace_text_sources_match_edit_all_and_undo(cx: &mut TestAppContext) {
         dv21_click(cx, "commit-insert");
         assert_eq!(snapshot(&studio, cx), applied, "unchanged Apply is a no-op");
 
+        let mut body = parity_wire(action)["body"].clone();
+        body[4]["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
+        assert_applied(&studio, cx, &before, &body);
+    }
+}
+
+#[gpui::test]
+fn replace_edit_all_preserves_prior_text_operands_without_workflow_inputs(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let mut wire = parity_wire("text.replace");
+    wire["variables"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|variable| variable["scope"] != "input");
+    wire["body"][4]["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
+    wire["body"][4]["inputs"]["to"] = json!({"kind":"variable","id":"local_text"});
+    mount_parity_wire(&studio, cx, &wire);
+    select_step(cx, "steps-title-first", false);
+    let before = snapshot(&studio, cx);
+
+    let open = |cx: &mut VisualTestContext| {
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "prior_output");
+            assert_eq!(form.rows[2].selected().unwrap().0.as_str(), "local_text");
+        });
+    };
+    open(cx);
+    dv21_click(cx, "commit-insert");
+    assert_eq!(snapshot(&studio, cx), before, "unchanged Apply is a no-op");
+
+    open(cx);
+    cx.update(|w, app| {
+        let form = dv21_form(studio.read(app));
+        let find = form.rows[1].literal().unwrap().focus_handle(app);
+        w.focus(&find, app);
+        form.reveal_focus(w, app);
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("different");
+    cx.run_until_parked();
+    assert_eq!(snapshot(&studio, cx), before);
+    dv21_click(cx, "commit-insert");
+    wire["body"][4]["inputs"]["from"] = literal("different");
+    assert_applied(&studio, cx, &before, &wire["body"]);
+}
+
+#[gpui::test]
+fn trim_replace_edit_all_cycles_sources_against_the_staged_destination(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    for action in ACTIONS {
+        mount_parity(&studio, cx, action);
+        select_step(cx, "steps-title-first", false);
+        let before = snapshot(&studio, cx);
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
+        stage_prior_output(&studio, cx);
+
+        let destination = |cx: &mut VisualTestContext, target: &str| {
+            let presses = cx.update(|w, app| {
+                let form = dv21_form(studio.read(app));
+                let output = form.rows.last().unwrap();
+                let to = output
+                    .choices
+                    .iter()
+                    .position(|(id, _)| id.as_str() == target)
+                    .unwrap()
+                    + 1;
+                let positions = output.choices.len() + 1;
+                w.focus(&output.focus, app);
+                form.reveal_focus(w, app);
+                (to + positions - output.index) % positions
+            });
+            for _ in 0..presses {
+                cx.simulate_keystrokes("space");
+                cx.run_until_parked();
+            }
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    dv21_form(s)
+                        .rows
+                        .last()
+                        .unwrap()
+                        .selected()
+                        .unwrap()
+                        .0
+                        .as_str(),
+                    target
+                );
+            });
+        };
+        destination(cx, "prior_output");
+        assert!(cx.debug_bounds("r4-prior-text-conflict").is_some());
+        dv21_click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(s.locale.label(prior_text_picker::CHANGED))
+            );
+        });
+
+        for source in ["input_text", "other_input", "input_text"] {
+            dv21_click(cx, "ea-text-variable-0");
+            studio.read_with(cx, |s, _| {
+                assert_eq!(dv21_form(s).rows[0].selected().unwrap().0.as_str(), source);
+            });
+        }
+        destination(cx, "own_output");
+        dv21_click(cx, "ea-text-variable-0");
+        dv21_click(cx, "ea-text-variable-0");
+        assert_prior_selected(&studio, cx);
+        assert!(cx.debug_bounds("r4-prior-text-conflict").is_none());
+        assert_eq!(snapshot(&studio, cx), before);
+        dv21_click(cx, "commit-insert");
         let mut body = parity_wire(action)["body"].clone();
         body[4]["inputs"]["text"] = json!({"kind":"variable","id":"prior_output"});
         assert_applied(&studio, cx, &before, &body);
