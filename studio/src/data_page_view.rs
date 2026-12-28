@@ -7,8 +7,8 @@ use gpui::{Modifiers, relative};
 
 const LIST: f32 = 248.;
 const COMPACT_LIST: f32 = 240.;
-/// Leave the name field its own row when the dock cannot fit the actions beside it.
-const INLINE_NAME_ACTIONS: f32 = 360.;
+/// Use compact heading and picker sizing in narrow New value forms.
+const COMPACT_NAME_FORM: f32 = 360.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
@@ -187,7 +187,7 @@ impl Studio {
         if let Some(form) = &page.port_form {
             return Some(root().child(self.add_port_view(form, width, theme, cx)));
         }
-        if let Some(form) = self.data_new_line(page, width < INLINE_NAME_ACTIONS, theme, cx) {
+        if let Some(form) = self.data_new_line(page, width < COMPACT_NAME_FORM, theme, cx) {
             return Some(root().child(form));
         }
         let pane = |at: usize, id: &'static str| {

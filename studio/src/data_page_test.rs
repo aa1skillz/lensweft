@@ -881,7 +881,8 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
         assert_eq!(named(&studio, cx), before);
         cx.simulate_input(" to pay");
         settle(cx);
-        click(cx, "data-kind-3");
+        click(cx, "data-name-type-select");
+        keys(cx, "home down down down enter");
         click(cx, "data-name-asks");
         click(cx, "data-name-keep");
         assert!(cx.debug_bounds("data-new-line").is_none());
@@ -909,23 +910,14 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 
 #[gpui::test]
 fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContext) {
-    for (extent, stacked) in [
-        ((352., 320.), true),
-        ((640., 320.), true),
-        ((1440., 900.), false),
-    ] {
+    for extent in [(352., 320.), (640., 320.), (1440., 900.)] {
         for locale in [Locale::En, Locale::Vi] {
-            check_new_value_layout(app, extent, stacked, locale);
+            check_new_value_layout(app, extent, locale);
         }
     }
 }
 
-fn check_new_value_layout(
-    app: &mut TestAppContext,
-    extent: (f32, f32),
-    stacked: bool,
-    locale: Locale,
-) {
+fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: Locale) {
     let (studio, cx) = mount(app, extent);
     studio.update(cx, |s, c| {
         s.locale = locale;
@@ -945,41 +937,26 @@ fn check_new_value_layout(
         "{extent:?} {locale:?}: {name:?}"
     );
     assert_eq!(fields.intersect(&name), name);
-    for selector in ["data-name-keep", "data-name-leave"] {
-        let button = cx.debug_bounds(selector).unwrap();
-        assert_eq!(
-            fields.intersect(&button),
-            button,
-            "{extent:?} {locale:?}: {selector}"
-        );
-        if stacked {
-            assert!(button.top() > name.bottom());
-            assert!(name.left() <= button.left() && button.right() <= name.right());
-        } else {
-            assert_eq!(button.top(), name.top());
-            assert!(button.left() > name.right());
-        }
-    }
-    if stacked {
+    let kind = cx.debug_bounds("data-name-type-select").unwrap();
+    let ask = cx.debug_bounds("data-name-asks").unwrap();
+    assert!(name.bottom() < kind.top() && kind.bottom() < ask.top());
+    assert_eq!(fields.intersect(&kind), kind);
+    assert_eq!(kind.left(), name.left());
+    assert_eq!(kind.right(), name.right());
+    if extent.0 < 1000. {
         assert_eq!(name.left() - fields.left(), fields.right() - name.right());
         assert!(name.size.width >= fields.size.width - px(16.));
     }
-    for selector in [
-        "data-kind-0",
-        "data-kind-1",
-        "data-kind-2",
-        "data-kind-3",
-        "data-kind-4",
-        "data-kind-5",
-        "data-name-asks",
-        "data-name-more",
-    ] {
+    for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
         let bounds = cx.debug_bounds(selector).unwrap();
         assert!(
-            fields.left() <= bounds.left() && bounds.right() <= fields.right(),
-            "{extent:?} {locale:?}: {selector} {bounds:?} exceeds {fields:?}"
+            ask.bottom() <= bounds.top()
+                && name.left() <= bounds.left()
+                && bounds.right() <= name.right(),
+            "{extent:?} {locale:?}: {selector} {bounds:?} exceeds {name:?}"
         );
     }
+    assert!(cx.debug_bounds("data-kind-0").is_none());
     let focus = studio.read_with(cx, |s, c| {
         s.data
             .0
@@ -992,21 +969,90 @@ fn check_new_value_layout(
     });
     cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
     cx.simulate_input("Delivery date");
+    let before = named(&studio, cx);
     keys(cx, "tab");
-    cx.update(|w, _| assert!(!focus.is_focused(w)));
-    for _ in 0..9 {
+    let type_focus = cx.update(|w, c| w.focused(c).unwrap());
+    assert_ne!(focus, type_focus);
+    keys(cx, "down");
+    let list = cx.debug_bounds("data-name-type-list").unwrap();
+    assert_eq!(fields.intersect(&list), list, "{extent:?} {locale:?}");
+    assert!(says(cx, "ListBoxOption"));
+    let first = cx.debug_bounds("data-kind-0").unwrap();
+    assert_eq!(list.intersect(&first), first);
+    keys(cx, "end");
+    let list = cx.debug_bounds("data-name-type-list").unwrap();
+    let last = cx.debug_bounds("data-kind-5").unwrap();
+    assert_eq!(list.intersect(&last), last);
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(type_focus.is_focused(w)));
+
+    keys(cx, "enter tab");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(!type_focus.is_focused(w)));
+    for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
         keys(cx, "tab");
+        let button = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&button),
+            button,
+            "{extent:?} {locale:?}: {selector}"
+        );
     }
-    let more = cx.debug_bounds("data-name-more").unwrap();
-    assert_eq!(fields.intersect(&more), more, "{extent:?} {locale:?}");
-    for _ in 0..10 {
+    for _ in 0..5 {
         keys(cx, "shift-tab");
     }
     cx.update(|w, _| assert!(focus.is_focused(w)));
     let name = cx.debug_bounds("data-name").unwrap();
     assert_eq!(fields.intersect(&name), name);
-    keys(cx, "escape");
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "enter");
     assert!(cx.debug_bounds("data-new-line").is_none());
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Delivery date Text Local"
+    );
+}
+
+#[gpui::test]
+fn the_type_picker_dismisses_before_form_actions_and_accepts_a_mouse_choice(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    cx.simulate_input("Number of orders");
+    settle(cx);
+    let before = named(&studio, cx);
+    click(cx, "data-name-type-select");
+    let at = cx.debug_bounds("data-name-keep").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    settle(cx);
+    assert_eq!(named(&studio, cx), before);
+    assert!(cx.debug_bounds("data-new-line").is_some());
+
+    click(cx, "data-name-type-select");
+    click(cx, "data-kind-1");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    assert_eq!(named(&studio, cx), before);
+    click(cx, "data-name-keep");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Number of orders Integer Local"
+    );
 }
 
 #[gpui::test]
@@ -1018,7 +1064,8 @@ fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mu
     let field = cx.update(|w, c| w.focused(c).unwrap());
     cx.simulate_input("Original delivery");
     settle(cx);
-    click(cx, "data-kind-3");
+    click(cx, "data-name-type-select");
+    keys(cx, "home down down down enter");
     click(cx, "data-name-asks");
     click(cx, "lower-results");
     assert!(cx.debug_bounds("data-new-line").is_none());
@@ -1055,7 +1102,8 @@ fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     cx.simulate_input("Names");
     settle(cx);
     click(cx, "data-name-asks");
-    click(cx, "data-kind-5");
+    click(cx, "data-name-type-select");
+    keys(cx, "end enter");
     click(cx, "data-name-asks");
     click(cx, "data-name-keep");
     assert_eq!(named(&studio, cx).last().unwrap(), "Names List Local");
