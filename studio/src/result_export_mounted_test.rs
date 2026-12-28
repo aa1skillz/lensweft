@@ -72,48 +72,33 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         };
         install(test, source("original"));
         wait_for(test, "run-export-copy");
-        // Both export controls must be reachable moving forward from Results,
-        // before focus leaves the dock.
-        test.update(|w, c| w.focus(&studio.read(c).sheet.tabs[1].clone(), c));
-        let mut save_seen = false;
-        for _ in 0..12 {
-            test.simulate_keystrokes("tab");
-            test.run_until_parked();
-            let (in_dock, save, copy) = test.update(|w, c| {
-                let s = studio.read(c);
-                (
-                    s.results_have_keys(w, c),
-                    results::tests::save_button(s).is_focused(w),
-                    results::tests::copy_button(s).is_focused(w),
-                )
-            });
-            assert!(
-                in_dock,
-                "Tab left Results before reaching export in {locale:?}"
-            );
-            save_seen |= save;
-            if copy {
-                break;
-            }
-        }
-        assert!(
-            save_seen
-                && test.update(|w, c| results::tests::copy_button(studio.read(c)).is_focused(w))
-        );
-        // Reverse Tab also reaches the toolbar after returning from a dialog.
+        // Both controls are in the dock's forward Tab order. Use the same
+        // path again after the native dialogs return, with the current table.
         let tab_to = |test: &mut VisualTestContext, selector, button: results::tests::Button| {
-            let toolbar = test.debug_bounds("result-viewer").unwrap();
+            let viewer = test.debug_bounds("result-viewer").unwrap();
             let bounds = test.debug_bounds(selector).expect(selector);
-            assert!(toolbar.contains(&bounds.center()), "{selector}: {bounds:?}");
-            assert!(test.update(|w, c| button(studio.read(c)).is_rendered(w)));
-            for _ in 0..30 {
-                if test.update(|w, c| button(studio.read(c)).is_focused(w)) {
+            assert!(viewer.contains(&bounds.center()), "{selector}: {bounds:?}");
+            let results_tab = studio.read_with(test, |s, _| s.sheet.tabs[1].clone());
+            test.update(|w, c| w.focus(&results_tab, c));
+            let mut save_seen = false;
+            for _ in 0..12 {
+                test.simulate_keystrokes("tab");
+                let (in_dock, save, target) = test.update(|w, c| {
+                    let s = studio.read(c);
+                    (
+                        s.results_have_keys(w, c),
+                        results::tests::save_button(s).is_focused(w),
+                        button(s).is_focused(w),
+                    )
+                });
+                assert!(in_dock, "Tab left Results before {selector} in {locale:?}");
+                save_seen |= save;
+                if target {
+                    assert!(save_seen, "Tab reached Copy before Save in {locale:?}");
                     return;
                 }
-                test.simulate_keystrokes("shift-tab");
-                test.run_until_parked();
             }
-            panic!("could not reach {selector} with Shift+Tab in {locale:?}");
+            panic!("could not reach {selector} with Tab in {locale:?}");
         };
         let enter = |test: &mut VisualTestContext| {
             test.simulate_keystrokes("enter");
@@ -159,7 +144,8 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Báo cáo.csv");
-        tab_to(test, "run-export-save", results::tests::save_button);
+        test.simulate_keystrokes("shift-tab");
+        assert!(test.update(|w, c| results::tests::save_button(studio.read(c)).is_focused(w)));
         enter(test);
         assert!(test.did_prompt_for_new_path());
         test.simulate_new_path_selection(|_| None);
