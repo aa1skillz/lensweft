@@ -497,11 +497,15 @@ impl Studio {
 
     /// Opens Data and closes it again.
     pub(super) fn toggle_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.data_open() && self.workbench.drawer.is_none() {
-            self.close_lower(window, cx);
+        if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
-        if self.document.editable().is_none() || self.blocked(cx) {
+        if self.data_open() {
+            if self.workbench.drawer.is_some() || !self.show_panel(Panel::Properties, window) {
+                self.reveal_open_lower(window, cx);
+            } else {
+                self.close_lower(window, cx);
+            }
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
@@ -509,6 +513,7 @@ impl Studio {
         };
         self.sheet.results = false;
         self.workbench.drawer = None;
+        self.workbench.right_dock_in_focus = self.workbench.focus;
         let mut bookmark = self.data.1.take();
         let first_visit = bookmark.is_none();
         let filter = bookmark
@@ -720,7 +725,7 @@ impl Studio {
         self.open_saved_field(window, cx);
     }
 
-    fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.data.0 else { return };
         if let Some(form) = &page.port_form {
             form.focus(window, cx);

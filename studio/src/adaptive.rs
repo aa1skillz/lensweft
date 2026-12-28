@@ -89,9 +89,14 @@ impl Studio {
         }
         let (w, h) = viewport(window);
         let mut next = self.workbench.clone();
-        if panel == Panel::Properties && next.focus && next.right_dock_in_focus {
-            self.close_lower(window, cx);
-            return;
+        if panel == Panel::Properties && next.focus {
+            if next.right_dock_in_focus {
+                self.close_lower(window, cx);
+                return;
+            }
+            if self.reveal_open_lower(window, cx) {
+                return;
+            }
         }
         if panel == Panel::Properties
             && !next.focus
@@ -2034,6 +2039,90 @@ mod tests {
                 assert_eq!(draft.editor().undo_depth(), 0);
             });
         }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn file_data_returns_to_the_draft_behind_actions(app: &mut TestAppContext) {
+        let (studio, test) = setup(app);
+        resize(test, 640);
+        let click = |test: &mut VisualTestContext, selector| {
+            let bounds = test
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
+            test.simulate_click(bounds.center(), Default::default());
+            draw_condition_designer(test);
+        };
+        let snapshot = |s: &Studio, _: &App| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.portable_test_wire().unwrap(),
+                draft.editor().undo_depth(),
+            )
+        };
+        let before = studio.read_with(test, snapshot);
+        click(test, "toggle-properties");
+        click(test, "lower-data");
+        click(test, "data-add-input");
+        test.simulate_input("Incoming");
+        draw_condition_designer(test);
+
+        click(test, "toggle-actions");
+        assert_eq!(
+            studio.read_with(test, |s, _| s.workbench.drawer),
+            Some(Side::Left)
+        );
+        click(test, "file-trigger");
+        assert!(studio.read_with(test, |s, _| s.menu == Some(Menu::File)));
+        test.simulate_keystrokes("home down down down down down down down down down enter");
+        draw_condition_designer(test);
+        assert!(studio.read_with(test, |s, _| s.data_open() && s.workbench.drawer.is_none()));
+        assert_eq!(studio.read_with(test, snapshot), before);
+        assert!(test.debug_bounds("data-port-name").is_some());
+        test.simulate_input(" draft");
+        draw_condition_designer(test);
+        click(test, "data-port-apply");
+        studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(
+                draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .any(|v| v.name == "Incoming draft")
+            );
+            assert_eq!(draft.editor().undo_depth(), before.1 + 1);
+        });
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn focus_mode_keeps_data_visible_when_opened_and_reopened(app: &mut TestAppContext) {
+        let (studio, test) = setup(app);
+        resize(test, 640);
+        test.simulate_keystrokes("ctrl-alt-f ctrl-alt-b");
+        draw_condition_designer(test);
+        let data = test.debug_bounds("lower-data").unwrap().center();
+        test.simulate_click(data, Default::default());
+        draw_condition_designer(test);
+        let assert_docked = |test: &mut VisualTestContext| {
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            let panel = test.debug_bounds("right-panel-content").unwrap();
+            assert!(canvas.right() <= panel.left());
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.data_open() && s.workbench.focus && s.workbench.drawer.is_none());
+                assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
+            });
+        };
+        assert_docked(test);
+
+        test.simulate_keystrokes("ctrl-alt-f ctrl-alt-f");
+        draw_condition_designer(test);
+        assert!(test.debug_bounds("right-panel-content").is_none());
+        test.simulate_keystrokes("ctrl-alt-b");
+        draw_condition_designer(test);
+        assert_docked(test);
     }
 
     #[cfg(all(target_os = "linux", debug_assertions))]

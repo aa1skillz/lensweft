@@ -54,6 +54,25 @@ impl Studio {
             && self.panel_focus[Panel::Properties as usize].contains_focused(window, cx)
     }
 
+    /// Bring back the current page after Focus or a drawer hid it.
+    pub(super) fn reveal_open_lower(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab) = self.lower_tab() else {
+            return false;
+        };
+        self.workbench.drawer = None;
+        self.workbench.right_dock_in_focus = self.workbench.focus;
+        match tab {
+            Tab::Data => self.data_takes_keys(window, cx),
+            Tab::Results => window.focus(&self.sheet.tabs[1], cx),
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saved_value_holds(window, cx) {
             return;
