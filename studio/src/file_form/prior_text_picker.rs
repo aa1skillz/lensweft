@@ -10,13 +10,45 @@ pub(super) fn action(entry: &Entry) -> bool {
     matches!((entry.id, entry.version), ("text.trim" | "text.replace", 1))
 }
 pub(super) fn source(entry: &Entry, field: &Field) -> bool {
+    field.key == "text" && operand(entry, field)
+}
+
+pub(super) fn operand(entry: &Entry, field: &Field) -> bool {
     action(entry)
         && field.role == FieldRole::Input
         && field.ty == FieldType::Text
-        && field.key == "text"
+        && (field.key == "text" || entry.id == "text.replace" && matches!(field.key, "from" | "to"))
         && entry
             .fields()
             .any(|canonical| std::ptr::eq(canonical, field))
+}
+
+/// A saved reference must be valid at every target, even when the
+/// ordinary choice list offers only workflow Inputs.
+pub(super) fn saved_incumbents<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+    ids: &std::collections::HashSet<&Id>,
+    batch: bool,
+) -> impl Iterator<Item = &'a Variable> {
+    let common = if ids.is_empty() {
+        Vec::new()
+    } else {
+        common_saved_sources(draft, entry, field, batch, |id| ids.contains(id)).unwrap_or_default()
+    };
+    let variables = draft.document().variables();
+    common
+        .into_iter()
+        .filter_map(|id| variables.iter().find(|variable| &variable.id == id))
+}
+
+pub(super) fn staged_destination(form: &BindingForm) -> Option<&Id> {
+    form.rows
+        .iter()
+        .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
+        .and_then(Row::selected)
+        .map(|(id, _)| id)
 }
 pub(super) fn outputs<'a>(
     draft: &'a Draft,
@@ -44,6 +76,61 @@ pub(super) fn outputs<'a>(
             .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
             || loop_item(draft, id)
     });
+    Ok(sources)
+}
+
+/// Text outputs proven at every target of the saved form.
+pub(super) fn saved_outputs<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+    batch: bool,
+) -> Result<Vec<&'a Id>, EditError> {
+    if !source(entry, field) {
+        return Err(EditError::InvalidBinding);
+    }
+    common_saved_sources(draft, entry, field, batch, |id| {
+        draft
+            .document()
+            .variables()
+            .iter()
+            .any(|variable| &variable.id == id && variable.scope == Scope::Output)
+    })
+}
+
+fn common_saved_sources<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+    batch: bool,
+    consider: impl Fn(&Id) -> bool,
+) -> Result<Vec<&'a Id>, EditError> {
+    let document = draft.document();
+    let node = draft.selected.as_ref().ok_or(EditError::InvalidScope)?;
+    let at_step = |node| {
+        draft.editor().prior_produced_text_sources(
+            PriorTextTarget::Saved {
+                workflow: document.id(),
+                revision: document.revision(),
+                node,
+            },
+            entry.id,
+            entry.version,
+            field,
+            None,
+        )
+    };
+    let mut sources = at_step(node)?;
+    sources.retain(|id| consider(id));
+    if batch {
+        for node in &draft.additional_steps {
+            if sources.is_empty() {
+                break;
+            }
+            let available: std::collections::HashSet<_> = at_step(node)?.into_iter().collect();
+            sources.retain(|id| available.contains(id));
+        }
+    }
     Ok(sources)
 }
 
@@ -132,12 +219,7 @@ pub(super) fn eligible_indices(
     index: usize,
 ) -> Result<Vec<usize>, EditError> {
     let row = form.rows.get(index).ok_or(EditError::InvalidBinding)?;
-    let destination = form
-        .rows
-        .iter()
-        .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
-        .and_then(Row::selected)
-        .map(|(id, _)| id);
+    let destination = staged_destination(form);
     let eligible = outputs(draft, target, form.entry, row.field, destination)?;
     let variables = draft.document().variables();
     Ok(row
