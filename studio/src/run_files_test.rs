@@ -333,9 +333,9 @@ mod run_files_journey {
             });
 
             // The table opens at the first row even in the narrow right dock.
-            assert!(cx.debug_bounds("result-rows").is_some());
+            let rows = cx.debug_bounds("result-rows").expect("table viewer");
             for text in ["Region", "Orders", "East"] {
-                assert!(says(cx, text), "missing {text} at {bounds:?}");
+                assert!(says(cx, text), "missing {text} in {rows:?} at {bounds:?}");
             }
             read_last_result_row(cx, "rows-row-1");
             assert!(says(cx, "North"), "last group at {bounds:?}");

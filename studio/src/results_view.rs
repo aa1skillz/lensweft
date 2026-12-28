@@ -575,7 +575,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let compact = stacked && width < COMPACT_RESULTS_WIDTH;
+        let compact = stacked
+            && (width < COMPACT_RESULTS_WIDTH || self.last_height < crate::workbench::m::SHORT_H);
         let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
         let step = |(item, _): &(Item, FocusHandle)| matches!(item, Item::Rows(_));
         let first_step = results.items.iter().position(step);
@@ -728,16 +729,9 @@ impl Studio {
                 stacked,
                 |list| {
                     list.w_full().min_h_0().border_b_1().when_else(
-                        compact || self.last_height < crate::workbench::m::SHORT_H,
+                        compact,
                         // Leave room for the viewer while keeping one full row scrollable.
-                        |list| {
-                            let (item, padding) = if compact {
-                                (COMPACT_ITEM, metrics::SPACE_4)
-                            } else {
-                                (ITEM, metrics::SPACE_8)
-                            };
-                            list.max_h(px(item + 2. * padding + 1.))
-                        },
+                        |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
                         |list| list.max_h(relative(0.42)),
                     )
                 },

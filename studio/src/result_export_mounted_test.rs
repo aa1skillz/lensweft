@@ -134,6 +134,10 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             "a heading and a row of {rows:?}"
         );
         tab_to(test, "run-export-copy", results::tests::copy_button);
+        test.simulate_keystrokes("shift-tab");
+        assert!(test.update(|w, c| results::tests::save_button(studio.read(c)).is_focused(w)));
+        test.simulate_keystrokes("tab");
+        assert!(test.update(|w, c| results::tests::copy_button(studio.read(c)).is_focused(w)));
         enter(test);
         test.update(|_, c| {
             let copied = c.read_from_clipboard().unwrap().text().unwrap();
@@ -144,8 +148,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Báo cáo.csv");
-        test.simulate_keystrokes("shift-tab");
-        assert!(test.update(|w, c| results::tests::save_button(studio.read(c)).is_focused(w)));
+        tab_to(test, "run-export-save", results::tests::save_button);
         enter(test);
         assert!(test.did_prompt_for_new_path());
         test.simulate_new_path_selection(|_| None);
