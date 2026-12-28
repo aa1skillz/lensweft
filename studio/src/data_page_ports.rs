@@ -1,7 +1,8 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{IndentAdjustment, LineFragment, PromptButton, PromptLevel};
+use gpui::{PromptButton, PromptLevel};
+use herogpui_components::{Dropdown, DropdownPlacement, MenuItem, SelectionMode};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
@@ -87,18 +88,22 @@ pub(super) struct AddPort {
     refusal: Option<Msg>,
     default: Option<PortDefault>,
     default_refusal: Option<Msg>,
-    default_choices: [FocusHandle; 3],
+    default_toggle: FocusHandle,
+    default_boolean: [FocusHandle; 2],
     group: FocusHandle,
     last_focus: FocusHandle,
     scroll: ScrollHandle,
-    kinds: Vec<FocusHandle>,
+    kind_focus: FocusHandle,
+    kind_open: bool,
     apply: FocusHandle,
     cancel: FocusHandle,
 }
 
 impl AddPort {
     pub(super) fn remember_focus(&mut self, window: &Window, cx: &App) {
-        if self.group.contains_focused(window, cx)
+        if self.kind_open {
+            self.last_focus = self.kind_focus.clone();
+        } else if self.group.contains_focused(window, cx)
             && let Some(focus) = window.focused(cx)
         {
             self.last_focus = focus;
@@ -291,11 +296,13 @@ impl Studio {
             refusal: None,
             default: None,
             default_refusal: None,
-            default_choices: [stop(), stop(), stop()],
+            default_toggle: stop(),
+            default_boolean: [stop(), stop()],
             group: cx.focus_handle(),
             last_focus: focus.clone(),
             scroll: ScrollHandle::new(),
-            kinds: port.kinds().iter().map(|_| stop()).collect(),
+            kind_focus: stop(),
+            kind_open: false,
             apply: stop(),
             cancel: stop(),
         });
@@ -403,7 +410,7 @@ impl Studio {
         else {
             return;
         };
-        if self.blocked(cx) || form.name.input.read(cx).is_composing() {
+        if form.kind_open || self.blocked(cx) || form.name.input.read(cx).is_composing() {
             return;
         }
         if !form.pin.same_steps(self) {
@@ -542,49 +549,6 @@ impl Studio {
                 "Giá trị mặc định được lưu trong tệp quy trình.",
             ),
         };
-        let name = form.name.input.read(cx).value();
-        let scale = cx.text_scale_factor().clamp(1., 2.25);
-        let field_width = (width - 32.).min(540.);
-        // The entry keeps its single-line keyboard behavior. When the caret
-        // scrolls the field, the full name is still readable beneath it.
-        let show_full_name = cx
-            .text_system()
-            .line_wrapper(gpui::font(adaptive::FAMILY), px(metrics::BODY * scale))
-            .wrap_line(
-                &[LineFragment::Text { text: name }],
-                px((field_width - 28.).max(1.)),
-                IndentAdjustment::NoIndent,
-            )
-            .next()
-            .is_some();
-        let choices =
-            form.port
-                .kinds()
-                .iter()
-                .zip(&form.kinds)
-                .enumerate()
-                .map(|(index, (&kind, focus))| {
-                    let choice = p
-                        .segment(
-                            ("data-port-kind", index),
-                            type_words(kind, locale),
-                            kind == form.ty,
-                        )
-                        .debug_selector(move || format!("data-port-kind-{index}"))
-                        .flex_none()
-                        .track_focus(focus);
-                    in_memory_run::pressed(choice, cx, move |s, _, c| {
-                        if let Some(form) =
-                            s.data.0.as_mut().and_then(|page| page.port_form.as_mut())
-                            && form.ty != kind
-                        {
-                            form.ty = kind;
-                            form.default = None;
-                            form.default_refusal = None;
-                            c.notify();
-                        }
-                    })
-                });
         let apply = p
             .button(
                 "data-port-apply",
@@ -660,25 +624,13 @@ impl Studio {
                                         form.name.input.clone(),
                                         None,
                                     )
-                                    .debug_selector(|| "data-port-name".into())
-                                    .when(show_full_name, |field| {
-                                        field.child(
-                                            p.note(name.to_owned())
-                                                .id("data-port-full-name")
-                                                .debug_selector(|| "data-port-full-name".into()),
-                                        )
-                                    }),
+                                    .debug_selector(|| "data-port-name".into()),
                             )
                             .child(
                                 p.field_group(
                                     "data-port-type",
                                     say(locale, "Value type", "Kiểu giá trị"),
-                                    p.segments(
-                                        "data-port-types",
-                                        say(locale, "Value type", "Kiểu giá trị"),
-                                    )
-                                    .flex_wrap()
-                                    .children(choices),
+                                    self.add_port_type_view(form, p, theme, cx),
                                     (matches!(form.port, Port::Input)
                                         && !SavedValue::TYPES.contains(&form.ty))
                                     .then(|| details.into()),
@@ -709,95 +661,171 @@ impl Studio {
             )
     }
 
+    fn add_port_type_view(
+        &self,
+        form: &AddPort,
+        parts: Parts,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Dropdown {
+        const FIELD: &str = "data-port-type-select";
+        let locale = self.locale;
+        let label = say(locale, "Value type", "Kiểu giá trị");
+        let words = type_words(form.ty, locale);
+        let focus = form.kind_focus.clone();
+        let opened_focus = focus.clone();
+        let trigger = parts
+            .choice_field(FIELD, label, words, form.kind_open)
+            .debug_selector(|| FIELD.into())
+            .track_focus(&focus)
+            .when(!form.kind_open, |field| {
+                field.tooltip(commands::tip(theme, words))
+            })
+            .on_click(|_, _, _| {});
+        let kinds = form.port.kinds();
+        let selected = kinds.iter().position(|&kind| kind == form.ty);
+        let items = kinds
+            .iter()
+            .enumerate()
+            .map(|(index, &kind)| MenuItem::new(index.to_string(), type_words(kind, locale)))
+            .collect();
+        let studio = cx.entity().downgrade();
+        let opened = studio.clone();
+        Dropdown::new("data-port-type-list", trigger, items, form.kind_open)
+            .placement(DropdownPlacement::BottomStart)
+            .selection_mode(SelectionMode::Single)
+            .indicator_content(move |_, on, _| library::check(theme, on))
+            .selected_keys(selected.map(|index| index.to_string()))
+            .item_content(move |key, _| {
+                let index = key.parse::<usize>().expect("Data type keys are indices");
+                div()
+                    .debug_selector(move || format!("data-port-kind-{index}"))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(type_words(kinds[index], locale))
+                    .into_any_element()
+            })
+            .on_open_change(move |open, _, cx| {
+                let _ = opened.update(cx, |studio, cx| {
+                    if let Some(form) = studio
+                        .data
+                        .0
+                        .as_mut()
+                        .and_then(|page| page.port_form.as_mut())
+                        && form.kind_focus == opened_focus
+                    {
+                        form.kind_open = open;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_action(move |key, window, cx| {
+                let Some(&kind) = key.parse::<usize>().ok().and_then(|index| kinds.get(index))
+                else {
+                    return;
+                };
+                let (studio, focus) = (studio.clone(), focus.clone());
+                window.defer(cx, move |window, cx| {
+                    let _ = studio.update(cx, |studio, cx| {
+                        if let Some(form) = studio
+                            .data
+                            .0
+                            .as_mut()
+                            .and_then(|page| page.port_form.as_mut())
+                            && form.kind_focus == focus
+                        {
+                            form.kind_open = false;
+                            if form.ty != kind {
+                                form.ty = kind;
+                                form.default = None;
+                                form.default_refusal = None;
+                            }
+                            window.focus(&focus, cx);
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .sx(|shell| shell.w_full().items_stretch())
+    }
+
     fn add_port_default_view(
         &self,
         form: &AddPort,
         parts: Parts,
         details: &'static str,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let locale = self.locale;
         let label = say(locale, "Default value", "Giá trị mặc định");
-        let none = (
-            DefaultChoice::None,
-            "data-port-default-none",
-            say(locale, "No default", "Không đặt"),
-        );
-        let choices = if form.ty == Scalar::Boolean {
-            [
-                Some(none),
-                Some((
-                    DefaultChoice::Boolean(true),
-                    "data-port-default-yes",
-                    say(locale, "Yes", "Có"),
-                )),
-                Some((
-                    DefaultChoice::Boolean(false),
-                    "data-port-default-no",
-                    say(locale, "No", "Không"),
-                )),
-            ]
+        let toggle = parts
+            .check(
+                "data-port-default-set",
+                say(locale, "Set a default", "Đặt giá trị mặc định"),
+                form.default.is_some(),
+            )
+            .debug_selector(|| "data-port-default-set".into())
+            .track_focus(&form.default_toggle);
+        let choice = if form.default.is_some() {
+            DefaultChoice::None
+        } else if form.ty == Scalar::Boolean {
+            DefaultChoice::Boolean(false)
         } else {
-            [
-                Some(none),
-                Some((
-                    DefaultChoice::Typed,
-                    "data-port-default-set",
-                    say(locale, "Set default", "Đặt mặc định"),
-                )),
-                None,
-            ]
-        };
-        let choices =
-            choices
-                .into_iter()
-                .zip(&form.default_choices)
-                .filter_map(|(choice, focus)| {
-                    let (choice, id, words) = choice?;
-                    let active = match (choice, &form.default) {
-                        (DefaultChoice::None, None)
-                        | (DefaultChoice::Typed, Some(PortDefault::Typed(_))) => true,
-                        (DefaultChoice::Boolean(choice), Some(PortDefault::Boolean(value))) => {
-                            choice == *value
-                        }
-                        _ => false,
-                    };
-                    let button = parts
-                        .segment(id, words, active)
-                        .debug_selector(move || id.into())
-                        .flex_none()
-                        .track_focus(focus);
-                    Some(in_memory_run::pressed(button, cx, move |s, w, c| {
-                        s.choose_port_default(choice, w, c)
-                    }))
-                });
-        let field = match &form.default {
-            Some(PortDefault::Typed(field)) => Some(
-                div()
-                    .debug_selector(|| "data-port-default-value".into())
-                    .child(field.input.clone()),
-            ),
-            _ => None,
+            DefaultChoice::Typed
         };
         let state = form
             .default_refusal
             .map_or(State::Rest, |msg| State::Error(locale.label(msg)));
-        parts.state(state).field_group(
-            "data-port-default",
-            label,
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(in_memory_run::pressed(toggle, cx, move |s, w, c| {
+                s.choose_port_default(choice, w, c);
+            }))
+            .map(|fields| match &form.default {
+                Some(PortDefault::Typed(field)) => fields.child(
                     parts
-                        .segments("data-port-default-choices", label)
-                        .flex_wrap()
-                        .children(choices),
-                )
-                .children(field),
-            Some(details.into()),
-        )
+                        .state(state)
+                        .field_group(
+                            "data-port-default-value",
+                            label,
+                            field.input.clone(),
+                            Some(details.into()),
+                        )
+                        .w_full()
+                        .debug_selector(|| "data-port-default-value".into()),
+                ),
+                Some(PortDefault::Boolean(value)) => {
+                    let choices = [
+                        (true, "data-port-default-yes", say(locale, "Yes", "Có")),
+                        (false, "data-port-default-no", say(locale, "No", "Không")),
+                    ]
+                    .into_iter()
+                    .zip(&form.default_boolean)
+                    .map(|((choice, id, words), focus)| {
+                        let button = parts
+                            .segment(id, words, choice == *value)
+                            .debug_selector(move || id.into())
+                            .track_focus(focus);
+                        in_memory_run::pressed(button, cx, move |s, w, c| {
+                            s.choose_port_default(DefaultChoice::Boolean(choice), w, c);
+                        })
+                    });
+                    fields.child(
+                        parts.field_group(
+                            "data-port-default-boolean",
+                            label,
+                            parts
+                                .segments("data-port-default-choices", label)
+                                .flex_wrap()
+                                .children(choices),
+                            Some(details.into()),
+                        ),
+                    )
+                }
+                None => fields.child(parts.note(details)),
+            })
     }
 
     pub(super) fn delete_port_button(

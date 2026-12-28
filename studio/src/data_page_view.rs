@@ -191,52 +191,53 @@ impl Studio {
             // Manage data saves the rendered opener as its return target.
             let mut return_focus = page.new.clone();
             return_focus.tab_stop = false;
-            return Some(root().child(
-                div()
-                    .id("data-new-fields")
-                    .debug_selector(|| "data-new-fields".into())
-                    .track_focus(&page.list_focus)
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(width >= COMPACT_LIST, |fields| fields.px_2())
-                    .py_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .min_w_0()
-                            .max_w(px(540.))
-                            .child(
-                                div()
-                                    .px_2()
-                                    .child(
-                                        parts
-                                            .heading(title)
-                                            .id("data-new-heading")
-                                            .track_focus(&return_focus)
-                                            .role(Role::Heading)
-                                            .aria_level(2)
-                                            .aria_label(title),
-                                    )
-                                    .child(parts.note(say(
-                                        locale,
-                                        "Name a value for steps to use. Select “I provide it” to make it an input.",
-                                        "Đặt tên cho giá trị dùng trong các bước. Chọn “Tôi nhập” để tạo đầu vào.",
-                                    )))
-                                    .child(
-                                        div().pt_3().font_weight(FontWeight::MEDIUM).child(say(
+            return Some(
+                root().child(
+                    div()
+                        .id("data-new-fields")
+                        .debug_selector(|| "data-new-fields".into())
+                        .track_focus(&page.list_focus)
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .when(width >= COMPACT_LIST, |fields| fields.px_2().py_3())
+                        .when(width < COMPACT_LIST, |fields| fields.py_2())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .min_w_0()
+                                .max_w(px(540.))
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .child(
+                                            parts
+                                                .heading(title)
+                                                .id("data-new-heading")
+                                                .track_focus(&return_focus)
+                                                .role(Role::Heading)
+                                                .aria_level(2)
+                                                .aria_label(title),
+                                        )
+                                        .child(parts.note(say(
                                             locale,
-                                            "Value name",
-                                            "Tên giá trị",
-                                        )),
-                                    ),
-                            )
-                            .child(form.when(width < COMPACT_LIST, |form| form.mx_0().px_1())),
-                    ),
-            ));
+                                            "Use in steps or select “I provide it” for an input.",
+                                            "Dùng trong bước hoặc chọn “Tôi nhập” để tạo đầu vào.",
+                                        )))
+                                        .child(
+                                            div()
+                                                .pt_1()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(say(locale, "Value name", "Tên giá trị")),
+                                        ),
+                                )
+                                .child(form.when(width < COMPACT_LIST, |form| form.mx_0().px_1())),
+                        ),
+                ),
+            );
         }
         let pane = |at: usize, id: &'static str| {
             div()

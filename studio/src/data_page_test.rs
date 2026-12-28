@@ -76,6 +76,15 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     settle(cx);
 }
 
+fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
+    click(cx, "data-port-type-select");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    settle(cx);
+    click(cx, selector);
+    assert!(cx.debug_bounds(selector).is_none());
+}
+
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
     cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
 }
@@ -1169,9 +1178,10 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         cx.update(|w, _| assert!(field.is_focused(w)));
         let panel = cx.debug_bounds("right-panel-content").unwrap();
         let apply = cx.debug_bounds("data-port-apply").unwrap();
-        let full_name = cx.debug_bounds("data-port-full-name").unwrap();
-        assert!(full_name.right() <= panel.right() && full_name.bottom() < apply.top());
-        assert!(full_name.size.height > px(metrics::CAPTION_LINE));
+        let name_field = cx.debug_bounds("data-port-name").unwrap();
+        assert!(name_field.right() <= panel.right());
+        assert!(cx.debug_bounds("data-port-full-name").is_none());
+        assert!(says(cx, name));
         assert!(apply.right() <= panel.right() && apply.bottom() <= panel.bottom());
         assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= panel.left());
         click(cx, "lower-results");
@@ -1307,7 +1317,7 @@ fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut Te
     assert!(says(cx, "Runs can ask for this value when a step uses it."));
     cx.simulate_input("Approved");
     settle(cx);
-    click(cx, "data-port-kind-4");
+    pick_port_kind(cx, "data-port-kind-4");
     click(cx, "data-port-apply");
     let input = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -1456,6 +1466,50 @@ fn data_page_port_name_history_stays_in_the_open_form(app: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut TestAppContext) {
+    for (extent, locale, label) in [
+        ((1440., 900.), Locale::En, "Value type"),
+        ((640., 480.), Locale::Vi, "Kiểu giá trị"),
+    ] {
+        let (studio, cx) = mount(app, extent);
+        studio.update_in(cx, |s, _, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-add-input");
+        cx.simulate_input("Delivery reference");
+        settle(cx);
+        assert!(says(cx, "ComboBox") && says(cx, label));
+        assert!(says(cx, "CheckBox"));
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        keys(cx, "tab");
+        let trigger = cx.update(|w, c| w.focused(c).unwrap());
+        keys(cx, "down");
+        assert!(cx.debug_bounds("data-port-kind-0").is_some());
+        assert!(says(cx, "MenuItemRadio"));
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+
+        keys(cx, "down down down down down enter");
+        assert!(cx.debug_bounds("data-port-kind-4").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+        click(cx, "data-port-apply");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let input = draft.document().variables().last().unwrap();
+            assert_eq!(input.name, "Delivery reference");
+            assert_eq!(input.ty, Scalar::Boolean);
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+    }
+}
+
+#[gpui::test]
 fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
     let (_, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
@@ -1463,7 +1517,7 @@ fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
     cx.simulate_input("Payload");
     settle(cx);
     for selector in ["data-port-kind-2", "data-port-kind-3"] {
-        click(cx, selector);
+        pick_port_kind(cx, selector);
         assert!(says(cx, "This type is unavailable in the Run input form."));
         assert!(!says(cx, "Required."));
     }
@@ -1478,39 +1532,29 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
 
     let (studio, cx) = mount(app, (640., 430.));
     click(cx, "lower-data");
-    for (name, kind, choice, text, value) in [
-        (
-            "Unset",
-            "data-port-kind-0",
-            "data-port-default-none",
-            "",
-            None,
-        ),
+    for (name, kind, text, value) in [
+        ("Unset", "data-port-kind-0", "", None),
         (
             "Blank",
             "data-port-kind-0",
-            "data-port-default-set",
             "",
             Some(SavedValue::Text(String::new())),
         ),
         (
             "Approved",
             "data-port-kind-4",
-            "data-port-default-no",
             "",
             Some(SavedValue::Boolean(false)),
         ),
         (
             "Count",
             "data-port-kind-5",
-            "data-port-default-set",
             "0",
             Some(SavedValue::Integer(0)),
         ),
         (
             "Due",
             "data-port-kind-6",
-            "data-port-default-set",
             "2028-02-29",
             Some(SavedValue::Date(Date::from_wire("2028-02-29").unwrap())),
         ),
@@ -1518,8 +1562,16 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
         click(cx, "data-add-input");
         cx.simulate_input(name);
         settle(cx);
-        click(cx, kind);
-        click(cx, choice);
+        pick_port_kind(cx, kind);
+        click(cx, "data-port-default-set");
+        if value.is_none() {
+            click(cx, "data-port-default-set");
+            assert!(cx.debug_bounds("data-port-default-value").is_none());
+        }
+        if kind == "data-port-kind-4" {
+            click(cx, "data-port-default-yes");
+            click(cx, "data-port-default-no");
+        }
         if !text.is_empty() {
             cx.simulate_input(text);
             settle(cx);
@@ -1563,7 +1615,7 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
     click(cx, "data-add-input");
     cx.simulate_input("Requested");
     settle(cx);
-    click(cx, "data-port-kind-5");
+    pick_port_kind(cx, "data-port-kind-5");
     click(cx, "data-port-default-set");
     click(cx, "data-port-apply");
     assert!(says(cx, "Enter a whole number, like 25."));
@@ -1579,7 +1631,7 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
         assert_eq!(draft.document().variables().len(), 4);
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    click(cx, "data-port-kind-3");
+    pick_port_kind(cx, "data-port-kind-3");
     assert!(cx.debug_bounds("data-port-default-value").is_none());
     click(cx, "data-port-apply");
     studio.read_with(cx, |s, _| {
