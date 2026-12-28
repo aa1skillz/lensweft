@@ -1,7 +1,7 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State, Surface};
-use gpui::{ContentMask, PromptButton, PromptLevel};
+use gpui::{AccessibleAction, ContentMask, PromptButton, PromptLevel};
 use herogpui_components::extend;
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
@@ -649,6 +649,23 @@ impl Studio {
             return;
         }
         let key = keystroke.key.as_str();
+        if matches!(key, "enter" | "space") {
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held {
+                if let Some(picker) = form
+                    .kind_picker
+                    .as_ref()
+                    .filter(|picker| picker.exit.is_none())
+                {
+                    let kind = form.port.kinds()[picker.cursor];
+                    self.choose_port_kind(kind, window, cx);
+                } else {
+                    self.open_port_kinds(window, cx);
+                }
+            }
+            return;
+        }
         let Some(picker) = form
             .kind_picker
             .as_mut()
@@ -666,12 +683,6 @@ impl Studio {
         let next = match key {
             "escape" => {
                 self.close_port_kinds(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            "enter" | "space" => {
-                self.choose_port_kind(kinds[cursor], window, cx);
-                window.prevent_default();
                 cx.stop_propagation();
                 return;
             }
@@ -768,6 +779,7 @@ impl Studio {
             .flex_none()
             .track_focus(&form.cancel);
         let error = form.refusal.map(|msg| locale.label(msg));
+        let kind_focus = form.kind_focus.clone();
         div()
             .id("data-port-form")
             .debug_selector(|| "data-port-form".into())
@@ -792,7 +804,11 @@ impl Studio {
                     extend::set_focus_visible(true, cx);
                 }
             })
-            .on_action(cx.listener(|s, _: &Submit, w, c| s.commit_add_port(w, c)))
+            .on_action(cx.listener(move |s, _: &Submit, w, c| {
+                if !kind_focus.is_focused(w) {
+                    s.commit_add_port(w, c);
+                }
+            }))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.cancel_add_port(w, c)))
             .child(
                 div()
@@ -882,6 +898,12 @@ impl Studio {
         let label = say(self.locale, "Value type", "Kiểu giá trị");
         let words = type_words(form.ty, self.locale);
         let open = form.kind_open();
+        let studio = cx.entity().downgrade();
+        let a11y_action = if open {
+            AccessibleAction::Collapse
+        } else {
+            AccessibleAction::Expand
+        };
         parts
             .choice_field(FIELD, label, words, open)
             .relative()
@@ -890,7 +912,7 @@ impl Studio {
             .when(form.kind_picker.is_none(), |field| {
                 field.tooltip(commands::tip(theme, words))
             })
-            .on_key_down(cx.listener(Self::port_kind_key))
+            .capture_key_down(cx.listener(Self::port_kind_key))
             .on_action(cx.listener(|s, _: &Tab, w, c| {
                 s.close_port_kinds(w, c);
                 c.propagate();
@@ -900,6 +922,15 @@ impl Studio {
                 c.propagate();
             }))
             .on_click(cx.listener(|s, _, w, c| s.open_port_kinds(w, c)))
+            .on_a11y_action(a11y_action, move |_, w, c| {
+                let _ = studio.update(c, |s, c| {
+                    if open {
+                        s.close_port_kinds(w, c);
+                    } else {
+                        s.open_port_kinds(w, c);
+                    }
+                });
+            })
             .when_some(form.kind_picker.as_ref(), |field, picker| {
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
                 let kinds = form.port.kinds();
