@@ -1161,7 +1161,10 @@ impl Studio {
             .child(self.run_list_foot(list, true, theme, cx).px_2().py_1())
             .child(
                 small(theme)(retention.into())
+                    .id("run-list-retention")
                     .debug_selector(|| "run-list-retention".into())
+                    .role(Role::Note)
+                    .aria_label(retention)
                     .px_2()
                     .pb_2()
                     .flex_none(),

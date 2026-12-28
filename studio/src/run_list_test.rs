@@ -343,13 +343,6 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         let storage = cx
             .debug_bounds("run-list-storage")
             .expect("run history settings");
-        assert!(says(
-            cx,
-            match locale {
-                Locale::En => "90 days",
-                Locale::Vi => "90 ngày",
-            }
-        ));
         for id in ["run-list-keep", "run-list-clear"] {
             let control = cx.debug_bounds(id).expect(id);
             assert_eq!(storage.intersect(&control), control, "{locale:?} {id}");
@@ -358,6 +351,13 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         settle(cx);
         let retention = cx.debug_bounds("run-list-retention").unwrap();
         assert_eq!(storage.intersect(&retention), retention, "{locale:?}");
+        assert!(says(
+            cx,
+            match locale {
+                Locale::En => "90 days",
+                Locale::Vi => "90 ngày",
+            }
+        ));
         cx.simulate_keystrokes("home");
         settle(cx);
         press(cx, "run-list-clear");
