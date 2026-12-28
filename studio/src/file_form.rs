@@ -2863,6 +2863,12 @@ struct FilterQueryPaint {
     identity: FocusHandle,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct SearchLayout {
+    viewport: gpui::Size<Pixels>,
+    overflow: Pixels,
+}
+
 struct DestinationFilter {
     target: SavedFilterTarget,
     has_earlier_outputs: bool,
@@ -2876,7 +2882,7 @@ struct DestinationFilter {
     browse_all: bool,
     page: usize,
     page_query: String,
-    search_aperture: Rc<Cell<Option<gpui::Size<Pixels>>>>,
+    search_layout: Rc<Cell<Option<SearchLayout>>>,
     page_controls: [FocusHandle; 2],
     browse_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -2936,7 +2942,7 @@ impl DestinationFilter {
                 }
                 if query != filter.page_query {
                     filter.page_query = query.to_owned();
-                    filter.search_aperture.set(None);
+                    filter.search_layout.set(None);
                     filter.reset_page(0, cx);
                 }
                 cx.notify();
@@ -2956,7 +2962,7 @@ impl DestinationFilter {
             browse_all: false,
             page: 0,
             page_query: String::new(),
-            search_aperture: Rc::default(),
+            search_layout: Rc::default(),
             page_controls: [cx.focus_handle(), cx.focus_handle()],
             browse_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -3138,8 +3144,8 @@ impl BindingForm {
             .borrow()
             .as_ref()
             .and_then(|request| (request.focus == *focus).then(|| request.token.clone()));
-        let aperture = search.map(|filter| filter.search_aperture.clone());
-        if token.is_none() && aperture.is_none() {
+        let layout = search.map(|filter| filter.search_layout.clone());
+        if token.is_none() && layout.is_none() {
             return None;
         }
         let focus = focus.clone();
@@ -3154,8 +3160,19 @@ impl BindingForm {
                     // Reveal search once on resize or a query edit. Wheel scrolling
                     // alone must still be able to move it outside the aperture.
                     let viewport = scroll.bounds();
-                    let resized = aperture.is_some_and(|last| {
-                        last.replace(Some(viewport.size)) != Some(viewport.size)
+                    let margin = if layout.is_some()
+                        && viewport.size.height >= bounds.size.height + px(8.)
+                    {
+                        px(4.)
+                    } else {
+                        px(0.)
+                    };
+                    let resized = layout.is_some_and(|last| {
+                        let current = SearchLayout {
+                            viewport: viewport.size,
+                            overflow: scroll.max_offset().y,
+                        };
+                        last.replace(Some(current)) != Some(current)
                     });
                     let token = match token {
                         Some(token) => token,
@@ -3169,10 +3186,10 @@ impl BindingForm {
                         }
                         None => return,
                     };
-                    let delta = if bounds.top() < viewport.top() {
-                        viewport.top() - bounds.top()
+                    let delta = if bounds.top() < viewport.top() + margin {
+                        viewport.top() + margin - bounds.top()
                     } else {
-                        (viewport.bottom() - bounds.bottom()).min(px(0.))
+                        (viewport.bottom() - margin - bounds.bottom()).min(px(0.))
                     };
                     let before = scroll.offset();
                     window.on_next_frame(move |w, _| {
