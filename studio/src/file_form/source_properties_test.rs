@@ -85,6 +85,7 @@ fn log_with_team(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestCo
         team.id.clone()
     });
     settle(cx);
+    click(cx, "right-properties-tab");
     (studio, cx, team)
 }
 
