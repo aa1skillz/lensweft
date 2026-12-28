@@ -2078,7 +2078,7 @@ mod tests {
         draw_condition_designer(test);
         assert!(studio.read_with(test, |s, _| s.data_open() && s.workbench.drawer.is_none()));
         assert_eq!(studio.read_with(test, snapshot), before);
-        assert!(test.debug_bounds("data-port-name").is_some());
+        assert!(test.debug_bounds("data-port-form").is_some());
         test.simulate_input(" draft");
         draw_condition_designer(test);
         click(test, "data-port-apply");
