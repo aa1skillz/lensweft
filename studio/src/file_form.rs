@@ -2866,7 +2866,7 @@ struct FilterQueryPaint {
 #[derive(Clone, Copy, PartialEq)]
 struct SearchLayout {
     viewport: gpui::Size<Pixels>,
-    overflow: Pixels,
+    top: Pixels,
 }
 
 struct DestinationFilter {
@@ -2942,7 +2942,16 @@ impl DestinationFilter {
                 }
                 if query != filter.page_query {
                     filter.page_query = query.to_owned();
-                    filter.search_layout.set(None);
+                    // A wheel scroll can put the whole search above the clip.
+                    // Return to its measured content position before filtering
+                    // changes the extent of the shared preview.
+                    if let Some(layout) = filter.search_layout.get() {
+                        let offset = form.scroll.offset();
+                        let top = (px(4.) - layout.top).clamp(-form.scroll.max_offset().y, px(0.));
+                        if offset.y < top {
+                            form.scroll.set_offset(point(offset.x, top));
+                        }
+                    }
                     filter.reset_page(0, cx);
                 }
                 cx.notify();
@@ -3157,7 +3166,7 @@ impl BindingForm {
                         return;
                     }
                     // The parent has resolved its scroll request before prepaint.
-                    // Reveal search once on resize or a query edit. Wheel scrolling
+                    // Reveal search once on reflow. Wheel scrolling
                     // alone must still be able to move it outside the aperture.
                     let viewport = scroll.bounds();
                     let margin = if layout.is_some()
@@ -3170,7 +3179,7 @@ impl BindingForm {
                     let resized = layout.is_some_and(|last| {
                         let current = SearchLayout {
                             viewport: viewport.size,
-                            overflow: scroll.max_offset().y,
+                            top: bounds.top() - viewport.top() - scroll.offset().y,
                         };
                         last.replace(Some(current)) != Some(current)
                     });
