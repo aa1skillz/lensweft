@@ -398,6 +398,9 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         let clear = cx.debug_bounds("run-list-clear").unwrap();
         assert_eq!(storage.intersect(&clear), clear, "{locale:?}");
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         settle(cx);
         let confirmation = cx.debug_bounds("run-list-storage").unwrap();
         let warning = cx.debug_bounds("run-list-question").unwrap();
