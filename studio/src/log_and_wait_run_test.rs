@@ -55,14 +55,18 @@ mod log_and_wait {
             cx.executor().advance_clock(Duration::from_millis(400));
             loop_draw(cx);
             assert_eq!(state(cx), (before, true, false));
-            let at = cx.debug_bounds(selector).unwrap().center();
-            if selector == "data-port-kind-0" {
+            let row = cx.debug_bounds(selector).unwrap();
+            let at = if selector == "data-port-kind-0" {
                 let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+                let overlap = row.intersect(&checkbox);
                 assert!(
-                    checkbox.contains(&at),
-                    "the Text option click at {at:?} should cover the checkbox at {checkbox:?}"
+                    overlap.size.width > px(0.) && overlap.size.height > px(0.),
+                    "the Text option at {row:?} should cover the checkbox at {checkbox:?}"
                 );
-            }
+                overlap.center()
+            } else {
+                row.center()
+            };
 
             cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
             assert_eq!(state(cx), (before, true, false), "press on {selector}");
@@ -117,19 +121,22 @@ mod log_and_wait {
         click_on(cx, "data-port-type-select");
         cx.executor().advance_clock(Duration::from_millis(400));
         loop_draw(cx);
-        let at = cx.debug_bounds("data-port-kind-0").unwrap().center();
+        let overlap = cx
+            .debug_bounds("data-port-kind-0")
+            .unwrap()
+            .intersect(&cx.debug_bounds("data-port-default-set").unwrap());
         assert!(
-            cx.debug_bounds("data-port-default-set")
-                .unwrap()
-                .contains(&at),
+            overlap.size.width > px(0.) && overlap.size.height > px(0.),
             "the Text row must overlap the default checkbox"
         );
 
         cx.simulate_keystrokes("escape");
         loop_draw(cx);
         assert_eq!(state(cx), (Scalar::Integer, false, false));
+        assert!(cx.debug_bounds("dropdown-menu").is_none());
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
         // Click the old row in the first closing frame, before advancing the clock.
-        cx.simulate_click(at, Default::default());
+        cx.simulate_click(overlap.center(), Default::default());
         loop_draw(cx);
         let after_click = state(cx);
 
@@ -170,6 +177,52 @@ mod log_and_wait {
             assert_eq!(draft.document().saved_value(&input.id), None);
             assert!(!draft.editor().can_undo());
         });
+    }
+
+    #[gpui::test]
+    fn data_type_popup_matches_its_field_and_leaves_the_footer_clear(app: &mut TestAppContext) {
+        for locale in [Locale::En, Locale::Vi] {
+            for extent in [(352., 480.), (640., 480.), (1440., 900.)] {
+                let (_, cx) = mount(
+                    app,
+                    json!([log("arrival", "Delivery queued")]),
+                    locale,
+                    extent,
+                );
+                if cx.debug_bounds("right-panel-tabs").is_none() {
+                    click_on(cx, "toggle-properties");
+                }
+                click_on(cx, "lower-data");
+                click_on(cx, "data-add-input");
+                cx.simulate_input(match locale {
+                    Locale::Vi => "Mã giao hàng",
+                    _ => "Delivery reference",
+                });
+                cx.simulate_keystrokes("tab down");
+                loop_draw(cx);
+
+                let fields = cx.debug_bounds("data-port-fields").unwrap();
+                let trigger = cx.debug_bounds("data-port-type-select").unwrap();
+                let popup = cx.debug_bounds("dropdown-menu").unwrap();
+                let apply = cx.debug_bounds("data-port-apply").unwrap();
+                assert_eq!(popup.left(), trigger.left(), "{locale:?}, {extent:?}");
+                assert_eq!(
+                    popup.size.width, trigger.size.width,
+                    "{locale:?}, {extent:?}"
+                );
+                assert_eq!(fields.intersect(&popup), popup, "{locale:?}, {extent:?}");
+                assert!(popup.bottom() < apply.top(), "{locale:?}, {extent:?}");
+                assert!(popup.contains(&cx.debug_bounds("data-port-kind-0").unwrap().center()));
+
+                cx.simulate_keystrokes("end");
+                loop_draw(cx);
+                assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+                cx.simulate_keystrokes("escape");
+                loop_draw(cx);
+                assert!(cx.debug_bounds("dropdown-menu").is_none());
+                assert!(cx.debug_bounds("data-port-form").is_some());
+            }
+        }
     }
 
     #[gpui::test]
