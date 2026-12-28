@@ -3,7 +3,7 @@
 //! `maintain_yielding` lets the coordinator serve waiting claims (and their worker
 //! steps) between maintenance steps instead of after the whole maintenance. The yield
 //! points are: after each rotation's phase A (temporary segment written) and phase B
-//! (renamed), after the promotions, and before each reclaim step after the first. None
+//! (sealed, not yet published), after promotions and between reclaim steps. None
 //! is inside a transaction or inside the lineage rotation. These tests check, against a
 //! twin store driven by the same scripted workload with plain `maintain` (work after the
 //! maintenance), that work done at every yield point keeps:
