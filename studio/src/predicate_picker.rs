@@ -4,15 +4,16 @@ use super::*;
 use crate::catalog::{Group, fold_search};
 use gpui::Subscription;
 use lensweft_editor::{
-    InsertionSlot, Scalar,
+    InsertionSlot, Scalar, Scope,
     workflow::{
         column_identity::{
             ColumnRef,
             authoring_provider::{
-                NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
-                PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets,
-                StagedPredicate, StagedSavedPredicate,
+                MetadataError, NativePredicateOperation, PredicateApplyIssue,
+                PredicateConsumerVisit, PredicateSavedStage, PredicateSchemaLease, PredicateStage,
+                PredicateTargets, StagedPredicate, StagedSavedPredicate,
             },
+            definable_table,
         },
         predicate::{
             PredicateAdvice, PredicateColumnClause, PredicateOperator, filter_authoring_fields,
@@ -59,6 +60,10 @@ const EMPTY_CONTAINS: Msg = Msg::Source(
 const REFUSED: Msg = Msg::Source(
     "The action could not be added with these rules and destinations. No change was saved.",
     "Không thể thêm thao tác với các quy tắc và đích này. Không lưu thay đổi.",
+);
+pub(super) const OUTPUT_COLUMNS_ROUTE: Msg = Msg::Source(
+    "Manage data → Output tables → Define columns",
+    "Quản lý dữ liệu → Bảng đầu ra → Định nghĩa cột",
 );
 // Exact lower also checks structural/escaped bytes during Stage.
 const MAX_RULE_TEXT_BYTES: usize = 4096;
@@ -355,26 +360,26 @@ fn error_advice(error: PredicateApplyIssue) -> Msg {
 }
 
 impl Studio {
+    fn predicate_search_available(&self, picker: &Picker, cx: &App) -> bool {
+        picker.searching()
+            && picker.action_preview.is_none()
+            && !picker.family_menu_open
+            && !picker.is_composing(cx)
+            && !self.file_busy
+            && self.settings.is_none()
+            && self.palette.is_none()
+            && self.property.is_none()
+            && self.typed_json_edit.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.debugger.is_none()
+            && self.test_panel.is_none()
+            && self.live_presentation.is_none()
+            && picker.filter.group.is_none_or(|group| group == Group::Data)
+    }
+
     fn predicate_offer(&self, step: Offered, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
-        if !picker.searching()
-            || picker.action_preview.is_some()
-            || picker.family_menu_open
-            || picker.is_composing(cx)
-            || self.file_busy
-            || self.settings.is_some()
-            || self.palette.is_some()
-            || self.property.is_some()
-            || self.typed_json_edit.is_some()
-            || self.variables.is_some()
-            || self.binding_lens.is_some()
-            || self.debugger.is_some()
-            || self.test_panel.is_some()
-            || self.live_presentation.is_some()
-            || picker
-                .filter
-                .group
-                .is_some_and(|group| group != Group::Data)
-        {
+        if !self.predicate_search_available(picker, cx) {
             return None;
         }
         let locale = picker.filter.locale;
@@ -413,6 +418,70 @@ impl Studio {
             eligible_destinations(draft, source, NativePredicateOperation::Validate)?;
         }
         self.table_offer(step, source.clone(), picker, cx)
+    }
+
+    /// Explain an absent option for a table already written at this insertion
+    /// point. The status has no activation handler or offer epoch.
+    fn predicate_columns_needed(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &App,
+    ) -> Option<Stateful<Div>> {
+        if picker.saved_table.is_some() || !self.predicate_search_available(picker, cx) {
+            return None;
+        }
+        let locale = picker.filter.locale;
+        let query = picker.value(cx).trim();
+        if fold_search(query).is_empty() || !OFFERED.iter().any(|step| step.found_by(query, locale))
+        {
+            return None;
+        }
+        let draft = self.document.editable()?;
+        let document = draft.document();
+        let attached = self
+            .tabular_metadata
+            .as_ref()
+            .filter(|a| a.pin.matches(self));
+        let prior = draft.editor().prior_tables(&picker.target.slot).ok()?;
+        let table = prior.into_iter().find(|id| {
+            document
+                .variables()
+                .iter()
+                .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
+                && definable_table(document, id)
+                && attached.is_none_or(|a| {
+                    matches!(
+                        a.attachment
+                            .describe_schema(document, &self.document_session, id),
+                        Err(MetadataError::SchemaUnavailable)
+                    )
+                })
+        })?;
+        // The offers area also hosts a table switcher when several sources
+        // have columns. Keep that control tied to actual action offers.
+        if attached.is_some() && self.readable_tables(picker).len() >= 2 {
+            return None;
+        }
+        let name = source_caption(draft, table)?;
+        let route = locale.label(OUTPUT_COLUMNS_ROUTE);
+        let title = locale.label(Msg::Source("Columns needed", "Cần định nghĩa cột"));
+        let words = match locale {
+            Locale::En => format!("No columns defined for “{name}”. Open Data → {route}."),
+            Locale::Vi => format!("Chưa định nghĩa cột cho “{name}”. Mở Dữ liệu → {route}."),
+        };
+        Some(
+            div()
+                .id("picker-columns-needed")
+                .debug_selector(|| "picker-columns-needed".into())
+                .role(Role::Status)
+                .aria_label(format!("{title}. {words}"))
+                .px_2()
+                .py_1()
+                .whitespace_normal()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(rgb(theme.muted)).child(words)),
+        )
     }
 
     fn table_offer(
@@ -469,7 +538,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        OFFERED
+        let mut buttons: Vec<_> = OFFERED
             .into_iter()
             .enumerate()
             .filter_map(|(index, step)| {
@@ -530,7 +599,11 @@ impl Studio {
                         })),
                 )
             })
-            .collect()
+            .collect();
+        if buttons.is_empty() {
+            buttons.extend(self.predicate_columns_needed(picker, theme, cx));
+        }
+        buttons
     }
 
     fn begin_native_predicate(
