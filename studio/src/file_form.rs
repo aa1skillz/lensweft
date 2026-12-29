@@ -534,6 +534,29 @@ pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
     saved_all::editable(draft)
 }
 
+/// Computed File Info paths available before the selected saved step.
+pub(super) fn saved_file_info_prior_paths(draft: &Draft) -> Vec<&Id> {
+    let (Some([path, _]), Some(node)) = (crate::catalog::file_info_v1_fields(), &draft.selected)
+    else {
+        return Vec::new();
+    };
+    let document = draft.document();
+    draft
+        .editor()
+        .prior_produced_text_sources(
+            lensweft_editor::PriorTextTarget::Saved {
+                workflow: document.id(),
+                revision: document.revision(),
+                node,
+            },
+            FILE_INFO_ID,
+            1,
+            path,
+            None,
+        )
+        .unwrap_or_default()
+}
+
 fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
     if saved_file_write_text_path::output_field_for_entry(entry)
         .is_some_and(|output| std::ptr::eq(output, field))

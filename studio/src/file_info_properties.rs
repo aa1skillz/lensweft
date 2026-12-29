@@ -60,12 +60,8 @@ fn saved(draft: &Draft) -> Option<(&Input, &Id)> {
     let (path, output) = fields()?;
     let variables = draft.document().variables();
     let binding = step.bindings().inputs.get(path.key)?;
-    match binding {
-        Input::FilePath(_) => {}
-        Input::Variable(id) => {
-            declared(variables, id, path)?;
-        }
-        _ => return None,
+    if !matches!(binding, Input::FilePath(_) | Input::Variable(_)) {
+        return None;
     }
     let destination = step.bindings().outputs.get(output.key)?;
     declared(variables, destination, output)?;
@@ -84,7 +80,12 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
         Input::Variable(id) => {
             let (field, _) = fields()?;
             let variables = draft.document().variables();
-            let source = declared(variables, id, field)?;
+            let source = declared(variables, id, field).or_else(|| {
+                file_form::saved_file_info_prior_paths(draft)
+                    .contains(&id)
+                    .then(|| variables.iter().find(|variable| &variable.id == id))
+                    .flatten()
+            })?;
             let scope = locale.label(match source.scope {
                 Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
                 Scope::Local => Msg::Source("Local", "Cục bộ"),
@@ -97,44 +98,48 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
     }
 }
 
-fn next_choice<'a>(variables: &'a [Variable], selected: Option<&Id>) -> Option<&'a Variable> {
-    step_path(variables, selected, ChoiceStep::Next)
+fn path_choices(draft: &Draft) -> Vec<&Variable> {
+    let Some((path, _)) = fields() else {
+        return Vec::new();
+    };
+    let earlier: std::collections::HashSet<_> = file_form::saved_file_info_prior_paths(draft)
+        .into_iter()
+        .collect();
+    draft
+        .document()
+        .variables()
+        .iter()
+        .filter(|variable| {
+            variable.validate_reference(path).is_ok() || earlier.contains(&variable.id)
+        })
+        .collect()
+}
+
+fn next_choice<'a>(choices: &[&'a Variable], selected: Option<&Id>) -> Option<&'a Variable> {
+    step_path(choices, selected, ChoiceStep::Next)
 }
 
 fn step_path<'a>(
-    variables: &'a [Variable],
+    choices: &[&'a Variable],
     selected: Option<&Id>,
     step: ChoiceStep,
 ) -> Option<&'a Variable> {
-    let (path, _) = fields()?;
-    let position = if let Some(selected) = selected {
-        // A retired or ambiguous selection must never become a different ID.
-        declared(variables, selected, path)?;
-        Some(
-            variables
+    let position = match selected {
+        // A retired selection must never become a different ID.
+        Some(selected) => Some(
+            choices
                 .iter()
                 .position(|variable| &variable.id == selected)?,
-        )
-    } else {
-        None
-    };
-    let eligible = |variable: &&Variable| {
-        variable.validate_reference(path).is_ok()
-            && declared(variables, &variable.id, path).is_some()
+        ),
+        None => None,
     };
     match (step, position) {
-        (ChoiceStep::Next, Some(i)) => variables[i + 1..]
-            .iter()
-            .chain(&variables[..i])
-            .find(eligible),
-        (ChoiceStep::Previous, Some(i)) => variables[..i]
-            .iter()
-            .rev()
-            .chain(variables[i + 1..].iter().rev())
-            .find(eligible),
-        (ChoiceStep::Next | ChoiceStep::First, _) => variables.iter().find(eligible),
-        (ChoiceStep::Previous | ChoiceStep::Last, _) => variables.iter().rev().find(eligible),
+        (ChoiceStep::Next, Some(i)) => choices.get(i + 1).or_else(|| choices[..i].first()),
+        (ChoiceStep::Previous, Some(i)) => choices[..i].last().or_else(|| choices[i + 1..].last()),
+        (ChoiceStep::Next | ChoiceStep::First, _) => choices.first(),
+        (ChoiceStep::Previous | ChoiceStep::Last, _) => choices.last(),
     }
+    .copied()
 }
 
 // Shared physical directional keys; the caller still owns the exact field.
@@ -266,12 +271,13 @@ impl Edit {
         }
     }
 
-    fn staged(&self, value: &str, variables: &[Variable]) -> Option<Input> {
+    fn staged(&self, value: &str, draft: &Draft) -> Option<Input> {
         if self.variable {
-            let (path, _) = fields()?;
             let selected = self.selected.as_ref()?;
-            declared(variables, selected, path)?;
-            Some(Input::Variable(selected.clone()))
+            path_choices(draft)
+                .iter()
+                .any(|variable| &variable.id == selected)
+                .then(|| Input::Variable(selected.clone()))
         } else {
             // Never use trim's result as the value. A legacy blank can be kept
             // only when its saved variant and every byte are unchanged.
@@ -383,11 +389,7 @@ impl Studio {
             state.variable_focus.clone()
         } else if variable {
             if next_choice(
-                self.document
-                    .editable()
-                    .expect("checked")
-                    .document()
-                    .variables(),
+                &path_choices(self.document.editable().expect("checked")),
                 state.selected.as_ref(),
             )
             .is_some()
@@ -437,7 +439,7 @@ impl Studio {
         if !pin.matches(&self.document_session, draft) {
             return;
         }
-        let variables = draft.document().variables();
+        let choices = path_choices(draft);
         let edit = self.property.as_mut().expect("checked");
         let state = edit.file_info.as_mut().expect("checked");
         if edit.input.read(cx).is_composing() || state.record.is_some() {
@@ -447,23 +449,23 @@ impl Studio {
             if !state.variable {
                 return;
             }
-            let Some(next) = step_path(variables, state.selected.as_ref(), step)
+            let Some(next) = step_path(&choices, state.selected.as_ref(), step)
                 .filter(|next| Some(&next.id) != state.selected.as_ref())
             else {
                 return;
             };
             state.selected = Some(next.id.clone());
-            if next_choice(variables, state.selected.as_ref()).is_none() {
+            if next_choice(&choices, state.selected.as_ref()).is_none() {
                 window.focus(&state.mode_focus, cx);
             }
         } else {
-            if !state.variable && next_choice(variables, None).is_none() {
+            if !state.variable && next_choice(&choices, None).is_none() {
                 return;
             }
             state.variable = !state.variable;
             if state.variable
                 && let Some(id) = &state.selected
-                && fields().is_some_and(|(path, _)| declared(variables, id, path).is_none())
+                && !choices.iter().any(|variable| &variable.id == id)
             {
                 state.selected = None;
             }
@@ -572,9 +574,7 @@ impl Studio {
             }
         } else if apply {
             let draft = self.document.editable_mut().expect("checked");
-            let Some(value) =
-                state.staged(edit.input.read(cx).value(), draft.document().variables())
-            else {
+            let Some(value) = state.staged(edit.input.read(cx).value(), draft) else {
                 edit.error = Some(self.locale.label(Msg::BindingUnavailable));
                 let input = edit.input.focus_handle(cx);
                 window.focus(state.path_retry_focus(&input, &edit.cancel, window), cx);
@@ -741,7 +741,7 @@ impl Studio {
             if state.record.is_some() {
                 return Some(self.file_info_record_editor(edit, state, draft, theme, cx));
             }
-            let vars = draft.document().variables();
+            let choices = path_choices(draft);
             let mode = self.locale.label(if state.variable {
                 Msg::FormVariable
             } else {
@@ -749,7 +749,7 @@ impl Studio {
             });
             let mode_pin = state.pin.clone();
             let mut body = div().flex().flex_col().gap_2().key_context("MessageEditor");
-            if state.variable || next_choice(vars, None).is_some() {
+            if state.variable || next_choice(&choices, None).is_some() {
                 body = body.child(
                     // Like the existing reference choice, a mode click owns
                     // one native key release; held input must not toggle it.
@@ -767,15 +767,15 @@ impl Studio {
             if !state.variable {
                 body = body.child(edit.input.clone());
             } else {
-                let selected = state.selected.as_ref().and_then(|id| {
-                    let (path, _) = fields()?;
-                    declared(vars, id, path)
-                });
+                let selected = state
+                    .selected
+                    .as_ref()
+                    .and_then(|id| choices.iter().find(|variable| &variable.id == id).copied());
                 let caption = selected.map_or_else(
                     || mode.to_owned(),
                     |v| format!("{} · {}", v.name, v.id.as_str()),
                 );
-                if next_choice(vars, state.selected.as_ref()).is_some() {
+                if next_choice(&choices, state.selected.as_ref()).is_some() {
                     let choose_pin = state.pin.clone();
                     let key_pin = state.pin.clone();
                     // Let the native button consume one press/release. The
