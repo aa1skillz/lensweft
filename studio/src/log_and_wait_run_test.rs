@@ -38,6 +38,116 @@ mod log_and_wait {
     }
 
     #[gpui::test]
+    fn data_type_activation_never_submits_or_repeats(app: &mut TestAppContext) {
+        let mut observed = Vec::new();
+        for key in ["enter", "space"] {
+            let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+            if cx.debug_bounds("right-panel-tabs").is_none() {
+                click_on(cx, "toggle-properties");
+            }
+            click_on(cx, "lower-data");
+            click_on(cx, "data-add-input");
+            cx.simulate_input("Order count");
+            cx.simulate_keystrokes("tab");
+            loop_draw(cx);
+
+            let observe = |cx: &mut VisualTestContext| {
+                let open = cx.debug_bounds("dropdown-menu").is_some();
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    (
+                        open,
+                        draft.document().variables().len(),
+                        draft.editor().undo_depth(),
+                    )
+                })
+            };
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            let down = |cx: &mut VisualTestContext, is_held| {
+                cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                loop_draw(cx);
+            };
+            down(cx, false);
+            let pressed = observe(cx);
+            down(cx, true);
+            let repeated = observe(cx);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            loop_draw(cx);
+            let released = observe(cx);
+            observed.push((key, [pressed, repeated, released]));
+            if !released.0 {
+                continue;
+            }
+
+            cx.simulate_keystrokes("end up");
+            down(cx, false);
+            assert_eq!(observe(cx), (false, 0, 0));
+            down(cx, true);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: keystroke.clone(),
+            });
+            loop_draw(cx);
+            assert_eq!(observe(cx), (false, 0, 0));
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+                (Scalar::Integer, false, false)
+            );
+            click_on(cx, "data-port-apply");
+            assert_eq!(observe(cx), (false, 1, 1));
+        }
+        assert_eq!(
+            observed,
+            [("enter", [(true, 0, 0); 3]), ("space", [(true, 0, 0); 3])]
+        );
+    }
+
+    #[gpui::test]
+    fn data_type_combobox_exposes_expand_and_collapse(app: &mut TestAppContext) {
+        let (_, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+        cx.simulate_accessibility_activation();
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Order count");
+        cx.simulate_keystrokes("tab");
+        for (keys, expanded, action) in [
+            ("", false, "Expand"),
+            ("enter", true, "Collapse"),
+            ("escape", false, "Expand"),
+        ] {
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(keys);
+            }
+            loop_draw(cx);
+            let tree: Wire =
+                cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+            let choice = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"])
+                .find(|aria| aria["role"] == "ComboBox" && aria["label"] == "Value type")
+                .expect("the Value type field should be exposed as a ComboBox");
+            assert_eq!(choice["expanded"], expanded);
+            assert!(
+                choice["on_action"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == action)
+            );
+        }
+    }
+
+    #[gpui::test]
     fn mouse_picking_a_data_input_type_keeps_the_default_unset(app: &mut TestAppContext) {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
         if cx.debug_bounds("right-panel-tabs").is_none() {
@@ -55,14 +165,18 @@ mod log_and_wait {
             cx.executor().advance_clock(Duration::from_millis(400));
             loop_draw(cx);
             assert_eq!(state(cx), (before, true, false));
-            let at = cx.debug_bounds(selector).unwrap().center();
-            if selector == "data-port-kind-0" {
+            let row = cx.debug_bounds(selector).unwrap();
+            let at = if selector == "data-port-kind-0" {
                 let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+                let overlap = row.intersect(&checkbox);
                 assert!(
-                    checkbox.contains(&at),
-                    "the Text option click at {at:?} should cover the checkbox at {checkbox:?}"
+                    overlap.size.width > px(0.) && overlap.size.height > px(0.),
+                    "the Text option at {row:?} should cover the checkbox at {checkbox:?}"
                 );
-            }
+                overlap.center()
+            } else {
+                row.center()
+            };
 
             cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
             assert_eq!(state(cx), (before, true, false), "press on {selector}");
@@ -94,6 +208,313 @@ mod log_and_wait {
             assert_eq!(draft.document().saved_value(&input.id), None);
             assert_eq!(draft.editor().undo_depth(), 1);
         });
+    }
+
+    #[gpui::test]
+    fn dismissed_data_type_rows_cannot_change_the_input_or_set_a_default(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Order count");
+        cx.simulate_keystrokes("tab down");
+        loop_draw(cx);
+        cx.simulate_keystrokes("end up enter");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+
+        let state =
+            |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
+        assert_eq!(state(cx), (Scalar::Integer, false, false));
+        click_on(cx, "data-port-type-select");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        let overlap = cx
+            .debug_bounds("data-port-kind-0")
+            .unwrap()
+            .intersect(&cx.debug_bounds("data-port-default-set").unwrap());
+        assert!(
+            overlap.size.width > px(0.) && overlap.size.height > px(0.),
+            "the Text row must overlap the default checkbox"
+        );
+
+        cx.simulate_keystrokes("escape");
+        loop_draw(cx);
+        assert_eq!(state(cx), (Scalar::Integer, false, false));
+        assert!(cx.debug_bounds("dropdown-menu").is_none());
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        // Click the old row in the first closing frame, before advancing the clock.
+        cx.simulate_click(overlap.center(), Default::default());
+        loop_draw(cx);
+        let after_click = state(cx);
+
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        click_on(cx, "data-port-apply");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let [input] = draft.document().variables() else {
+                panic!("the dismissed picker must leave a committable input: {after_click:?}");
+            };
+            assert_eq!(
+                (
+                    after_click,
+                    input.ty,
+                    draft.document().saved_value(&input.id)
+                ),
+                ((Scalar::Integer, false, false), Scalar::Integer, None)
+            );
+            assert_eq!((&*input.name, input.scope), ("Order count", Scope::Input));
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order-count.lwflow");
+        cx.simulate_keystrokes("ctrl-shift-s");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        loop_draw(cx);
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        loop_draw(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let [input] = draft.document().variables() else {
+                panic!("the reopened workflow must declare one input");
+            };
+            assert_eq!(draft.path(), Some(path.canonicalize().unwrap().as_path()));
+            assert_eq!(input.ty, Scalar::Integer);
+            assert_eq!(draft.document().saved_value(&input.id), None);
+            assert!(!draft.editor().can_undo());
+        });
+    }
+
+    #[gpui::test]
+    fn data_type_popup_matches_its_field_and_leaves_the_footer_clear(app: &mut TestAppContext) {
+        for locale in [Locale::En, Locale::Vi] {
+            for extent in [(352., 480.), (640., 480.), (1440., 900.)] {
+                let (_, cx) = mount(
+                    app,
+                    json!([log("arrival", "Delivery queued")]),
+                    locale,
+                    extent,
+                );
+                if cx.debug_bounds("right-panel-tabs").is_none() {
+                    click_on(cx, "toggle-properties");
+                }
+                click_on(cx, "lower-data");
+                click_on(cx, "data-add-input");
+                cx.simulate_input(match locale {
+                    Locale::Vi => "Mã giao hàng",
+                    _ => "Delivery reference",
+                });
+                cx.simulate_keystrokes("tab down");
+                loop_draw(cx);
+
+                let fields = cx.debug_bounds("data-port-fields").unwrap();
+                let trigger = cx.debug_bounds("data-port-type-select").unwrap();
+                let popup = cx.debug_bounds("dropdown-menu").unwrap();
+                let apply = cx.debug_bounds("data-port-apply").unwrap();
+                assert_eq!(popup.left(), trigger.left(), "{locale:?}, {extent:?}");
+                assert_eq!(
+                    popup.size.width, trigger.size.width,
+                    "{locale:?}, {extent:?}"
+                );
+                assert_eq!(fields.intersect(&popup), popup, "{locale:?}, {extent:?}");
+                assert!(popup.bottom() < apply.top(), "{locale:?}, {extent:?}");
+                assert!(popup.contains(&cx.debug_bounds("data-port-kind-0").unwrap().center()));
+
+                cx.simulate_keystrokes("end");
+                loop_draw(cx);
+                assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+                cx.simulate_keystrokes("escape");
+                loop_draw(cx);
+                assert!(cx.debug_bounds("dropdown-menu").is_none());
+                assert!(cx.debug_bounds("data-port-form").is_some());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn narrow_data_input_keeps_the_default_checkbox_reachable(app: &mut TestAppContext) {
+        for (locale, name, boolean, default_label) in [
+            (
+                Locale::En,
+                "Order confirmed",
+                "Yes or no",
+                "Set default for input",
+            ),
+            (
+                Locale::Vi,
+                "Đã xác nhận",
+                "Có hoặc không",
+                "Đặt mặc định cho đầu vào",
+            ),
+        ] {
+            let (studio, cx) = mount(
+                app,
+                json!([log("arrival", "Delivery queued")]),
+                locale,
+                (352., 480.),
+            );
+            cx.simulate_accessibility_activation();
+            if cx.debug_bounds("right-panel-tabs").is_none() {
+                click_on(cx, "toggle-properties");
+            }
+            click_on(cx, "lower-data");
+            click_on(cx, "data-add-input");
+            cx.simulate_input(name);
+            loop_draw(cx);
+            let heading = cx.debug_bounds("data-port-heading").unwrap();
+            assert!(heading.size.height <= px(metrics::TITLE_LINE), "{locale:?}");
+
+            cx.simulate_keystrokes("tab down home down down down down enter");
+            cx.executor().advance_clock(Duration::from_millis(400));
+            loop_draw(cx);
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+                (Scalar::Boolean, false, false)
+            );
+
+            cx.simulate_keystrokes("enter");
+            loop_draw(cx);
+            let popup = cx.debug_bounds("dropdown-menu").unwrap();
+            let selected = cx.debug_bounds("data-port-kind-4").unwrap();
+            assert_eq!(popup.intersect(&selected), selected, "{locale:?}");
+            let tree: Wire =
+                cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+            let mut aria = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"]);
+            assert!(
+                aria.clone()
+                    .any(|a| a["role"] == "ComboBox" && a["value"] == boolean)
+            );
+            assert!(
+                aria.clone()
+                    .any(|a| a["role"] == "MenuItemRadio" && a["label"] == boolean)
+            );
+            assert!(aria.any(|a| a["role"] == "CheckBox" && a["label"] == default_label));
+
+            cx.simulate_keystrokes("escape");
+            cx.executor().advance_clock(Duration::from_millis(400));
+            loop_draw(cx);
+            let fields = cx.debug_bounds("data-port-fields").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: fields.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-280.))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            loop_draw(cx);
+            let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+            let field = cx.debug_bounds("data-port-type-select").unwrap();
+            assert_eq!(fields.intersect(&checkbox), checkbox, "{locale:?}");
+            assert!(checkbox.right() <= field.right(), "{locale:?}");
+            assert!(fields.bottom() <= cx.debug_bounds("data-port-apply").unwrap().top());
+
+            click_on(cx, "data-port-default-set");
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+                (Scalar::Boolean, false, true)
+            );
+            click_on(cx, "data-port-default-set");
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.add_port_type_test_state(),
+                    (Scalar::Boolean, false, false)
+                );
+                let draft = s.document.editable().unwrap();
+                assert!(draft.document().variables().is_empty());
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+            click_on(cx, "data-port-apply");
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let [input] = draft.document().variables() else {
+                    panic!("Add must create exactly one workflow input");
+                };
+                assert_eq!(
+                    (&*input.name, input.scope, input.ty),
+                    (name, Scope::Input, Scalar::Boolean)
+                );
+                assert_eq!(draft.document().saved_value(&input.id), None);
+                assert_eq!(draft.editor().undo_depth(), 1);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn compact_data_type_popup_stays_inside_the_form(app: &mut TestAppContext) {
+        let (studio, cx) = mount(
+            app,
+            json!([log("arrival", "Delivery queued")]),
+            Locale::Vi,
+            (640., 480.),
+        );
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click_on(cx, "toggle-properties");
+        }
+        click_on(cx, "lower-data");
+        click_on(cx, "data-add-input");
+        cx.simulate_input("Mã giao hàng");
+        cx.simulate_keystrokes("tab down");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+
+        let form = cx.debug_bounds("data-port-form").unwrap();
+        let popup = cx.debug_bounds("dropdown-menu").unwrap();
+        assert_eq!(
+            form.intersect(&popup),
+            popup,
+            "popup {popup:?}, form {form:?}"
+        );
+
+        cx.simulate_keystrokes("end");
+        loop_draw(cx);
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+        cx.simulate_resize(size(px(640.), px(380.)));
+        loop_draw(cx);
+        let form = cx.debug_bounds("data-port-form").unwrap();
+        let popup = cx.debug_bounds("dropdown-menu").unwrap();
+        assert_eq!(form.intersect(&popup), popup);
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+        cx.simulate_keystrokes("home");
+        loop_draw(cx);
+        let first = cx.debug_bounds("data-port-kind-0").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: popup.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        loop_draw(cx);
+        assert!(cx.debug_bounds("data-port-kind-0").unwrap().top() < first.top());
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
+        cx.simulate_keystrokes("home");
+        loop_draw(cx);
+        assert!(popup.contains(&cx.debug_bounds("data-port-kind-0").unwrap().center()));
+
+        let dismiss = cx.debug_bounds("data-port-cancel").unwrap().center();
+        assert!(!popup.contains(&dismiss));
+        click_on(cx, "data-port-cancel");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        assert!(cx.debug_bounds("dropdown-menu").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.simulate_keystrokes("down end enter");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        loop_draw(cx);
+        assert!(cx.debug_bounds("dropdown-menu").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+            (Scalar::Date, false, false)
+        );
     }
 
     #[gpui::test]

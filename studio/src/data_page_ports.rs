@@ -1,12 +1,15 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
-use crate::ui::parts::{Button, Density, Parts, State};
-use gpui::{PromptButton, PromptLevel};
-use herogpui_components::{Dropdown, DropdownPlacement, MenuItem, SelectionMode, extend};
+use crate::ui::parts::{Button, Density, Parts, State, Surface};
+use gpui::{AccessibleAction, ContentMask, PromptButton, PromptLevel};
+use herogpui_components::extend;
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use view::say;
+
+const NARROW_PORT_FORM: f32 = 240.;
 
 const OUTPUT_TYPES: &[Scalar] = &[
     Scalar::Text,
@@ -94,14 +97,28 @@ pub(super) struct AddPort {
     last_focus: FocusHandle,
     scroll: ScrollHandle,
     kind_focus: FocusHandle,
-    kind_open: bool,
+    kind_picker: Option<KindPicker>,
     apply: FocusHandle,
     cancel: FocusHandle,
 }
 
+struct KindPicker {
+    cursor: usize,
+    scroll: ScrollHandle,
+    search: String,
+    last_key: Option<Instant>,
+    exit: Option<Task<()>>,
+}
+
 impl AddPort {
+    fn kind_open(&self) -> bool {
+        self.kind_picker
+            .as_ref()
+            .is_some_and(|picker| picker.exit.is_none())
+    }
+
     pub(super) fn remember_focus(&mut self, window: &Window, cx: &App) {
-        if self.kind_open {
+        if self.kind_open() {
             self.last_focus = self.kind_focus.clone();
         } else if self.group.contains_focused(window, cx)
             && let Some(focus) = window.focused(cx)
@@ -232,7 +249,7 @@ impl Studio {
             .as_ref()
             .and_then(|page| page.port_form.as_ref())
             .expect("the Data port form should be open");
-        (form.ty, form.kind_open, form.default.is_some())
+        (form.ty, form.kind_open(), form.default.is_some())
     }
 
     pub(super) fn add_port_button(
@@ -313,7 +330,7 @@ impl Studio {
             last_focus: focus.clone(),
             scroll: ScrollHandle::new(),
             kind_focus: stop(),
-            kind_open: false,
+            kind_picker: None,
             apply: stop(),
             cancel: stop(),
         });
@@ -407,14 +424,11 @@ impl Studio {
         let Some(page) = self.data.0.as_mut() else {
             return;
         };
-        // Studio's Escape binding can dispatch before the Hero menu sees the
-        // raw key. Close the active choice first and leave the draft in place.
+        // The first Escape closes the choices and leaves the draft in place.
         if let Some(form) = &mut page.port_form
-            && form.kind_open
+            && form.kind_open()
         {
-            form.kind_open = false;
-            window.focus(&form.kind_focus, cx);
-            cx.notify();
+            self.close_port_kinds(window, cx);
         } else if let Some(form) = page.port_form.take() {
             window.focus(&page.add_ports[form.port.index()], cx);
             cx.notify();
@@ -430,7 +444,7 @@ impl Studio {
         else {
             return;
         };
-        if form.kind_open || self.blocked(cx) || form.name.input.read(cx).is_composing() {
+        if form.kind_open() || self.blocked(cx) || form.name.input.read(cx).is_composing() {
             return;
         }
         if !form.pin.same_steps(self) {
@@ -534,6 +548,183 @@ impl Studio {
         cx.notify();
     }
 
+    fn open_port_kinds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self
+            .data
+            .0
+            .as_mut()
+            .and_then(|page| page.port_form.as_mut())
+            .filter(|form| !form.kind_open())
+        else {
+            return;
+        };
+        let cursor = form
+            .port
+            .kinds()
+            .iter()
+            .position(|&kind| kind == form.ty)
+            .unwrap_or(0);
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(cursor);
+        form.kind_picker = Some(KindPicker {
+            cursor,
+            scroll,
+            search: String::new(),
+            last_key: None,
+            exit: None,
+        });
+        window.focus(&form.kind_focus, cx);
+        cx.notify();
+    }
+
+    fn close_port_kinds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self
+            .data
+            .0
+            .as_mut()
+            .and_then(|page| page.port_form.as_mut())
+        else {
+            return;
+        };
+        let Some(picker) = form
+            .kind_picker
+            .as_mut()
+            .filter(|picker| picker.exit.is_none())
+        else {
+            return;
+        };
+        window.focus(&form.kind_focus, cx);
+        if cx.reduce_motion() {
+            form.kind_picker = None;
+        } else {
+            // Keep the hitbox through the closing frame so clicks cannot reach the form.
+            let focus = form.kind_focus.clone();
+            picker.exit = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(form) = this
+                        .data
+                        .0
+                        .as_mut()
+                        .and_then(|page| page.port_form.as_mut())
+                        && form.kind_focus == focus
+                    {
+                        form.kind_picker = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn choose_port_kind(&mut self, kind: Scalar, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self
+            .data
+            .0
+            .as_mut()
+            .and_then(|page| page.port_form.as_mut())
+            && form.kind_open()
+        {
+            if form.ty != kind {
+                form.ty = kind;
+                form.default = None;
+                form.default_refusal = None;
+            }
+            self.close_port_kinds(window, cx);
+        }
+    }
+
+    fn port_kind_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self
+            .data
+            .0
+            .as_mut()
+            .and_then(|page| page.port_form.as_mut())
+        else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
+            return;
+        }
+        let key = keystroke.key.as_str();
+        if matches!(key, "enter" | "space") {
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held {
+                if let Some(picker) = form
+                    .kind_picker
+                    .as_ref()
+                    .filter(|picker| picker.exit.is_none())
+                {
+                    let kind = form.port.kinds()[picker.cursor];
+                    self.choose_port_kind(kind, window, cx);
+                } else {
+                    self.open_port_kinds(window, cx);
+                }
+            }
+            return;
+        }
+        let Some(picker) = form
+            .kind_picker
+            .as_mut()
+            .filter(|picker| picker.exit.is_none())
+        else {
+            if matches!(key, "up" | "down") {
+                self.open_port_kinds(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        };
+        let kinds = form.port.kinds();
+        let last = kinds.len() - 1;
+        let cursor = picker.cursor;
+        let next = match key {
+            "escape" => {
+                self.close_port_kinds(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "up" => cursor.saturating_sub(1),
+            "down" => (cursor + 1).min(last),
+            "home" | "pageup" => 0,
+            "end" | "pagedown" => last,
+            _ => {
+                let Some(text) = keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|s| s.chars().any(char::is_alphabetic))
+                else {
+                    return;
+                };
+                let now = Instant::now();
+                if picker
+                    .last_key
+                    .is_none_or(|at| now.duration_since(at) > Duration::from_millis(700))
+                {
+                    picker.search.clear();
+                }
+                picker.last_key = Some(now);
+                picker.search.push_str(&text.to_lowercase());
+                (0..kinds.len())
+                    .map(|offset| (cursor + offset + 1) % kinds.len())
+                    .find(|&index| {
+                        type_words(kinds[index], self.locale)
+                            .to_lowercase()
+                            .starts_with(&picker.search)
+                    })
+                    .unwrap_or(cursor)
+            }
+        };
+        picker.cursor = next;
+        picker.scroll.scroll_to_item(next);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
     pub(super) fn add_port_view(
         &self,
         form: &AddPort,
@@ -544,9 +735,12 @@ impl Studio {
         let locale = self.locale;
         let p = Parts::new(theme, Density::Compact);
         let label = form.port.name_label(locale);
-        let heading = match form.port {
-            Port::Input => say(locale, "New workflow input", "Đầu vào mới của quy trình"),
-            Port::Output => say(locale, "New workflow output", "Đầu ra mới của quy trình"),
+        let narrow = width < NARROW_PORT_FORM;
+        let heading = match (form.port, narrow) {
+            (Port::Input, true) => say(locale, "New input", "Đầu vào mới"),
+            (Port::Output, true) => say(locale, "New output", "Đầu ra mới"),
+            (Port::Input, false) => say(locale, "New workflow input", "Đầu vào mới của quy trình"),
+            (Port::Output, false) => say(locale, "New workflow output", "Đầu ra mới của quy trình"),
         };
         let purpose = match form.port {
             Port::Input => say(
@@ -590,6 +784,7 @@ impl Studio {
             .flex_none()
             .track_focus(&form.cancel);
         let error = form.refusal.map(|msg| locale.label(msg));
+        let kind_focus = form.kind_focus.clone();
         div()
             .id("data-port-form")
             .debug_selector(|| "data-port-form".into())
@@ -604,8 +799,7 @@ impl Studio {
             .min_w_0()
             .flex()
             .flex_col()
-            // Parts uses GPUI's focus state. The floating Hero menu has a
-            // separate modality flag for the row under the keyboard cursor.
+            // Keep the type field's focus ring in sync with keyboard modality.
             .capture_any_mouse_down(|_, _, cx| extend::set_focus_visible(false, cx))
             .capture_key_down(|event, _, cx| {
                 if matches!(
@@ -615,7 +809,11 @@ impl Studio {
                     extend::set_focus_visible(true, cx);
                 }
             })
-            .on_action(cx.listener(|s, _: &Submit, w, c| s.commit_add_port(w, c)))
+            .on_action(cx.listener(move |s, _: &Submit, w, c| {
+                if !kind_focus.is_focused(w) {
+                    s.commit_add_port(w, c);
+                }
+            }))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.cancel_add_port(w, c)))
             .child(
                 div()
@@ -626,7 +824,11 @@ impl Studio {
                     .min_w_0()
                     .overflow_y_scroll()
                     .track_scroll(&form.scroll)
-                    .px_4()
+                    .px(px(if narrow {
+                        metrics::SPACE_8
+                    } else {
+                        metrics::SPACE_16
+                    }))
                     .py_3()
                     .child(
                         p.fields()
@@ -642,6 +844,11 @@ impl Studio {
                                         p.heading(heading)
                                             .id("data-port-heading")
                                             .debug_selector(|| "data-port-heading".into())
+                                            .when(narrow, |heading| {
+                                                heading
+                                                    .text_size(px(metrics::TITLE))
+                                                    .line_height(px(metrics::TITLE_LINE))
+                                            })
                                             .role(Role::Heading)
                                             .aria_level(2)
                                             .aria_label(heading),
@@ -662,7 +869,7 @@ impl Studio {
                                 p.field_group(
                                     "data-port-type",
                                     say(locale, "Value type", "Kiểu giá trị"),
-                                    self.add_port_type_view(form, p, theme, cx),
+                                    self.add_port_type_view(form, p, theme, width, cx),
                                     (matches!(form.port, Port::Input)
                                         && !SavedValue::TYPES.contains(&form.ty))
                                     .then(|| details.into()),
@@ -672,7 +879,9 @@ impl Studio {
                                 matches!(form.port, Port::Input)
                                     && SavedValue::TYPES.contains(&form.ty),
                                 |fields| {
-                                    fields.child(self.add_port_default_view(form, p, details, cx))
+                                    fields.child(
+                                        self.add_port_default_view(form, p, details, narrow, cx),
+                                    )
                                 },
                             ),
                     ),
@@ -691,11 +900,6 @@ impl Studio {
                     .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
                     .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
             )
-            .when(form.kind_open, |form| {
-                // Hero draws its menu above this hitbox. Keep the form underneath
-                // from handling the same mouse press as a menu row.
-                form.child(div().absolute().inset_0().occlude())
-            })
     }
 
     fn add_port_type_view(
@@ -703,109 +907,188 @@ impl Studio {
         form: &AddPort,
         parts: Parts,
         theme: Theme,
+        width: f32,
         cx: &Context<Self>,
-    ) -> Dropdown {
+    ) -> Stateful<Div> {
         const FIELD: &str = "data-port-type-select";
-        let locale = self.locale;
-        let label = say(locale, "Value type", "Kiểu giá trị");
-        let words = type_words(form.ty, locale);
-        let focus = form.kind_focus.clone();
-        let opened_focus = focus.clone();
-        let trigger = parts
-            .choice_field(FIELD, label, words, form.kind_open)
+        let label = say(self.locale, "Value type", "Kiểu giá trị");
+        let words = type_words(form.ty, self.locale);
+        let narrow = width < NARROW_PORT_FORM;
+        let open = form.kind_open();
+        let studio = cx.entity().downgrade();
+        let a11y_action = if open {
+            AccessibleAction::Collapse
+        } else {
+            AccessibleAction::Expand
+        };
+        parts
+            .choice_field(FIELD, label, words, open)
+            .relative()
+            .when(narrow, |field| field.px_1().gap_1())
             .debug_selector(|| FIELD.into())
-            .track_focus(&focus)
-            .when(!form.kind_open, |field| {
+            .track_focus(&form.kind_focus)
+            .when(form.kind_picker.is_none(), |field| {
                 field.tooltip(commands::tip(theme, words))
             })
-            .on_click(|_, _, _| {});
-        let kinds = form.port.kinds();
-        let selected = kinds.iter().position(|&kind| kind == form.ty);
-        let items = kinds
-            .iter()
-            .enumerate()
-            .map(|(index, &kind)| MenuItem::new(index.to_string(), type_words(kind, locale)))
-            .collect();
-        let studio = cx.entity().downgrade();
-        let opened = studio.clone();
-        Dropdown::new("data-port-type-list", trigger, items, form.kind_open)
-            .placement(DropdownPlacement::BottomStart)
-            .selection_mode(SelectionMode::Single)
-            .indicator_content(move |_, on, _| library::check(theme, on))
-            .selected_keys(selected.map(|index| index.to_string()))
-            .item_content(move |key, _| {
-                let index = key.parse::<usize>().expect("Data type keys are indices");
-                div()
-                    .debug_selector(move || format!("data-port-kind-{index}"))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(type_words(kinds[index], locale))
-                    .into_any_element()
-            })
-            .on_open_change(move |&open, window, cx| {
-                let _ = opened.update(cx, |studio, cx| {
-                    if let Some(form) = studio
-                        .data
-                        .0
-                        .as_mut()
-                        .and_then(|page| page.port_form.as_mut())
-                        && form.kind_focus == opened_focus
-                    {
-                        form.kind_open = open;
-                        cx.notify();
+            .capture_key_down(cx.listener(Self::port_kind_key))
+            .on_action(cx.listener(|s, _: &Tab, w, c| {
+                s.close_port_kinds(w, c);
+                c.propagate();
+            }))
+            .on_action(cx.listener(|s, _: &BackTab, w, c| {
+                s.close_port_kinds(w, c);
+                c.propagate();
+            }))
+            .on_click(cx.listener(|s, _, w, c| s.open_port_kinds(w, c)))
+            .on_a11y_action(a11y_action, move |_, w, c| {
+                let _ = studio.update(c, |s, c| {
+                    if open {
+                        s.close_port_kinds(w, c);
+                    } else {
+                        s.open_port_kinds(w, c);
                     }
                 });
-                if !open {
-                    let (studio, focus) = (opened.clone(), opened_focus.clone());
-                    // Hero gives the keys back to the wrapper; restore the
-                    // actual tab stop after the dropdown has closed.
-                    window.defer(cx, move |window, cx| {
-                        let Some(studio) = studio.upgrade() else {
-                            return;
-                        };
-                        let form = studio
-                            .read(cx)
-                            .data
-                            .0
-                            .as_ref()
-                            .and_then(|page| page.port_form.as_ref());
-                        if form.is_some_and(|form| {
-                            form.kind_focus == focus
-                                && !form.kind_open
-                                && form.group.contains_focused(window, cx)
-                        }) {
-                            window.focus(&focus, cx);
-                        }
-                    });
-                }
             })
-            .on_action(move |key, window, cx| {
-                let Some(&kind) = key.parse::<usize>().ok().and_then(|index| kinds.get(index))
-                else {
-                    return;
-                };
-                let (studio, focus) = (studio.clone(), focus.clone());
-                window.defer(cx, move |window, cx| {
-                    let _ = studio.update(cx, |studio, cx| {
-                        if let Some(form) = studio
-                            .data
-                            .0
-                            .as_mut()
-                            .and_then(|page| page.port_form.as_mut())
-                            && form.kind_focus == focus
-                        {
-                            form.kind_open = false;
-                            if form.ty != kind {
-                                form.ty = kind;
-                                form.default = None;
-                                form.default_refusal = None;
-                            }
-                            window.focus(&focus, cx);
-                            cx.notify();
-                        }
-                    });
+            .when_some(form.kind_picker.as_ref(), |field, picker| {
+                let compact = width < 420.;
+                let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
+                let row_inset = px(if compact {
+                    metrics::SPACE_4
+                } else {
+                    metrics::SPACE_8
                 });
+                let kinds = form.port.kinds();
+                let border = px(1.);
+                let menu_insets = px(8.) + border * 2.;
+                let desired_height = row_height * kinds.len() as f32 + menu_insets;
+                let popup = if open {
+                    parts
+                        .surface("data-port-type-list", Surface::Menu, label)
+                        .debug_selector(|| "dropdown-menu".into())
+                        .relative()
+                        .size_full()
+                        .border(border)
+                        .border_color(rgb(theme.border))
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|s, _, w, c| {
+                            s.close_port_kinds(w, c);
+                            c.stop_propagation();
+                        }))
+                        .child(
+                            div()
+                                .id("data-port-type-options")
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&picker.scroll)
+                                .p_1()
+                                .pr_2()
+                                .children(kinds.iter().enumerate().map(|(index, &kind)| {
+                                    let selector = format!("data-port-kind-{index}");
+                                    let words = type_words(kind, self.locale);
+                                    let chosen = form.ty == kind;
+                                    let current = picker.cursor == index;
+                                    div()
+                                        .id(selector.clone())
+                                        .debug_selector(move || selector)
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .h(row_height)
+                                        .px(row_inset)
+                                        .gap(row_inset)
+                                        .when(narrow, |row| row.px(px(2.)).gap(px(2.)))
+                                        .rounded(px(metrics::CONTROL_RADIUS))
+                                        .child(library::check(theme, chosen))
+                                        .child(div().truncate().child(words))
+                                        .role(Role::MenuItemRadio)
+                                        .aria_label(words)
+                                        .aria_toggled(toggled(chosen))
+                                        .when(current, |row| {
+                                            row.aria_active_descendant().bg(rgb(theme.selection))
+                                        })
+                                        .hover(move |style| style.bg(rgb(theme.hover)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.choose_port_kind(kind, w, c)
+                                        }))
+                                })),
+                        )
+                } else {
+                    div().id("data-port-type-exit").size_full().occlude()
+                };
+                let fields = form.scroll.clone();
+                let options = picker.scroll.clone();
+                let cursor = picker.cursor;
+                field.child(
+                    gpui::canvas(
+                        move |inner, window, cx| {
+                            // The absolute canvas measures inside the choice field's 1 DIP border.
+                            let anchor = inner.dilate(px(1.));
+                            // The tracked fields exclude the fixed footer and have been measured
+                            // by the parent scroll container before prepainting the trigger.
+                            let fields = fields.bounds();
+                            let gap = px(8.);
+                            let margin = px(4.);
+                            let lower = anchor.bottom().max(fields.top()) + gap;
+                            let upper = anchor.top().min(fields.bottom()) - gap;
+                            let below = (fields.bottom() - margin - lower).max(px(0.));
+                            let above = (upper - fields.top() - margin).max(px(0.));
+                            let opens_below = below
+                                >= desired_height.min(row_height * 3. + menu_insets)
+                                || below >= above;
+                            let height =
+                                desired_height.min(if opens_below { below } else { above });
+                            let y = if opens_below { lower } else { upper - height };
+                            let previous = options.bounds().size;
+                            let viewport =
+                                size(anchor.size.width - border * 2., height - border * 2.);
+                            if open
+                                && ((viewport.height - previous.height).abs() >= px(1.)
+                                    || (viewport.width - previous.width).abs() >= px(1.))
+                            {
+                                // Keep keyboard focus in view when the viewport resizes.
+                                options.scroll_to_item(cursor);
+                            }
+                            let mut popup = popup
+                                .when(open && height < desired_height, |popup| {
+                                    popup.child(
+                                        div()
+                                            .absolute()
+                                            .right_0()
+                                            .top_1()
+                                            .bottom_1()
+                                            .w(px(8.))
+                                            .on_mouse_down(MouseButton::Left, |_, w, _| {
+                                                w.prevent_default();
+                                            })
+                                            .child(Parts::new(theme, Density::Compact).scrollbar(
+                                                "data-port-type-scrollbar".into(),
+                                                options,
+                                            )),
+                                    )
+                                })
+                                .into_any_element();
+                            popup.layout_as_root(
+                                size(anchor.size.width, height).into(),
+                                window,
+                                cx,
+                            );
+                            window.defer_draw(
+                                popup,
+                                point(anchor.left(), y),
+                                0,
+                                Some(ContentMask { bounds: fields }),
+                            );
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
             })
-            .sx(|shell| shell.w_full().items_stretch())
     }
 
     fn add_port_default_view(
@@ -813,16 +1096,29 @@ impl Studio {
         form: &AddPort,
         parts: Parts,
         details: &'static str,
+        narrow: bool,
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
         let label = say(locale, "Default value", "Giá trị mặc định");
+        let toggle_label = if narrow {
+            say(locale, "Set default", "Đặt mặc định")
+        } else {
+            say(locale, "Set a default", "Đặt giá trị mặc định")
+        };
         let toggle = parts
             .check(
                 "data-port-default-set",
-                say(locale, "Set a default", "Đặt giá trị mặc định"),
+                toggle_label,
                 form.default.is_some(),
             )
+            .when(narrow, |toggle| {
+                toggle.gap_1().max_w_full().aria_label(say(
+                    locale,
+                    "Set default for input",
+                    "Đặt mặc định cho đầu vào",
+                ))
+            })
             .debug_selector(|| "data-port-default-set".into())
             .track_focus(&form.default_toggle);
         let choice = if form.default.is_some() {
