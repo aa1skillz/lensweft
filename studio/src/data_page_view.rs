@@ -6,6 +6,9 @@ use crate::ui::parts::{Button, Density, Parts};
 use gpui::{Modifiers, relative};
 
 const LIST: f32 = 248.;
+const COMPACT_LIST: f32 = 240.;
+/// Use compact heading and picker sizing in narrow New value forms.
+const COMPACT_NAME_FORM: f32 = 360.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
@@ -184,6 +187,9 @@ impl Studio {
         if let Some(form) = &page.port_form {
             return Some(root().child(self.add_port_view(form, width, theme, cx)));
         }
+        if let Some(form) = self.data_new_line(page, width < COMPACT_NAME_FORM, theme, cx) {
+            return Some(root().child(form));
+        }
         let pane = |at: usize, id: &'static str| {
             div()
                 .id(id)
@@ -202,7 +208,14 @@ impl Studio {
             .iter()
             .copied()
             .find(|variable| Some(&variable.id) == page.chosen.as_ref());
-        let detail = page.detail && !page.naming.as_ref().is_some_and(name::Naming::is_new);
+        let detail = page.detail;
+        let list_width = if narrow {
+            width
+        } else if wide {
+            LIST + metrics::SPACE_16
+        } else {
+            LIST
+        };
         let list = (!narrow || !detail || shown.is_none()).then(|| {
             div()
                 .id("data-list-region")
@@ -216,7 +229,7 @@ impl Studio {
                     if narrow {
                         list.w_full()
                     } else {
-                        list.w(px(if wide { LIST + metrics::SPACE_16 } else { LIST }))
+                        list.w(px(list_width))
                     }
                 })
                 .when(!narrow, |list| {
@@ -224,9 +237,8 @@ impl Studio {
                         .border_r_1()
                         .border_color(rgb(theme.border))
                 })
-                .child(self.data_head(page, theme, cx))
-                .children(self.data_new_line(page, theme, cx))
-                .child(self.data_list(page, draft, all, pane(0, "data-list"), theme, cx))
+                .child(self.data_head(page, list_width, theme, cx))
+                .child(self.data_list(page, draft, all, list_width, theme, cx))
         });
         let one = shown.filter(|_| !narrow || detail).map(|variable| {
             let around = self.data_around(page, draft, variable, theme, cx);
@@ -267,7 +279,7 @@ impl Studio {
         Some(root().children(list).children(one))
     }
 
-    fn data_head(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+    fn data_head(&self, page: &Page, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let new = parts
@@ -286,14 +298,16 @@ impl Studio {
             .flex_none()
             .track_focus(&page.new);
         let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
+        let compact = width < COMPACT_LIST;
         let manage = parts
             .button(
                 "data-manage",
-                Button::Icon,
+                if compact { Button::Icon } else { Button::Quiet },
                 say(locale, "Manage data…", "Quản lý dữ liệu…"),
-                Some(Icon::Settings),
+                (compact || width >= 300.).then_some(Icon::Settings),
             )
             .debug_selector(|| "data-manage".into())
+            .flex_none()
             .track_focus(&page.manage)
             .text_color(rgb(theme.muted));
         div()
@@ -326,8 +340,10 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_1()
                     .child(new)
                     .when(page.naming.is_none(), |actions| {
                         actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
@@ -344,13 +360,22 @@ impl Studio {
         page: &Page,
         draft: &Draft,
         all: Vec<&Variable>,
-        list: Stateful<Div>,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
+        let compact = width < COMPACT_LIST;
         let order: Rc<[Id]> = all.iter().map(|variable| variable.id.clone()).collect();
-        let mut list = list
+        let mut list = div()
+            .id("data-list")
+            .debug_selector(|| "data-list".into())
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&page.scroll[0])
             .role(Role::List)
             .aria_label(say(
                 locale,
@@ -381,8 +406,13 @@ impl Studio {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(locale.quantity(count));
-            let section = div()
+                .when(port.is_some() && !compact, |label| {
+                    label
+                        .text_size(px(metrics::BODY))
+                        .text_color(rgb(theme.ink))
+                })
+                .child(Parts::new(theme, Density::Compact).caption(locale.quantity(count)));
+            let header = div()
                 .id(words)
                 .flex()
                 .flex_none()
@@ -390,9 +420,19 @@ impl Studio {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_2()
                 .min_h(px(metrics::ROW_COMPACT))
                 .child(label)
+                .when_some(port, |section, port| {
+                    section.when(page.naming.is_none(), |section| {
+                        section.child(self.add_port_button(page, port, compact, theme, cx))
+                    })
+                });
+            let section = div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .px_2()
+                .child(header)
                 .when_some(port, |section, port| {
                     let id = match port {
                         ports::Port::Input => "data-inputs-section",
@@ -400,8 +440,10 @@ impl Studio {
                     };
                     section
                         .debug_selector(move || id.into())
-                        .when(page.naming.is_none(), |section| {
-                            section.child(self.add_port_button(page, port, theme, cx))
+                        .when(!compact, |section| {
+                            section.pt_2().pb_1().child(
+                                Parts::new(theme, Density::Compact).note(port.purpose(locale)),
+                            )
                         })
                 });
             list = list.child(section);

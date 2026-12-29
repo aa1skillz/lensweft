@@ -76,6 +76,20 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     settle(cx);
 }
 
+fn settle_type_picker(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    settle(cx);
+}
+
+fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
+    click(cx, "data-port-type-select");
+    settle_type_picker(cx);
+    click(cx, selector);
+    settle_type_picker(cx);
+    assert!(cx.debug_bounds(selector).is_none());
+}
+
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
     cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
 }
@@ -178,6 +192,23 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
     });
     keys(cx, "ctrl-z");
     assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
+fn closing_manage_data_from_new_value_restores_the_new_value_button(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 480.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    click(cx, "data-name-more");
+    assert!(studio.read_with(cx, |s, _| s.variables.is_some()));
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    cx.update(|w, c| {
+        let page = studio.read(c).data.0.as_ref().unwrap();
+        assert!(page.new.is_rendered(w) && page.new.is_focused(w));
+    });
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-new-line").is_some());
 }
 
 #[gpui::test]
@@ -808,7 +839,7 @@ fn named(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
-    for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
+    for extent in [(1920., 1080.), (1024., 700.), (640., 480.), (420., 480.)] {
         let (studio, cx) = mount(app, extent);
         if extent == (1024., 700.) {
             studio.update(cx, |s, c| {
@@ -824,6 +855,14 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
         let before = named(&studio, cx);
         click(cx, "data-new");
         assert!(cx.debug_bounds("data-new-line").is_some(), "{extent:?}");
+        let fields = cx.debug_bounds("data-new-fields").unwrap();
+        let name = cx.debug_bounds("data-name").unwrap();
+        assert_eq!(fields.intersect(&name), name);
+        for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+            let action = cx.debug_bounds(selector).unwrap();
+            assert_eq!(fields.intersect(&action), action, "{extent:?}: {selector}");
+        }
+        assert!(cx.debug_bounds("data-new").is_none());
         // Escape takes the line away and nothing else.
         keys(cx, "escape");
         assert!(
@@ -842,7 +881,8 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
         assert_eq!(named(&studio, cx), before);
         cx.simulate_input(" to pay");
         settle(cx);
-        click(cx, "data-kind-3");
+        click(cx, "data-name-type-select");
+        keys(cx, "home down down down enter");
         click(cx, "data-name-asks");
         click(cx, "data-name-keep");
         assert!(cx.debug_bounds("data-new-line").is_none());
@@ -869,6 +909,269 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContext) {
+    for extent in [(352., 320.), (640., 320.), (1440., 900.)] {
+        for locale in [Locale::En, Locale::Vi] {
+            check_new_value_layout(app, extent, locale);
+        }
+    }
+}
+
+fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: Locale) {
+    let (studio, cx) = mount(app, extent);
+    studio.update(cx, |s, c| {
+        s.locale = locale;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    if cx.debug_bounds("data-new").is_none() {
+        click(cx, "data-back");
+    }
+    click(cx, "data-new");
+
+    let fields = cx.debug_bounds("data-new-fields").unwrap();
+    let name = cx.debug_bounds("data-name").unwrap();
+    assert!(
+        name.size.width >= px(120.),
+        "{extent:?} {locale:?}: {name:?}"
+    );
+    assert_eq!(fields.intersect(&name), name);
+    let kind = cx.debug_bounds("data-name-type-select").unwrap();
+    let ask = cx.debug_bounds("data-name-asks").unwrap();
+    assert!(name.bottom() < kind.top() && kind.bottom() < ask.top());
+    assert_eq!(fields.intersect(&kind), kind);
+    assert_eq!(kind.left(), name.left());
+    assert_eq!(kind.right(), name.right());
+    if extent.0 < 1000. {
+        assert_eq!(name.left() - fields.left(), fields.right() - name.right());
+        assert!(name.size.width >= fields.size.width - px(16.));
+    }
+    for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        assert!(
+            ask.bottom() <= bounds.top()
+                && name.left() <= bounds.left()
+                && bounds.right() <= name.right(),
+            "{extent:?} {locale:?}: {selector} {bounds:?} exceeds {name:?}"
+        );
+    }
+    for selector in ["data-name-keep", "data-name-leave"] {
+        let action = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&action),
+            action,
+            "{extent:?} {locale:?}: {selector}"
+        );
+    }
+    assert!(says(cx, view::say(locale, "Use as input", "Làm đầu vào")));
+    check_name_type_accessibility(cx, locale, false);
+    assert!(cx.debug_bounds("data-kind-0").is_none());
+    let focus = studio.read_with(cx, |s, c| {
+        s.data
+            .0
+            .as_ref()
+            .unwrap()
+            .naming
+            .as_ref()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
+    let typed = view::say(
+        locale,
+        "Delivery date for international customer orders",
+        "Ngày giao hàng cho các đơn hàng quốc tế",
+    );
+    cx.simulate_input(typed);
+    let before = named(&studio, cx);
+    keys(cx, "tab");
+    let type_focus = cx.update(|w, c| w.focused(c).unwrap());
+    assert_ne!(focus, type_focus);
+    assert!(cx.debug_bounds("data-name-preview").is_some());
+    assert!(says(cx, typed));
+    keys(cx, "down");
+    let list = cx.debug_bounds("data-name-type-list").unwrap();
+    assert_eq!(fields.intersect(&list), list, "{extent:?} {locale:?}");
+    check_name_type_accessibility(cx, locale, true);
+    let first = cx.debug_bounds("data-kind-0").unwrap();
+    assert_eq!(list.intersect(&first), first);
+    keys(cx, "end");
+    let list = cx.debug_bounds("data-name-type-list").unwrap();
+    let last = cx.debug_bounds("data-kind-5").unwrap();
+    assert_eq!(list.intersect(&last), last);
+    if extent.0 < 1000. {
+        let first_visible = cx.debug_bounds("data-kind-2").unwrap();
+        assert_eq!(list.top(), first_visible.top());
+    }
+    check_name_type_active_option(cx, view::type_words(Scalar::List, locale), false);
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(type_focus.is_focused(w)));
+
+    keys(cx, "space");
+    check_name_type_accessibility(cx, locale, true);
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "shift-tab");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(focus.is_focused(w)));
+
+    assert!(cx.debug_bounds("data-name-preview").is_none());
+    keys(cx, "end");
+    cx.simulate_input(" 2027");
+
+    keys(cx, "tab enter tab");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(!type_focus.is_focused(w)));
+    for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+        keys(cx, "tab");
+        let button = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&button),
+            button,
+            "{extent:?} {locale:?}: {selector}"
+        );
+    }
+    for _ in 0..5 {
+        keys(cx, "shift-tab");
+    }
+    cx.update(|w, _| assert!(focus.is_focused(w)));
+    let name = cx.debug_bounds("data-name").unwrap();
+    assert_eq!(fields.intersect(&name), name);
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        &format!("{typed} 2027 Text Local")
+    );
+}
+
+fn check_name_type_accessibility(cx: &mut VisualTestContext, locale: Locale, expanded: bool) {
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let nodes = tree["nodes"].as_object().unwrap();
+    let label = view::say(locale, "Type", "Loại");
+    let aria = nodes
+        .values()
+        .map(|node| &node["aria"])
+        .find(|aria| aria["role"] == "ComboBox" && aria["label"] == label)
+        .expect("Type combobox in the mounted accessibility tree");
+    assert_eq!(aria["expanded"], expanded);
+    let actions = aria["on_action"].as_array().unwrap();
+    assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
+}
+
+fn check_name_type_active_option(cx: &mut VisualTestContext, label: &str, selected: bool) {
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"]
+        .as_str()
+        .expect("active Type option in the mounted accessibility tree");
+    let aria = &tree["nodes"][active]["aria"];
+    assert_eq!(aria["role"], "ListBoxOption");
+    assert_eq!(aria["label"], label);
+    assert_eq!(aria["selected"], selected);
+}
+
+#[gpui::test]
+fn a_click_on_the_blurred_name_reaches_the_visible_prefix(app: &mut TestAppContext) {
+    check_blurred_name_clicks(app);
+}
+
+fn check_blurred_name_clicks(app: &mut TestAppContext) {
+    let name = "Ngày giao hàng cho các đơn hàng quốc tế";
+    for prefix in ["", "Ngày "] {
+        let (studio, cx) = mount(app, (352., 320.));
+        studio.update(cx, |s, c| {
+            s.locale = Locale::Vi;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        if cx.debug_bounds("data-new").is_none() {
+            click(cx, "data-back");
+        }
+        click(cx, "data-new");
+        cx.simulate_input(name);
+        keys(cx, "end tab");
+        let preview = cx.debug_bounds("data-name-preview-text").unwrap();
+        let offset = if prefix.is_empty() {
+            px(-1.)
+        } else {
+            cx.update(|w, _| {
+                let run = gpui::TextRun {
+                    len: name.len(),
+                    font: crate::style::interface_font(),
+                    color: rgb(0).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                w.text_system()
+                    .shape_line(name.into(), px(metrics::BODY), &[run], None)
+                    .x_for_index(prefix.len())
+            })
+        };
+        assert!(preview.left() + offset < preview.right());
+        cx.simulate_click(
+            point(preview.left() + offset, preview.center().y),
+            Default::default(),
+        );
+        settle(cx);
+        assert!(cx.debug_bounds("data-name-preview").is_none());
+        cx.simulate_input("X");
+        keys(cx, "enter");
+        assert_eq!(
+            named(&studio, cx).last().unwrap(),
+            &format!("{prefix}X{} Text Local", &name[prefix.len()..]),
+            "click after {prefix:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_type_picker_dismisses_before_form_actions_and_accepts_a_mouse_choice(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    cx.simulate_input("Number of orders");
+    settle(cx);
+    let before = named(&studio, cx);
+    click(cx, "data-name-type-select");
+    let at = cx.debug_bounds("data-name-keep").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    settle(cx);
+    assert_eq!(named(&studio, cx), before);
+    assert!(cx.debug_bounds("data-new-line").is_some());
+
+    click(cx, "data-name-type-select");
+    click(cx, "data-kind-1");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    assert_eq!(named(&studio, cx), before);
+    click(cx, "data-name-keep");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Number of orders Integer Local"
+    );
+}
+
+#[gpui::test]
 fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
@@ -877,8 +1180,19 @@ fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mu
     let field = cx.update(|w, c| w.focused(c).unwrap());
     cx.simulate_input("Original delivery");
     settle(cx);
-    click(cx, "data-kind-3");
+    click(cx, "data-name-type-select");
+    keys(cx, "home down down down enter");
     click(cx, "data-name-asks");
+    click(cx, "data-name-type-select");
+    keys(cx, "end ctrl-alt-b");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    keys(cx, "tab enter");
+    assert!(cx.debug_bounds("data-name-type-list").is_some());
+    check_name_type_active_option(cx, "Date", true);
+    keys(cx, "escape");
     click(cx, "lower-results");
     assert!(cx.debug_bounds("data-new-line").is_none());
     cx.simulate_resize(size(px(640.), px(480.)));
@@ -914,7 +1228,8 @@ fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     cx.simulate_input("Names");
     settle(cx);
     click(cx, "data-name-asks");
-    click(cx, "data-kind-5");
+    click(cx, "data-name-type-select");
+    keys(cx, "end enter");
     click(cx, "data-name-asks");
     click(cx, "data-name-keep");
     assert_eq!(named(&studio, cx).last().unwrap(), "Names List Local");
@@ -1144,9 +1459,10 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         cx.update(|w, _| assert!(field.is_focused(w)));
         let panel = cx.debug_bounds("right-panel-content").unwrap();
         let apply = cx.debug_bounds("data-port-apply").unwrap();
-        let full_name = cx.debug_bounds("data-port-full-name").unwrap();
-        assert!(full_name.right() <= panel.right() && full_name.bottom() < apply.top());
-        assert!(full_name.size.height > px(metrics::CAPTION_LINE));
+        let name_field = cx.debug_bounds("data-port-name").unwrap();
+        assert!(name_field.right() <= panel.right());
+        assert!(cx.debug_bounds("data-port-full-name").is_none());
+        assert!(says(cx, name));
         assert!(apply.right() <= panel.right() && apply.bottom() <= panel.bottom());
         assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= panel.left());
         click(cx, "lower-results");
@@ -1184,6 +1500,44 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         let remove = cx.debug_bounds("data-delete-port").unwrap();
         assert!(title.size.height > px(metrics::TITLE_LINE));
         assert!(title.bottom() < remove.top());
+    }
+}
+
+#[gpui::test]
+fn data_page_port_forms_name_the_value_and_keep_actions_in_the_dock(app: &mut TestAppContext) {
+    for (locale, input_name, output_name) in [
+        (Locale::En, "Input name", "Output name"),
+        (Locale::Vi, "Tên đầu vào", "Tên đầu ra"),
+    ] {
+        let (studio, cx) = mount(app, (640., 480.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        for (selector, name) in [
+            ("data-add-input", input_name),
+            ("data-add-output", output_name),
+        ] {
+            click(cx, selector);
+            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let fields = cx.debug_bounds("data-port-fields").unwrap();
+            let label_and_field = cx.debug_bounds("data-port-name").unwrap();
+            let heading = cx.debug_bounds("data-port-heading").unwrap();
+            assert!(canvas.right() <= dock.left() && canvas.size.width > px(0.));
+            assert!(heading.bottom() < label_and_field.top());
+            assert_eq!(fields.intersect(&label_and_field), label_and_field);
+            assert!(says(cx, name));
+            for selector in ["data-port-apply", "data-port-cancel"] {
+                let button = cx.debug_bounds(selector).unwrap();
+                assert_eq!(dock.intersect(&button), button);
+                assert!(button.top() >= fields.bottom());
+            }
+            keys(cx, "escape");
+            assert!(cx.debug_bounds("data-port-form").is_none());
+        }
     }
 }
 
@@ -1244,7 +1598,7 @@ fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut Te
     assert!(says(cx, "Runs can ask for this value when a step uses it."));
     cx.simulate_input("Approved");
     settle(cx);
-    click(cx, "data-port-kind-4");
+    pick_port_kind(cx, "data-port-kind-4");
     click(cx, "data-port-apply");
     let input = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -1393,6 +1747,57 @@ fn data_page_port_name_history_stays_in_the_open_form(app: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut TestAppContext) {
+    for (extent, locale, label) in [
+        ((1440., 900.), Locale::En, "Value type"),
+        ((640., 480.), Locale::Vi, "Kiểu giá trị"),
+    ] {
+        let (studio, cx) = mount(app, extent);
+        studio.update_in(cx, |s, _, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-add-input");
+        cx.simulate_input("Delivery reference");
+        settle(cx);
+        assert!(says(cx, "ComboBox") && says(cx, label));
+        assert!(says(cx, "CheckBox"));
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        keys(cx, "tab");
+        let trigger = cx.update(|w, c| w.focused(c).unwrap());
+        keys(cx, "down");
+        assert!(cx.debug_bounds("data-port-kind-0").is_some());
+        assert!(says(cx, "MenuItemRadio"));
+        cx.update(|_, c| assert!(herogpui_components::extend::focus_visible(c)));
+        keys(cx, "escape");
+        settle_type_picker(cx);
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+
+        keys(cx, "down");
+        for _ in 0..4 {
+            keys(cx, "down");
+        }
+        keys(cx, "enter");
+        settle_type_picker(cx);
+        assert!(cx.debug_bounds("data-port-kind-4").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+        click(cx, "data-port-apply");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let input = draft.document().variables().last().unwrap();
+            assert_eq!(input.name, "Delivery reference");
+            assert_eq!(input.ty, Scalar::Boolean);
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+    }
+}
+
+#[gpui::test]
 fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
     let (_, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
@@ -1400,7 +1805,7 @@ fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
     cx.simulate_input("Payload");
     settle(cx);
     for selector in ["data-port-kind-2", "data-port-kind-3"] {
-        click(cx, selector);
+        pick_port_kind(cx, selector);
         assert!(says(cx, "This type is unavailable in the Run input form."));
         assert!(!says(cx, "Required."));
     }
@@ -1415,39 +1820,29 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
 
     let (studio, cx) = mount(app, (640., 430.));
     click(cx, "lower-data");
-    for (name, kind, choice, text, value) in [
-        (
-            "Unset",
-            "data-port-kind-0",
-            "data-port-default-none",
-            "",
-            None,
-        ),
+    for (name, kind, text, value) in [
+        ("Unset", "data-port-kind-0", "", None),
         (
             "Blank",
             "data-port-kind-0",
-            "data-port-default-set",
             "",
             Some(SavedValue::Text(String::new())),
         ),
         (
             "Approved",
             "data-port-kind-4",
-            "data-port-default-no",
             "",
             Some(SavedValue::Boolean(false)),
         ),
         (
             "Count",
             "data-port-kind-5",
-            "data-port-default-set",
             "0",
             Some(SavedValue::Integer(0)),
         ),
         (
             "Due",
             "data-port-kind-6",
-            "data-port-default-set",
             "2028-02-29",
             Some(SavedValue::Date(Date::from_wire("2028-02-29").unwrap())),
         ),
@@ -1455,8 +1850,29 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
         click(cx, "data-add-input");
         cx.simulate_input(name);
         settle(cx);
-        click(cx, kind);
-        click(cx, choice);
+        if kind == "data-port-kind-6" {
+            // Date is last and may be below the popup's scroll viewport.
+            // The popup opens at the current value; End reveals Date.
+            keys(cx, "tab");
+            keys(cx, "down");
+            settle_type_picker(cx);
+            keys(cx, "end");
+            assert!(cx.debug_bounds(kind).is_some());
+            keys(cx, "enter");
+            settle_type_picker(cx);
+            assert!(cx.debug_bounds(kind).is_none());
+        } else {
+            pick_port_kind(cx, kind);
+        }
+        click(cx, "data-port-default-set");
+        if value.is_none() {
+            click(cx, "data-port-default-set");
+            assert!(cx.debug_bounds("data-port-default-value").is_none());
+        }
+        if kind == "data-port-kind-4" {
+            click(cx, "data-port-default-yes");
+            click(cx, "data-port-default-no");
+        }
         if !text.is_empty() {
             cx.simulate_input(text);
             settle(cx);
@@ -1500,7 +1916,7 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
     click(cx, "data-add-input");
     cx.simulate_input("Requested");
     settle(cx);
-    click(cx, "data-port-kind-5");
+    pick_port_kind(cx, "data-port-kind-5");
     click(cx, "data-port-default-set");
     click(cx, "data-port-apply");
     assert!(says(cx, "Enter a whole number, like 25."));
@@ -1516,7 +1932,7 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
         assert_eq!(draft.document().variables().len(), 4);
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    click(cx, "data-port-kind-3");
+    pick_port_kind(cx, "data-port-kind-3");
     assert!(cx.debug_bounds("data-port-default-value").is_none());
     click(cx, "data-port-apply");
     studio.read_with(cx, |s, _| {

@@ -116,6 +116,7 @@ fn log_double_click_waits_for_the_data_draft_to_be_valid(app: &mut TestAppContex
     click(cx, "data-new");
     cx.simulate_input("Count");
     settle(cx);
+    click(cx, "data-name-type-select");
     click(cx, "data-kind-1");
     click(cx, "data-name-asks");
     click(cx, "data-name-keep");

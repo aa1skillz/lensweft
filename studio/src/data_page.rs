@@ -490,7 +490,10 @@ impl Studio {
             cells: page.cells,
             detail: page.detail,
             port_form: page.port_form,
-            naming: page.naming.filter(name::Naming::is_new),
+            naming: page
+                .naming
+                .filter(name::Naming::is_new)
+                .map(name::Naming::for_bookmark),
         });
         true
     }
