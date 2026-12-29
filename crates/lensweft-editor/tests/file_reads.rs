@@ -850,6 +850,119 @@ fn saved_read_text_path_and_encoding_share_one_wire_budget() {
 }
 
 #[test]
+fn saved_read_text_literal_path_insert_preflights_wire_capacity() {
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, Action, Bindings, InsertionSlot};
+
+    let mut fixture = document("file.read_text", "text");
+    fixture["body"] = json!([]);
+    fixture["name"] = json!("");
+    let framing = serde_json::to_vec(&fixture).unwrap().len();
+    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing - 64));
+    let mut draft = editable(&fixture);
+    let before = draft.to_bytes().unwrap();
+    assert!(before.len() < MAX_WORKFLOW_BYTES);
+    let path = "\\".repeat(80_000);
+    let command = Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("demo"),
+            revision: 7,
+            scope: vec![],
+            left: None,
+            right: None,
+        },
+        node_id: id("read"),
+        action: Action::catalog(
+            "file.read_text",
+            1,
+            Bindings {
+                inputs: [
+                    ("path".into(), Input::FilePath(path.clone())),
+                    ("encoding".into(), Input::Text(String::new())),
+                ]
+                .into(),
+                outputs: [("text".into(), id("result"))].into(),
+            },
+        )
+        .unwrap(),
+    };
+    let history = draft.editor().history_state();
+    assert_eq!(draft.dispatch(command), Err(EditError::InvalidBinding));
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().document().revision(), 7);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn saved_read_text_literal_path_binding_preflights_wire_capacity() {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+
+    let mut fixture = document("file.read_text", "text");
+    fixture["body"][0]["inputs"]["path"] =
+        json!({"kind":"literal","value":{"type":"FilePath","value":"C:\\fixture.txt"}});
+    fixture["name"] = json!("");
+    let framing = serde_json::to_vec(&fixture).unwrap().len();
+    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing - 64));
+    let mut draft = editable(&fixture);
+    let before = draft.to_bytes().unwrap();
+    let replacement = "\\".repeat(80_000);
+    let command = edit(
+        "file.read_text",
+        7,
+        Change::Input {
+            key: "path".into(),
+            value: Some(Input::FilePath(replacement)),
+        },
+    );
+    let history = draft.editor().history_state();
+    assert_eq!(draft.dispatch(command), Err(EditError::InvalidBinding));
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().document().revision(), 7);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn saved_read_text_literal_path_at_wire_boundary_is_accepted() {
+    use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+
+    let path = r"C:\fixture\Đơn.txt";
+    let mut candidate = document("file.read_text", "text");
+    candidate["body"][0]["inputs"]["path"] =
+        json!({"kind":"literal","value":{"type":"FilePath","value":path}});
+    candidate["body"][0]["inputs"]["encoding"] =
+        json!({"kind":"literal","value":{"type":"Text","value":""}});
+    candidate["name"] = json!("");
+    candidate["revision"] = json!(8);
+    let framing = serde_json::to_vec(&candidate).unwrap().len();
+    candidate["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing));
+    let mut initial = candidate.clone();
+    initial["body"][0]["inputs"]["path"] =
+        json!({"kind":"literal","value":{"type":"FilePath","value":"C:\\fixture.txt"}});
+    let mut draft = editable(&initial);
+    draft
+        .dispatch(edit(
+            "file.read_text",
+            8,
+            Change::Input {
+                key: "path".into(),
+                value: Some(Input::FilePath(path.into())),
+            },
+        ))
+        .unwrap();
+    assert_eq!(draft.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 0);
+    let mut expected = initial;
+    expected["revision"] = json!(10);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn saved_file_info_record_refuses_unpersistable_change_before_revision_or_undo() {
     use lensweft_editor::{
         workflow::{DraftEditError, MAX_WORKFLOW_BYTES},

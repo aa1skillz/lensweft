@@ -1317,6 +1317,7 @@ impl EditorSession {
                                     | "date.parse"
                                     | "date.format"
                                     | "file.info"
+                                    | "file.read_text"
                                     | EXCEL_READ_FILE_ID
                                     | "text.format"
                                     | "text.regex"
@@ -1435,7 +1436,7 @@ impl EditorSession {
                         && matches!(
                             (action.as_str(), *version, change),
                             (
-                                "file.checksum" | "file.exists",
+                                "file.checksum" | "file.exists" | "file.read_text",
                                 1,
                                 Change::Input {
                                     key,
