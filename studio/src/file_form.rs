@@ -3409,11 +3409,23 @@ impl BindingForm {
         self.edit.is_some()
     }
 
-    /// Edit All and Batch use the centered sheet. Other single-field and
-    /// insertion visits retain their anchored hosts.
+    /// Edit All, Batch, and Add forms with a Browser Target use the centered sheet.
     pub(super) fn edit_all_sheet_width(&self) -> Option<Pixels> {
         if self.batch.is_some() {
             return Some(px(520.));
+        }
+        if !self.editing()
+            && matches!(
+                (self.entry.id, self.entry.version),
+                (
+                    crate::catalog::BROWSER_WAIT_ID
+                        | crate::catalog::BROWSER_GET_TEXT_ID
+                        | crate::catalog::BROWSER_EXTRACT_TABLE_ID,
+                    1
+                )
+            )
+        {
+            return Some(px(640.));
         }
         (self.editing() && self.rows.len() > 1)
             .then(|| px(if self.rows.len() >= 5 { 640. } else { 520. }))
