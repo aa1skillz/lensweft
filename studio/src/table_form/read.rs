@@ -9,7 +9,7 @@ use crate::{
 use file_form::CsvReadOption;
 use gpui::PathPromptOptions;
 use lensweft_editor::{
-    Input,
+    Input, PriorTextTarget,
     workflow::{DraftEditError, typed_table::RuleValue},
 };
 use lensweft_runtime::{
@@ -17,6 +17,7 @@ use lensweft_runtime::{
     csv::{CsvPreview, EncodingReason, check_selected},
 };
 use lensweft_wait::{Deadline, StopSignal};
+use std::collections::HashSet;
 use view::{Choices, Named, Pick, problem_line};
 
 pub(super) const ID: &str = "csv.read";
@@ -78,6 +79,7 @@ impl Drop for Look {
 
 pub(super) struct Read {
     pub(super) path: ValueField,
+    path_sources: Vec<(Id, Scalar, String)>,
     browse: FocusHandle,
     /// The place of the separator and of the encoding in their lists, where the
     /// user chose one.
@@ -151,7 +153,13 @@ fn table_name(path: &str) -> Option<String> {
 }
 
 impl Read {
-    fn new(locale: Locale, name: String, saved: Option<Saved>, cx: &mut Context<Studio>) -> Self {
+    fn new(
+        locale: Locale,
+        name: String,
+        saved: Option<Saved>,
+        path_sources: Vec<(Id, Scalar, String)>,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let stop = || cx.focus_handle().tab_stop(true);
         let (browse, first, second) = (stop(), stop(), stop());
         let hint = locale.label(Msg::Source(
@@ -174,6 +182,7 @@ impl Read {
                 saved.options.map(|option| option.is_some())
             }),
             path: ValueField::new(saved.map(|saved| saved.path), hint, label, cx),
+            path_sources,
             browse,
             option_focus: [first, second],
             look: None,
@@ -285,6 +294,34 @@ impl Read {
     }
 }
 
+fn path_sources(draft: &Draft, target: PriorTextTarget<'_>) -> Vec<(Id, Scalar, String)> {
+    let Some(field) = crate::catalog::registered_entry(ID, 1).and_then(|entry| {
+        entry
+            .fields()
+            .find(|field| field.key == "path" && field.role == lensweft_catalog::Role::Input)
+    }) else {
+        return Vec::new();
+    };
+    let computed: HashSet<_> = draft
+        .editor()
+        .prior_produced_text_sources(target, ID, 1, field, None)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let all = draft.document().variables();
+    let names = file_form::name_counts(all);
+    all.iter()
+        .filter(|one| one.validate_reference(field).is_ok() || computed.contains(&one.id))
+        .map(|one| {
+            (
+                one.id.clone(),
+                one.ty,
+                file_form::variable_label(one, &names),
+            )
+        })
+        .collect()
+}
+
 impl Studio {
     /// Open the form for a new step at the place of the popup, or for the saved
     /// step that the popup was opened for.
@@ -313,7 +350,17 @@ impl Studio {
             Some(None) => return,
             None => (None, None),
         };
-        let read = Read::new(place.locale, name, saved, cx);
+        // The form pins the workflow revision and target. Resolve definite
+        // assignment once, before rendering the picker.
+        let target = match picker.saved_table.as_ref() {
+            Some(step) => PriorTextTarget::Saved {
+                workflow: &step.workflow,
+                revision: step.revision,
+                node: &step.node_id,
+            },
+            None => PriorTextTarget::Insert(&place.slot),
+        };
+        let read = Read::new(place.locale, name, saved, path_sources(draft, target), cx);
         self.show_table_form(place, Kind::Read(Box::new(read)), node, window, cx);
         self.look_at_read_file(cx);
     }
@@ -785,13 +832,17 @@ impl Studio {
         let theme = parts.theme;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(0));
-        let variables = self.document.editable().map(|draft| {
-            let all = draft.document().variables();
-            let names = file_form::name_counts(all);
-            let paths = all.iter().filter(|one| one.ty == Scalar::FilePath);
-            let named = paths.map(|one| (one.id.clone(), file_form::variable_label(one, &names)));
-            named.collect()
-        });
+        let mut kind = Scalar::FilePath;
+        let items = read
+            .path_sources
+            .iter()
+            .map(|(id, ty, label)| {
+                if read.path.variable.as_ref() == Some(id) {
+                    kind = *ty;
+                }
+                (id.clone(), label.clone())
+            })
+            .collect();
         let field = self.typed_or_chosen(
             form,
             &read.path,
@@ -803,8 +854,8 @@ impl Studio {
                 gone: say("Data item not found", "Không tìm thấy mục dữ liệu"),
                 icon: Icon::Variable,
                 type_again: Some(say("Type a path", "Nhập đường dẫn")),
-                kind: Scalar::FilePath,
-                items: variables.unwrap_or_default(),
+                kind,
+                items,
             },
             |form| match &mut form.kind {
                 Kind::Read(read) => Some(&mut read.path),
