@@ -872,3 +872,160 @@ fn a_step_without_an_editor_shows_its_fields_read_only(app: &mut TestAppContext)
         assert_eq!(snapshot(&studio, cx), before);
     }
 }
+
+fn read_text_path_fixture(path: Option<Value>) -> Value {
+    let mut wire = workflow(
+        "file.read_text",
+        1,
+        &json!({"path":path.as_ref().unwrap_or(&from("path_in"))}),
+        &json!({"text":"text_b"}),
+    );
+    let variables = wire["variables"].as_array_mut().unwrap();
+    variables.extend([
+        json!({"id":"later","name":"Later","type":"Text","scope":"local"}),
+        json!({"id":"path_local","name":"Undeclared path","type":"FilePath","scope":"local"}),
+    ]);
+    for variable in variables {
+        if matches!(
+            variable["id"].as_str(),
+            Some("text_a" | "text_b" | "path_in")
+        ) {
+            variable["name"] = json!("Report");
+        }
+    }
+    let trim = |id: &str, output: &str| {
+        json!({"id":id,"kind":"action","action":"text.trim","version":1,
+            "inputs":{"text":lit("Text"," report.txt ")},"outputs":{"text":output}})
+    };
+    let body = wire["body"].as_array_mut().unwrap();
+    if path.is_some() {
+        body.insert(0, trim("second", "text_b"));
+        body.insert(0, trim("first", "text_a"));
+    } else {
+        *body = vec![trim("first", "text_a"), trim("step", "text_b")];
+    }
+    body.push(trim("too_late", "later"));
+    wire
+}
+
+fn open_read_text_add(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+    cx.simulate_keystrokes("a");
+    frame(cx);
+    cx.simulate_input("file.read_text");
+    frame(cx);
+    assert!(cx.debug_bounds("picker-file.read_text").is_some());
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(form(s).entry.id, "file.read_text");
+        assert!(!form(s).editing());
+    });
+}
+
+fn read_text_row<'a>(form: &'a BindingForm, key: &str) -> &'a Row {
+    form.rows.iter().find(|row| row.field.key == key).unwrap()
+}
+
+fn read_text_selected(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    key: &str,
+) -> Option<String> {
+    studio.read_with(cx, |s, _| {
+        read_text_row(form(s), key)
+            .selected()
+            .map(|(id, _)| id.as_str().to_owned())
+    })
+}
+
+fn choose_read_text(studio: &Entity<Studio>, cx: &mut VisualTestContext, key: &str) {
+    focus(studio, cx, |form, _| read_text_row(form, key).focus.clone());
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+}
+
+fn read_text_window(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(640.), px(480.)));
+    cx.simulate_accessibility_activation();
+    (studio, cx)
+}
+
+#[gpui::test]
+fn read_text_path_add_offers_earlier_text_with_stable_ids(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(&studio, cx, &read_text_path_fixture(None), Locale::En);
+    open_read_text_add(&studio, cx);
+    studio.read_with(cx, |s, _| {
+        let choices = &read_text_row(form(s), "path").choices;
+        assert_eq!(
+            choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["path_in", "text_a", "text_b"],
+        );
+        assert!(
+            choices
+                .iter()
+                .all(|(id, caption)| caption.contains(id.as_str()))
+        );
+    });
+}
+
+#[gpui::test]
+fn read_text_path_edit_all_preserves_computed_source_and_properties(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &read_text_path_fixture(Some(from("text_a"))),
+        Locale::Vi,
+    );
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Report · text_a"), "{tree}");
+    open(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    let before = snapshot(&studio, cx);
+    commit(&studio, cx, "Read Text no-op");
+    assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
+fn read_text_path_cannot_be_its_own_destination(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(&studio, cx, &read_text_path_fixture(None), Locale::En);
+    open_read_text_add(&studio, cx);
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_a")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("path_in")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    assert_ne!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_b")
+    );
+}
