@@ -283,6 +283,7 @@ fn edit_all(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
 #[gpui::test]
 fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, fixture(false));
+    cx.simulate_accessibility_activation();
 
     keys(cx, "a");
     cx.simulate_input(browser::GET_TEXT_ID);
@@ -306,6 +307,14 @@ fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut 
     assert!(cx.update(|w, _| copy_focus.is_focused(w)));
     keys(cx, "space");
     assert_eq!(options(&studio, cx), ["recent_invoice", "invoice_status"]);
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"].as_str().unwrap();
+    let row = &tree["nodes"][active]["aria"];
+    assert_eq!(row["role"], "ListBoxOption");
+    assert_eq!(row["label"], "Step 7 · Wait for web element");
+    let description = row["description"].as_str().unwrap();
+    assert!(description.contains("Invoice details") && description.contains("a_details"));
     keys(cx, "end enter");
     assert_stage(&studio, cx, &expected_wait());
     assert!(cx.debug_bounds(OPTIONS).is_none());
@@ -386,7 +395,7 @@ fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut 
                     action: browser::WAIT_ID.into(),
                     version: 1,
                     change: Change::Input {
-                        key: "target",
+                        key: "target".into(),
                         value: Some(Input::TargetRef(configured_target(
                             "a",
                             "Changed source",
@@ -542,7 +551,7 @@ fn browser_copy_refuses_stale_choice_and_keeps_edits(app: &mut TestAppContext) {
                                 action: browser::GET_TEXT_ID.into(),
                                 version: 1,
                                 change: Change::Input {
-                                    key: "target",
+                                    key: "target".into(),
                                     value: Some(Input::TargetRef(configured_target(
                                         "a",
                                         "changed",

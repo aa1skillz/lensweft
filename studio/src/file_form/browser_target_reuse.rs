@@ -451,6 +451,10 @@ impl Studio {
         let Some((_, _, reuse)) = self.current_browser_reuse(index, focus) else {
             return;
         };
+        if focus.is_focused(window) {
+            self.close_browser_reuse(index, focus, window, cx);
+            return;
+        }
         let cursor = reuse.menu.borrow().as_ref().map(|menu| menu.cursor);
         if let (Some(offer), Some(cursor)) = (painted, cursor) {
             self.pick_browser_reuse(index, focus, offer, cursor, window, cx);
