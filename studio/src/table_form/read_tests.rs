@@ -297,12 +297,23 @@ fn path_choices_fixture(
         cx.simulate_resize(size(px(1200.), px(760.)));
         settle(cx);
         click(cx, "saved-read-edit");
-        cx.simulate_resize(size(px(640.), px(480.)));
-        settle(cx);
     } else {
         add_read(cx);
     }
+    cx.simulate_resize(size(px(640.), px(480.)));
+    settle(cx);
     (studio, cx)
+}
+
+fn check_compact_read_settings(cx: &mut VisualTestContext) {
+    let separator = cx.debug_bounds("read-separator").unwrap();
+    let encoding = cx.debug_bounds("read-encoding").unwrap();
+    let result = cx.debug_bounds("table-form-result").unwrap();
+    let settings = cx.debug_bounds("table-form-settings").unwrap();
+    assert_eq!(separator.top(), encoding.top());
+    assert!(separator.right() < encoding.left());
+    assert!(encoding.right() <= settings.right());
+    assert!(result.top() > separator.bottom() && result.bottom() <= settings.bottom());
 }
 
 fn check_path_choices(cx: &mut VisualTestContext, expected: &[&str]) {
@@ -329,7 +340,14 @@ fn check_path_choices(cx: &mut VisualTestContext, expected: &[&str]) {
 #[gpui::test]
 fn add_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
     let (studio, cx) = path_choices_fixture(app, false);
-    check_path_choices(cx, &["Orders file", "Prepared path"]);
+    check_compact_read_settings(cx);
+    check_path_choices(
+        cx,
+        &[
+            "Orders file · Workflow input",
+            "Prepared path · Earlier step result",
+        ],
+    );
     choose(&studio, cx, Open::File, 0);
     assert_eq!(presses::apply(&studio, cx), None);
     assert_eq!(body(&studio, cx)[3]["inputs"]["path"]["id"], "input_file");
@@ -339,7 +357,15 @@ fn add_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
 fn saved_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
     let (studio, cx) = path_choices_fixture(app, true);
     let before = body(&studio, cx);
-    check_path_choices(cx, &["Nhập đường dẫn", "Orders file", "Prepared path"]);
+    check_compact_read_settings(cx);
+    check_path_choices(
+        cx,
+        &[
+            "Nhập đường dẫn",
+            "Orders file · Đầu vào quy trình",
+            "Prepared path · Kết quả bước trước",
+        ],
+    );
     choose(&studio, cx, Open::File, 1);
     assert_eq!(presses::apply(&studio, cx), None);
     let after = body(&studio, cx);
@@ -351,12 +377,18 @@ fn saved_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
 #[gpui::test]
 fn every_control_of_read_is_reached_with_tab(app: &mut TestAppContext) {
     let (studio, cx) = open_read(app, Locale::Vi);
-    for (width, height) in SIZES {
+    for (width, height) in SIZES.into_iter().chain([(352., 320.)]) {
         cx.simulate_resize(size(px(width), px(height)));
         settle(cx);
         let sheet = cx.debug_bounds("table-form").unwrap();
         let button = cx.debug_bounds("read-browse").unwrap();
         assert!(button.right() < sheet.right() && sheet.right() <= px(width));
+        if width == 352. {
+            let separator = cx.debug_bounds("read-separator").unwrap();
+            let encoding = cx.debug_bounds("read-encoding").unwrap();
+            assert_eq!(separator.left(), encoding.left());
+            assert!(separator.bottom() < encoding.top());
+        }
         let blocks = form(&studio, cx, |form, c| form.blocks(c));
         let mut stops: Vec<_> = blocks.into_iter().flatten().collect();
         cx.update(|w, _| stops.retain(|stop| stop.is_rendered(w)));

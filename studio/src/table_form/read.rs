@@ -79,7 +79,7 @@ impl Drop for Look {
 
 pub(super) struct Read {
     pub(super) path: ValueField,
-    path_sources: Vec<(Id, Scalar, String)>,
+    path_sources: Vec<PathSource>,
     browse: FocusHandle,
     /// The place of the separator and of the encoding in their lists, where the
     /// user chose one.
@@ -92,6 +92,13 @@ pub(super) struct Read {
     look: Option<Look>,
     /// The name of the table as the form made it from the file.
     made: String,
+}
+
+struct PathSource {
+    id: Id,
+    ty: Scalar,
+    name: String,
+    origin: Msg,
 }
 
 /// The settings of a saved step, when the form can hold all of them.
@@ -157,7 +164,7 @@ impl Read {
         locale: Locale,
         name: String,
         saved: Option<Saved>,
-        path_sources: Vec<(Id, Scalar, String)>,
+        path_sources: Vec<PathSource>,
         cx: &mut Context<Studio>,
     ) -> Self {
         let stop = || cx.focus_handle().tab_stop(true);
@@ -292,9 +299,19 @@ impl Read {
         let same = self.typed_path(cx).as_ref() == Some(&look.path);
         look.found.as_ref()?.as_ref().filter(|_| same)
     }
+
+    pub(super) fn path_menu_labels(&self, locale: Locale) -> Vec<SharedString> {
+        self.path_sources
+            .iter()
+            .map(|source| {
+                let name = file_form::field_anatomy::bare(&source.name);
+                format!("{name} · {}", locale.label(source.origin)).into()
+            })
+            .collect()
+    }
 }
 
-fn path_sources(draft: &Draft, target: PriorTextTarget<'_>) -> Vec<(Id, Scalar, String)> {
+fn path_sources(draft: &Draft, target: PriorTextTarget<'_>) -> Vec<PathSource> {
     let Some(field) = crate::catalog::registered_entry(ID, 1).and_then(|entry| {
         entry
             .fields()
@@ -311,13 +328,20 @@ fn path_sources(draft: &Draft, target: PriorTextTarget<'_>) -> Vec<(Id, Scalar, 
     let all = draft.document().variables();
     let names = file_form::name_counts(all);
     all.iter()
-        .filter(|one| one.validate_reference(field).is_ok() || computed.contains(&one.id))
-        .map(|one| {
-            (
-                one.id.clone(),
-                one.ty,
-                file_form::variable_label(one, &names),
-            )
+        .filter_map(|one| {
+            let origin = if one.validate_reference(field).is_ok() {
+                Msg::Source("Workflow input", "Đầu vào quy trình")
+            } else if computed.contains(&one.id) {
+                Msg::Source("Earlier step result", "Kết quả bước trước")
+            } else {
+                return None;
+            };
+            Some(PathSource {
+                id: one.id.clone(),
+                ty: one.ty,
+                name: file_form::variable_label(one, &names),
+                origin,
+            })
         })
         .collect()
 }
@@ -836,11 +860,11 @@ impl Studio {
         let items = read
             .path_sources
             .iter()
-            .map(|(id, ty, label)| {
-                if read.path.variable.as_ref() == Some(id) {
-                    kind = *ty;
+            .map(|source| {
+                if read.path.variable.as_ref() == Some(&source.id) {
+                    kind = source.ty;
                 }
-                (id.clone(), label.clone())
+                (source.id.clone(), source.name.clone())
             })
             .collect();
         let field = self.typed_or_chosen(
@@ -889,7 +913,11 @@ impl Studio {
             )
             .children(problem.map(|problem| problem_line("read-problem", problem.words, theme)));
         let file = parts.field_group("read-file", say("File", "Tệp"), file, None);
-        let mut blocks = vec![file.flex_none().into_any_element()];
+        let mut options = div()
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .gap(px(metrics::SPACE_14));
         let found = read.found(cx);
         for (at, option) in OPTIONS.into_iter().enumerate() {
             let label = locale.label(option_label(option));
@@ -957,9 +985,14 @@ impl Studio {
                 }));
             let group = SharedString::from(format!("{id}-group"));
             let field = parts.field_group(group, label, field, None);
-            blocks.push(field.flex_none().into_any_element());
+            // Let each labeled control take the full row when two readable
+            // columns no longer fit. Notes stay with their setting.
+            options = options.child(field.flex_basis(px(196.)).flex_grow(1.));
         }
-        blocks
+        vec![
+            file.flex_none().into_any_element(),
+            options.into_any_element(),
+        ]
     }
 }
 
