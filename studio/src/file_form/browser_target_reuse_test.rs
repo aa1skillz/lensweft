@@ -291,6 +291,73 @@ fn edit_all(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
 }
 
 #[gpui::test]
+fn browser_target_keeps_invoice_name_readable_before_apply(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, fixture(true));
+    cx.simulate_accessibility_activation();
+    studio.update(cx, |s, c| {
+        s.locale = Locale::Vi;
+        c.notify();
+    });
+    let before = state(&studio, cx);
+
+    for (step, width, height) in [
+        ("invoice_table", 1366., 768.),
+        ("invoice_text", 1280., 720.),
+        ("invoice_status", 1280., 720.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        edit_all(&studio, cx, step);
+        if step != "invoice_status" {
+            click(cx, COPY_TRIGGER);
+            keys(cx, "end enter");
+        }
+        assert_stage(&studio, cx, &expected_wait());
+        let (role, name) =
+            studio.read_with(cx, |s, _| (target(s).role.clone(), target(s).name.clone()));
+        let (role_focus, name_focus, value) = studio.read_with(cx, |_, c| {
+            (
+                role.focus_handle(c),
+                name.focus_handle(c),
+                name.read(c).value().to_owned(),
+            )
+        });
+        let field = cx.debug_bounds("browser-target-name").unwrap();
+        let role_field = cx.debug_bounds("browser-target-role").unwrap();
+        assert!(
+            field.top() >= role_field.bottom() || field.size.width > role_field.size.width,
+            "{step}: {field:?} / {role_field:?}"
+        );
+        assert!(!cx.update(|w, _| name_focus.is_focused(w)));
+        let len = value.encode_utf16().count();
+        let ink = studio.update_in(cx, |_, w, c| {
+            name.update(c, |input, c| {
+                input.bounds_for_range(0..len, field, w, c).unwrap()
+            })
+        });
+        assert!(
+            field.left() + px(12.) <= ink.left() && ink.right() <= field.right() - px(9.),
+            "{step}: full name {ink:?} must fit inside {field:?}"
+        );
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(&value)));
+
+        focus(&studio, cx, &role_focus);
+        keys(cx, "tab end");
+        assert!(cx.update(|w, _| name_focus.is_focused(w)));
+        studio.update_in(cx, |_, w, c| {
+            name.update(c, |input, c| {
+                assert_eq!(
+                    input.selected_text_range(false, w, c).unwrap().range,
+                    len..len,
+                );
+            });
+        });
+        assert_stage(&studio, cx, &expected_wait());
+        assert_eq!(state(&studio, cx), before);
+        click(cx, "cancel-insert");
+    }
+}
+
+#[gpui::test]
 fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, fixture(false));
     cx.simulate_accessibility_activation();

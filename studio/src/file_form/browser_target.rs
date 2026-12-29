@@ -21,6 +21,8 @@ const PAGE_SCOPE: Msg = Msg::Source("Page scope", "Phạm vi trang");
 const TOP_LEVEL: Msg = Msg::Source("Top-level page", "Trang cấp cao nhất");
 const ROLE: Msg = Msg::Source("Role", "Vai trò");
 const NAME: Msg = Msg::Source("Accessible name", "Tên truy cập");
+const ROLE_WIDTH: f32 = 104.;
+const NAME_WIDTH: f32 = 176.;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum LocatorKind {
@@ -155,7 +157,17 @@ impl BrowserTargetDraft {
                 Msg::Source("e.g. invoice-status", "VD invoice-status"),
             ),
             role: field(&role, ROLE, Msg::Source("e.g. button", "VD button")),
-            name: field(&name, NAME, Msg::Source("Exact name", "Tên chính xác")),
+            name: cx.new(|cx| {
+                TextInput::new(
+                    theme,
+                    locale.label(Msg::Source("Exact name", "Tên chính xác")),
+                    locale.label(NAME),
+                    cx,
+                )
+                .with_value(&name)
+                .for_a_form(9.)
+                .align_start_at_rest()
+            }),
             strategy: cx.focus_handle().tab_stop(true),
             menu_focus: cx.focus_handle(),
             cursor: Cell::new(None),
@@ -414,6 +426,10 @@ impl BrowserTargetDraft {
                 .child(control.clone())
         };
         let expanded = self.scope_expanded(cx);
+        let match_width = match self.kind.get() {
+            LocatorKind::RoleName => ROLE_WIDTH + NAME_WIDTH + 8.,
+            _ => 192.,
+        };
         div()
             .debug_selector(|| "browser-target-structured-controls".into())
             .flex()
@@ -442,12 +458,21 @@ impl BrowserTargetDraft {
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .flex_basis(px(192.))
+                            .flex_basis(px(match_width))
                             .min_w(px(144.))
                             .flex_grow(2.)
                             .children(self.match_inputs().into_iter().map(
                                 |(input, caption, selector)| {
-                                    field(input, caption, selector).flex_1().min_w(px(112.))
+                                    let control = field(input, caption, selector);
+                                    match selector {
+                                        "browser-target-role" => {
+                                            control.flex_basis(px(ROLE_WIDTH)).flex_grow_1()
+                                        }
+                                        "browser-target-name" => {
+                                            control.flex_basis(px(NAME_WIDTH)).flex_grow_1()
+                                        }
+                                        _ => control.flex_1().min_w(px(112.)),
+                                    }
                                 },
                             )),
                     ),
