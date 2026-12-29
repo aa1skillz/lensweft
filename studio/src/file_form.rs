@@ -9488,6 +9488,11 @@ impl Studio {
             && parse_json_insert_fields(form.entry).is_some()
             && parse_json_insert_literal(form.entry, &form.rows).is_none();
         let compact_read_text = compact && prior_text_picker::read_text(form.entry);
+        let compact_file_path = field_cap < px(320.)
+            && matches!(
+                (form.entry.id, form.entry.version),
+                ("file.exists" | "file.info", 1)
+            );
         // Leave room for the Path and Encoding editors above the result.
         // The dialog still caps the scroll viewport on shorter windows.
         let field_cap = if compact_read_text {
@@ -10260,7 +10265,8 @@ impl Studio {
                     ("file-choice", i).into()
                 };
                 let read_text_destination = read_text_destination_field(form.entry, row.field);
-                let reveal_choice_ring = (compact_read_text && read_text_destination)
+                let reveal_choice_ring = compact_file_path
+                    || (compact_read_text && read_text_destination)
                     || excel_read_fields
                         .is_some_and(|[_, _, range, _]| std::ptr::eq(range, row.field));
                 line = line.child(
