@@ -5590,6 +5590,7 @@ impl Studio {
             })
             // Escape and a press outside close the search.
             .when(!searching, |form| {
+                let browser_strategy_open = self.browser_strategy_menu().is_some();
                 form.child(
                     ui::dialog::footer()
                         .px_3()
@@ -5606,11 +5607,31 @@ impl Studio {
                         .child(
                             crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                                 .debug_selector(|| "cancel-insert".into())
-                                .key_context("PickerCancel")
+                                .key_context(if browser_strategy_open {
+                                    "ActivateChoice"
+                                } else {
+                                    "PickerCancel"
+                                })
                                 .track_focus(&picker.cancel)
                                 .px_3()
                                 .aria_label(cancel)
                                 .child(cancel)
+                                .when(browser_strategy_open, |button| {
+                                    // Escape can dismiss the menu while the Cancel button has focus.
+                                    let painted = picker.cancel.clone();
+                                    button.on_action(cx.listener(
+                                        move |this, _: &ActivateChoice, window, cx| {
+                                            if this.picker.as_ref().is_some_and(|current| {
+                                                current.cancel == painted
+                                                    && painted.is_rendered(window)
+                                                    && !current.is_composing(cx)
+                                            }) && !this.dismiss_picker_action_preview(window, cx)
+                                            {
+                                                this.cancel_picker(window, cx);
+                                            }
+                                        },
+                                    ))
+                                })
                                 .on_click(cx.listener({
                                     let painted = picker.cancel.clone();
                                     move |this, _, window, cx| {
@@ -6103,7 +6124,7 @@ impl Studio {
                     return;
                 }
                 if let Some(picker) = &this.picker {
-                    if !picker.is_composing(cx) {
+                    if !picker.is_composing(cx) && !this.dismiss_browser_strategy(window, cx) {
                         this.cancel_picker(window, cx);
                     }
                     return;

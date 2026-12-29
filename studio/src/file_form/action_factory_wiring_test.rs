@@ -32575,6 +32575,8 @@ fn browser_wait_mounted_picker_refuses_over_limit_and_inserts_with_one_undo(
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("browser-framed-wait.lwflow");
     let initial = browser_wait_bindings(
@@ -32772,6 +32774,39 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     });
     assert_eq!(snapshot(&studio, cx), before_reset);
 
+    pick(cx, "space");
+    // Move accessibility focus to a sibling outside the Target controls.
+    let timeout_focus = cx.update(|_, c| timeout.focus_handle(c));
+    cx.update(|w, c| w.focus(&timeout_focus, c));
+    cx.run_until_parked();
+    assert!(cx.update(|w, _| timeout_focus.is_focused(w)));
+    assert!(cx.debug_bounds("browser-target-options").is_some());
+    cx.update(|w, c| {
+        timeout.update(c, |input, c| {
+            input.replace_and_mark_text_in_range(Some(0..4), "1200", None, w, c);
+        });
+    });
+    cx.run_until_parked();
+    studio.read_with(cx, |s, c| assert!(binding_form(s).composing(c)));
+    cx.update(|w, c| w.dispatch_action(Box::new(Dismiss), c));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_some());
+    cx.update(|w, c| timeout.update(c, |input, c| input.unmark_text(w, c)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        studio.read_with(cx, |s, _| s.picker.is_some()),
+        "Escape dismissed the staged form after focus moved to Timeout"
+    );
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.update(|w, _| timeout_focus.is_focused(w)));
+    studio.read_with(cx, |_, c| {
+        assert_eq!(target[4].read(c).value(), "other_locator");
+        assert_eq!(timeout.read(c).value(), "1200");
+    });
+    assert_eq!(snapshot(&studio, cx), before_reset);
+
     pick(cx, "space tab");
     assert!(cx.debug_bounds("browser-target-options").is_none());
     assert!(cx.update(|w, c| target[4].focus_handle(c).is_focused(w)));
@@ -32884,6 +32919,53 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     cx.run_until_parked();
     assert_browser_wait(&studio, cx, &initial);
     assert_eq!(snapshot(&studio, cx).1, before.1);
+
+    let before_cancel = snapshot(&studio, cx);
+    for key in ["enter", "space"] {
+        click(cx, "browser-wait-options");
+        let (value, strategy, cancel) = studio.read_with(cx, |s, _| {
+            let target = binding_form(s)
+                .rows
+                .iter()
+                .find_map(|row| row.browser_target.as_ref())
+                .unwrap();
+            (
+                target.value.clone(),
+                target.strategy.clone(),
+                s.picker.as_ref().unwrap().cancel.clone(),
+            )
+        });
+        browser_type(&studio, cx, &value, "cancelled_locator");
+        let open_and_focus_cancel = |cx: &mut VisualTestContext| {
+            studio.update_in(cx, |s, w, c| {
+                w.focus(&strategy, c);
+                binding_form(s).reveal_focus(w, c);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            cx.update(|w, c| w.focus(&cancel, c));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("browser-target-options").is_some());
+            assert!(cx.update(|w, _| cancel.is_focused(w)));
+        };
+        open_and_focus_cancel(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browser-target-options").is_none());
+        assert!(cx.update(|w, _| cancel.is_focused(w)));
+        studio.read_with(cx, |s, c| {
+            assert!(binding_form(s).editing());
+            assert_eq!(value.read(c).value(), "cancelled_locator");
+        });
+        assert_eq!(snapshot(&studio, cx), before_cancel);
+
+        open_and_focus_cancel(cx);
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), before_cancel);
+    }
 }
 
 #[cfg(debug_assertions)]

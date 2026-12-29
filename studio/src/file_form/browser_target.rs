@@ -368,18 +368,12 @@ impl BrowserTargetDraft {
                 .child(control.clone())
         };
         let expanded = self.scope_expanded(cx);
-        let strategy = self.strategy.clone();
         div()
             .debug_selector(|| "browser-target-structured-controls".into())
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
-            .when(self.cursor.get().is_some(), |target| {
-                target.on_action(cx.listener(move |s, _: &Dismiss, w, c| {
-                    s.set_browser_strategy(index, &strategy, StrategyAction::Close, w, c);
-                }))
-            })
             .child(
                 div()
                     .flex()
@@ -675,6 +669,33 @@ enum StrategyAction {
 }
 
 impl Studio {
+    pub(in crate::studio) fn browser_strategy_menu(&self) -> Option<(usize, &FocusHandle)> {
+        let Phase::Bindings(form) = &self.picker.as_ref()?.phase else {
+            return None;
+        };
+        form.rows.iter().enumerate().find_map(|(index, row)| {
+            let target = row.browser_target.as_ref()?;
+            target
+                .cursor
+                .get()
+                .is_some()
+                .then_some((index, &target.strategy))
+        })
+    }
+
+    pub(in crate::studio) fn dismiss_browser_strategy(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((index, focus)) = self.browser_strategy_menu() else {
+            return false;
+        };
+        let focus = focus.clone();
+        self.set_browser_strategy(index, &focus, StrategyAction::Close, window, cx);
+        true
+    }
+
     fn current_browser_target(&self, index: usize) -> Option<(&BindingForm, &BrowserTargetDraft)> {
         let Phase::Bindings(form) = &self.picker.as_ref()?.phase else {
             return None;
