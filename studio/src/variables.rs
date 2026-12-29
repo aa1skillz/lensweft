@@ -3279,6 +3279,10 @@ fn variables_backdrop(dialog: impl IntoElement, over: bool, theme: Theme) -> imp
         .child(dialog)
 }
 
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "variables/output_columns_test.rs"]
+mod output_columns_test;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use gpui::{TestAppContext, size};
