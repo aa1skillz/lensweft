@@ -52,6 +52,10 @@ const NO_SESSION_DESTINATION: Msg = Msg::Source(
     "Không có mục dữ liệu Record đích có thể ghi",
 );
 
+#[path = "file_form/browser_target.rs"]
+mod browser_target;
+use browser_target::BrowserTargetDraft;
+
 #[path = "file_form/configuration_header.rs"]
 mod configuration_header;
 #[path = "file_form/csv_check.rs"]
@@ -322,6 +326,10 @@ mod action_factory_wiring_test;
 #[cfg(test)]
 #[path = "file_form/lookup_test.rs"]
 mod lookup_test;
+
+#[cfg(all(test, debug_assertions))]
+#[path = "file_form/browser_heading_test.rs"]
+mod browser_heading_test;
 
 #[cfg(all(test, debug_assertions))]
 #[path = "file_form/recipe_test.rs"]
@@ -1870,155 +1878,6 @@ fn browser_condition_title(value: &str, locale: Locale) -> &'static str {
     })
 }
 
-struct BrowserTargetDraft {
-    origin: Entity<TextInput>,
-    tab: Entity<TextInput>,
-    frame: Entity<TextInput>,
-    kind: Entity<TextInput>,
-    value: Entity<TextInput>,
-    role: Entity<TextInput>,
-    name: Entity<TextInput>,
-    _watches: Vec<gpui::Subscription>,
-}
-
-impl BrowserTargetDraft {
-    fn new(prior: Option<&Input>, theme: Theme, locale: Locale, cx: &mut Context<Studio>) -> Self {
-        let (origin, tab, frame, kind, value, role, name) = match prior {
-            Some(Input::TargetRef(target)) => match &target.locator {
-                lensweft_editor::BrowserLocator::TestId(value) => (
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone().unwrap_or_default(),
-                    "Test ID".to_owned(),
-                    value.clone(),
-                    String::new(),
-                    String::new(),
-                ),
-                lensweft_editor::BrowserLocator::Text(value) => (
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone().unwrap_or_default(),
-                    "Visible text".to_owned(),
-                    value.clone(),
-                    String::new(),
-                    String::new(),
-                ),
-                lensweft_editor::BrowserLocator::RoleName { role, name } => (
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone().unwrap_or_default(),
-                    "Role and name".to_owned(),
-                    String::new(),
-                    role.clone(),
-                    name.clone(),
-                ),
-            },
-            _ => (
-                String::new(),
-                String::new(),
-                String::new(),
-                "Test ID".to_owned(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ),
-        };
-        let mut input = |value: &str, label: &'static str| {
-            cx.new(|cx| TextInput::single_line(theme, value, label, cx))
-        };
-        let kind = input(
-            &kind,
-            locale.label(Msg::Source(
-                "Test ID, Role and name, or Visible text",
-                "Test ID, Role and name hoặc Visible text",
-            )),
-        );
-        let mut draft = Self {
-            origin: input(&origin, locale.label(Msg::Source("Origin", "Nguồn"))),
-            tab: input(&tab, locale.label(Msg::Source("Tab", "Tab"))),
-            frame: input(
-                &frame,
-                locale.label(Msg::Source("Frame (optional)", "Frame (tùy chọn)")),
-            ),
-            kind,
-            value: input(
-                &value,
-                locale.label(Msg::Source("Locator value", "Giá trị locator")),
-            ),
-            role: input(&role, locale.label(Msg::Source("Role", "Role"))),
-            name: input(
-                &name,
-                locale.label(Msg::Source("Accessible name", "Tên truy cập")),
-            ),
-            _watches: Vec::new(),
-        };
-        draft._watches = draft
-            .all_inputs()
-            .into_iter()
-            .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
-            .collect();
-        draft
-    }
-
-    fn all_inputs(&self) -> [&Entity<TextInput>; 7] {
-        [
-            &self.origin,
-            &self.tab,
-            &self.frame,
-            &self.kind,
-            &self.value,
-            &self.role,
-            &self.name,
-        ]
-    }
-
-    fn inputs(&self, cx: &App) -> Vec<(&Entity<TextInput>, Msg)> {
-        let mut inputs = vec![
-            (&self.origin, Msg::Source("HTTPS origin", "Nguồn HTTPS")),
-            (&self.tab, Msg::Source("Tab", "Tab")),
-            (&self.frame, Msg::Source("Optional frame", "Frame tùy chọn")),
-            (&self.kind, Msg::Source("Locator kind", "Loại locator")),
-        ];
-        if matches!(self.kind.read(cx).value(), "Role and name" | "role_name") {
-            inputs.extend([
-                (&self.role, Msg::Source("Role", "Role")),
-                (&self.name, Msg::Source("Accessible name", "Tên truy cập")),
-            ]);
-        } else {
-            inputs.push((&self.value, Msg::Source("Locator value", "Giá trị locator")));
-        }
-        inputs
-    }
-
-    fn parse(&self, cx: &App) -> Result<Input, Msg> {
-        let origin = self.origin.read(cx).value().to_owned();
-        let tab = self.tab.read(cx).value().to_owned();
-        let kind = self.kind.read(cx).value().to_owned();
-        let frame = self.frame.read(cx).value().to_owned();
-        let value = self.value.read(cx).value().to_owned();
-        let locator = match kind.as_str() {
-            "Test ID" | "test_id" => lensweft_editor::BrowserLocator::TestId(value),
-            "Visible text" | "text" => lensweft_editor::BrowserLocator::Text(value),
-            "Role and name" | "role_name" => lensweft_editor::BrowserLocator::RoleName {
-                role: self.role.read(cx).value().to_owned(),
-                name: self.name.read(cx).value().to_owned(),
-            },
-            _ => {
-                return Err(Msg::Source(
-                    "Enter Test ID, Role and name, or Visible text.",
-                    "Nhập Test ID, Role and name hoặc Visible text.",
-                ));
-            }
-        };
-        lensweft_editor::TargetRef::new(origin, tab, (!frame.is_empty()).then_some(frame), locator)
-            .map(Input::TargetRef)
-            .ok_or(Msg::Source(
-                "Enter a valid HTTPS origin, tab, and locator. The frame is optional.",
-                "Nhập nguồn HTTPS, tab và locator hợp lệ. Frame là tùy chọn.",
-            ))
-    }
-}
-
 struct Row {
     options: &'static [&'static str],
     read_choice_original: Option<Input>,
@@ -3162,6 +3021,47 @@ impl BindingForm {
 }
 
 impl BindingForm {
+    pub(super) fn has_browser_picker_heading(&self) -> bool {
+        matches!(
+            (self.entry.id, self.entry.version),
+            (
+                crate::catalog::BROWSER_WAIT_ID
+                    | crate::catalog::BROWSER_GET_TEXT_ID
+                    | crate::catalog::BROWSER_EXTRACT_TABLE_ID,
+                1
+            )
+        )
+    }
+
+    pub(super) fn browser_picker_step(&self, draft: &Draft, locale: Locale) -> Option<String> {
+        if self.rows.len() <= 1 {
+            return None;
+        }
+        let node = self.live_saved_step(draft)?;
+        let row = prior_text_picker::position(draft, node.id())?;
+        let step = locale.format(Pattern::StepPosition { row });
+        let name = draft.localized_title(node, locale);
+        if name == locale.label(self.entry.title) {
+            Some(step)
+        } else {
+            Some(format!("{step} · {name}"))
+        }
+    }
+
+    // An authored label is meaningful only for this exact live saved visit.
+    fn live_saved_step<'a>(&self, draft: &'a Draft) -> Option<&'a Node> {
+        let target = self.edit.as_ref()?;
+        if draft.binding_target().as_ref() != Some(target) {
+            return None;
+        }
+        let node = draft.selected_node()?;
+        matches!(node, Node::Action { action, .. }
+            if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, self.entry))
+                || (self.saved_all()
+                    && (action.id(), action.version()) == (self.entry.id, self.entry.version)))
+        .then_some(node)
+    }
+
     fn saved_text_destination(&self, row: &Row) -> Option<&Id> {
         (self.editing() && prior_text_picker::operand(self.entry, row.field))
             .then(|| prior_text_picker::staged_destination(self))
@@ -3554,11 +3454,13 @@ impl BindingForm {
         self.edit.is_some()
     }
 
-    /// Edit All and Batch use the centered sheet. Other single-field and
-    /// insertion visits retain their anchored hosts.
+    /// Edit All, Batch, and Add forms with a Browser Target use the centered sheet.
     pub(super) fn edit_all_sheet_width(&self) -> Option<Pixels> {
         if self.batch.is_some() {
             return Some(px(520.));
+        }
+        if !self.editing() && self.has_browser_picker_heading() {
+            return Some(px(640.));
         }
         (self.editing() && self.rows.len() > 1)
             .then(|| px(if self.rows.len() >= 5 { 640. } else { 520. }))
@@ -3658,12 +3560,7 @@ impl BindingForm {
                 .rows
                 .iter()
                 .filter_map(|row| row.browser_target.as_ref())
-                .any(|target| {
-                    target
-                        .inputs(cx)
-                        .iter()
-                        .any(|(input, _)| input.read(cx).is_composing())
-                })
+                .any(|target| target.composing(cx))
     }
     #[cfg(test)]
     pub(super) fn assert_saved_csv_table_choice(
@@ -3770,12 +3667,7 @@ impl BindingForm {
         let mut controls = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
             if let Some(target) = &row.browser_target {
-                controls.extend(
-                    target
-                        .inputs(cx)
-                        .into_iter()
-                        .map(|(input, _)| input.focus_handle(cx)),
-                );
+                controls.extend(target.controls(cx));
             }
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
@@ -3843,9 +3735,9 @@ impl BindingForm {
         row.focus.is_focused(window)
             || row.browser_target.as_ref().is_some_and(|target| {
                 target
-                    .inputs(cx)
+                    .controls(cx)
                     .iter()
-                    .any(|(input, _)| input.focus_handle(cx).is_focused(window))
+                    .any(|focus| focus.is_focused(window))
             })
             || row
                 .variable_focus()
@@ -3929,7 +3821,7 @@ impl BindingForm {
     fn focus_refused_row(&self, index: usize, window: &mut Window, cx: &mut Context<Studio>) {
         let row = &self.rows[index];
         if let Some(target) = &row.browser_target {
-            window.focus(&target.origin.focus_handle(cx), cx);
+            window.focus(&target.refused_focus(cx), cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -7170,7 +7062,7 @@ impl Studio {
             && entry.factory_insert_only())
         .then(crate::catalog::date_parse_v1_fields)
         .flatten();
-        let Some(rows): Option<Vec<_>> = fields
+        let Some(mut rows): Option<Vec<_>> = fields
             .into_iter()
             .map(|f| {
                 if saved_set_variable_destination::field_for_entry(entry).is_some() {
@@ -8089,6 +7981,18 @@ impl Studio {
         };
         let wait_display_units =
             wait_duration_units::Visit::new(entry, mode, &rows, cx).map(Box::new);
+        let can_reuse_wait = !batch && browser_target::supports_wait_target_reuse(entry);
+        for target in rows
+            .iter_mut()
+            .filter_map(|row| row.browser_target.as_mut())
+        {
+            if can_reuse_wait {
+                target.enable_wait_reuse(edit.is_none().then(|| picker.target.slot.clone()), cx);
+            }
+            if matches!(mode, FormMode::All) {
+                target.summarize_scope();
+            }
+        }
         let form = BindingForm {
             batch: None,
             entry,
@@ -9501,18 +9405,9 @@ impl Studio {
             field_cap
         };
         let show_role_headings = grouped && !compact_parse_reference && !compact_read_text;
-        // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
-            let target = form.edit.as_ref()?;
-            if draft.binding_target().as_ref() != Some(target) {
-                return None;
-            }
-            let node = draft.selected_node()?;
-            matches!(node, Node::Action { action, .. }
-                if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, form.entry))
-                    || (form.saved_all()
-                        && (action.id(), action.version()) == (form.entry.id, form.entry.version)))
-            .then(|| draft.localized_title(node, locale))
+            form.live_saved_step(draft)
+                .map(|node| draft.localized_title(node, locale))
         });
         let section_visit = self
             .picker
@@ -9545,56 +9440,57 @@ impl Studio {
             .when(compact && !compact_read_text, |body| body.py_1())
             .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
-            .child(
-                if let [row] = form.rows.as_slice()
-                    && form.editing()
-                {
-                    // The saved modal title already names the exact field;
-                    // use its existing action-title row for typed metadata.
-                    field_anatomy::heading(
-                        0,
-                        row.field,
-                        form_label(form.entry, row.field, locale),
-                        if batch {
-                            field_anatomy::caption(
-                                row.field,
-                                form_label(form.entry, row.field, locale),
-                                locale,
-                            )
-                        } else {
-                            locale.label(form.entry.title)
-                        },
-                        locale,
-                        theme,
-                    )
-                    .into_any_element()
-                } else {
-                    configuration_header::Header {
-                        entry: form.entry,
-                        authored,
-                        locale,
-                        theme,
-                        surface: "r4-config",
-                        compact,
-                        step: authored
-                            .and_then(|_| self.document.editable())
-                            .and_then(|d| prior_text_picker::position(d, d.selected.as_ref()?)),
-                        identity: ElementId::Name(
-                            format!(
-                                "configuration-action-header-{:p}-{}-{}-{}",
-                                Rc::as_ptr(&self.document_session),
-                                form.entry.id,
-                                form.entry.version,
-                                locale.name()
-                            )
-                            .into(),
-                        ),
-                        show_tip: true,
-                    }
-                    .render()
-                    .into_any_element()
-                },
-            )
+            .child(if form.has_browser_picker_heading() {
+                // Retain the first scroll item so row reveal keeps the same index.
+                div().into_any_element()
+            } else if let [row] = form.rows.as_slice()
+                && form.editing()
+            {
+                // The saved modal title already names the exact field;
+                // use its existing action-title row for typed metadata.
+                field_anatomy::heading(
+                    0,
+                    row.field,
+                    form_label(form.entry, row.field, locale),
+                    if batch {
+                        field_anatomy::caption(
+                            row.field,
+                            form_label(form.entry, row.field, locale),
+                            locale,
+                        )
+                    } else {
+                        locale.label(form.entry.title)
+                    },
+                    locale,
+                    theme,
+                )
+                .into_any_element()
+            } else {
+                configuration_header::Header {
+                    entry: form.entry,
+                    authored,
+                    locale,
+                    theme,
+                    surface: "r4-config",
+                    compact,
+                    step: authored
+                        .and_then(|_| self.document.editable())
+                        .and_then(|d| prior_text_picker::position(d, d.selected.as_ref()?)),
+                    identity: ElementId::Name(
+                        format!(
+                            "configuration-action-header-{:p}-{}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            form.entry.id,
+                            form.entry.version,
+                            locale.name()
+                        )
+                        .into(),
+                    ),
+                    show_tip: true,
+                }
+                .render()
+                .into_any_element()
+            })
             .child(
                 div()
                     .id("configuration-support-notice")
@@ -9956,9 +9852,25 @@ impl Studio {
                     )
                 })
                 .when(!form.editing() || form.rows.len() > 1, |line| {
-                    let heading = field_anatomy::heading(
-                        i, row.field, name, display_name, locale, theme,
-                    );
+                    let heading = if browser_target::supports_wait_target_reuse(form.entry) {
+                        field_anatomy::property_heading(
+                            i, row.field, name, display_name != name, locale, theme,
+                            ("r4-field-heading", i).into(), true,
+                        )
+                        .debug_selector(move || format!("r4-field-heading-{i}"))
+                        .when(row.field.required, |heading| {
+                            heading.child(
+                                div()
+                                    .debug_selector(move || format!("r4-field-required-{i}"))
+                                    .flex_none()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.danger))
+                                    .child("*"),
+                            )
+                        })
+                    } else {
+                        field_anatomy::heading(i, row.field, name, display_name, locale, theme)
+                    };
                     self.reset_by_key(form, i, line, cx)
                         .child(self.changed_heading(form, i, heading, theme, cx))
                 })
@@ -10687,30 +10599,7 @@ impl Studio {
                     );
                 }
             } else if let Some(target) = &row.browser_target {
-                let mut editor = div()
-                    .debug_selector(|| "browser-target-structured-controls".into())
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .min_w_0();
-                for (index, (control, caption)) in target.inputs(cx).into_iter().enumerate() {
-                    editor = editor.child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w(px(120.))
-                            .children(form.exact_control_reveal(&control.focus_handle(cx)))
-                            .child(
-                                div()
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(locale.label(caption)),
-                            )
-                            .child(control.clone())
-                            .debug_selector(move || format!("browser-target-control-{index}")),
-                    );
-                }
-                line = line.child(editor);
+                line = line.child(target.render(form, i, locale, theme, cx));
             } else if row.input.is_none() {
                 line = line.child(div().text_color(rgb(theme.danger)).child(
                     if form.entry.typed_pure_form() && row.field.ty == FieldType::Any {

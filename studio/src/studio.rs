@@ -5350,7 +5350,17 @@ impl Studio {
             _ => None,
         };
         let add = locale.label(Msg::AddAction);
-        let title = edit.as_deref().unwrap_or(add).to_owned();
+        let browser_binding = match &picker.phase {
+            Phase::Bindings(form) if form.has_browser_picker_heading() => Some(form),
+            _ => None,
+        };
+        let mode = edit.as_deref().unwrap_or(add);
+        let title = browser_binding.map_or_else(
+            || mode.to_owned(),
+            |form| format!("{mode} · {}", locale.label(form.entry.title)),
+        );
+        let browser_step = browser_binding
+            .and_then(|form| form.browser_picker_step(self.document.editable()?, locale));
         let commit = if preview.is_some() {
             locale.label(Msg::Source("Configure", "Cấu hình"))
         } else if edit.is_some() {
@@ -5395,6 +5405,9 @@ impl Studio {
             )
         };
         let place = self.picker_place(&picker.target, locale);
+        let caption = browser_step
+            .as_deref()
+            .or_else(|| edit.is_none().then_some(place.as_str()));
         // Steps that this place and these words can take beside the actions.
         let offers =
             (table_choice.is_some() || !predicate_offers.is_empty() || grouping_offer.is_some())
@@ -5414,6 +5427,9 @@ impl Studio {
             .debug_selector(|| "insert-picker".into())
             .role(Role::Dialog)
             .aria_label(title.clone())
+            .when_some(browser_binding.and(caption), |dialog, context| {
+                dialog.aria_description(context.to_owned())
+            })
             .when(
                 searching && picker.search_results(cx).iter().any(|row| row.can_insert()),
                 |dialog| {
@@ -5465,16 +5481,22 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .child(
                         div()
+                            .when(browser_binding.is_some(), |title| {
+                                title.debug_selector(|| "browser-picker-title".into())
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.))
                             .child(title),
                     )
-                    .when(edit.is_none(), |header| {
+                    .when_some(caption, |header, context| {
                         header.child(
                             div()
+                                .when(browser_binding.is_some(), |caption| {
+                                    caption.debug_selector(|| "browser-picker-context".into())
+                                })
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(place),
+                                .child(context.to_owned()),
                         )
                     })
             })
@@ -5590,6 +5612,7 @@ impl Studio {
             })
             // Escape and a press outside close the search.
             .when(!searching, |form| {
+                let browser_strategy_open = self.browser_strategy_menu().is_some();
                 form.child(
                     ui::dialog::footer()
                         .px_3()
@@ -5606,11 +5629,31 @@ impl Studio {
                         .child(
                             crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                                 .debug_selector(|| "cancel-insert".into())
-                                .key_context("PickerCancel")
+                                .key_context(if browser_strategy_open {
+                                    "ActivateChoice"
+                                } else {
+                                    "PickerCancel"
+                                })
                                 .track_focus(&picker.cancel)
                                 .px_3()
                                 .aria_label(cancel)
                                 .child(cancel)
+                                .when(browser_strategy_open, |button| {
+                                    // Escape can dismiss the menu while the Cancel button has focus.
+                                    let painted = picker.cancel.clone();
+                                    button.on_action(cx.listener(
+                                        move |this, _: &ActivateChoice, window, cx| {
+                                            if this.picker.as_ref().is_some_and(|current| {
+                                                current.cancel == painted
+                                                    && painted.is_rendered(window)
+                                                    && !current.is_composing(cx)
+                                            }) && !this.dismiss_picker_action_preview(window, cx)
+                                            {
+                                                this.cancel_picker(window, cx);
+                                            }
+                                        },
+                                    ))
+                                })
                                 .on_click(cx.listener({
                                     let painted = picker.cancel.clone();
                                     move |this, _, window, cx| {
@@ -6103,7 +6146,7 @@ impl Studio {
                     return;
                 }
                 if let Some(picker) = &this.picker {
-                    if !picker.is_composing(cx) {
+                    if !picker.is_composing(cx) && !this.dismiss_browser_strategy(window, cx) {
                         this.cancel_picker(window, cx);
                     }
                     return;

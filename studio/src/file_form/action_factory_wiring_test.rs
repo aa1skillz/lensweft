@@ -32575,6 +32575,8 @@ fn browser_wait_mounted_picker_refuses_over_limit_and_inserts_with_one_undo(
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("browser-framed-wait.lwflow");
     let initial = browser_wait_bindings(
@@ -32583,6 +32585,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     );
     browser_wait_fixture(&path, Some(initial.clone()));
     let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
     open(cx, &path);
     select(cx, 1);
     let before = snapshot(&studio, cx);
@@ -32651,7 +32654,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
 
     click(cx, "browser-wait-options");
     full_form(cx);
-    let (target_index, target, original, timeout) = studio.read_with(cx, |s, c| {
+    let (target_index, target, original, timeout, strategy) = studio.read_with(cx, |s, c| {
         let form = binding_form(s);
         let index = form
             .rows
@@ -32672,21 +32675,177 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
                 .all_inputs()
                 .map(|input| input.read(c).value().to_owned()),
             timeout.literal().unwrap().clone(),
+            target.strategy.clone(),
         )
     });
+    let a11y = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| serde_json::from_str::<Value>(&w.debug_a11y_tree_json().unwrap()).unwrap())
+    };
+    let scope_description = |cx: &mut VisualTestContext| {
+        a11y(cx)["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == "Page scope")
+            .and_then(|node| node["aria"]["description"].as_str())
+            .expect("complete scope summary in the accessibility tree")
+            .to_owned()
+    };
+    let refocus_strategy = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            w.focus(&strategy, c);
+            binding_form(s).reveal_focus(w, c);
+        });
+        cx.run_until_parked();
+    };
+    let pick = |cx: &mut VisualTestContext, keys: &str| {
+        refocus_strategy(cx);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
     let before_reset = snapshot(&studio, cx);
+    assert!(cx.debug_bounds("browser-target-origin").is_none());
+    assert!(cx.debug_bounds("browser-target-scope-details").is_some());
+    assert!(scope_description(cx).ends_with("Tab ID main_tab. Frame ID details_frame."));
+    pick(cx, "space");
+    let scope_bounds = cx.debug_bounds("browser-target-scope-disclosure").unwrap();
+    cx.simulate_mouse_down(scope_bounds.center(), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("browser-target-scope-disclosure"),
+        Some(scope_bounds)
+    );
+    cx.simulate_mouse_up(scope_bounds.center(), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.debug_bounds("browser-target-origin").is_some());
+    let scope_focus = cx.update(|w, c| w.focused(c).unwrap());
     browser_type(&studio, cx, &timeout, "1200");
     for (control, value) in [
         (0, "https://other.invalid"),
         (1, "other_tab"),
         (2, "other_frame"),
         (4, "other_locator"),
-        (3, "Role and name"),
-        (5, "button"),
-        (6, "Order status"),
     ] {
         browser_type(&studio, cx, &target[control], value);
     }
+    refocus_strategy(cx);
+    click(cx, "browser-target-scope-disclosure");
+    assert!(cx.debug_bounds("browser-target-origin").is_none());
+    assert_eq!(
+        scope_description(cx),
+        "HTTPS origin https://other.invalid. Tab ID other_tab. Frame ID other_frame."
+    );
+    pick(cx, "space down");
+    let tree = a11y(cx);
+    let nodes = tree["nodes"].as_object().unwrap();
+    let chooser = nodes
+        .values()
+        .map(|node| &node["aria"])
+        .find(|aria| aria["role"] == "ComboBox" && aria["label"] == "Find by")
+        .expect("Find by combobox");
+    assert_eq!(chooser["expanded"], true);
+    let actions = chooser["on_action"].as_array().unwrap();
+    assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
+    let active = tree["active_descendant_focus"].as_str().unwrap();
+    assert_eq!(nodes[active]["aria"]["role"], "ListBoxOption");
+    assert_eq!(nodes[active]["aria"]["label"], "Role and name");
+    assert_eq!(nodes[active]["aria"]["selected"], false);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.debug_bounds("browser-target-test-id").is_some());
+
+    pick(cx, "space");
+    // AccessKit Focus ends at the same Window::focus call.
+    cx.update(|w, c| w.focus(&scope_focus, c));
+    cx.run_until_parked();
+    let tree = a11y(cx);
+    let active = tree["gpui_focus"].as_str().unwrap();
+    assert_eq!(tree["nodes"][active]["aria"]["label"], "Page scope");
+    assert!(cx.debug_bounds("browser-target-options").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.update(|w, _| scope_focus.is_focused(w)));
+    studio.read_with(cx, |s, c| {
+        assert!(binding_form(s).editing());
+        assert_eq!(target[4].read(c).value(), "other_locator");
+    });
+    assert_eq!(snapshot(&studio, cx), before_reset);
+
+    pick(cx, "space");
+    // Move accessibility focus to a sibling outside the Target controls.
+    let timeout_focus = cx.update(|_, c| timeout.focus_handle(c));
+    cx.update(|w, c| w.focus(&timeout_focus, c));
+    cx.run_until_parked();
+    assert!(cx.update(|w, _| timeout_focus.is_focused(w)));
+    assert!(cx.debug_bounds("browser-target-options").is_some());
+    cx.update(|w, c| {
+        timeout.update(c, |input, c| {
+            input.replace_and_mark_text_in_range(Some(0..4), "1200", None, w, c);
+        });
+    });
+    cx.run_until_parked();
+    studio.read_with(cx, |s, c| assert!(binding_form(s).composing(c)));
+    cx.update(|w, c| w.dispatch_action(Box::new(Dismiss), c));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_some());
+    cx.update(|w, c| timeout.update(c, |input, c| input.unmark_text(w, c)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        studio.read_with(cx, |s, _| s.picker.is_some()),
+        "Escape dismissed the staged form after focus moved to Timeout"
+    );
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.update(|w, _| timeout_focus.is_focused(w)));
+    studio.read_with(cx, |_, c| {
+        assert_eq!(target[4].read(c).value(), "other_locator");
+        assert_eq!(timeout.read(c).value(), "1200");
+    });
+    assert_eq!(snapshot(&studio, cx), before_reset);
+
+    pick(cx, "space tab");
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.update(|w, c| target[4].focus_handle(c).is_focused(w)));
+
+    pick(cx, "space");
+    click(cx, "browser-target-option-text");
+    assert!(cx.debug_bounds("browser-target-text").is_some());
+    assert!(cx.debug_bounds("browser-target-test-id").is_none());
+    browser_type(&studio, cx, &target[3], " Pending ");
+    pick(cx, "space up enter");
+    assert!(cx.debug_bounds("browser-target-role").is_some());
+    assert!(cx.debug_bounds("browser-target-text").is_none());
+    browser_type(&studio, cx, &target[5], "status");
+    browser_type(&studio, cx, &target[6], "Order status");
+    pick(cx, "space home enter");
+    studio.read_with(cx, |s, c| {
+        let target = binding_form(s).rows[target_index]
+            .browser_target
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            target.parse(c).ok(),
+            Some(Input::TargetRef(
+                lensweft_editor::TargetRef::new(
+                    "https://other.invalid".into(),
+                    "other_tab".into(),
+                    Some("other_frame".into()),
+                    lensweft_editor::BrowserLocator::TestId("other_locator".into()),
+                )
+                .unwrap()
+            ))
+        );
+    });
+    pick(cx, "space end enter");
+    studio.read_with(cx, |_, c| {
+        assert_eq!(target[3].read(c).value(), " Pending ");
+        assert_eq!(target[5].read(c).value(), "status");
+        assert_eq!(target[6].read(c).value(), "Order status");
+    });
     studio.read_with(cx, |s, c| {
         assert!(binding_form(s).reset_focus(target_index, c).is_some());
     });
@@ -32701,8 +32860,23 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
         assert_eq!(timeout.read(c).value(), "1200");
     });
     assert_eq!(snapshot(&studio, cx), before_reset);
-    browser_type(&studio, cx, &timeout, "1000");
+    assert!(cx.debug_bounds("browser-target-origin").is_none());
+    assert!(cx.debug_bounds("browser-target-test-id").is_some());
+    assert!(scope_description(cx).ends_with("Tab ID main_tab. Frame ID details_frame."));
 
+    browser_type(&studio, cx, &timeout, "1000");
+    pick(cx, "space end enter");
+    browser_type(&studio, cx, &target[3], &"x".repeat(257));
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| assert!(s.picker.is_some()));
+    assert_eq!(snapshot(&studio, cx), before_reset);
+    pick(cx, "space home enter");
+    click(cx, "commit-insert");
+    assert_browser_wait(&studio, cx, &initial);
+    assert_eq!(snapshot(&studio, cx), before_reset);
+
+    click(cx, "browser-wait-options");
+    full_form(cx);
     let (choice, expected, stable, presses) = studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         let row = |key| form.rows.iter().find(|row| row.field.key == key).unwrap();
@@ -32745,6 +32919,53 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     cx.run_until_parked();
     assert_browser_wait(&studio, cx, &initial);
     assert_eq!(snapshot(&studio, cx).1, before.1);
+
+    let before_cancel = snapshot(&studio, cx);
+    for key in ["enter", "space"] {
+        click(cx, "browser-wait-options");
+        let (value, strategy, cancel) = studio.read_with(cx, |s, _| {
+            let target = binding_form(s)
+                .rows
+                .iter()
+                .find_map(|row| row.browser_target.as_ref())
+                .unwrap();
+            (
+                target.value.clone(),
+                target.strategy.clone(),
+                s.picker.as_ref().unwrap().cancel.clone(),
+            )
+        });
+        browser_type(&studio, cx, &value, "cancelled_locator");
+        let open_and_focus_cancel = |cx: &mut VisualTestContext| {
+            studio.update_in(cx, |s, w, c| {
+                w.focus(&strategy, c);
+                binding_form(s).reveal_focus(w, c);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            cx.update(|w, c| w.focus(&cancel, c));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("browser-target-options").is_some());
+            assert!(cx.update(|w, _| cancel.is_focused(w)));
+        };
+        open_and_focus_cancel(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browser-target-options").is_none());
+        assert!(cx.update(|w, _| cancel.is_focused(w)));
+        studio.read_with(cx, |s, c| {
+            assert!(binding_form(s).editing());
+            assert_eq!(value.read(c).value(), "cancelled_locator");
+        });
+        assert_eq!(snapshot(&studio, cx), before_cancel);
+
+        open_and_focus_cancel(cx);
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        assert_eq!(snapshot(&studio, cx), before_cancel);
+    }
 }
 
 #[cfg(debug_assertions)]

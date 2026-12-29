@@ -4,7 +4,10 @@ use std::collections::{hash_map::Entry, HashMap};
 
 use lensweft_catalog::{self as catalog, Choices, Effect, Field, FieldType, Kind, Role};
 
-use crate::{Bindings, EditError, Id, Input, Scalar, Scope, Variable};
+use crate::{
+    Action, Bindings, EditError, EditorSession, Id, Input, InsertionSlot, Node, Scalar, Scope,
+    Variable,
+};
 
 pub const LAUNCH_ID: &str = "browser.launch";
 pub const NAVIGATE_ID: &str = "browser.navigate";
@@ -601,6 +604,125 @@ pub fn check_browser_sessions(
 
 pub fn validate_browser_sessions(document: &crate::WorkflowDocument) -> Result<(), EditError> {
     check_browser_sessions(document).map_err(BrowserSessionIssue::edit_error)
+}
+
+/// Exact editor coordinate for a single Browser read form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetReuseAt<'a> {
+    Insert(&'a InsertionSlot),
+    Saved {
+        workflow: &'a Id,
+        revision: u64,
+        node: &'a Id,
+    },
+}
+
+/// The source step and complete authored value offered for copying.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PriorWaitTarget<'a> {
+    pub node: &'a Id,
+    pub target: &'a TargetRef,
+}
+
+impl EditorSession {
+    /// Earlier Wait targets for Get Text or Extract Table, nearest first.
+    /// The session is the form's current staged selection.
+    pub fn prior_wait_targets(
+        &self,
+        at: TargetReuseAt<'_>,
+        action: &str,
+        version: u32,
+        session: &Id,
+    ) -> Result<Vec<PriorWaitTarget<'_>>, EditError> {
+        if !matches!(action, GET_TEXT_ID | EXTRACT_TABLE_ID) || !is_profile(action, version) {
+            return Err(EditError::InvalidBinding);
+        }
+
+        let document = self.document();
+        let body = document.body();
+        let index = match at {
+            TargetReuseAt::Insert(slot) => {
+                self.check_target(&slot.workflow, slot.revision)?;
+                if !slot.scope.is_empty() {
+                    return Err(EditError::InvalidScope);
+                }
+                slot.index_in(body)?
+            }
+            TargetReuseAt::Saved {
+                workflow,
+                revision,
+                node,
+            } => {
+                self.check_target(workflow, revision)?;
+                let (index, step) = body
+                    .iter()
+                    .enumerate()
+                    .find(|(_, step)| step.id() == node)
+                    .ok_or(EditError::InvalidScope)?;
+                let Node::Action {
+                    action: Action::Catalog(saved),
+                    ..
+                } = step
+                else {
+                    return Err(EditError::InvalidScope);
+                };
+                if (saved.id, saved.version) != (action, version) {
+                    return Err(EditError::InvalidBinding);
+                }
+                index
+            }
+        };
+        if !document.variables().iter().any(|var| {
+            &var.id == session && var.ty == Scalar::BrowserSession && var.scope == Scope::Local
+        }) {
+            return Err(EditError::InvalidScope);
+        }
+
+        // Document validation proves that each Wait follows a live Launch and
+        // owns its tab, frame and origin. A same-session Close or Navigate
+        // invalidates reuse across that boundary, even at the same origin.
+        let mut sources = Vec::new();
+        for step in body[..index].iter().rev() {
+            let Node::Action {
+                id,
+                action: Action::Catalog(prior),
+            } = step
+            else {
+                continue;
+            };
+            if prior.version != VERSION || session_input(&prior.bindings).ok() != Some(session) {
+                continue;
+            }
+            if matches!(prior.id, NAVIGATE_ID | CLOSE_ID) {
+                break;
+            }
+            if let (WAIT_ID, Some(Input::TargetRef(target))) =
+                (prior.id, prior.bindings.inputs.get("target"))
+            {
+                sources.push(PriorWaitTarget { node: id, target });
+            }
+        }
+        Ok(sources)
+    }
+
+    /// Recheck the exact offered step and typed value, then return an owned
+    /// copy for the draft. Studio also checks its document instance and form
+    /// visit, including that the pinned coordinate, action and session still
+    /// match the open form.
+    pub fn recheck_prior_wait_target(
+        &self,
+        at: TargetReuseAt<'_>,
+        action: &str,
+        version: u32,
+        session: &Id,
+        offered: PriorWaitTarget<'_>,
+    ) -> Result<TargetRef, EditError> {
+        self.prior_wait_targets(at, action, version, session)?
+            .into_iter()
+            .find(|source| *source == offered)
+            .map(|source| source.target.clone())
+            .ok_or(EditError::InvalidBinding)
+    }
 }
 
 #[cfg(test)]
