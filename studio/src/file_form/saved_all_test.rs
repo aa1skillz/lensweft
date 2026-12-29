@@ -1302,3 +1302,156 @@ fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut
         }
     }
 }
+
+fn file_path_parity_fixture(action: &str, path: Option<Value>) -> Value {
+    let mut wire = read_text_path_fixture(path.clone());
+    wire["name"] = json!("Monthly report");
+    wire["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"exists_a","name":"Report found","type":"Boolean","scope":"output"}),
+        json!({"id":"exists_b","name":"Report present","type":"Boolean","scope":"local"}),
+    ]);
+    for variable in wire["variables"].as_array_mut().unwrap() {
+        match variable["id"].as_str() {
+            Some("path_in") => variable["name"] = json!("Input file"),
+            Some("text_a") => variable["name"] = json!("Report path"),
+            Some("text_b") => {
+                variable["name"] = json!("Published path");
+                variable["scope"] = json!("output");
+            }
+            _ => {}
+        }
+    }
+    if path.is_some() {
+        let step = &mut wire["body"][2];
+        step["action"] = json!(action);
+        step["outputs"] = if action == "file.info" {
+            json!({"info":"record_a"})
+        } else {
+            json!({"exists":"exists_a"})
+        };
+    }
+    wire
+}
+
+fn open_file_path_add(studio: &Entity<Studio>, cx: &mut VisualTestContext, action: &str) {
+    studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+    cx.simulate_keystrokes("a");
+    frame(cx);
+    cx.simulate_input(action);
+    frame(cx);
+    let selector = match action {
+        "file.exists" => "picker-file.exists",
+        "file.info" => "picker-file.info",
+        _ => unreachable!(),
+    };
+    assert!(cx.debug_bounds(selector).is_some());
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(form(s).entry.id, action);
+        assert!(!form(s).editing());
+    });
+}
+
+fn assert_file_path_choices(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.read_with(cx, |s, _| {
+        let paths = &read_text_row(form(s), "path").choices;
+        assert_eq!(
+            paths.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["path_in", "text_a", "text_b"]
+        );
+    });
+}
+
+#[gpui::test]
+fn file_path_parity_exists_offers_prior_local_at_add(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &file_path_parity_fixture("file.exists", None),
+        Locale::En,
+    );
+    open_file_path_add(&studio, cx, "file.exists");
+    assert_file_path_choices(&studio, cx);
+}
+
+#[gpui::test]
+fn file_path_parity_info_offers_prior_local_at_add(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &file_path_parity_fixture("file.info", None),
+        Locale::En,
+    );
+    open_file_path_add(&studio, cx, "file.info");
+    assert_file_path_choices(&studio, cx);
+}
+
+#[gpui::test]
+fn file_path_parity_info_applies_offered_prior_output(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &file_path_parity_fixture("file.info", None),
+        Locale::En,
+    );
+    open_file_path_add(&studio, cx, "file.info");
+    for _ in 0..3 {
+        choose_read_text(&studio, cx, "path");
+        if read_text_selected(&studio, cx, "path").as_deref() == Some("text_b") {
+            break;
+        }
+    }
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    choose_read_text(&studio, cx, "info");
+    commit(&studio, cx, "File Info prior output");
+    let (wire, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(wire["body"][2]["inputs"]["path"], from("text_b"));
+}
+
+#[gpui::test]
+fn file_path_parity_saved_info_opens_properties_and_all(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    let wire = file_path_parity_fixture("file.info", Some(from("text_a")));
+    mount(&studio, cx, &wire, Locale::Vi);
+    assert!(cx.debug_bounds("file-info-path-source").is_some());
+    let path = cx.debug_bounds("edit-file-info-path").expect("Edit Path");
+    cx.simulate_click(path.center(), Default::default());
+    frame(cx);
+    assert!(cx.debug_bounds("file-info-path-variable").is_some());
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    open(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+}
+
+#[gpui::test]
+fn file_path_parity_saved_exists_opens_path_and_all(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    let wire = file_path_parity_fixture("file.exists", Some(from("text_a")));
+    mount(&studio, cx, &wire, Locale::En);
+    let path = cx.debug_bounds("file-edit-0").expect("Edit Path");
+    cx.simulate_click(path.center(), Default::default());
+    frame(cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    open(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+}
