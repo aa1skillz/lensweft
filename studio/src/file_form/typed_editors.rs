@@ -442,6 +442,19 @@ impl LiteralEditor {
             return None;
         }
         let kind = LiteralKind::for_field(field)?;
+        if matches!(kind, LiteralKind::FilePath)
+            && field.key == "path"
+            && let Ok(entry) = lensweft_catalog::resolve("file.read_text", Some(1))
+            && let lensweft_catalog::Kind::Action(action) = &entry.kind
+            && action.fields.iter().any(|path| std::ptr::eq(path, field))
+        {
+            // Keep pasted paths exact while fitting a one-line value in the form.
+            let editor = Self::new_opaque_file_path(field, prior, theme, locale, cx);
+            editor
+                .input
+                .update(cx, |input, cx| input.fit_field_row(true, cx));
+            return Some(editor);
+        }
         let value = kind.seed(prior);
         let name = label(field, locale);
         let input = cx.new(|cx| match kind {

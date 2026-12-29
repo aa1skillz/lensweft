@@ -10813,6 +10813,22 @@ impl Studio {
                                 editor.tooltip(super::commands::tip(theme, full))
                             })
                     })
+                    .when(
+                        prior_text_picker::read_text_path(form.entry, row.field),
+                        |editor| {
+                            // Keep the single-line keys while the buffer preserves pasted bytes.
+                            editor
+                                .capture_action(|_: &crate::input::NewLine, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .capture_action(|_: &crate::input::PreviousLine, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .capture_action(|_: &crate::input::NextLine, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                        },
+                    )
                     .children(form.exact_control_reveal(&input.focus_handle(cx)))
                     .when_some(excel_row.map(ExcelSessionRow::selector), |row, selector| {
                         row.debug_selector(move || selector.into())

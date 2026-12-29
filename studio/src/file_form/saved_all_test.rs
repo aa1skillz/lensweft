@@ -1135,3 +1135,86 @@ fn read_text_path_edit_all_can_swap_staged_source_and_destination(app: &mut Test
         Some("text_a")
     );
 }
+
+fn read_text_path_paste_journey(app: &mut TestAppContext, saved: bool) {
+    let (studio, cx) = read_text_window(app);
+    let original = saved.then(|| lit("FilePath", "old.txt"));
+    let locale = if saved { Locale::Vi } else { Locale::En };
+    mount(&studio, cx, &read_text_path_fixture(original), locale);
+    let before = snapshot(&studio, cx);
+    if saved {
+        open(&studio, cx);
+    } else {
+        open_read_text_add(&studio, cx);
+        choose_read_text(&studio, cx, "text");
+    }
+    focus(&studio, cx, |form, c| {
+        read_text_row(form, "path")
+            .literal()
+            .unwrap()
+            .focus_handle(c)
+    });
+    let pasted = "a\tb.txt";
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted.to_owned()));
+    cx.simulate_keystrokes("ctrl-a ctrl-v shift-enter home");
+    frame(cx);
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path").literal().unwrap().read(c);
+        assert_eq!(path.value(), pasted);
+        assert_eq!(path.insertion_range(), 0..0);
+    });
+    cx.simulate_keystrokes("end");
+    frame(cx);
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path").literal().unwrap().read(c);
+        assert_eq!(path.insertion_range(), pasted.len()..pasted.len());
+    });
+    let path_focus = studio.read_with(cx, |s, c| {
+        read_text_row(form(s), "path")
+            .literal()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.simulate_keystrokes("tab");
+    frame(cx);
+    cx.update(|w, _| assert!(!path_focus.is_focused(w)));
+    cx.simulate_keystrokes("shift-tab");
+    frame(cx);
+    cx.update(|w, _| assert!(path_focus.is_focused(w)));
+
+    assert_eq!(snapshot(&studio, cx), before);
+    commit(&studio, cx, "Read Text pasted path");
+    let (changed, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    let step = changed["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["action"] == "file.read_text")
+        .unwrap();
+    assert_eq!(step["inputs"]["path"], lit("FilePath", pasted));
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+
+    mount(&studio, cx, &changed, locale);
+    studio.update_in(cx, |s, _, c| {
+        s.document.editable_mut().unwrap().selected =
+            Some(Id::new(step["id"].as_str().unwrap()).unwrap());
+        c.notify();
+    });
+    frame(cx);
+    open(&studio, cx);
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path").literal().unwrap().read(c);
+        assert_eq!(path.value(), pasted);
+    });
+}
+
+#[gpui::test]
+fn read_text_path_paste_add_round_trips_tabs(app: &mut TestAppContext) {
+    read_text_path_paste_journey(app, false);
+}
+
+#[gpui::test]
+fn read_text_path_paste_edit_all_round_trips_tabs(app: &mut TestAppContext) {
+    read_text_path_paste_journey(app, true);
+}
