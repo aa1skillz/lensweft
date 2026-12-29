@@ -7803,7 +7803,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                 }
                 if saved_all {
-                    saved_all::seed(&mut row, current?, window, cx);
+                    saved_all::seed(&mut row, current?, vars, window, cx);
                 }
                 Some(row)
             })
@@ -8206,7 +8206,10 @@ impl Studio {
         if prior_text_mode && !window.is_window_active() {
             return;
         }
-        let pinned_insert_choice = form.entry.typed_pure_form()
+        let saved_parse_json_all =
+            form.saved_all() && parse_json_insert_fields(form.entry).is_some();
+        let pinned_insert_choice = saved_parse_json_all
+            || form.entry.typed_pure_form()
             || prior_text_mode
             || transfer_insert
             || mkdir_insert
@@ -8399,7 +8402,8 @@ impl Studio {
                 return;
             }
             row.index % row.choices.len() + 1
-        } else if form.wraps_required_output
+        } else if saved_parse_json_all
+            || form.wraps_required_output
             || saved_excel_read_destination::field_for_entry(form.entry).is_some()
             || saved_map_destination::field_for_entry(form.entry).is_some()
             || saved_map_destination::input_field_for_entry(form.entry).is_some()
@@ -9363,6 +9367,10 @@ impl Studio {
         let batch = form.batch.is_some();
         let field_cap = if batch { px(440.) } else { field_cap };
         let compact = grouped && field_cap < px(320.);
+        let compact_parse_reference = compact
+            && form.saved_all()
+            && parse_json_insert_fields(form.entry).is_some()
+            && parse_json_insert_literal(form.entry, &form.rows).is_none();
         // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
             let target = form.edit.as_ref()?;
@@ -9792,7 +9800,7 @@ impl Studio {
                         .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
                         .font_weight(FontWeight::SEMIBOLD).child(title))
                 })
-                .when(grouped, |line| {
+                .when(grouped && !compact_parse_reference, |line| {
                     use properties_sections::Kind;
                     let kind = Kind::from_role(&row.field.role);
                     if i != 0 && Kind::from_role(&form.rows[i - 1].field.role) == kind {

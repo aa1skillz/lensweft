@@ -567,7 +567,7 @@ fn only_a_step_the_form_can_hold_in_full_offers_edit_all(app: &mut TestAppContex
             "data.parse_json",
             json!({"text":from("text_in")}),
             json!({"value":"json_a"}),
-            false,
+            true,
         ),
         (
             "file.copy",
@@ -615,10 +615,147 @@ fn only_a_step_the_form_can_hold_in_full_offers_edit_all(app: &mut TestAppContex
         if offered {
             let before = snapshot(&studio, cx);
             open(&studio, cx);
+            if action == "data.parse_json" {
+                focus(&studio, cx, |form, _| form.rows[0].focus.clone());
+                cx.simulate_keystrokes("space");
+                studio.read_with(cx, |s, _| {
+                    let parse = form(s);
+                    let source = parse
+                        .rows
+                        .iter()
+                        .find(|row| row.field.key == "text")
+                        .expect("saved Parse JSON source row");
+                    assert_eq!(source.selected().unwrap().0.as_str(), "text_in");
+                    assert_eq!(source.choices.len(), 1);
+                    assert!(
+                        source
+                            .choices
+                            .iter()
+                            .all(|(id, label)| { label.contains(id.as_str()) })
+                    );
+                });
+            }
             commit(&studio, cx, action);
             assert_eq!(snapshot(&studio, cx), before, "{action}");
         }
     }
+}
+
+#[gpui::test]
+fn saved_parse_json_reference_edit_all_rebinds_both_rows_once(app: &mut TestAppContext) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.simulate_accessibility_activation();
+    let mut wire = workflow(
+        "data.parse_json",
+        1,
+        &json!({"text":from("text_in")}),
+        &json!({"value":"json_a"}),
+    );
+    let variables = wire["variables"].as_array_mut().unwrap();
+    variables.push(json!({"id":"text_alt","name":"Same","type":"Text","scope":"input"}));
+    variables.push(json!({"id":"json_c","name":"Same · json_a","type":"JSON","scope":"local"}));
+    for variable in variables {
+        if matches!(
+            variable["id"].as_str(),
+            Some("text_in" | "text_b" | "record_in")
+        ) {
+            variable["name"] = json!("Same");
+        }
+        if matches!(variable["id"].as_str(), Some("json_a" | "json_b")) {
+            variable["name"] = json!("Same");
+        }
+    }
+    mount(&studio, cx, &wire, Locale::En);
+    let before = snapshot(&studio, cx);
+    open(&studio, cx);
+    let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+    for selector in ["r4-config-field-row-0", "r4-config-field-row-1"] {
+        let row = cx.debug_bounds(selector).unwrap();
+        assert!(row.top() >= fields.top() && row.bottom() <= fields.bottom());
+    }
+    let tree: Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let nodes = tree["nodes"].as_object().unwrap();
+    for id in ["text_in", "json_a"] {
+        assert!(nodes.values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "Button"
+                && aria["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains(id))
+        }));
+    }
+    studio.read_with(cx, |s, _| {
+        let [source, output] = form(s).rows.as_slice() else {
+            panic!("saved Parse JSON has source and destination rows");
+        };
+        assert_eq!(source.field.key, "text");
+        assert_eq!(output.field.key, "value");
+        assert!(source.literal().is_none());
+        assert_eq!(source.selected().unwrap().0.as_str(), "text_in");
+        assert!(
+            source
+                .choices
+                .iter()
+                .any(|(id, _)| id.as_str() == "text_alt")
+        );
+        assert!(
+            !source
+                .choices
+                .iter()
+                .any(|(id, _)| matches!(id.as_str(), "text_b" | "record_in"))
+        );
+        assert!(
+            source
+                .choices
+                .iter()
+                .all(|(id, label)| label.contains(id.as_str()))
+        );
+        assert_eq!(output.selected().unwrap().0.as_str(), "json_a");
+        assert_eq!(output.choices.len(), 3);
+        assert_eq!(
+            output
+                .choices
+                .iter()
+                .map(|(_, label)| label.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            3,
+            "a destination name may imitate a disambiguated label"
+        );
+    });
+    focus(&studio, cx, |form, _| form.rows[0].focus.clone());
+    for id in ["text_alt", "text_in", "text_alt"] {
+        cx.simulate_keystrokes("space");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(form(s).rows[0].selected().unwrap().0.as_str(), id);
+        });
+    }
+    cx.simulate_keystrokes("tab space");
+    assert_eq!(snapshot(&studio, cx), before);
+    commit(&studio, cx, "data.parse_json");
+    let changed = snapshot(&studio, cx);
+    assert_eq!(changed.1, before.1 + 1);
+    assert_eq!(changed.0["body"][0]["inputs"]["text"], from("text_alt"));
+    assert_eq!(changed.0["body"][0]["outputs"]["value"], "json_b");
+    cx.simulate_keystrokes("ctrl-z");
+    let undone = snapshot(&studio, cx);
+    assert_eq!(undone.1, before.1);
+    assert_eq!(undone.0["body"][0], before.0["body"][0]);
+
+    open(&studio, cx);
+    focus(&studio, cx, |form, _| form.rows[0].focus.clone());
+    cx.simulate_keystrokes("space");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(form(s).rows[0].selected().unwrap().0.as_str(), "text_alt");
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(snapshot(&studio, cx), undone);
 }
 
 /// A step without a field control of its own shows every field in the shared

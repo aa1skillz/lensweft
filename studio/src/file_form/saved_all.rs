@@ -51,8 +51,8 @@ pub(super) fn fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field
         .flatten()
 }
 
-/// The insertion validator of each Action, so a saved step can never hold a
-/// combination that could not have been inserted.
+/// Rebuild from the insertion rows, using the saved reference validator when
+/// Parse JSON already reads a workflow input.
 fn prepare(
     entry: &Entry,
     rows: &[&'static Field],
@@ -82,14 +82,18 @@ fn prepare(
         ("data.map_columns", &[a, b, c]) => {
             factory.prepare_map_columns_insert([a, b, c], bindings, vars)
         }
-        ("data.parse_json", &[input, output]) => {
-            let Some(Input::Text(literal)) = bindings.inputs.get(input.key) else {
-                return None;
-            };
-            let selected = bindings.outputs.get(output.key)?;
-            let destination = factory.selected_writable_destination(output, vars, selected)?;
-            portable_json_draft::prepare_factory_literal(rows, literal, selected, destination).ok()
-        }
+        ("data.parse_json", &[input, output]) => match bindings.inputs.get(input.key) {
+            Some(Input::Text(literal)) => {
+                let selected = bindings.outputs.get(output.key)?;
+                let destination = factory.selected_writable_destination(output, vars, selected)?;
+                portable_json_draft::prepare_factory_literal(rows, literal, selected, destination)
+                    .ok()
+            }
+            Some(Input::Variable(_)) => {
+                saved_parse_json_source::prepare_reference(rows, &bindings, vars)
+            }
+            _ => None,
+        },
         (EXTRACT_JSON_ID, &[a, b, c]) => {
             factory.prepare_extract_json_insertion([a, b, c], bindings, vars)
         }
@@ -136,9 +140,45 @@ pub(super) fn editable(draft: &Draft) -> Option<&'static Entry> {
 }
 
 /// Put the saved binding into a freshly built insertion row.
-pub(super) fn seed(row: &mut Row, saved: &Bindings, window: &mut Window, cx: &mut Context<Studio>) {
+pub(super) fn seed(
+    row: &mut Row,
+    saved: &Bindings,
+    variables: &[Variable],
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) {
     let key = row.field.key;
+    if let Some(Input::Variable(incumbent)) = saved.inputs.get(key)
+        && row.field.role == FieldRole::Input
+        && saved_parse_json_source::candidate(row.field, variables, incumbent).is_some()
+    {
+        row.input = None;
+        row.choices = variables
+            .iter()
+            .filter_map(|variable| {
+                saved_parse_json_source::candidate(row.field, variables, &variable.id).map(
+                    |candidate| {
+                        (
+                            candidate.id.clone(),
+                            saved_parse_json_destination::caption(candidate),
+                        )
+                    },
+                )
+            })
+            .collect();
+        row.index = row
+            .choices
+            .iter()
+            .position(|(id, _)| id == incumbent)
+            .map_or(0, |index| index + 1);
+        return;
+    }
     if row.field.role == FieldRole::Output {
+        if portable_json_draft::parse_json_fields()
+            .is_some_and(|(_, output)| std::ptr::eq(output, row.field))
+        {
+            ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+        }
         row.index = position(&row.choices, saved.outputs.get(key));
         return;
     }
