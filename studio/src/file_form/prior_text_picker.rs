@@ -157,6 +157,11 @@ pub(super) fn read_text_path(entry: &Entry, field: &Field) -> bool {
     read_text(entry) && is_read_path(entry, field)
 }
 
+pub(super) fn exists_or_info_path(entry: &Entry, field: &Field) -> bool {
+    matches!((entry.id, entry.version), ("file.exists" | "file.info", 1))
+        && is_read_path(entry, field)
+}
+
 pub(super) fn excel_read_path(entry: &Entry, field: &Field) -> bool {
     (entry.id, entry.version) == (lensweft_editor::EXCEL_READ_FILE_ID, 1)
         && lensweft_editor::excel_read_file_v1_fields()
@@ -188,6 +193,7 @@ impl Row {
         let document = draft.document();
         let read_text = read_text(entry);
         let excel_read = excel_read_path(entry, self.field);
+        let exists_or_info = exists_or_info_path(entry, self.field);
         let earlier: HashSet<_> = match (current, draft.selected.as_ref()) {
             (None, _) => draft
                 .editor()
@@ -237,7 +243,7 @@ impl Row {
                 continue;
             } else if loop_item(draft, &variable.id) {
                 LOOP_ITEM
-            } else if read_text || excel_read || variable.scope == Scope::Output {
+            } else if read_text || excel_read || exists_or_info || variable.scope == Scope::Output {
                 RESULT
             } else {
                 continue;
@@ -249,7 +255,7 @@ impl Row {
             );
             self.choices.push((variable.id.clone(), caption));
         }
-        if read_text {
+        if read_text || exists_or_info {
             ordinary_choice_labels::distinguish(&mut self.choices, Id::as_str);
         }
         if let Some(Input::Variable(chosen)) =
@@ -406,7 +412,9 @@ pub(super) fn saved_source(
     variable: &Variable,
     locale: Locale,
 ) -> Option<String> {
-    let computed_path = read_text_path(entry, field) || excel_read_path(entry, field);
+    let computed_path = read_text_path(entry, field)
+        || excel_read_path(entry, field)
+        || exists_or_info_path(entry, field);
     if !matches!(field.role, FieldRole::Input | FieldRole::VariableInput)
         || !(computed_path || source(entry, field) || entry.typed_pure_form())
     {
