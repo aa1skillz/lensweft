@@ -1267,6 +1267,7 @@ impl EditorSession {
                 if workflow::browser::is_profile(action.id(), action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
+            Command::Undo if persisted_draft => true,
             Command::InsertControl { .. }
             | Command::EditFields { .. }
             | Command::DuplicateIfV2 { .. }
@@ -1512,22 +1513,42 @@ impl EditorSession {
             return self.dispatch_command(command, origin);
         }
 
-        let result = self.preflight_authoring_edit_inner(
-            |candidate| candidate.dispatch_command(command, origin),
-            |candidate| {
-                if guarded_excel {
-                    workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
-                        .map_err(EditError::ExcelSession)?;
-                }
-                if guarded_word {
-                    workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
-                }
-                if guarded_browser {
-                    workflow::browser::validate_browser_sessions(candidate.document())?;
-                }
-                validate_wire(candidate)
-            },
-        );
+        let validate_candidate = |candidate: &Self| {
+            if guarded_excel {
+                workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
+                    .map_err(EditError::ExcelSession)?;
+            }
+            if guarded_word {
+                workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
+            }
+            if guarded_browser {
+                workflow::browser::validate_browser_sessions(candidate.document())?;
+            }
+            validate_wire(candidate)
+        };
+        let result = if matches!(&command, Command::Undo) {
+            let entry = self.undo.last().cloned().ok_or(EditError::NothingToUndo);
+            let mut candidate = self.detached();
+            if let Ok(entry) = entry.clone() {
+                candidate.undo.push(entry);
+            }
+            let result = entry.and_then(|_| candidate.dispatch_command(command, origin));
+            result.and_then(|_| {
+                control::validate(candidate.document.body())?;
+                prior_text::validate(&candidate.document)?;
+                if_v2::validate(&candidate.document)?;
+                validate_candidate(&candidate)?;
+                self.document = candidate.document;
+                self.removed_declarations = candidate.removed_declarations;
+                self.undo.pop();
+                Ok(())
+            })
+        } else {
+            self.preflight_authoring_edit_inner(
+                |candidate| candidate.dispatch_command(command, origin),
+                validate_candidate,
+            )
+        };
         if binding_detail {
             result
         } else {

@@ -1034,6 +1034,58 @@ fn saved_read_text_catalog_literal_path_preflights_wire_capacity() {
 }
 
 #[test]
+fn saved_read_text_undo_refuses_revision_growth_at_wire_boundary() {
+    use lensweft_editor::workflow::{DraftEditError, MAX_WORKFLOW_BYTES};
+
+    let path = r"C:\fixture\Đơn.txt";
+    let mut fixture = document("file.read_text", "text");
+    fixture["body"][0]["inputs"]["path"] =
+        json!({"kind":"literal","value":{"type":"FilePath","value":path}});
+    fixture["body"][0]["inputs"]["encoding"] =
+        json!({"kind":"literal","value":{"type":"Text","value":""}});
+    fixture["name"] = json!("");
+    fixture["revision"] = json!(8);
+    let framing = serde_json::to_vec(&fixture).unwrap().len();
+    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing));
+    let mut draft = editable(&fixture);
+    assert_eq!(draft.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES);
+    draft
+        .dispatch(edit(
+            "file.read_text",
+            8,
+            Change::Input {
+                key: "path".into(),
+                value: Some(Input::FilePath("x".into())),
+            },
+        ))
+        .unwrap();
+    let after_edit = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    assert_eq!(
+        draft.dispatch_with_diagnostic(Command::Undo),
+        Err(DraftEditError::WireTooLarge)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), after_edit);
+    assert_eq!(draft.editor().document().revision(), 9);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+
+    let mut legal = editable(&document("file.read_text", "text"));
+    legal
+        .dispatch(edit(
+            "file.read_text",
+            7,
+            Change::Input {
+                key: "path".into(),
+                value: Some(Input::FilePath("x".into())),
+            },
+        ))
+        .unwrap();
+    legal.dispatch(Command::Undo).unwrap();
+    assert_eq!(legal.editor().undo_depth(), 0);
+}
+
+#[test]
 fn saved_read_text_insert_with_local_literal_path_preflights_wire_capacity() {
     use lensweft_editor::{
         workflow::MAX_WORKFLOW_BYTES, Action, Bindings, InsertionSlot, Scalar, Scope, Variable,
