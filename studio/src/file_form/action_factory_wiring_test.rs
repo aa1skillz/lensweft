@@ -25775,6 +25775,7 @@ fn file_info_initial_offer_stages_only_exact_declared_path_and_record() {
             out.descriptor,
             bindings(input, destination),
             &vars,
+            &[],
         )
     };
     for rejected in [
@@ -25795,6 +25796,7 @@ fn file_info_initial_offer_stages_only_exact_declared_path_and_record() {
             path.descriptor,
             bindings(literal.clone(), "record_a"),
             &vars,
+            &[],
         )
         .is_err()
     );
@@ -25806,6 +25808,7 @@ fn file_info_initial_offer_stages_only_exact_declared_path_and_record() {
             out.descriptor,
             bindings(source_ref.clone(), "record_b"),
             &ambiguous,
+            &[],
         )
         .is_err()
     );
@@ -25817,6 +25820,7 @@ fn file_info_initial_offer_stages_only_exact_declared_path_and_record() {
             out.descriptor,
             bindings(source_ref.clone(), "record_b"),
             &ambiguous,
+            &[],
         )
         .is_err()
     );

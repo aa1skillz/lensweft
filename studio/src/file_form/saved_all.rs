@@ -100,7 +100,9 @@ fn prepare(
         ("file.write_text", &[a, b, c, d, e]) => {
             factory.prepare_file_write_text_insertion([a, b, c, d, e], bindings, vars)
         }
-        (FILE_INFO_ID, &[a, b]) => factory.prepare_file_info_insert(a, b, bindings, vars).ok(),
+        (FILE_INFO_ID, &[a, b]) => factory
+            .prepare_file_info_insert(a, b, bindings, vars, &[])
+            .ok(),
         (BUSINESS_ID, &[a, b]) => factory.prepare_business_insert([a, b], bindings, vars),
         (ENVIRONMENT_ID, &[a, b]) => factory.prepare_environment_insertion([a, b], bindings, vars),
         (NOTIFY_ID, &[a, b]) => factory.prepare_notify_insertion([a, b], bindings, vars),

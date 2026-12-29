@@ -209,13 +209,14 @@ impl crate::catalog::action_factory::ActionPresentation {
         self.ordered_insert_projection(crate::catalog::file_info_v1_fields()?)
     }
 
-    /// Stage only a FilePath binding and an existing writable Record. No file is read.
+    /// Earlier Text paths must come from the Editor at the form's exact position.
     pub(super) fn prepare_file_info_insert(
         &self,
         path: &Field,
         output: &Field,
         bindings: Bindings,
         variables: &[Variable],
+        earlier_paths: &[&Id],
     ) -> Result<Action, EditError> {
         let [path, output] = Self::ordered_insert_submission(
             self.file_info_insert_fields()
@@ -225,6 +226,7 @@ impl crate::catalog::action_factory::ActionPresentation {
         .ok_or(EditError::InvalidBinding)?;
         match bindings.inputs.get(path.key) {
             Some(Input::FilePath(value)) if !value.trim().is_empty() => (),
+            Some(Input::Variable(id)) if earlier_paths.contains(&id) => (),
             Some(Input::Variable(id)) => {
                 self.selected_workflow_input(path, variables, id)
                     .ok_or(EditError::InvalidScope)?;
@@ -5634,12 +5636,33 @@ impl BindingForm {
                 version: 1,
             })
             .map_err(|_| stale)?;
+            let variables = draft.document().variables();
+            let earlier_paths = match bindings.inputs.get(path.field.key) {
+                Some(Input::Variable(id))
+                    if factory
+                        .selected_workflow_input(path.field, variables, id)
+                        .is_none() =>
+                {
+                    draft
+                        .editor()
+                        .prior_produced_text_sources(
+                            lensweft_editor::PriorTextTarget::Insert(&target.slot),
+                            FILE_INFO_ID,
+                            1,
+                            path.field,
+                            None,
+                        )
+                        .map_err(|_| locale.label(Msg::BindingUnavailable))?
+                }
+                _ => Vec::new(),
+            };
             let action = factory
                 .prepare_file_info_insert(
                     path.field,
                     output.field,
                     bindings,
-                    draft.document().variables(),
+                    variables,
+                    &earlier_paths,
                 )
                 .map_err(|error| {
                     locale.label(crate::model::bounded_authoring_error(
