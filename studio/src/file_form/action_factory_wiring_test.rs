@@ -19943,6 +19943,123 @@ fn mount_excel_read_workbook_source(
 }
 
 #[cfg(debug_assertions)]
+fn stage_excel_read_before_range(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    locale: Locale,
+    open_size: gpui::Size<Pixels>,
+) {
+    let mut seed = excel_read_workbook_source_fixture();
+    seed["body"].as_array_mut().unwrap().truncate(1);
+    cx.simulate_resize(open_size);
+    mount_excel_read_workbook_source(studio, cx, &seed, locale);
+    // The shell's command-search button can be absent at tiny widths.
+    studio.update_in(cx, |s, w, app| w.focus(&s.focus, app));
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("picker-search-controls").is_some());
+    cx.simulate_input("excel.read_file@1");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, app| {
+        let entry = s.picker.as_ref().unwrap().available(app).unwrap();
+        assert_eq!((entry.id, entry.version), ("excel.read_file", 1));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        let form = binding_form(studio.read(app));
+        assert!(
+            form.rows[0]
+                .literal()
+                .unwrap()
+                .focus_handle(app)
+                .is_focused(w)
+        );
+    });
+    cx.simulate_input("report.xlsx");
+    let compact = size(px(352.), px(320.));
+    if open_size != compact {
+        cx.simulate_resize(compact);
+        cx.run_until_parked();
+    }
+    // Workbook Browse, Workbook mode, Worksheet value, Worksheet mode.
+    cx.simulate_keystrokes("tab tab tab");
+    cx.update(|w, app| {
+        let form = binding_form(studio.read(app));
+        assert!(
+            form.rows[1]
+                .literal()
+                .unwrap()
+                .focus_handle(app)
+                .is_focused(w)
+        );
+    });
+    cx.simulate_input(locale.label(Msg::Source("Ledger", "Sổ cái")));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(binding_form(studio.read(app)).rows[1].focus.is_focused(w)));
+}
+
+#[cfg(debug_assertions)]
+fn tab_to_excel_read_range(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("tab");
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+            w.simulate_next_frame(app);
+        });
+    }
+    cx.update(|w, app| {
+        let range = &binding_form(studio.read(app)).rows[2];
+        assert_eq!(range.field.key, "range");
+        assert!(range.focus.is_focused(w) && range.focus.is_rendered(w));
+        assert!(range.literal().is_none());
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn excel_read_range_tab_reveals_full_ring_above_sticky_actions(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    studio.update(cx, |s, app| {
+        s.own_frame = true;
+        app.notify();
+    });
+    let actions = |cx: &mut VisualTestContext| {
+        ["cancel-insert", "commit-insert"].map(|id| cx.debug_bounds(id).unwrap())
+    };
+    for locale in [Locale::Vi, Locale::En] {
+        for open_size in [size(px(352.), px(320.)), size(px(640.), px(480.))] {
+            stage_excel_read_before_range(&studio, cx, locale, open_size);
+            let before = snapshot(&studio, cx);
+            let footer = actions(cx);
+            tab_to_excel_read_range(&studio, cx);
+            let range = cx.debug_bounds("ea-text-mode-2").unwrap();
+            let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            let outset = px(metrics::FOCUS * 2.);
+            assert!(
+                range.top() - outset >= aperture.top()
+                    && range.bottom() + outset <= aperture.bottom()
+                    && range.left() - outset >= aperture.left()
+                    && range.right() + outset <= aperture.right(),
+                "{locale:?} opened at {open_size:?}: Range ring clipped, control={range:?}, aperture={aperture:?}"
+            );
+            assert_eq!(actions(cx), footer);
+            let dialog = cx.debug_bounds("insert-picker").unwrap();
+            for button in footer {
+                assert!(aperture.bottom() <= button.top());
+                assert!(dialog.contains(&button.origin) && dialog.contains(&button.bottom_right()));
+            }
+            click(cx, "cancel-insert");
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
 fn stage_excel_read_workbook_result(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
