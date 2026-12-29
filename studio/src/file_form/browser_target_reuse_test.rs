@@ -156,6 +156,13 @@ fn fixture(saved: bool) -> Draft {
         "Collect invoice data",
         EditorSession::new(doc),
     ));
+    let name = lensweft_editor::Command::RenameStep {
+        workflow: draft.document().id().clone(),
+        revision: draft.document().revision(),
+        node_id: id("invoice_status"),
+        label: Some("Wait for billing status".into()),
+    };
+    draft.edit_steps(name).unwrap();
     draft.selected = Some(id("recent_invoice"));
     draft
 }
@@ -318,7 +325,15 @@ fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut 
     assert_eq!(row["label"], "Step 7 · Wait for web element");
     let description = row["description"].as_str().unwrap();
     assert!(description.contains("Invoice details") && description.contains("a_details"));
-    keys(cx, "end enter");
+    keys(cx, "end");
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"].as_str().unwrap();
+    assert_eq!(
+        tree["nodes"][active]["aria"]["label"],
+        "Step 6 · Wait for billing status"
+    );
+    keys(cx, "enter");
     assert_stage(&studio, cx, &expected_wait());
     assert!(cx.debug_bounds(OPTIONS).is_none());
     select_choice(&studio, cx, "text", "invoice_text");
@@ -344,6 +359,7 @@ fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut 
         "invoice_text",
     );
 
+    select_step(&studio, cx, "recent_invoice");
     add(&studio, cx, browser::EXTRACT_TABLE_ID);
     select_choice(&studio, cx, "session", "a");
     select_choice(&studio, cx, "table", "invoice_table");

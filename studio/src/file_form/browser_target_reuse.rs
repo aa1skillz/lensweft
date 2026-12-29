@@ -42,6 +42,7 @@ struct Menu {
 }
 
 struct Offer {
+    action: (&'static str, u32),
     session: Id,
     original: BrowserTargetHeld,
     choices: Vec<Choice>,
@@ -50,17 +51,16 @@ struct Offer {
 struct Choice {
     step: Id,
     number: usize,
+    title: String,
     target: TargetRef,
 }
 
 impl Choice {
     fn label(&self, locale: Locale) -> String {
-        let wait = crate::catalog::registered_entry(browser::WAIT_ID, browser::VERSION)
-            .map_or("Wait", |entry| locale.label(entry.title));
-        let number = self.number;
+        let Self { number, title, .. } = self;
         match locale {
-            Locale::En => format!("Step {number} · {wait}"),
-            Locale::Vi => format!("Bước {number} · {wait}"),
+            Locale::En => format!("Step {number} · {title}"),
+            Locale::Vi => format!("Bước {number} · {title}"),
         }
     }
 
@@ -195,20 +195,25 @@ impl Reuse {
         cx: &App,
     ) -> Option<Offer> {
         let (draft, at, session) = self.context(studio, picker, form)?;
+        let action = (form.entry.id, form.entry.version);
         let choices = draft
             .editor()
-            .prior_wait_targets(at, form.entry.id, form.entry.version, session)
+            .prior_wait_targets(at, action.0, action.1, session)
             .ok()?
             .into_iter()
             .filter_map(|source| {
                 Some(Choice {
                     step: source.node.clone(),
                     number: Studio::step_number(draft, source.node)?,
+                    title: draft
+                        .localized_title(draft.node(source.node)?, picker.filter.locale)
+                        .to_owned(),
                     target: source.target.clone(),
                 })
             })
             .collect();
         Some(Offer {
+            action,
             session: session.clone(),
             original: target.held(cx),
             choices,
@@ -347,12 +352,13 @@ impl Reuse {
                 let label = choice.label(locale);
                 let summary = choice.summary(locale);
                 let description = choice.description(locale, &summary);
+                let tooltip = format!("{label}\n{description}");
                 div()
                     .id(("browser-target-copy-option", position))
                     .debug_selector(move || format!("browser-target-copy-option-{position}"))
                     .role(Role::ListBoxOption)
                     .aria_label(label.clone())
-                    .aria_description(description.clone())
+                    .aria_description(description)
                     .aria_position_in_set(position)
                     .aria_selected(false)
                     .flex()
@@ -362,9 +368,15 @@ impl Reuse {
                     .px_2()
                     .py_1()
                     .rounded(px(metrics::CONTROL_RADIUS))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(label),
+                    )
                     .child(parts.caption(summary).line_clamp(2).text_ellipsis())
-                    .tooltip(commands::tip(theme, &description))
+                    .tooltip(commands::tip(theme, &tooltip))
                     .when(position == menu.cursor, |row| {
                         row.aria_active_descendant().bg(rgb(theme.selection))
                     })
@@ -490,15 +502,17 @@ impl Studio {
         let copied = reuse
             .context(self, self.picker.as_ref().unwrap(), form)
             .filter(|(_, _, session)| {
-                **session == offer.session && !target.differs(&offer.original, cx)
+                (form.entry.id, form.entry.version) == offer.action
+                    && **session == offer.session
+                    && !target.differs(&offer.original, cx)
             })
             .and_then(|(draft, at, session)| {
                 draft
                     .editor()
                     .recheck_prior_wait_target(
                         at,
-                        form.entry.id,
-                        form.entry.version,
+                        offer.action.0,
+                        offer.action.1,
                         session,
                         PriorWaitTarget {
                             node: &choice.step,
