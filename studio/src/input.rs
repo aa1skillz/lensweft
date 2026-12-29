@@ -77,6 +77,7 @@ pub struct TextInput {
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
+    align_start_at_rest: bool,
     last_layout: Vec<LineLayout>,
     is_selecting: bool,
 }
@@ -132,6 +133,7 @@ impl TextInput {
             inline_slot: false,
             field: None,
             lead: 12.,
+            align_start_at_rest: false,
             last_layout: Vec::new(),
             is_selecting: false,
         }
@@ -153,6 +155,12 @@ impl TextInput {
     /// right, for a button.
     pub(crate) fn for_a_form(mut self, room: f32) -> Self {
         self.field = Some(room);
+        self
+    }
+
+    /// Align the native hit map with a host's leading preview while blurred.
+    pub(crate) fn align_start_at_rest(mut self) -> Self {
+        self.align_start_at_rest = true;
         self
     }
 
@@ -1013,6 +1021,9 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let style = window.text_style();
+        let keep_caret_visible = !input.align_start_at_rest
+            || input.focus_handle.is_focused(window)
+            || input.is_composing();
         let cursor = input.cursor_offset();
         let content = input.content.as_ref();
         // Keep byte offsets in the original literal, including CRLF. Shape
@@ -1091,7 +1102,7 @@ impl Element for TextElement {
                 .shape_line(display_text, font_size, &runs, None);
 
             let cursor_pos = line.x_for_index(local(cursor));
-            let x = if active {
+            let x = if active && keep_caret_visible {
                 bounds.left() - (cursor_pos + px(3.) - bounds.size.width).max(px(0.))
             } else {
                 bounds.left()

@@ -159,9 +159,14 @@ impl Studio {
             say(self.locale, "Name", "Tên")
         };
         let input = cx.new(|cx| {
-            TextInput::new(theme, if old.is_some() { label } else { "" }, label, cx)
+            let input = TextInput::new(theme, if old.is_some() { label } else { "" }, label, cx)
                 .with_offered_value(&name)
-                .for_a_form(12.)
+                .for_a_form(12.);
+            if old.is_none() {
+                input.align_start_at_rest()
+            } else {
+                input
+            }
         });
         let focus = input.focus_handle(cx);
         // A name that is there already is kept like the one of a step. The
@@ -356,9 +361,15 @@ impl Studio {
                         .bg(rgb(theme.workspace))
                         .flex()
                         .items_center()
-                        .px(px(11.))
+                        .px(px(12.))
                         .line_height(px(metrics::BODY_LINE))
-                        .child(div().min_w_0().truncate().child(input.value().to_owned())),
+                        .child(
+                            div()
+                                .debug_selector(|| "data-name-preview-text".into())
+                                .min_w_0()
+                                .truncate()
+                                .child(input.value().to_owned()),
+                        ),
                 )
             });
         div()

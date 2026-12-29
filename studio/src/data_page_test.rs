@@ -1075,6 +1075,62 @@ fn check_name_type_active_option(cx: &mut VisualTestContext, label: &str, select
 }
 
 #[gpui::test]
+fn a_click_on_the_blurred_name_reaches_the_visible_prefix(app: &mut TestAppContext) {
+    check_blurred_name_clicks(app);
+}
+
+fn check_blurred_name_clicks(app: &mut TestAppContext) {
+    let name = "Ngày giao hàng cho các đơn hàng quốc tế";
+    for prefix in ["", "Ngày "] {
+        let (studio, cx) = mount(app, (352., 320.));
+        studio.update(cx, |s, c| {
+            s.locale = Locale::Vi;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        if cx.debug_bounds("data-new").is_none() {
+            click(cx, "data-back");
+        }
+        click(cx, "data-new");
+        cx.simulate_input(name);
+        keys(cx, "end tab");
+        let preview = cx.debug_bounds("data-name-preview-text").unwrap();
+        let offset = if prefix.is_empty() {
+            px(-1.)
+        } else {
+            cx.update(|w, _| {
+                let run = gpui::TextRun {
+                    len: name.len(),
+                    font: crate::style::interface_font(),
+                    color: rgb(0).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                w.text_system()
+                    .shape_line(name.into(), px(metrics::BODY), &[run], None)
+                    .x_for_index(prefix.len())
+            })
+        };
+        assert!(preview.left() + offset < preview.right());
+        cx.simulate_click(
+            point(preview.left() + offset, preview.center().y),
+            Default::default(),
+        );
+        settle(cx);
+        assert!(cx.debug_bounds("data-name-preview").is_none());
+        cx.simulate_input("X");
+        keys(cx, "enter");
+        assert_eq!(
+            named(&studio, cx).last().unwrap(),
+            &format!("{prefix}X{} Text Local", &name[prefix.len()..]),
+            "click after {prefix:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn the_type_picker_dismisses_before_form_actions_and_accepts_a_mouse_choice(
     app: &mut TestAppContext,
 ) {
