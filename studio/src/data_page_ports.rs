@@ -933,6 +933,7 @@ impl Studio {
             })
             .when_some(form.kind_picker.as_ref(), |field, picker| {
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
+                let row_inset = px(if compact { 4. } else { 8. });
                 let kinds = form.port.kinds();
                 let border = px(1.);
                 let menu_insets = px(8.) + border * 2.;
@@ -973,8 +974,8 @@ impl Studio {
                                         .flex_none()
                                         .items_center()
                                         .h(row_height)
-                                        .px_2()
-                                        .gap_2()
+                                        .px(row_inset)
+                                        .gap(row_inset)
                                         .rounded(px(metrics::CONTROL_RADIUS))
                                         .child(library::check(theme, chosen))
                                         .child(div().truncate().child(words))
