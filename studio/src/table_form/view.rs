@@ -734,11 +734,14 @@ impl Studio {
             .as_ref()
             .map(|id| named.items.iter().position(|(known, _)| known == id));
         let shown = |name: &str| file_form::field_anatomy::bare(name).to_owned();
-        let mut items: Vec<SharedString> = named
-            .items
-            .iter()
-            .map(|(_, name)| shown(name).into())
-            .collect();
+        let mut items: Vec<SharedString> = match (&form.kind, place) {
+            (Kind::Read(read), Open::File) => read.path_menu_labels(form.place.locale),
+            _ => named
+                .items
+                .iter()
+                .map(|(_, name)| shown(name).into())
+                .collect(),
+        };
         if chosen.is_some() {
             items.extend(named.type_again.map(SharedString::from));
         }
