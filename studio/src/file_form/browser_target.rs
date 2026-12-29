@@ -528,6 +528,8 @@ impl BrowserTargetDraft {
         let cursor = self.cursor.get();
         let focus = &self.strategy;
         let keyboard = focus.clone();
+        let activate = focus.clone();
+        let escape = focus.clone();
         let tab_out = focus.clone();
         let backtab_out = focus.clone();
         let click = focus.clone();
@@ -566,6 +568,14 @@ impl BrowserTargetDraft {
             .gap_1()
             .min_w_0()
             .children(form.control_reveal(self.strategy_focus(), None, px(4.)))
+            .key_context("ActivateChoice")
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                let action = s
+                    .current_browser_target(index)
+                    .and_then(|(_, target)| target.cursor.get())
+                    .map_or(StrategyAction::Open, StrategyAction::Pick);
+                s.set_browser_strategy(index, &activate, action, w, c);
+            }))
             .capture_key_down(cx.listener(move |s, event, w, c| {
                 s.browser_strategy_key(index, &keyboard, event, w, c);
             }))
@@ -640,9 +650,13 @@ impl BrowserTargetDraft {
                 )
             })
             .when(cursor.is_some(), |group| {
-                group.on_mouse_down_out(cx.listener(move |s, _, w, c| {
-                    s.set_browser_strategy(index, &outside, StrategyAction::Close, w, c);
-                }))
+                group
+                    .on_action(cx.listener(move |s, _: &Dismiss, w, c| {
+                        s.set_browser_strategy(index, &escape, StrategyAction::Close, w, c);
+                    }))
+                    .on_mouse_down_out(cx.listener(move |s, _, w, c| {
+                        s.set_browser_strategy(index, &outside, StrategyAction::Close, w, c);
+                    }))
             })
     }
 }
@@ -751,12 +765,10 @@ impl Studio {
         }
         let key = event.keystroke.key.as_str();
         let action = match (target.cursor.get(), key) {
-            (Some(kind), "enter" | "space") => StrategyAction::Pick(kind),
-            (Some(_), "escape") => StrategyAction::Close,
             (Some(kind), "up" | "down" | "home" | "end") => {
                 StrategyAction::Move(kind.navigate(key))
             }
-            (None, "enter" | "space" | "up" | "down") => StrategyAction::Open,
+            (None, "up" | "down") => StrategyAction::Open,
             _ => return,
         };
         window.prevent_default();
