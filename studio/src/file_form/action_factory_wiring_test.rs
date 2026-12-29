@@ -32651,7 +32651,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
 
     click(cx, "browser-wait-options");
     full_form(cx);
-    let (target_index, target, original, timeout) = studio.read_with(cx, |s, c| {
+    let (target_index, target, original, timeout, strategy) = studio.read_with(cx, |s, c| {
         let form = binding_form(s);
         let index = form
             .rows
@@ -32672,6 +32672,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
                 .all_inputs()
                 .map(|input| input.read(c).value().to_owned()),
             timeout.literal().unwrap().clone(),
+            target.strategy.clone(),
         )
     });
     let before_reset = snapshot(&studio, cx);
@@ -32681,12 +32682,19 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
         (1, "other_tab"),
         (2, "other_frame"),
         (4, "other_locator"),
-        (3, "Role and name"),
-        (5, "button"),
-        (6, "Order status"),
     ] {
         browser_type(&studio, cx, &target[control], value);
     }
+    studio.update_in(cx, |s, w, c| {
+        w.focus(&strategy, c);
+        binding_form(s).reveal_focus(w, c);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space down enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-role").is_some());
+    browser_type(&studio, cx, &target[5], "button");
+    browser_type(&studio, cx, &target[6], "Order status");
     studio.read_with(cx, |s, c| {
         assert!(binding_form(s).reset_focus(target_index, c).is_some());
     });

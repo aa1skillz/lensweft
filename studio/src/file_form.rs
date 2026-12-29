@@ -52,6 +52,10 @@ const NO_SESSION_DESTINATION: Msg = Msg::Source(
     "Không có mục dữ liệu Record đích có thể ghi",
 );
 
+#[path = "file_form/browser_target.rs"]
+mod browser_target;
+use browser_target::BrowserTargetDraft;
+
 #[path = "file_form/configuration_header.rs"]
 mod configuration_header;
 #[path = "file_form/csv_check.rs"]
@@ -1870,155 +1874,6 @@ fn browser_condition_title(value: &str, locale: Locale) -> &'static str {
     })
 }
 
-struct BrowserTargetDraft {
-    origin: Entity<TextInput>,
-    tab: Entity<TextInput>,
-    frame: Entity<TextInput>,
-    kind: Entity<TextInput>,
-    value: Entity<TextInput>,
-    role: Entity<TextInput>,
-    name: Entity<TextInput>,
-    _watches: Vec<gpui::Subscription>,
-}
-
-impl BrowserTargetDraft {
-    fn new(prior: Option<&Input>, theme: Theme, locale: Locale, cx: &mut Context<Studio>) -> Self {
-        let (origin, tab, frame, kind, value, role, name) = match prior {
-            Some(Input::TargetRef(target)) => match &target.locator {
-                lensweft_editor::BrowserLocator::TestId(value) => (
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone().unwrap_or_default(),
-                    "Test ID".to_owned(),
-                    value.clone(),
-                    String::new(),
-                    String::new(),
-                ),
-                lensweft_editor::BrowserLocator::Text(value) => (
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone().unwrap_or_default(),
-                    "Visible text".to_owned(),
-                    value.clone(),
-                    String::new(),
-                    String::new(),
-                ),
-                lensweft_editor::BrowserLocator::RoleName { role, name } => (
-                    target.origin.clone(),
-                    target.tab.clone(),
-                    target.frame.clone().unwrap_or_default(),
-                    "Role and name".to_owned(),
-                    String::new(),
-                    role.clone(),
-                    name.clone(),
-                ),
-            },
-            _ => (
-                String::new(),
-                String::new(),
-                String::new(),
-                "Test ID".to_owned(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ),
-        };
-        let mut input = |value: &str, label: &'static str| {
-            cx.new(|cx| TextInput::single_line(theme, value, label, cx))
-        };
-        let kind = input(
-            &kind,
-            locale.label(Msg::Source(
-                "Test ID, Role and name, or Visible text",
-                "Test ID, Role and name hoặc Visible text",
-            )),
-        );
-        let mut draft = Self {
-            origin: input(&origin, locale.label(Msg::Source("Origin", "Nguồn"))),
-            tab: input(&tab, locale.label(Msg::Source("Tab", "Tab"))),
-            frame: input(
-                &frame,
-                locale.label(Msg::Source("Frame (optional)", "Frame (tùy chọn)")),
-            ),
-            kind,
-            value: input(
-                &value,
-                locale.label(Msg::Source("Locator value", "Giá trị locator")),
-            ),
-            role: input(&role, locale.label(Msg::Source("Role", "Role"))),
-            name: input(
-                &name,
-                locale.label(Msg::Source("Accessible name", "Tên truy cập")),
-            ),
-            _watches: Vec::new(),
-        };
-        draft._watches = draft
-            .all_inputs()
-            .into_iter()
-            .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
-            .collect();
-        draft
-    }
-
-    fn all_inputs(&self) -> [&Entity<TextInput>; 7] {
-        [
-            &self.origin,
-            &self.tab,
-            &self.frame,
-            &self.kind,
-            &self.value,
-            &self.role,
-            &self.name,
-        ]
-    }
-
-    fn inputs(&self, cx: &App) -> Vec<(&Entity<TextInput>, Msg)> {
-        let mut inputs = vec![
-            (&self.origin, Msg::Source("HTTPS origin", "Nguồn HTTPS")),
-            (&self.tab, Msg::Source("Tab", "Tab")),
-            (&self.frame, Msg::Source("Optional frame", "Frame tùy chọn")),
-            (&self.kind, Msg::Source("Locator kind", "Loại locator")),
-        ];
-        if matches!(self.kind.read(cx).value(), "Role and name" | "role_name") {
-            inputs.extend([
-                (&self.role, Msg::Source("Role", "Role")),
-                (&self.name, Msg::Source("Accessible name", "Tên truy cập")),
-            ]);
-        } else {
-            inputs.push((&self.value, Msg::Source("Locator value", "Giá trị locator")));
-        }
-        inputs
-    }
-
-    fn parse(&self, cx: &App) -> Result<Input, Msg> {
-        let origin = self.origin.read(cx).value().to_owned();
-        let tab = self.tab.read(cx).value().to_owned();
-        let kind = self.kind.read(cx).value().to_owned();
-        let frame = self.frame.read(cx).value().to_owned();
-        let value = self.value.read(cx).value().to_owned();
-        let locator = match kind.as_str() {
-            "Test ID" | "test_id" => lensweft_editor::BrowserLocator::TestId(value),
-            "Visible text" | "text" => lensweft_editor::BrowserLocator::Text(value),
-            "Role and name" | "role_name" => lensweft_editor::BrowserLocator::RoleName {
-                role: self.role.read(cx).value().to_owned(),
-                name: self.name.read(cx).value().to_owned(),
-            },
-            _ => {
-                return Err(Msg::Source(
-                    "Enter Test ID, Role and name, or Visible text.",
-                    "Nhập Test ID, Role and name hoặc Visible text.",
-                ));
-            }
-        };
-        lensweft_editor::TargetRef::new(origin, tab, (!frame.is_empty()).then_some(frame), locator)
-            .map(Input::TargetRef)
-            .ok_or(Msg::Source(
-                "Enter a valid HTTPS origin, tab, and locator. The frame is optional.",
-                "Nhập nguồn HTTPS, tab và locator hợp lệ. Frame là tùy chọn.",
-            ))
-    }
-}
-
 struct Row {
     options: &'static [&'static str],
     read_choice_original: Option<Input>,
@@ -3658,12 +3513,7 @@ impl BindingForm {
                 .rows
                 .iter()
                 .filter_map(|row| row.browser_target.as_ref())
-                .any(|target| {
-                    target
-                        .inputs(cx)
-                        .iter()
-                        .any(|(input, _)| input.read(cx).is_composing())
-                })
+                .any(|target| target.composing(cx))
     }
     #[cfg(test)]
     pub(super) fn assert_saved_csv_table_choice(
@@ -3770,12 +3620,7 @@ impl BindingForm {
         let mut controls = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
             if let Some(target) = &row.browser_target {
-                controls.extend(
-                    target
-                        .inputs(cx)
-                        .into_iter()
-                        .map(|(input, _)| input.focus_handle(cx)),
-                );
+                controls.extend(target.controls(cx));
             }
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
@@ -3843,9 +3688,9 @@ impl BindingForm {
         row.focus.is_focused(window)
             || row.browser_target.as_ref().is_some_and(|target| {
                 target
-                    .inputs(cx)
+                    .controls(cx)
                     .iter()
-                    .any(|(input, _)| input.focus_handle(cx).is_focused(window))
+                    .any(|focus| focus.is_focused(window))
             })
             || row
                 .variable_focus()
@@ -3929,7 +3774,7 @@ impl BindingForm {
     fn focus_refused_row(&self, index: usize, window: &mut Window, cx: &mut Context<Studio>) {
         let row = &self.rows[index];
         if let Some(target) = &row.browser_target {
-            window.focus(&target.origin.focus_handle(cx), cx);
+            window.focus(&target.refused_focus(cx), cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -10687,30 +10532,7 @@ impl Studio {
                     );
                 }
             } else if let Some(target) = &row.browser_target {
-                let mut editor = div()
-                    .debug_selector(|| "browser-target-structured-controls".into())
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .min_w_0();
-                for (index, (control, caption)) in target.inputs(cx).into_iter().enumerate() {
-                    editor = editor.child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w(px(120.))
-                            .children(form.exact_control_reveal(&control.focus_handle(cx)))
-                            .child(
-                                div()
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(locale.label(caption)),
-                            )
-                            .child(control.clone())
-                            .debug_selector(move || format!("browser-target-control-{index}")),
-                    );
-                }
-                line = line.child(editor);
+                line = line.child(target.render(form, i, locale, theme, cx));
             } else if row.input.is_none() {
                 line = line.child(div().text_color(rgb(theme.danger)).child(
                     if form.entry.typed_pure_form() && row.field.ty == FieldType::Any {
