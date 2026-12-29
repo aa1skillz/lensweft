@@ -486,3 +486,119 @@ fn output_columns_cancel_and_refuse_stale_same_wire_at_1280(app: &mut TestAppCon
     assert!(cx.debug_bounds("define-columns-dialog").is_none());
     assert_eq!(state(&studio, cx), before);
 }
+
+fn sort_search(cx: &mut VisualTestContext, query: &str) {
+    click(cx, "designer-canvas-steps");
+    click(cx, "steps-row-insert/extract");
+    search(cx, query);
+}
+
+#[gpui::test]
+fn output_columns_direct_mouse_apply_and_sort(app: &mut TestAppContext) {
+    use super::super::table_form::presses;
+
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1440., 900.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    sort_search(cx, "Sort rows");
+    let (slot, search_focus) = studio.read_with(cx, |s, c| {
+        let picker = s.picker.as_ref().unwrap();
+        (picker.target.slot.clone(), picker.phase.focus_handle(c))
+    });
+
+    click(cx, "picker-define-columns");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    assert!(says(cx, "Invoice rows"));
+    click(cx, "schema-add");
+    cx.simulate_input("Invoice number");
+    click(cx, "schema-apply");
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
+    assert!(cx.debug_bounds("picker-columns-needed").is_none());
+    cx.update(|w, c| {
+        let picker = studio.read(c).picker.as_ref().unwrap();
+        assert_eq!(picker.target.slot, slot);
+        assert_eq!(picker.value(c), "Sort rows");
+        assert_eq!(picker.phase.focus_handle(c), search_focus);
+        assert!(search_focus.is_rendered(w) && search_focus.is_focused(w));
+    });
+    assert_eq!(state(&studio, cx), before);
+
+    click(cx, "picker-sort-authorized");
+    assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+    for selector in ["sort-0-column", "table-form-result-variable"] {
+        presses::press(cx, selector);
+        keys(cx, "home enter");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_sort(&studio, cx);
+    assert_eq!(state(&studio, cx).1, before.1 + 1);
+    keys(cx, "ctrl-z");
+    assert_eq!(state(&studio, cx).1, before.1);
+    studio.read_with(cx, |s, _| {
+        let body = s.document.editable().unwrap().document().body();
+        assert_eq!(body[2].id(), &id("extract_local"));
+    });
+}
+
+#[gpui::test]
+fn output_columns_direct_keyboard_cancel_and_stale_document(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1280., 720.));
+    studio.update(cx, |s, c| {
+        s.locale = crate::catalog::Locale::Vi;
+        s.apply_theme(true, c);
+    });
+    open(cx, &path);
+    let before = state(&studio, cx);
+    sort_search(cx, "Sắp xếp hàng");
+    assert!(cx.debug_bounds("picker-define-columns").is_some());
+    keys(cx, "down enter");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    keys(cx, "enter");
+    cx.simulate_input("Bỏ qua");
+    keys(cx, "escape");
+    assert_eq!(state(&studio, cx), before);
+    assert!(cx.debug_bounds("picker-define-columns").is_some());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.tabular_metadata.is_none());
+        let picker = s.picker.as_ref().unwrap();
+        assert_eq!(picker.value(c), "Sắp xếp hàng");
+        assert!(picker.phase.focus_handle(c).is_focused(w));
+    });
+
+    keys(cx, "tab tab space");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    click(cx, "schema-add");
+    cx.simulate_input("Cột cũ");
+    let OpenedWorkflow::Editable(same_wire) = decode(&before.0).unwrap() else {
+        panic!("editable invoice fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            crate::model::Document::Editable(Box::new(crate::model::Draft::new(same_wire))),
+            "Same workflow in a new session",
+            w,
+            c,
+        );
+    });
+    cx.run_until_parked();
+    click(cx, "schema-apply");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    click(cx, "schema-cancel");
+    assert!(cx.debug_bounds("insert-picker").is_none());
+    studio.read_with(cx, |s, _| assert!(s.tabular_metadata.is_none()));
+    assert_eq!(state(&studio, cx), before);
+}
