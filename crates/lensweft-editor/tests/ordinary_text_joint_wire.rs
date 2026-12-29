@@ -93,6 +93,38 @@ fn request(action: Action) -> Command {
     }
 }
 
+fn root_request(action: Action, revision: u64) -> Command {
+    Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("joint_bounds"),
+            revision,
+            scope: vec![],
+            left: None,
+            right: Some(id("gate0")),
+        },
+        node_id: id("root_inserted"),
+        action,
+    }
+}
+
+#[test]
+fn ordinary_text_undo_recovers_through_too_deep_intermediate_state() {
+    let (deep_step, _) = action("text.trim", "text", "dest");
+    let (root_step, _) = action("text.trim", "text", "dest");
+    let mut draft = editable(&serde_json::to_vec(&fixture()).unwrap());
+    draft.dispatch(request(deep_step)).unwrap();
+    assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    draft
+        .dispatch(root_request(root_step, 1))
+        .expect("root edit remains authorable");
+    draft.dispatch(Command::Undo).unwrap();
+    assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.dispatch(Command::Undo).unwrap();
+    assert!(draft.to_bytes().is_ok());
+    assert!(draft.editor().document().body().len() == 1);
+}
+
 fn pad_for_candidate(node: Value, extra: usize) -> WorkflowDraft {
     let mut original = fixture();
     let mut projected = original.clone();

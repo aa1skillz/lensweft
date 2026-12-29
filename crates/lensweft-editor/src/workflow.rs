@@ -567,7 +567,7 @@ impl WorkflowDraft {
                     && slot.scope.iter().all(|step| {
                         matches!(step.branch, crate::Branch::Then | crate::Branch::Else)
                     })
-        );
+        ) || matches!(&command, Command::Undo);
         let mut wire_too_large = false;
         self.editor
             .dispatch_with_authoring_wire(command, origin, binding_detail, |candidate| {

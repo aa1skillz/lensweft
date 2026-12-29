@@ -1086,6 +1086,36 @@ fn saved_read_text_undo_refuses_revision_growth_at_wire_boundary() {
 }
 
 #[test]
+fn saved_read_text_undo_refuses_label_restore_wire_growth() {
+    use lensweft_editor::workflow::{DraftEditError, MAX_WORKFLOW_BYTES};
+
+    let mut fixture = document("file.read_text", "text");
+    fixture["body"][0]["label"] = json!("Long name");
+    fixture["revision"] = json!(10);
+    fixture["name"] = json!("");
+    let framing = serde_json::to_vec(&fixture).unwrap().len();
+    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing + 1));
+    fixture["revision"] = json!(8);
+    let mut draft = editable(&fixture);
+    let command = Command::RenameStep {
+        workflow: id("demo"),
+        revision: 8,
+        node_id: id("read"),
+        label: None,
+    };
+    draft.dispatch(command).unwrap();
+    let after = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    assert_eq!(
+        draft.dispatch_with_diagnostic(Command::Undo),
+        Err(DraftEditError::WireTooLarge)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), after);
+    assert_eq!(draft.editor().history_state(), history);
+    assert_eq!(draft.editor().undo_depth(), 1);
+}
+
+#[test]
 fn saved_read_text_insert_with_local_literal_path_preflights_wire_capacity() {
     use lensweft_editor::{
         workflow::MAX_WORKFLOW_BYTES, Action, Bindings, InsertionSlot, Scalar, Scope, Variable,
