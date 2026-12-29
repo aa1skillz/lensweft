@@ -51,7 +51,7 @@ mod log_and_wait {
             cx.simulate_keystrokes("tab");
             loop_draw(cx);
 
-            let observe = |cx: &VisualTestContext| {
+            let observe = |cx: &mut VisualTestContext| {
                 let open = cx.debug_bounds("dropdown-menu").is_some();
                 studio.read_with(cx, |s, _| {
                     let draft = s.document.editable().unwrap();
