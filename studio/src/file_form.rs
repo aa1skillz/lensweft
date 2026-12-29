@@ -7934,6 +7934,11 @@ impl Studio {
         };
         let wait_display_units =
             wait_duration_units::Visit::new(entry, mode, &rows, cx).map(Box::new);
+        if matches!(mode, FormMode::All) {
+            for target in rows.iter().filter_map(|row| row.browser_target.as_ref()) {
+                target.summarize_scope();
+            }
+        }
         let form = BindingForm {
             batch: None,
             entry,

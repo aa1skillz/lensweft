@@ -32583,6 +32583,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     );
     browser_wait_fixture(&path, Some(initial.clone()));
     let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
     open(cx, &path);
     select(cx, 1);
     let before = snapshot(&studio, cx);
@@ -32675,7 +32676,25 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
             target.strategy.clone(),
         )
     });
+    let a11y = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| serde_json::from_str::<Value>(&w.debug_a11y_tree_json().unwrap()).unwrap())
+    };
+    let refocus_strategy = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            w.focus(&strategy, c);
+            binding_form(s).reveal_focus(w, c);
+        });
+        cx.run_until_parked();
+    };
+    let pick = |cx: &mut VisualTestContext, keys: &str| {
+        refocus_strategy(cx);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
     let before_reset = snapshot(&studio, cx);
+    assert!(cx.debug_bounds("browser-target-origin").is_none());
+    click(cx, "browser-target-scope-disclosure");
+    assert!(cx.debug_bounds("browser-target-origin").is_some());
     browser_type(&studio, cx, &timeout, "1200");
     for (control, value) in [
         (0, "https://other.invalid"),
@@ -32685,16 +32704,60 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     ] {
         browser_type(&studio, cx, &target[control], value);
     }
-    studio.update_in(cx, |s, w, c| {
-        w.focus(&strategy, c);
-        binding_form(s).reveal_focus(w, c);
-    });
+    pick(cx, "space down");
+    let tree = a11y(cx);
+    let nodes = tree["nodes"].as_object().unwrap();
+    let chooser = nodes
+        .values()
+        .map(|node| &node["aria"])
+        .find(|aria| aria["role"] == "ComboBox" && aria["label"] == "Find by")
+        .expect("Find by combobox");
+    assert_eq!(chooser["expanded"], true);
+    let actions = chooser["on_action"].as_array().unwrap();
+    assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
+    let active = tree["active_descendant_focus"].as_str().unwrap();
+    assert_eq!(nodes[active]["aria"]["role"], "ListBoxOption");
+    assert_eq!(nodes[active]["aria"]["label"], "Role and name");
+    assert_eq!(nodes[active]["aria"]["selected"], false);
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    cx.simulate_keystrokes("space down enter");
-    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.debug_bounds("browser-target-test-id").is_some());
+
+    pick(cx, "space end enter");
+    assert!(cx.debug_bounds("browser-target-text").is_some());
+    assert!(cx.debug_bounds("browser-target-test-id").is_none());
+    browser_type(&studio, cx, &target[3], " Pending ");
+    pick(cx, "space up enter");
     assert!(cx.debug_bounds("browser-target-role").is_some());
-    browser_type(&studio, cx, &target[5], "button");
+    assert!(cx.debug_bounds("browser-target-text").is_none());
+    browser_type(&studio, cx, &target[5], "status");
     browser_type(&studio, cx, &target[6], "Order status");
+    pick(cx, "space home enter");
+    studio.read_with(cx, |s, c| {
+        let target = binding_form(s).rows[target_index]
+            .browser_target
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            target.parse(c).ok(),
+            Some(Input::TargetRef(
+                lensweft_editor::TargetRef::new(
+                    "https://other.invalid".into(),
+                    "other_tab".into(),
+                    Some("other_frame".into()),
+                    lensweft_editor::BrowserLocator::TestId("other_locator".into()),
+                )
+                .unwrap()
+            ))
+        );
+    });
+    pick(cx, "space end enter");
+    studio.read_with(cx, |_, c| {
+        assert_eq!(target[3].read(c).value(), " Pending ");
+        assert_eq!(target[5].read(c).value(), "status");
+        assert_eq!(target[6].read(c).value(), "Order status");
+    });
     studio.read_with(cx, |s, c| {
         assert!(binding_form(s).reset_focus(target_index, c).is_some());
     });
@@ -32709,8 +32772,19 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
         assert_eq!(timeout.read(c).value(), "1200");
     });
     assert_eq!(snapshot(&studio, cx), before_reset);
-    browser_type(&studio, cx, &timeout, "1000");
+    assert!(cx.debug_bounds("browser-target-origin").is_none());
+    assert!(cx.debug_bounds("browser-target-test-id").is_some());
 
+    browser_type(&studio, cx, &timeout, "1000");
+    pick(cx, "space end enter");
+    browser_type(&studio, cx, &target[3], &"x".repeat(257));
+    pick(cx, "space home enter");
+    click(cx, "commit-insert");
+    assert_browser_wait(&studio, cx, &initial);
+    assert_eq!(snapshot(&studio, cx), before_reset);
+
+    click(cx, "browser-wait-options");
+    full_form(cx);
     let (choice, expected, stable, presses) = studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         let row = |key| form.rows.iter().find(|row| row.field.key == key).unwrap();

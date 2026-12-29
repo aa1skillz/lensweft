@@ -8,7 +8,11 @@ use std::cell::Cell;
 const FIND_BY: Msg = Msg::Source("Find by", "Tìm theo");
 const ORIGIN: Msg = Msg::Source("HTTPS origin", "Nguồn HTTPS");
 const TAB: Msg = Msg::Source("Tab ID", "ID tab");
-const FRAME: Msg = Msg::Source("Frame ID", "ID frame");
+const FRAME: Msg = Msg::Source("Frame ID (optional)", "ID frame (tùy chọn)");
+const TEST_ID: Msg = Msg::Source("Test ID value", "Giá trị Test ID");
+const TEXT: Msg = Msg::Source("Exact text", "Văn bản chính xác");
+const PAGE_SCOPE: Msg = Msg::Source("Page scope", "Phạm vi trang");
+const TOP_LEVEL: Msg = Msg::Source("Top-level page", "Trang cấp cao nhất");
 const ROLE: Msg = Msg::Source("Role", "Vai trò");
 const NAME: Msg = Msg::Source("Accessible name", "Tên truy cập");
 
@@ -53,15 +57,21 @@ pub(super) struct BrowserTargetDraft {
     pub(super) origin: Entity<TextInput>,
     pub(super) tab: Entity<TextInput>,
     pub(super) frame: Entity<TextInput>,
-    // The held-value/reset machinery snapshots this stable key with the
-    // other draft buffers. Only the strategy picker can write it.
-    kind: Entity<TextInput>,
+    kind: Cell<LocatorKind>,
+    text: Entity<TextInput>,
     pub(super) value: Entity<TextInput>,
     role: Entity<TextInput>,
     name: Entity<TextInput>,
     pub(super) strategy: FocusHandle,
     cursor: Cell<Option<LocatorKind>>,
+    scope_focus: FocusHandle,
+    scope_expanded: Cell<Option<bool>>,
     _watches: Vec<gpui::Subscription>,
+}
+
+pub(super) struct BrowserTargetHeld {
+    kind: LocatorKind,
+    values: [String; 7],
 }
 
 impl BrowserTargetDraft {
@@ -75,13 +85,15 @@ impl BrowserTargetDraft {
             Some(Input::TargetRef(target)) => Some(target),
             _ => None,
         };
-        let (kind, value, role, name) = match target.map(|target| &target.locator) {
-            Some(BrowserLocator::TestId(value)) => (LocatorKind::TestId, value.as_str(), "", ""),
-            Some(BrowserLocator::Text(value)) => (LocatorKind::Text, value.as_str(), "", ""),
-            Some(BrowserLocator::RoleName { role, name }) => {
-                (LocatorKind::RoleName, "", role.as_str(), name.as_str())
+        let (kind, value, text, role, name) = match target.map(|target| &target.locator) {
+            Some(BrowserLocator::TestId(value)) => {
+                (LocatorKind::TestId, value.as_str(), "", "", "")
             }
-            None => (LocatorKind::TestId, "", "", ""),
+            Some(BrowserLocator::Text(text)) => (LocatorKind::Text, "", text.as_str(), "", ""),
+            Some(BrowserLocator::RoleName { role, name }) => {
+                (LocatorKind::RoleName, "", "", role.as_str(), name.as_str())
+            }
+            None => (LocatorKind::TestId, "", "", "", ""),
         };
         let mut field = |value: &str, label: Msg, placeholder: Msg| {
             cx.new(|cx| {
@@ -106,18 +118,25 @@ impl BrowserTargetDraft {
                     .and_then(|target| target.frame.as_deref())
                     .unwrap_or(""),
                 FRAME,
-                Msg::Source("Top-level page", "Trang cấp cao nhất"),
+                TOP_LEVEL,
             ),
-            kind: field(kind.key(), FIND_BY, FIND_BY),
+            kind: Cell::new(kind),
+            text: field(
+                text,
+                TEXT,
+                Msg::Source("e.g. Invoice status", "VD Trạng thái hóa đơn"),
+            ),
             value: field(
                 value,
-                Msg::Source("Match value", "Giá trị cần tìm"),
-                Msg::Source("Exact value", "Giá trị chính xác"),
+                TEST_ID,
+                Msg::Source("e.g. invoice-status", "VD invoice-status"),
             ),
             role: field(role, ROLE, Msg::Source("e.g. button", "VD button")),
             name: field(name, NAME, Msg::Source("Exact name", "Tên chính xác")),
             strategy: cx.focus_handle().tab_stop(true),
             cursor: Cell::new(None),
+            scope_focus: cx.focus_handle().tab_stop(true),
+            scope_expanded: Cell::new(Some(true)),
             _watches: Vec::new(),
         };
         draft._watches = draft
@@ -133,48 +152,77 @@ impl BrowserTargetDraft {
             &self.origin,
             &self.tab,
             &self.frame,
-            &self.kind,
+            &self.text,
             &self.value,
             &self.role,
             &self.name,
         ]
     }
 
-    fn selected(&self, cx: &App) -> LocatorKind {
-        match self.kind.read(cx).value() {
-            "role_name" => LocatorKind::RoleName,
-            "text" => LocatorKind::Text,
-            _ => LocatorKind::TestId,
+    pub(super) fn summarize_scope(&self) {
+        self.scope_expanded.set(None);
+    }
+
+    fn scope_expanded(&self, cx: &App) -> bool {
+        self.scope_expanded
+            .get()
+            .unwrap_or_else(|| self.scope_error(cx).is_some())
+    }
+
+    pub(super) fn held(&self, cx: &App) -> BrowserTargetHeld {
+        BrowserTargetHeld {
+            kind: self.kind.get(),
+            values: self
+                .all_inputs()
+                .map(|input| input.read(cx).value().to_owned()),
         }
     }
 
-    fn match_inputs(&self, cx: &App) -> Vec<(&Entity<TextInput>, Msg, &'static str)> {
-        match self.selected(cx) {
-            LocatorKind::TestId => vec![(
-                &self.value,
-                Msg::Source("Test ID value", "Giá trị Test ID"),
-                "browser-target-test-id",
-            )],
+    pub(super) fn differs(&self, held: &BrowserTargetHeld, cx: &App) -> bool {
+        self.kind.get() != held.kind
+            || self
+                .all_inputs()
+                .into_iter()
+                .zip(&held.values)
+                .any(|(input, text)| input.read(cx).value() != text)
+    }
+
+    pub(super) fn restore(&self, held: &BrowserTargetHeld, w: &mut Window, cx: &mut App) {
+        for (input, text) in self.all_inputs().into_iter().zip(&held.values) {
+            input.update(cx, |input, cx| input.restore_value(text, w, cx));
+        }
+        self.kind.set(held.kind);
+        self.cursor.set(None);
+        self.summarize_scope();
+    }
+
+    fn match_inputs(&self) -> Vec<(&Entity<TextInput>, Msg, &'static str)> {
+        match self.kind.get() {
+            LocatorKind::TestId => vec![(&self.value, TEST_ID, "browser-target-test-id")],
             LocatorKind::RoleName => vec![
                 (&self.role, ROLE, "browser-target-role"),
                 (&self.name, NAME, "browser-target-name"),
             ],
-            LocatorKind::Text => vec![(
-                &self.value,
-                Msg::Source("Exact text", "Văn bản chính xác"),
-                "browser-target-text",
-            )],
+            LocatorKind::Text => vec![(&self.text, TEXT, "browser-target-text")],
         }
     }
 
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
         std::iter::once(self.strategy.clone())
             .chain(
-                self.match_inputs(cx)
+                self.match_inputs()
                     .into_iter()
                     .map(|(input, _, _)| input.focus_handle(cx)),
             )
-            .chain([&self.origin, &self.tab, &self.frame].map(|input| input.focus_handle(cx)))
+            .chain(std::iter::once(self.scope_focus.clone()))
+            .chain(
+                self.scope_expanded(cx)
+                    .then(|| {
+                        [&self.origin, &self.tab, &self.frame].map(|input| input.focus_handle(cx))
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .collect()
     }
 
@@ -193,7 +241,7 @@ impl BrowserTargetDraft {
     }
 
     fn first_missing<'a>(&'a self, cx: &App) -> Option<(&'a Entity<TextInput>, Msg)> {
-        for (input, _, _) in self.match_inputs(cx) {
+        for (input, _, _) in self.match_inputs() {
             if input.read(cx).value().is_empty() {
                 return Some((
                     input,
@@ -204,11 +252,26 @@ impl BrowserTargetDraft {
                 ));
             }
         }
+        self.scope_error(cx)
+    }
+
+    fn scope_error(&self, cx: &App) -> Option<(&Entity<TextInput>, Msg)> {
         let (origin, tab, frame) = self.read_parts(cx);
-        if origin.is_empty() {
+        // Ask the model about the origin independently of the current match.
+        if TargetRef::new(
+            origin.to_owned(),
+            "tab".into(),
+            None,
+            BrowserLocator::TestId("target".into()),
+        )
+        .is_none()
+        {
             return Some((
                 &self.origin,
-                Msg::Source("Enter an HTTPS origin.", "Nhập nguồn HTTPS."),
+                Msg::Source(
+                    "Enter an HTTPS origin such as https://example.com.",
+                    "Nhập nguồn HTTPS, ví dụ https://example.com.",
+                ),
             ));
         }
         if Id::new(tab).is_err() {
@@ -233,9 +296,13 @@ impl BrowserTargetDraft {
     }
 
     pub(super) fn refused_focus(&self, cx: &App) -> FocusHandle {
-        self.first_missing(cx)
-            .map_or(&self.origin, |(input, _)| input)
-            .focus_handle(cx)
+        if let Some((input, _)) = self.first_missing(cx) {
+            return input.focus_handle(cx);
+        }
+        if self.parse(cx).is_err() {
+            return self.match_inputs()[0].0.focus_handle(cx);
+        }
+        self.strategy.clone()
     }
 
     pub(super) fn parse(&self, cx: &App) -> Result<Input, Msg> {
@@ -243,9 +310,9 @@ impl BrowserTargetDraft {
             return Err(message);
         }
         let (origin, tab, frame) = self.read_parts(cx);
-        let locator = match self.selected(cx) {
+        let locator = match self.kind.get() {
             LocatorKind::TestId => BrowserLocator::TestId(self.value.read(cx).value().to_owned()),
-            LocatorKind::Text => BrowserLocator::Text(self.value.read(cx).value().to_owned()),
+            LocatorKind::Text => BrowserLocator::Text(self.text.read(cx).value().to_owned()),
             LocatorKind::RoleName => BrowserLocator::RoleName {
                 role: self.role.read(cx).value().to_owned(),
                 name: self.name.read(cx).value().to_owned(),
@@ -259,8 +326,8 @@ impl BrowserTargetDraft {
         )
         .map(Input::TargetRef)
         .ok_or(Msg::Source(
-            "Check the HTTPS origin and the exact match values.",
-            "Kiểm tra nguồn HTTPS và các giá trị cần tìm chính xác.",
+            "Check the exact match values.",
+            "Kiểm tra các giá trị cần tìm chính xác.",
         ))
     }
 
@@ -289,60 +356,127 @@ impl BrowserTargetDraft {
                 )
                 .child(control.clone())
         };
-        let scope = locale.label(Msg::Source("Page scope", "Phạm vi trang"));
+        let expanded = self.scope_expanded(cx);
         div()
             .debug_selector(|| "browser-target-structured-controls".into())
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
-            .child(self.strategy_field(form, index, parts, locale, cx))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
+                    .items_start()
                     .gap_2()
-                    .children(self.match_inputs(cx).into_iter().map(
-                        |(input, caption, selector)| {
-                            field(input, caption, selector).flex_1().min_w(px(112.))
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .id("browser-target-scope")
-                    .role(Role::Group)
-                    .aria_label(scope)
-                    .debug_selector(|| "browser-target-scope".into())
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
-                    .pt_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(parts.caption(scope).font_weight(FontWeight::SEMIBOLD))
-                    .child(field(&self.origin, ORIGIN, "browser-target-origin"))
+                    .child(
+                        self.strategy_field(form, index, parts, locale, cx)
+                            .flex_basis(px(164.))
+                            .min_w(px(144.))
+                            .flex_grow_1(),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(
-                                field(&self.tab, TAB, "browser-target-tab")
-                                    .flex_1()
-                                    .min_w(px(112.)),
-                            )
-                            .child(
-                                field(
-                                    &self.frame,
-                                    Msg::Source("Frame ID (optional)", "ID frame (tùy chọn)"),
-                                    "browser-target-frame",
-                                )
-                                .flex_1()
-                                .min_w(px(112.)),
-                            ),
+                            .flex_basis(px(192.))
+                            .min_w(px(144.))
+                            .flex_grow(2.)
+                            .children(self.match_inputs().into_iter().map(
+                                |(input, caption, selector)| {
+                                    field(input, caption, selector).flex_1().min_w(px(112.))
+                                },
+                            )),
                     ),
             )
+            .child(
+                div()
+                    .id("browser-target-scope")
+                    .role(Role::Group)
+                    .aria_label(locale.label(PAGE_SCOPE))
+                    .debug_selector(|| "browser-target-scope".into())
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+                    .pt_1()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(self.scope_control(form, index, parts, locale, expanded, cx))
+                    .when(expanded, |scope| {
+                        scope
+                            .gap_2()
+                            .child(field(&self.origin, ORIGIN, "browser-target-origin"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        field(&self.tab, TAB, "browser-target-tab")
+                                            .flex_1()
+                                            .min_w(px(112.)),
+                                    )
+                                    .child(
+                                        field(&self.frame, FRAME, "browser-target-frame")
+                                            .flex_1()
+                                            .min_w(px(112.)),
+                                    ),
+                            )
+                    }),
+            )
+    }
+
+    fn scope_control(
+        &self,
+        form: &BindingForm,
+        index: usize,
+        parts: Parts<'_>,
+        locale: Locale,
+        expanded: bool,
+        cx: &Context<Studio>,
+    ) -> Div {
+        const SELECTOR: &str = "browser-target-scope-disclosure";
+        let (origin, _, _) = self.read_parts(cx);
+        let label = locale.label(PAGE_SCOPE);
+        let origin = origin.to_owned();
+        let focus = &self.scope_focus;
+        let click = focus.clone();
+        let key = focus.clone();
+        let expand = focus.clone();
+        let collapse = focus.clone();
+        let weak = cx.entity().downgrade();
+        let weak_collapse = weak.clone();
+        let control = parts
+            .disclosure(SELECTOR, label, expanded)
+            .debug_selector(|| SELECTOR.into())
+            .track_focus(focus)
+            .when(!expanded, |control| {
+                control
+                    .aria_description(origin.clone())
+                    .child(parts.caption(origin).min_w_0().truncate())
+            })
+            .key_context("ActivateChoice")
+            .on_click(cx.listener(move |s, _, w, c| {
+                s.set_browser_scope(index, &click, !expanded, w, c);
+            }))
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                c.stop_propagation();
+                s.set_browser_scope(index, &key, !expanded, w, c);
+            }))
+            .on_a11y_action(AccessibleAction::Expand, move |_, w, c| {
+                let _ = weak.update(c, |s, c| s.set_browser_scope(index, &expand, true, w, c));
+            })
+            .on_a11y_action(AccessibleAction::Collapse, move |_, w, c| {
+                let _ = weak_collapse.update(c, |s, c| {
+                    s.set_browser_scope(index, &collapse, false, w, c);
+                });
+            });
+        div()
+            .relative()
+            .min_w_0()
+            .children(form.exact_control_reveal(focus))
+            .child(control)
     }
 
     fn strategy_field(
@@ -356,15 +490,17 @@ impl BrowserTargetDraft {
         const SELECT: &str = "browser-target-find-by";
         let theme = parts.theme;
         let label = locale.label(FIND_BY);
-        let selected = self.selected(cx);
+        let selected = self.kind.get();
         let cursor = self.cursor.get();
         let focus = &self.strategy;
         let keyboard = focus.clone();
         let tab_out = focus.clone();
         let backtab_out = focus.clone();
         let click = focus.clone();
-        let ax_focus = focus.clone();
+        let expand = focus.clone();
+        let collapse = focus.clone();
         let studio = cx.entity().downgrade();
+        let dismiss = studio.clone();
         let outside = focus.clone();
         let trigger = parts
             .choice_field(
@@ -374,6 +510,7 @@ impl BrowserTargetDraft {
                 cursor.is_some(),
             )
             .debug_selector(|| SELECT.into())
+            .h(px(36.))
             .track_focus(focus)
             .capture_key_down(cx.listener(move |studio, event, w, c| {
                 studio.browser_strategy_key(index, &keyboard, event, w, c);
@@ -389,23 +526,16 @@ impl BrowserTargetDraft {
             .on_click(cx.listener(move |s, _, w, c| {
                 s.set_browser_strategy(index, &click, StrategyAction::Toggle, w, c);
             }))
-            .on_a11y_action(
-                if cursor.is_some() {
-                    AccessibleAction::Collapse
-                } else {
-                    AccessibleAction::Expand
-                },
-                move |_, w, c| {
-                    let _ = studio.update(c, |s, c| {
-                        let action = if cursor.is_some() {
-                            StrategyAction::Close
-                        } else {
-                            StrategyAction::Open
-                        };
-                        s.set_browser_strategy(index, &ax_focus, action, w, c);
-                    });
-                },
-            );
+            .on_a11y_action(AccessibleAction::Expand, move |_, w, c| {
+                let _ = studio.update(c, |s, c| {
+                    s.set_browser_strategy(index, &expand, StrategyAction::Open, w, c);
+                });
+            })
+            .on_a11y_action(AccessibleAction::Collapse, move |_, w, c| {
+                let _ = dismiss.update(c, |s, c| {
+                    s.set_browser_strategy(index, &collapse, StrategyAction::Close, w, c);
+                });
+            });
         div()
             .relative()
             .flex()
@@ -491,18 +621,35 @@ enum StrategyAction {
 }
 
 impl Studio {
-    fn current_browser_strategy(
-        &self,
-        index: usize,
-        focus: &FocusHandle,
-        window: &Window,
-    ) -> Option<(&BindingForm, &BrowserTargetDraft)> {
+    fn current_browser_target(&self, index: usize) -> Option<(&BindingForm, &BrowserTargetDraft)> {
         let Phase::Bindings(form) = &self.picker.as_ref()?.phase else {
             return None;
         };
-        let target = form.rows.get(index)?.browser_target.as_ref()?;
-        (!self.file_busy && target.strategy == *focus && focus.is_rendered(window))
-            .then_some((form, target))
+        (!self.file_busy).then_some((form, form.rows.get(index)?.browser_target.as_ref()?))
+    }
+
+    fn set_browser_scope(
+        &mut self,
+        index: usize,
+        focus: &FocusHandle,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((form, target)) = self.current_browser_target(index) else {
+            return;
+        };
+        if target.scope_focus != *focus || !focus.is_rendered(window) || form.composing(cx) {
+            return;
+        }
+        if !expanded && let Some((invalid, _)) = target.scope_error(cx) {
+            window.focus(&invalid.focus_handle(cx), cx);
+            form.reveal_focus(window, cx);
+        } else {
+            target.scope_expanded.set(Some(expanded));
+            window.focus(focus, cx);
+        }
+        cx.notify();
     }
 
     fn set_browser_strategy(
@@ -513,22 +660,23 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((form, target)) = self.current_browser_strategy(index, focus, window) else {
+        let Some((form, target)) = self.current_browser_target(index) else {
             return;
         };
+        if target.strategy != *focus || !focus.is_rendered(window) {
+            return;
+        }
         let current = target.cursor.get();
         let next = match action {
             StrategyAction::Close => None,
             StrategyAction::Toggle if current.is_some() => None,
             StrategyAction::Move(kind) if current.is_some() => Some(kind),
             StrategyAction::Pick(kind) if current.is_some() && !form.composing(cx) => {
-                target
-                    .kind
-                    .update(cx, |input, cx| input.restore_value(kind.key(), window, cx));
+                target.kind.set(kind);
                 None
             }
             StrategyAction::Open | StrategyAction::Toggle if !form.composing(cx) => {
-                Some(current.unwrap_or_else(|| target.selected(cx)))
+                Some(current.unwrap_or_else(|| target.kind.get()))
             }
             _ => return,
         };
@@ -537,8 +685,11 @@ impl Studio {
         }
         if current != next {
             target.cursor.set(next);
-            if focus.is_focused(window) {
-                form.reveal_focus(window, cx);
+            if next.is_some() && current.is_none() {
+                form.reveal_control.replace(Some(ControlRevealRequest {
+                    focus: focus.clone(),
+                    token: Rc::new(()),
+                }));
             }
             cx.notify();
         }
@@ -555,9 +706,12 @@ impl Studio {
         if !focus.is_focused(window) || event.keystroke.modifiers != gpui::Modifiers::default() {
             return;
         }
-        let Some((_, target)) = self.current_browser_strategy(index, focus, window) else {
+        let Some((_, target)) = self.current_browser_target(index) else {
             return;
         };
+        if target.strategy != *focus || !focus.is_rendered(window) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let action = match (target.cursor.get(), key) {
             (Some(kind), "enter" | "space") => StrategyAction::Pick(kind),
