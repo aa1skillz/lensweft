@@ -483,6 +483,7 @@ impl WorkflowDraft {
         };
         let copied = matches!(&command, Command::InsertSteps { .. });
         let previous = self.editor.orientation();
+        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let mut projected_metadata =
             { renamed.as_ref() }.map(|(id, label)| self.metadata.with_label(id, label.as_deref()));
         let deleted = match &command {
@@ -524,6 +525,13 @@ impl WorkflowDraft {
             }
             _ => None,
         };
+        if let Some(state) = undo {
+            let mut restored = self.metadata.as_ref().clone();
+            restored.undo_regroup(state);
+            restored.restore_node(state);
+            restored.undo_rename(state);
+            projected_metadata = Some(restored);
+        }
         let blocks = blocks::BlockEdit::of(&command, self.layout(), self.editor.document().body())
             .map_err(DraftEditError::Edit)?;
         if blocks
@@ -532,7 +540,6 @@ impl WorkflowDraft {
         {
             return Ok(());
         }
-        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         // Keep only the declarations this Undo takes out of the workflow.
         // This includes implicit locals created by structural edits.
         let reserved_before = undo.map(|_| {
@@ -552,7 +559,7 @@ impl WorkflowDraft {
             .unwrap_or(&self.metadata);
         // Preserve the existing depth-only authoring contract for these ordinary
         // Inserts; still count the full wire when size and depth both overflow.
-        let capacity_only = matches!(
+        let text_insert_capacity = matches!(
             &command,
             Command::InsertAction { action, slot, .. }
                 if crate::text_insert_preflights_capacity_only(action)
@@ -570,7 +577,9 @@ impl WorkflowDraft {
                     metadata
                 });
                 let metadata = regrouped.as_ref().unwrap_or(metadata);
-                let checked = if capacity_only {
+                let checked = if undo.is_some() {
+                    v1::check_undo_capacity(candidate, metadata)
+                } else if text_insert_capacity {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
                     v1::encode(candidate, metadata).and_then(|bytes| {

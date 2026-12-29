@@ -1,6 +1,7 @@
 //! Exact Runtime V1 authoring choices, not execution or a new BindingForm mode.
 use super::*;
 use lensweft_editor::PriorTextTarget;
+use std::collections::HashSet;
 pub(super) const RESULT: Msg = Msg::Source("Earlier step result", "Kết quả bước trước");
 pub(super) const CHANGED: Msg = Msg::Source(
     "Choose an earlier Text result that is different from the destination.",
@@ -148,46 +149,95 @@ fn is_read_path(entry: &Entry, Field { key, role, .. }: &Field) -> bool {
         )
 }
 
+pub(super) fn read_text(entry: &Entry) -> bool {
+    (entry.id, entry.version) == ("file.read_text", 1)
+}
+
+pub(super) fn read_text_path(entry: &Entry, field: &Field) -> bool {
+    read_text(entry) && is_read_path(entry, field)
+}
+
 impl Row {
-    /// Offer loop items and earlier Text outputs as the path to read. Apply
-    /// checks the choice again.
+    /// Offer paths at the authored coordinate. Edit All uses the gap just
+    /// before the saved step so the original destination can become eligible
+    /// when a different destination is staged.
     pub(super) fn offer_computed_paths(
         &mut self,
         draft: &Draft,
         slot: &lensweft_editor::InsertionSlot,
         entry: &Entry,
         current: Option<&Bindings>,
-        names: &HashMap<&str, usize>,
+        mode: FormMode,
         locale: Locale,
     ) {
         if !is_read_path(entry, self.field) {
             return;
         }
         let document = draft.document();
-        let target = match (current, draft.selected.as_ref()) {
-            (None, _) => PriorTextTarget::Insert(slot),
-            (Some(_), Some(node)) => PriorTextTarget::Saved {
-                workflow: document.id(),
-                revision: document.revision(),
-                node,
-            },
-            (Some(_), None) => return,
-        };
-        let earlier = draft
-            .editor()
-            .prior_produced_text_sources(target, entry.id, entry.version, self.field, None)
-            .unwrap_or_default();
-        for variable in document.variables() {
-            let item = loop_item(draft, &variable.id);
-            if earlier.contains(&&variable.id) && (item || variable.scope == Scope::Output) {
-                let origin = if item {
-                    locale.label(LOOP_ITEM)
-                } else {
-                    locale.label(RESULT)
+        let read_text = read_text(entry);
+        let earlier: HashSet<_> = match (current, draft.selected.as_ref()) {
+            (None, _) => draft
+                .editor()
+                .prior_produced_text_sources(
+                    PriorTextTarget::Insert(slot),
+                    entry.id,
+                    entry.version,
+                    self.field,
+                    None,
+                )
+                .unwrap_or_default(),
+            (Some(_), Some(node)) if read_text && matches!(mode, FormMode::All) => {
+                let Some((sequence, index)) = draft.root().locate(node) else {
+                    return;
                 };
-                let caption = format!("{} · {origin}", variable_label(variable, names));
-                self.choices.push((variable.id.clone(), caption));
+                draft
+                    .editor()
+                    .prior_produced_text_sources(
+                        PriorTextTarget::Insert(&sequence.target(index).slot),
+                        entry.id,
+                        entry.version,
+                        self.field,
+                        None,
+                    )
+                    .unwrap_or_default()
             }
+            (Some(_), Some(_)) => common_saved_sources(
+                draft,
+                entry,
+                self.field,
+                read_text && matches!(mode, FormMode::Single(_)),
+                |_| true,
+            )
+            .unwrap_or_default(),
+            (Some(_), None) => return,
+        }
+        .into_iter()
+        .collect();
+        let names = name_counts(document.variables());
+        if read_text {
+            self.choices.clear();
+        }
+        for variable in document.variables() {
+            let origin = if read_text && variable.validate_reference(self.field).is_ok() {
+                Msg::Source("Workflow input", "Đầu vào quy trình")
+            } else if !earlier.contains(&variable.id) {
+                continue;
+            } else if loop_item(draft, &variable.id) {
+                LOOP_ITEM
+            } else if read_text || variable.scope == Scope::Output {
+                RESULT
+            } else {
+                continue;
+            };
+            let caption = format!(
+                "{} · {}",
+                variable_label(variable, &names),
+                locale.label(origin),
+            );
+            self.choices.push((variable.id.clone(), caption));
+        }
+        if read_text {
+            ordinary_choice_labels::distinguish(&mut self.choices, Id::as_str);
         }
         if let Some(Input::Variable(chosen)) =
             current.and_then(|bindings| bindings.inputs.get("path"))
@@ -343,8 +393,9 @@ pub(super) fn saved_source(
     variable: &Variable,
     locale: Locale,
 ) -> Option<String> {
+    let read_text_path = read_text_path(entry, field);
     if !matches!(field.role, FieldRole::Input | FieldRole::VariableInput)
-        || !(source(entry, field) || entry.typed_pure_form())
+        || !(read_text_path || source(entry, field) || entry.typed_pure_form())
     {
         return None;
     }
@@ -355,7 +406,14 @@ pub(super) fn saved_source(
         revision: document.revision(),
         node,
     };
-    let eligible = pure::prior(draft, target, entry, field);
+    let eligible = if read_text_path {
+        draft
+            .editor()
+            .prior_produced_text_sources(target, entry.id, entry.version, field, None)
+            .ok()?
+    } else {
+        pure::prior(draft, target, entry, field)
+    };
     if !eligible.contains(&&variable.id) {
         return None;
     }
@@ -369,7 +427,7 @@ pub(super) fn saved_source(
     } else {
         locale.label(RESULT).to_owned()
     };
-    if field.ty == FieldType::Any {
+    if read_text_path || field.ty == FieldType::Any {
         Some(format!("{:?} · {scope} · {origin}", variable.ty))
     } else {
         Some(format!("{:?} · {scope} · {origin}", field.ty))

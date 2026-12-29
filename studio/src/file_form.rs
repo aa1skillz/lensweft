@@ -1246,8 +1246,7 @@ fn read_text_saved_encoding_field(entry: &Entry, field: &Field) -> bool {
             .any(|canonical| std::ptr::eq(canonical, field))
 }
 
-// This is the existing writable Text destination, not a FilePath or an input.
-fn read_text_saved_destination_field(entry: &Entry, field: &Field) -> bool {
+fn read_text_destination_field(entry: &Entry, field: &Field) -> bool {
     (entry.id, entry.version) == ("file.read_text", 1)
         && field.role == FieldRole::Output
         && field.key == "text"
@@ -3124,6 +3123,11 @@ impl BindingForm {
         Some(self.rows.get(row)?.selected()?.1.clone())
     }
 
+    pub(super) fn test_choice_id(&self, key: &str) -> Option<&str> {
+        let row = self.rows.iter().find(|row| row.field.key == key)?;
+        row.selected().map(|(id, _)| id.as_str())
+    }
+
     pub(super) fn test_choices(&self, row: usize) -> Vec<String> {
         let row = self.rows.get(row);
         row.into_iter()
@@ -3137,6 +3141,22 @@ impl BindingForm {
         (self.editing() && prior_text_picker::operand(self.entry, row.field))
             .then(|| prior_text_picker::staged_destination(self))
             .flatten()
+    }
+
+    fn read_text_other_choice(&self, index: usize) -> Option<&Id> {
+        let field = self.rows.get(index)?.field;
+        let counterpart = if prior_text_picker::read_text_path(self.entry, field) {
+            read_text_destination_field
+        } else if read_text_destination_field(self.entry, field) {
+            prior_text_picker::read_text_path
+        } else {
+            return None;
+        };
+        let other = self
+            .rows
+            .iter()
+            .find(|row| counterpart(self.entry, row.field))?;
+        other.selected().map(|(id, _)| id)
     }
 
     fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
@@ -4989,7 +5009,8 @@ impl BindingForm {
             || file_list_insert
             || unzip_insert
             || mkdir_insert
-            || browser_insert)
+            || browser_insert
+            || prior_text_picker::read_text(self.entry))
             && self
                 .inert_insert_pin
                 .as_ref()
@@ -5235,7 +5256,7 @@ impl BindingForm {
                 || split_parts_capacity
                 || legacy_path_capacity
                 || read_text_saved_encoding_field(self.entry, row.field)
-                || read_text_saved_destination_field(self.entry, row.field)
+                || read_text_destination_field(self.entry, row.field)
             {
                 let result = if replacement_capacity {
                     draft.set_replace_binding_with_diagnostic(
@@ -5385,6 +5406,17 @@ impl BindingForm {
             .flatten()
             .map(|[_, values, _]| values);
         for (index, row) in self.rows.iter().enumerate() {
+            if prior_text_picker::read_text_path(self.entry, row.field)
+                && row
+                    .selected()
+                    .is_some_and(|(path, _)| self.read_text_other_choice(index) == Some(path))
+            {
+                self.focus_refused_row(index, window, cx);
+                return Err(locale.label(Msg::Source(
+                    "Choose different data items for the path and the destination.",
+                    "Chọn mục dữ liệu khác nhau cho đường dẫn và đích.",
+                )));
+            }
             if let Some(destination) = self.saved_text_destination(row)
                 && row
                     .selected()
@@ -6918,6 +6950,7 @@ impl Studio {
         let inert_insert_pin = (entry.typed_pure_form()
             || saved_all
             || prior_text_insert
+            || prior_text_picker::read_text(entry)
             || date_add_fields.is_some()
             || date_format_fields.is_some()
             || parse_insert.is_some()
@@ -7197,7 +7230,7 @@ impl Studio {
                     } else {lensweft_editor::PriorTextTarget::Insert(&picker.target.slot)};
                     row.configure_pure(draft,target,entry,current,(theme,locale),cx);
                 }
-                row.offer_computed_paths(draft, &picker.target.slot, entry, current, &names, locale);
+                row.offer_computed_paths(draft, &picker.target.slot, entry, current, mode, locale);
                 let earlier = if current.is_some() && prior_text_picker::source(entry, f) {
                     prior_text_picker::saved_outputs(draft, entry, f, batch).ok()
                 } else if prior_text_insert && prior_text_picker::source(entry, f) {
@@ -7816,7 +7849,10 @@ impl Studio {
         }
         let loses_text_reference = current.is_some_and(|saved| {
             rows.iter()
-                .filter(|row| prior_text_picker::operand(entry, row.field))
+                .filter(|row| {
+                    prior_text_picker::operand(entry, row.field)
+                        || prior_text_picker::read_text_path(entry, row.field)
+                })
                 .filter(|row| mixed_text_inputs.is_none() || row.text_modes.is_none())
                 .any(|row| {
                     matches!(saved.inputs.get(row.field.key), Some(Input::Variable(id))
@@ -8211,6 +8247,7 @@ impl Studio {
         let pinned_insert_choice = saved_parse_json_all
             || form.entry.typed_pure_form()
             || prior_text_mode
+            || prior_text_picker::read_text(form.entry)
             || transfer_insert
             || mkdir_insert
             || (form.entry.file_info_insert() && form.insertion_rows())
@@ -8299,6 +8336,7 @@ impl Studio {
             .get(index)
             .and_then(|row| form.saved_text_destination(row))
             .cloned();
+        let other_read_text_choice = form.read_text_other_choice(index).cloned();
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
@@ -8367,7 +8405,14 @@ impl Studio {
         } else {
             row.choices.len()
         };
-        row.index = if !row.options.is_empty()
+        row.index = if let Some(other) = other_read_text_choice.as_ref() {
+            // Keep the unfiltered indices stable while the other row changes.
+            let first = usize::from(row.field.role == FieldRole::Output);
+            (row.index + 1..=choices)
+                .chain(first..=row.index)
+                .find(|&i| i == 0 || &row.choices[i - 1].0 != other)
+                .unwrap_or(row.index)
+        } else if !row.options.is_empty()
             && let Some(option) = CsvReadOption::exact(row.field)
         {
             if let Some(visit) = &mut form.csv_check {
@@ -9371,6 +9416,15 @@ impl Studio {
             && form.saved_all()
             && parse_json_insert_fields(form.entry).is_some()
             && parse_json_insert_literal(form.entry, &form.rows).is_none();
+        let compact_read_text = compact && prior_text_picker::read_text(form.entry);
+        // Leave room for the Path and Encoding editors above the result.
+        // The dialog still caps the scroll viewport on shorter windows.
+        let field_cap = if compact_read_text {
+            px(336.)
+        } else {
+            field_cap
+        };
+        let show_role_headings = grouped && !compact_parse_reference && !compact_read_text;
         // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
             let target = form.edit.as_ref()?;
@@ -9412,8 +9466,8 @@ impl Studio {
             .flex_col()
             .gap_1()
             .px_3()
-            .when(compact, |body| body.py_1())
-            .when(!compact, |body| body.py_2())
+            .when(compact && !compact_read_text, |body| body.py_1())
+            .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
             .child(
                 if let [row] = form.rows.as_slice()
@@ -9800,7 +9854,7 @@ impl Studio {
                         .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
                         .font_weight(FontWeight::SEMIBOLD).child(title))
                 })
-                .when(grouped && !compact_parse_reference, |line| {
+                .when(show_role_headings, |line| {
                     use properties_sections::Kind;
                     let kind = Kind::from_role(&row.field.role);
                     if i != 0 && Kind::from_role(&form.rows[i - 1].field.role) == kind {
@@ -10132,14 +10186,24 @@ impl Studio {
                 } else {
                     ("file-choice", i).into()
                 };
+                let read_text_destination = read_text_destination_field(form.entry, row.field);
+                let reveal_result_ring = compact_read_text && read_text_destination;
                 line = line.child(
                     button(theme, choice_id)
                         .when(log_message_field(form.entry).is_some(), |button| {
                             button.debug_selector(|| "log-message-choice".into())
                         })
+                        .when(prior_text_picker::read_text_path(form.entry, row.field), |button| {
+                            button.debug_selector(|| "read-text-path-choice".into())
+                        })
+                        .when(read_text_destination, |button| {
+                            button.debug_selector(|| "read-text-destination-choice".into())
+                        })
                         .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
-                        .children(form.exact_control_reveal(&row.focus))
+                        .when(!reveal_result_ring, |button| {
+                            button.children(form.exact_control_reveal(&row.focus))
+                        })
                         .when(transfer_insert, |button| {
                             button.debug_selector(move || {
                                 let row = match i {
@@ -10461,7 +10525,24 @@ impl Studio {
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.cycle_binding_choice(i, &painted, w, cx)
-                        })),
+                        }))
+                        .map(|button| {
+                            if reveal_result_ring {
+                                // Measure the whole button, including the border inside the ring.
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .child(button)
+                                    .children(form.control_reveal(
+                                        &row.focus,
+                                        None,
+                                        px(metrics::FOCUS * 2.),
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                button.into_any_element()
+                            }
+                        }),
                 );
                 if let Some(scope) = destination_scope {
                     line = line.child(
@@ -10767,6 +10848,22 @@ impl Studio {
                                 editor.tooltip(super::commands::tip(theme, full))
                             })
                     })
+                    .when(
+                        prior_text_picker::read_text_path(form.entry, row.field),
+                        |editor| {
+                            // Keep the single-line keys while the buffer preserves pasted bytes.
+                            editor
+                                .capture_action(|_: &crate::input::NewLine, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .capture_action(|_: &crate::input::PreviousLine, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .capture_action(|_: &crate::input::NextLine, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                        },
+                    )
                     .children(form.exact_control_reveal(&input.focus_handle(cx)))
                     .when_some(excel_row.map(ExcelSessionRow::selector), |row, selector| {
                         row.debug_selector(move || selector.into())

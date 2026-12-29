@@ -872,3 +872,433 @@ fn a_step_without_an_editor_shows_its_fields_read_only(app: &mut TestAppContext)
         assert_eq!(snapshot(&studio, cx), before);
     }
 }
+
+fn read_text_path_fixture(path: Option<Value>) -> Value {
+    let mut wire = workflow(
+        "file.read_text",
+        1,
+        &json!({"path":path.as_ref().unwrap_or(&from("path_in"))}),
+        &json!({"text":"text_b"}),
+    );
+    let variables = wire["variables"].as_array_mut().unwrap();
+    variables.extend([
+        json!({"id":"later","name":"Later","type":"Text","scope":"local"}),
+        json!({"id":"path_local","name":"Undeclared path","type":"FilePath","scope":"local"}),
+    ]);
+    for variable in variables {
+        if matches!(
+            variable["id"].as_str(),
+            Some("text_a" | "text_b" | "path_in")
+        ) {
+            variable["name"] = json!("Report");
+        }
+    }
+    let trim = |id: &str, output: &str| {
+        json!({"id":id,"kind":"action","action":"text.trim","version":1,
+            "inputs":{"text":lit("Text"," report.txt ")},"outputs":{"text":output}})
+    };
+    let body = wire["body"].as_array_mut().unwrap();
+    if path.is_some() {
+        body.insert(0, trim("second", "text_b"));
+        body.insert(0, trim("first", "text_a"));
+    } else {
+        *body = vec![trim("first", "text_a"), trim("step", "text_b")];
+    }
+    body.push(trim("too_late", "later"));
+    wire
+}
+
+fn open_read_text_add(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+    cx.simulate_keystrokes("a");
+    frame(cx);
+    cx.simulate_input("file.read_text");
+    frame(cx);
+    assert!(cx.debug_bounds("picker-file.read_text").is_some());
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(form(s).entry.id, "file.read_text");
+        assert!(!form(s).editing());
+    });
+}
+
+fn read_text_row<'a>(form: &'a BindingForm, key: &str) -> &'a Row {
+    form.rows.iter().find(|row| row.field.key == key).unwrap()
+}
+
+fn read_text_selected(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    key: &str,
+) -> Option<String> {
+    studio.read_with(cx, |s, _| {
+        read_text_row(form(s), key)
+            .selected()
+            .map(|(id, _)| id.as_str().to_owned())
+    })
+}
+
+fn choose_read_text(studio: &Entity<Studio>, cx: &mut VisualTestContext, key: &str) {
+    focus(studio, cx, |form, _| read_text_row(form, key).focus.clone());
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+}
+
+fn read_text_window(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(640.), px(480.)));
+    cx.simulate_accessibility_activation();
+    (studio, cx)
+}
+
+#[gpui::test]
+fn read_text_path_add_offers_earlier_text_with_stable_ids(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(&studio, cx, &read_text_path_fixture(None), Locale::En);
+    open_read_text_add(&studio, cx);
+    studio.read_with(cx, |s, _| {
+        let choices = &read_text_row(form(s), "path").choices;
+        assert_eq!(
+            choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["path_in", "text_a", "text_b"],
+        );
+        assert!(
+            choices
+                .iter()
+                .all(|(id, caption)| caption.contains(id.as_str()))
+        );
+    });
+}
+
+#[gpui::test]
+fn read_text_path_edit_all_preserves_computed_source_and_properties(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &read_text_path_fixture(Some(from("text_a"))),
+        Locale::Vi,
+    );
+    let tree: Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let origin = Locale::Vi.format(Pattern::StepPosition { row: 1 });
+    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+        let aria = &node["aria"];
+        aria["role"] == "Button"
+            && aria["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("Report · text_a") && label.contains(&origin))
+    }));
+    let property = cx.debug_bounds("file-edit-0").expect("saved Path control");
+    cx.simulate_click(property.center(), Default::default());
+    frame(cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    open(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    let before = snapshot(&studio, cx);
+    commit(&studio, cx, "Read Text no-op");
+    assert_eq!(snapshot(&studio, cx), before);
+}
+
+#[gpui::test]
+fn read_text_path_cannot_be_its_own_destination(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(&studio, cx, &read_text_path_fixture(None), Locale::En);
+    let before = snapshot(&studio, cx);
+    open_read_text_add(&studio, cx);
+    focus(&studio, cx, |form, c| {
+        read_text_row(form, "path")
+            .literal()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.simulate_input("  opaque/draft.txt  ");
+    frame(cx);
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_a")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("path_in")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("later")
+    );
+    choose_read_text(&studio, cx, "path");
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path");
+        assert_eq!(
+            path.literal().unwrap().read(c).value(),
+            "  opaque/draft.txt  "
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), before);
+    for _ in 0..3 {
+        choose_read_text(&studio, cx, "path");
+    }
+    commit(&studio, cx, "Add Read Text");
+    let (inserted, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(inserted["body"][2]["inputs"]["path"], from("text_b"));
+    assert_eq!(inserted["body"][2]["outputs"]["text"], "later");
+    assert!(!cx.did_prompt_for_paths());
+}
+
+#[gpui::test]
+fn read_text_path_edit_all_can_swap_staged_source_and_destination(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &read_text_path_fixture(Some(from("text_a"))),
+        Locale::En,
+    );
+    let before = snapshot(&studio, cx);
+    open(&studio, cx);
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(read_text_selected(&studio, cx, "path"), None);
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("path_in")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("later")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_a")
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    commit(&studio, cx, "Edit Read Text");
+    let (changed, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(changed["body"][2]["inputs"]["path"], from("text_b"));
+    assert_eq!(changed["body"][2]["outputs"]["text"], "text_a");
+
+    cx.simulate_keystrokes("ctrl-z");
+    frame(cx);
+    let (undone, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1);
+    assert_eq!(undone["body"], before.0["body"]);
+    mount(&studio, cx, &changed, Locale::En);
+    open(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_a")
+    );
+}
+
+fn read_text_path_paste_journey(app: &mut TestAppContext, saved: bool) {
+    let (studio, cx) = read_text_window(app);
+    let original = saved.then(|| lit("FilePath", "old.txt"));
+    let locale = if saved { Locale::Vi } else { Locale::En };
+    mount(&studio, cx, &read_text_path_fixture(original), locale);
+    let before = snapshot(&studio, cx);
+    if saved {
+        open(&studio, cx);
+    } else {
+        open_read_text_add(&studio, cx);
+        choose_read_text(&studio, cx, "text");
+    }
+    focus(&studio, cx, |form, c| {
+        read_text_row(form, "path")
+            .literal()
+            .unwrap()
+            .focus_handle(c)
+    });
+    let pasted = "a\tb.txt";
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted.to_owned()));
+    cx.simulate_keystrokes("ctrl-a ctrl-v shift-enter home");
+    frame(cx);
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path").literal().unwrap().read(c);
+        assert_eq!(path.value(), pasted);
+        assert_eq!(path.insertion_range(), 0..0);
+    });
+    cx.simulate_keystrokes("end");
+    frame(cx);
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path").literal().unwrap().read(c);
+        assert_eq!(path.insertion_range(), pasted.len()..pasted.len());
+    });
+    let path_focus = studio.read_with(cx, |s, c| {
+        read_text_row(form(s), "path")
+            .literal()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.simulate_keystrokes("tab");
+    frame(cx);
+    cx.update(|w, _| assert!(!path_focus.is_focused(w)));
+    cx.simulate_keystrokes("shift-tab");
+    frame(cx);
+    cx.update(|w, _| assert!(path_focus.is_focused(w)));
+
+    assert_eq!(snapshot(&studio, cx), before);
+    commit(&studio, cx, "Read Text pasted path");
+    let (changed, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    let step = changed["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["action"] == "file.read_text")
+        .unwrap();
+    assert_eq!(step["inputs"]["path"], lit("FilePath", pasted));
+    assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
+
+    mount(&studio, cx, &changed, locale);
+    studio.update_in(cx, |s, _, c| {
+        s.document.editable_mut().unwrap().selected =
+            Some(Id::new(step["id"].as_str().unwrap()).unwrap());
+        c.notify();
+    });
+    frame(cx);
+    open(&studio, cx);
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path").literal().unwrap().read(c);
+        assert_eq!(path.value(), pasted);
+    });
+}
+
+#[gpui::test]
+fn read_text_path_paste_add_round_trips_tabs(app: &mut TestAppContext) {
+    read_text_path_paste_journey(app, false);
+}
+
+#[gpui::test]
+fn read_text_path_paste_edit_all_round_trips_tabs(app: &mut TestAppContext) {
+    read_text_path_paste_journey(app, true);
+}
+
+#[gpui::test]
+fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    let compact = size(px(640.), px(480.));
+    let assert_visible = |cx: &mut VisualTestContext, selector| {
+        let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let field = cx.debug_bounds(selector).unwrap();
+        assert!(
+            field.top() >= aperture.top()
+                && field.bottom() <= aperture.bottom()
+                && field.left() >= aperture.left()
+                && field.right() <= aperture.right(),
+            "{selector} is clipped: field={field:?}, aperture={aperture:?}"
+        );
+    };
+    for locale in [Locale::En, Locale::Vi] {
+        for path in [from("text_a"), lit("FilePath", "report.txt")] {
+            cx.simulate_resize(compact);
+            let mut wire = read_text_path_fixture(Some(path));
+            wire["body"][2]["inputs"]["encoding"] = lit("Text", "utf-8");
+            mount(&studio, cx, &wire, locale);
+            let before = snapshot(&studio, cx);
+            open(&studio, cx);
+
+            for selector in [
+                "r4-config-field-row-0",
+                "r4-config-field-row-1",
+                "r4-config-field-row-2",
+            ] {
+                assert_visible(cx, selector);
+            }
+            assert!(cx.debug_bounds("configuration-role-heading-0").is_none());
+            assert!(cx.debug_bounds("configuration-role-heading-2").is_none());
+            assert!(cx.debug_bounds("r4-config-support-notice").is_some());
+
+            cx.simulate_resize(size(px(352.), px(320.)));
+            focus(&studio, cx, |form, _| {
+                read_text_row(form, "path").focus.clone()
+            });
+            cx.simulate_keystrokes("alt-pagedown");
+            frame(cx);
+            assert_visible(cx, "r4-field-heading-2");
+            assert_visible(cx, "read-text-destination-choice");
+            cx.update(|w, app| {
+                let form = form(studio.read(app));
+                assert!(read_text_row(form, "text").focus.is_focused(w));
+            });
+            let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            let result = cx.debug_bounds("read-text-destination-choice").unwrap();
+            let ring_outset = px(4.);
+            assert!(
+                result.top() - ring_outset >= fields.top()
+                    && result.bottom() + ring_outset <= fields.bottom()
+                    && result.left() - ring_outset >= fields.left()
+                    && result.right() + ring_outset <= fields.right(),
+                "Result focus ring is clipped: control={result:?}, aperture={fields:?}"
+            );
+            let dialog = cx.debug_bounds("insert-picker").unwrap();
+            for button in ["cancel-insert", "commit-insert"] {
+                let bounds = cx.debug_bounds(button).unwrap();
+                assert!(fields.bottom() <= bounds.top() && dialog.contains(&bounds.center()));
+            }
+            cx.simulate_keystrokes("alt-pageup");
+            frame(cx);
+            assert_visible(cx, "read-text-path-choice");
+            cx.update(|w, app| {
+                let form = form(studio.read(app));
+                assert!(BindingForm::row_has_focus(
+                    read_text_row(form, "path"),
+                    w,
+                    app
+                ));
+            });
+            cx.simulate_keystrokes("escape");
+            frame(cx);
+            cx.update(|w, app| {
+                assert!(studio.read(app).picker.is_none());
+                assert!(w.focused(app).is_some_and(|focus| focus.is_rendered(w)));
+            });
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+    }
+}
