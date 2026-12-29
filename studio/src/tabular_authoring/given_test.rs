@@ -452,11 +452,18 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         });
 
         search(&studio, cx, "extract", "data.sort");
+        studio.read_with(cx, |s, c| {
+            let picker = s.picker.as_ref().expect("Add Action search stays open");
+            assert!(picker.searching());
+            assert_eq!(picker.value(c), "data.sort");
+        });
         assert!(
             cx.debug_bounds("picker-sort-authorized").is_none(),
             "Add Sort must not offer the columns defined for the old target"
         );
-        click(cx, "cancel-insert");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
 
         search(&studio, cx, "sibling", "data.filter");
         click(cx, "picker-filter-authorized");
