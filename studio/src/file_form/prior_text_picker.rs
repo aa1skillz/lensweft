@@ -157,6 +157,18 @@ pub(super) fn read_text_path(entry: &Entry, field: &Field) -> bool {
     read_text(entry) && is_read_path(entry, field)
 }
 
+pub(super) fn excel_read_path(entry: &Entry, field: &Field) -> bool {
+    (entry.id, entry.version) == (lensweft_editor::EXCEL_READ_FILE_ID, 1)
+        && lensweft_editor::excel_read_file_v1_fields()
+            .is_some_and(|[path, ..]| std::ptr::eq(path, field))
+}
+
+pub(super) fn saved_excel_read_path(draft: &Draft, entry: &Entry, field: &Field, id: &Id) -> bool {
+    excel_read_path(entry, field)
+        && common_saved_sources(draft, entry, field, false, |candidate| candidate == id)
+            .is_ok_and(|sources| !sources.is_empty())
+}
+
 impl Row {
     /// Offer paths at the authored coordinate. Edit All uses the gap just
     /// before the saved step so the original destination can become eligible
@@ -175,6 +187,7 @@ impl Row {
         }
         let document = draft.document();
         let read_text = read_text(entry);
+        let excel_read = excel_read_path(entry, self.field);
         let earlier: HashSet<_> = match (current, draft.selected.as_ref()) {
             (None, _) => draft
                 .editor()
@@ -224,7 +237,7 @@ impl Row {
                 continue;
             } else if loop_item(draft, &variable.id) {
                 LOOP_ITEM
-            } else if read_text || variable.scope == Scope::Output {
+            } else if read_text || excel_read || variable.scope == Scope::Output {
                 RESULT
             } else {
                 continue;
@@ -393,9 +406,9 @@ pub(super) fn saved_source(
     variable: &Variable,
     locale: Locale,
 ) -> Option<String> {
-    let read_text_path = read_text_path(entry, field);
+    let computed_path = read_text_path(entry, field) || excel_read_path(entry, field);
     if !matches!(field.role, FieldRole::Input | FieldRole::VariableInput)
-        || !(read_text_path || source(entry, field) || entry.typed_pure_form())
+        || !(computed_path || source(entry, field) || entry.typed_pure_form())
     {
         return None;
     }
@@ -406,7 +419,7 @@ pub(super) fn saved_source(
         revision: document.revision(),
         node,
     };
-    let eligible = if read_text_path {
+    let eligible = if computed_path {
         draft
             .editor()
             .prior_produced_text_sources(target, entry.id, entry.version, field, None)
@@ -427,7 +440,7 @@ pub(super) fn saved_source(
     } else {
         locale.label(RESULT).to_owned()
     };
-    if read_text_path || field.ty == FieldType::Any {
+    if computed_path || field.ty == FieldType::Any {
         Some(format!("{:?} · {scope} · {origin}", variable.ty))
     } else {
         Some(format!("{:?} · {scope} · {origin}", field.ty))

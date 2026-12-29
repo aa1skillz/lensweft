@@ -146,9 +146,12 @@ impl SavedInput {
                 !field.required || !text.trim().is_empty()
             }
             Some(Input::FilePath(path)) if matches!(self, Self::Path) => !path.trim().is_empty(),
-            Some(Input::Variable(id)) => self
-                .workflow_input(field, draft.document().variables(), id)
-                .is_some(),
+            Some(Input::Variable(id)) => {
+                self.workflow_input(field, draft.document().variables(), id)
+                    .is_some()
+                    || (matches!(self, Self::Path)
+                        && prior_text_picker::saved_excel_read_path(draft, self.entry(), field, id))
+            }
             Some(_) => false,
         }
     }

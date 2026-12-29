@@ -5702,11 +5702,32 @@ impl BindingForm {
                 version: self.entry.version,
             })
             .map_err(|_| stale)?;
+            let variables = draft.document().variables();
+            let earlier_paths = match bindings.inputs.get(path.field.key) {
+                Some(Input::Variable(id))
+                    if factory
+                        .selected_declared_reference(path.field, variables, id)
+                        .is_none() =>
+                {
+                    draft
+                        .editor()
+                        .prior_produced_text_sources(
+                            lensweft_editor::PriorTextTarget::Insert(&target.slot),
+                            self.entry.id,
+                            self.entry.version,
+                            path.field,
+                            None,
+                        )
+                        .map_err(|_| locale.label(Msg::BindingUnavailable))?
+                }
+                _ => Vec::new(),
+            };
             let action = factory
                 .prepare_excel_read_file_insertion(
                     [path.field, sheet.field, range.field, table.field],
                     bindings,
-                    draft.document().variables(),
+                    variables,
+                    &earlier_paths,
                 )
                 .ok_or_else(|| locale.label(Msg::BindingUnavailable))?;
             draft
@@ -7430,8 +7451,11 @@ impl Studio {
                 if excel_read_fields
                     .is_some_and(|rows| rows.into_iter().any(|field| std::ptr::eq(field, f)))
                 {
+                    let workbook_path = prior_text_picker::excel_read_path(entry, f);
                     for (id, label) in &mut row.choices {
-                        if let Some(variable) = vars.iter().find(|variable| &variable.id == id) {
+                        if let Some(variable) = vars.iter().find(|variable| &variable.id == id)
+                            && (!workbook_path || variable.validate_reference(f).is_ok())
+                        {
                             *label = saved_parse_json_destination::caption(variable);
                         }
                     }

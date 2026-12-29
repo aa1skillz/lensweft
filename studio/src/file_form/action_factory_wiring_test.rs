@@ -19774,7 +19774,10 @@ fn excel_read_add_accepts_an_earlier_workbook_result(cx: &mut TestAppContext) {
     stage_excel_read_workbook_result(&studio, cx, false);
     let reveal = |cx: &mut VisualTestContext, index: usize| {
         cx.update(|window, app| {
-            let focus = binding_form(studio.read(app)).rows[index].focus.clone();
+            let row = &binding_form(studio.read(app)).rows[index];
+            let focus = row
+                .literal()
+                .map_or_else(|| row.focus.clone(), |input| input.focus_handle(app));
             window.focus(&focus, app);
             binding_form(studio.read(app)).reveal_focus(window, app);
         });
@@ -19784,12 +19787,18 @@ fn excel_read_add_accepts_an_earlier_workbook_result(cx: &mut TestAppContext) {
     cx.simulate_input("Ledger");
     reveal(cx, 3);
     click(cx, "excel-read-file-insert-destination");
+    studio.read_with(cx, |s, app| {
+        let rows = &binding_form(s).rows;
+        assert_eq!(rows[1].literal().unwrap().read(app).value(), "Ledger");
+        assert_eq!(rows[3].selected().unwrap().0.as_str(), "rows");
+    });
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "commit-insert");
     studio.read_with(cx, |s, _| {
         assert!(
             s.picker.is_none(),
-            "Add rejected the staged earlier Text result"
+            "Add rejected the staged earlier Text result: {:?}",
+            s.picker.as_ref().and_then(|picker| picker.error)
         );
     });
     let (after, depth) = snapshot(&studio, cx);
@@ -19831,7 +19840,8 @@ fn saved_excel_read_accepts_and_reopens_an_earlier_workbook_result(cx: &mut Test
     studio.read_with(cx, |s, _| {
         assert!(
             s.picker.is_none(),
-            "Apply rejected the staged earlier Text result"
+            "Apply rejected the staged earlier Text result: {:?}",
+            s.picker.as_ref().and_then(|picker| picker.error)
         );
     });
     let (after, depth) = snapshot(&studio, cx);
@@ -19842,6 +19852,13 @@ fn saved_excel_read_accepts_and_reopens_an_earlier_workbook_result(cx: &mut Test
     assert_excel_read_workbook_roundtrip_and_undo(&studio, cx, before);
     mount_excel_read_workbook_source(&studio, cx, &expected, Locale::Vi);
     select(cx, 1);
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let origin = Locale::Vi.format(Pattern::StepPosition { row: 1 });
+        assert!(tree.contains("Workbook · made") && tree.contains(&origin));
+    });
     click(cx, "excel-read-file-saved-path");
     studio.read_with(cx, |s, _| {
         assert_eq!(
@@ -19851,6 +19868,26 @@ fn saved_excel_read_accepts_and_reopens_an_earlier_workbook_result(cx: &mut Test
     });
     click(cx, "commit-insert");
     assert_eq!(snapshot(&studio, cx), (expected, 0));
+
+    click(cx, "excel-read-file-saved-path");
+    studio.update(cx, |s, app| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        let target = draft.target_after_selection();
+        draft.insert(&target, &LOG, "newer revision").unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        app.notify();
+    });
+    let newer = snapshot(&studio, cx);
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::FormStale))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), newer);
 }
 
 #[cfg(debug_assertions)]
