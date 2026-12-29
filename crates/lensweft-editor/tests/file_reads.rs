@@ -964,14 +964,12 @@ fn saved_read_text_literal_path_at_wire_boundary_is_accepted() {
 
 #[test]
 fn saved_read_text_catalog_literal_path_preflights_wire_capacity() {
-    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, Action, Bindings};
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, Action, Bindings, EditorSession};
 
-    let mut fixture = document("text.trim", "text");
-    fixture["body"][0]["inputs"] =
-        json!({"text":{"kind":"literal","value":{"type":"Text","value":"x"}}});
+    let mut fixture = document("file.read_text", "text");
     fixture["name"] = json!("");
     let framing = serde_json::to_vec(&fixture).unwrap().len();
-    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing - 64));
+    fixture["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - framing - 256));
     let mut draft = editable(&fixture);
     let path = "\\".repeat(80_000);
     let Action::Catalog(action) = Action::catalog(
@@ -997,10 +995,42 @@ fn saved_read_text_catalog_literal_path_preflights_wire_capacity() {
         node_id: id("read"),
         binding: Binding::Catalog(action),
     };
+    let mut bare = EditorSession::new(draft.editor().document().clone());
+    bare.dispatch(command.clone()).unwrap();
+    assert_eq!(bare.undo_depth(), 1);
     assert_eq!(draft.dispatch(command), Err(EditError::InvalidBinding));
     assert_eq!(draft.to_bytes().unwrap(), before);
     assert_eq!(draft.editor().history_state(), history);
     assert_eq!(draft.editor().undo_depth(), 0);
+
+    let mut valid = editable(&fixture);
+    let Action::Catalog(action) = Action::catalog(
+        "file.read_text",
+        1,
+        Bindings {
+            inputs: [
+                (
+                    "path".into(),
+                    Input::FilePath(r"C:\fixture\other.txt".into()),
+                ),
+                ("encoding".into(), Input::Text(String::new())),
+            ]
+            .into(),
+            outputs: [("text".into(), id("result"))].into(),
+        },
+    )
+    .unwrap() else {
+        panic!("canonical Read Text");
+    };
+    valid
+        .dispatch(Command::SetBinding {
+            workflow: id("demo"),
+            revision: 7,
+            node_id: id("read"),
+            binding: Binding::Catalog(action),
+        })
+        .unwrap();
+    assert_eq!(valid.editor().undo_depth(), 1);
 }
 
 #[test]
