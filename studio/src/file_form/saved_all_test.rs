@@ -648,7 +648,8 @@ fn saved_parse_json_reference_edit_all_rebinds_both_rows_once(app: &mut TestAppC
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
-    cx.simulate_resize(size(px(1320.), px(820.)));
+    cx.simulate_resize(size(px(352.), px(320.)));
+    cx.simulate_accessibility_activation();
     let mut wire = workflow(
         "data.parse_json",
         1,
@@ -672,6 +673,23 @@ fn saved_parse_json_reference_edit_all_rebinds_both_rows_once(app: &mut TestAppC
     mount(&studio, cx, &wire, Locale::En);
     let before = snapshot(&studio, cx);
     open(&studio, cx);
+    let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+    for selector in ["r4-config-field-row-0", "r4-config-field-row-1"] {
+        let row = cx.debug_bounds(selector).unwrap();
+        assert!(row.top() >= fields.top() && row.bottom() <= fields.bottom());
+    }
+    let tree: Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let nodes = tree["nodes"].as_object().unwrap();
+    for id in ["text_in", "json_a"] {
+        assert!(nodes.values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "Button"
+                && aria["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains(id))
+        }));
+    }
     studio.read_with(cx, |s, _| {
         let [source, output] = form(s).rows.as_slice() else {
             panic!("saved Parse JSON has source and destination rows");
@@ -718,8 +736,7 @@ fn saved_parse_json_reference_edit_all_rebinds_both_rows_once(app: &mut TestAppC
             assert_eq!(form(s).rows[0].selected().unwrap().0.as_str(), id);
         });
     }
-    focus(&studio, cx, |form, _| form.rows[1].focus.clone());
-    cx.simulate_keystrokes("space");
+    cx.simulate_keystrokes("tab space");
     assert_eq!(snapshot(&studio, cx), before);
     commit(&studio, cx, "data.parse_json");
     let changed = snapshot(&studio, cx);

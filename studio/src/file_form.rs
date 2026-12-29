@@ -9367,6 +9367,10 @@ impl Studio {
         let batch = form.batch.is_some();
         let field_cap = if batch { px(440.) } else { field_cap };
         let compact = grouped && field_cap < px(320.);
+        let compact_parse_reference = compact
+            && form.saved_all()
+            && parse_json_insert_fields(form.entry).is_some()
+            && parse_json_insert_literal(form.entry, &form.rows).is_none();
         // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
             let target = form.edit.as_ref()?;
@@ -9796,7 +9800,7 @@ impl Studio {
                         .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
                         .font_weight(FontWeight::SEMIBOLD).child(title))
                 })
-                .when(grouped, |line| {
+                .when(grouped && !compact_parse_reference, |line| {
                     use properties_sections::Kind;
                     let kind = Kind::from_role(&row.field.role);
                     if i != 0 && Kind::from_role(&form.rows[i - 1].field.role) == kind {
