@@ -9,6 +9,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use view::say;
 
+const NARROW_PORT_FORM: f32 = 240.;
+
 const OUTPUT_TYPES: &[Scalar] = &[
     Scalar::Text,
     Scalar::Boolean,
@@ -733,9 +735,12 @@ impl Studio {
         let locale = self.locale;
         let p = Parts::new(theme, Density::Compact);
         let label = form.port.name_label(locale);
-        let heading = match form.port {
-            Port::Input => say(locale, "New workflow input", "Đầu vào mới của quy trình"),
-            Port::Output => say(locale, "New workflow output", "Đầu ra mới của quy trình"),
+        let narrow = width < NARROW_PORT_FORM;
+        let heading = match (form.port, narrow) {
+            (Port::Input, true) => say(locale, "New input", "Đầu vào mới"),
+            (Port::Output, true) => say(locale, "New output", "Đầu ra mới"),
+            (Port::Input, false) => say(locale, "New workflow input", "Đầu vào mới của quy trình"),
+            (Port::Output, false) => say(locale, "New workflow output", "Đầu ra mới của quy trình"),
         };
         let purpose = match form.port {
             Port::Input => say(
@@ -819,7 +824,11 @@ impl Studio {
                     .min_w_0()
                     .overflow_y_scroll()
                     .track_scroll(&form.scroll)
-                    .px_4()
+                    .px(px(if narrow {
+                        metrics::SPACE_8
+                    } else {
+                        metrics::SPACE_16
+                    }))
                     .py_3()
                     .child(
                         p.fields()
@@ -835,6 +844,11 @@ impl Studio {
                                         p.heading(heading)
                                             .id("data-port-heading")
                                             .debug_selector(|| "data-port-heading".into())
+                                            .when(narrow, |heading| {
+                                                heading
+                                                    .text_size(px(metrics::TITLE))
+                                                    .line_height(px(metrics::TITLE_LINE))
+                                            })
                                             .role(Role::Heading)
                                             .aria_level(2)
                                             .aria_label(heading),
@@ -855,7 +869,7 @@ impl Studio {
                                 p.field_group(
                                     "data-port-type",
                                     say(locale, "Value type", "Kiểu giá trị"),
-                                    self.add_port_type_view(form, p, theme, width < 420., cx),
+                                    self.add_port_type_view(form, p, theme, width, cx),
                                     (matches!(form.port, Port::Input)
                                         && !SavedValue::TYPES.contains(&form.ty))
                                     .then(|| details.into()),
@@ -865,7 +879,9 @@ impl Studio {
                                 matches!(form.port, Port::Input)
                                     && SavedValue::TYPES.contains(&form.ty),
                                 |fields| {
-                                    fields.child(self.add_port_default_view(form, p, details, cx))
+                                    fields.child(
+                                        self.add_port_default_view(form, p, details, narrow, cx),
+                                    )
                                 },
                             ),
                     ),
@@ -891,12 +907,13 @@ impl Studio {
         form: &AddPort,
         parts: Parts,
         theme: Theme,
-        compact: bool,
+        width: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         const FIELD: &str = "data-port-type-select";
         let label = say(self.locale, "Value type", "Kiểu giá trị");
         let words = type_words(form.ty, self.locale);
+        let narrow = width < NARROW_PORT_FORM;
         let open = form.kind_open();
         let studio = cx.entity().downgrade();
         let a11y_action = if open {
@@ -907,6 +924,7 @@ impl Studio {
         parts
             .choice_field(FIELD, label, words, open)
             .relative()
+            .when(narrow, |field| field.px_1().gap_1())
             .debug_selector(|| FIELD.into())
             .track_focus(&form.kind_focus)
             .when(form.kind_picker.is_none(), |field| {
@@ -932,8 +950,9 @@ impl Studio {
                 });
             })
             .when_some(form.kind_picker.as_ref(), |field, picker| {
+                let compact = width < 420.;
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
-                let row_inset = px(if compact { 4. } else { 8. });
+                let row_inset = px(if compact { metrics::SPACE_4 } else { metrics::SPACE_8 });
                 let kinds = form.port.kinds();
                 let border = px(1.);
                 let menu_insets = px(8.) + border * 2.;
@@ -976,6 +995,7 @@ impl Studio {
                                         .h(row_height)
                                         .px(row_inset)
                                         .gap(row_inset)
+                                        .when(narrow, |row| row.px(px(2.)).gap(px(2.)))
                                         .rounded(px(metrics::CONTROL_RADIUS))
                                         .child(library::check(theme, chosen))
                                         .child(div().truncate().child(words))
@@ -1072,16 +1092,19 @@ impl Studio {
         form: &AddPort,
         parts: Parts,
         details: &'static str,
+        narrow: bool,
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
         let label = say(locale, "Default value", "Giá trị mặc định");
+        let toggle_label = if narrow {
+            say(locale, "Set default", "Đặt mặc định")
+        } else {
+            say(locale, "Set a default", "Đặt giá trị mặc định")
+        };
         let toggle = parts
-            .check(
-                "data-port-default-set",
-                say(locale, "Set a default", "Đặt giá trị mặc định"),
-                form.default.is_some(),
-            )
+            .check("data-port-default-set", toggle_label, form.default.is_some())
+            .when(narrow, |toggle| toggle.gap_1().max_w_full())
             .debug_selector(|| "data-port-default-set".into())
             .track_focus(&form.default_toggle);
         let choice = if form.default.is_some() {
