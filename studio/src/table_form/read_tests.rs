@@ -211,6 +211,141 @@ fn the_path_can_come_from_a_variable(app: &mut TestAppContext) {
     assert_eq!(body(&studio, cx)[0]["inputs"]["path"]["id"], "where");
 }
 
+fn path_choices_fixture(
+    app: &mut TestAppContext,
+    saved: bool,
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(crate::ui::init_studio_kit);
+    let (studio, cx) = fixture(app, if saved { Locale::Vi } else { Locale::En });
+    exit(cx);
+    let mut wire = json!({
+        "schema_version":1,"workflow_id":"read","name":"Orders","revision":1,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"input_file","name":"Orders file","type":"FilePath","scope":"input"},
+            {"id":"computed","name":"Prepared path","type":"Text","scope":"output"},
+            {"id":"local_file","name":"Picked local file","type":"FilePath","scope":"local"},
+            {"id":"output_file","name":"Picked output file","type":"FilePath","scope":"output"},
+            {"id":"text_input","name":"Raw text input","type":"Text","scope":"input"},
+            {"id":"late_path","name":"Later path","type":"Text","scope":"output"},
+            {"id":"rows","name":"Orders rows","type":"DataTable","scope":"output"}
+        ],
+        "body":[
+            {"id":"choose_local","kind":"action","action":"system.choose_file","version":1,
+             "inputs":{},"outputs":{"file":"local_file"}},
+            {"id":"choose_output","kind":"action","action":"system.choose_file","version":1,
+             "inputs":{},"outputs":{"file":"output_file"}},
+            {"id":"prepare","kind":"action","action":"text.trim","version":1,
+             "inputs":{"text":{"kind":"variable","id":"text_input"}},"outputs":{"text":"computed"}},
+            {"id":"later","kind":"action","action":"text.trim","version":1,
+             "inputs":{"text":{"kind":"variable","id":"text_input"}},"outputs":{"text":"late_path"}}
+        ]
+    });
+    if saved {
+        wire["body"].as_array_mut().unwrap().insert(
+            3,
+            json!({"id":"read","kind":"action","action":"csv.read","version":1,
+                   "inputs":{"path":{"kind":"variable","id":"input_file"}},"outputs":{"table":"rows"}}),
+        );
+    }
+    studio.update_in(cx, |s, w, c| {
+        let document = fresh_document(&serde_json::to_vec(&wire).unwrap());
+        s.replace_document(document, "Orders", w, c);
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(Id::new(if saved { "read" } else { "prepare" }).unwrap());
+        // Check the same insert/edit command against a detached Editor for each candidate.
+        for (id, accepted) in [
+            ("input_file", true),
+            ("computed", true),
+            ("local_file", false),
+            ("output_file", false),
+            ("text_input", false),
+            ("late_path", false),
+        ] {
+            let document = draft.document();
+            let (Action::Catalog(action), _) = read::read_action(
+                vec![(
+                    "path".to_owned(),
+                    lensweft_editor::Input::Variable(Id::new(id).unwrap()),
+                )],
+                &[Id::new("rows").unwrap()],
+                Vec::new(),
+            )
+            .unwrap() else {
+                unreachable!();
+            };
+            let command = if saved {
+                lensweft_editor::Command::SetBinding {
+                    workflow: document.id().clone(),
+                    revision: document.revision(),
+                    node_id: Id::new("read").unwrap(),
+                    binding: lensweft_editor::Binding::Catalog(action),
+                }
+            } else {
+                lensweft_editor::Command::InsertAction {
+                    slot: draft.target_after_selection().slot,
+                    node_id: Id::new("read").unwrap(),
+                    action: Action::Catalog(action),
+                }
+            };
+            let mut editor = lensweft_editor::EditorSession::new(document.clone());
+            assert_eq!(editor.dispatch(command).is_ok(), accepted, "{id}");
+        }
+    });
+    settle(cx);
+    if saved {
+        click(cx, "saved-read-edit");
+    } else {
+        add_read(cx);
+    }
+    (studio, cx)
+}
+
+fn check_path_choices(cx: &mut VisualTestContext) {
+    cx.simulate_accessibility_activation();
+    settle(cx);
+    click(cx, "read-path-variable");
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    for rejected in [
+        "Picked local file",
+        "Picked output file",
+        "Raw text input",
+        "Later path",
+    ] {
+        assert!(
+            !tree.contains(rejected),
+            "ineligible path choice: {rejected}"
+        );
+    }
+    for accepted in ["Orders file", "Prepared path"] {
+        assert!(tree.contains(accepted), "missing path choice: {accepted}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+}
+
+#[gpui::test]
+fn add_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
+    let (studio, cx) = path_choices_fixture(app, false);
+    check_path_choices(cx);
+    choose(&studio, cx, Open::File, 0);
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(body(&studio, cx)[3]["inputs"]["path"]["id"], "input_file");
+}
+
+#[gpui::test]
+fn saved_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
+    let (studio, cx) = path_choices_fixture(app, true);
+    let before = body(&studio, cx);
+    check_path_choices(cx);
+    choose(&studio, cx, Open::File, 1);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let after = body(&studio, cx);
+    assert_eq!(after[3]["inputs"]["path"]["id"], "computed");
+    assert_eq!(after[3]["outputs"], before[3]["outputs"]);
+}
+
 /// Everything fits and can be reached with Tab at every size.
 #[gpui::test]
 fn every_control_of_read_is_reached_with_tab(app: &mut TestAppContext) {
