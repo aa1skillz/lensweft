@@ -1267,6 +1267,15 @@ fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut
                 assert!(read_text_row(form, "text").focus.is_focused(w));
             });
             let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            let result = cx.debug_bounds("read-text-destination-choice").unwrap();
+            let ring_outset = px(4.);
+            assert!(
+                result.top() - ring_outset >= fields.top()
+                    && result.bottom() + ring_outset <= fields.bottom()
+                    && result.left() - ring_outset >= fields.left()
+                    && result.right() + ring_outset <= fields.right(),
+                "Result focus ring is clipped: control={result:?}, aperture={fields:?}"
+            );
             let dialog = cx.debug_bounds("insert-picker").unwrap();
             for button in ["cancel-insert", "commit-insert"] {
                 let bounds = cx.debug_bounds(button).unwrap();

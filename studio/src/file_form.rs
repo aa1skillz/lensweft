@@ -10181,6 +10181,8 @@ impl Studio {
                 } else {
                     ("file-choice", i).into()
                 };
+                let read_text_destination = read_text_destination_field(form.entry, row.field);
+                let reveal_result_ring = compact_read_text && read_text_destination;
                 line = line.child(
                     button(theme, choice_id)
                         .when(log_message_field(form.entry).is_some(), |button| {
@@ -10189,12 +10191,14 @@ impl Studio {
                         .when(prior_text_picker::read_text_path(form.entry, row.field), |button| {
                             button.debug_selector(|| "read-text-path-choice".into())
                         })
-                        .when(read_text_destination_field(form.entry, row.field), |button| {
+                        .when(read_text_destination, |button| {
                             button.debug_selector(|| "read-text-destination-choice".into())
                         })
                         .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
-                        .children(form.exact_control_reveal(&row.focus))
+                        .when(!reveal_result_ring, |button| {
+                            button.children(form.exact_control_reveal(&row.focus))
+                        })
                         .when(transfer_insert, |button| {
                             button.debug_selector(move || {
                                 let row = match i {
@@ -10516,7 +10520,24 @@ impl Studio {
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.cycle_binding_choice(i, &painted, w, cx)
-                        })),
+                        }))
+                        .map(|button| {
+                            if reveal_result_ring {
+                                // Measure the whole button, including the border inside the ring.
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .child(button)
+                                    .children(form.control_reveal(
+                                        &row.focus,
+                                        None,
+                                        px(metrics::FOCUS * 2.),
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                button.into_any_element()
+                            }
+                        }),
                 );
                 if let Some(scope) = destination_scope {
                     line = line.child(
