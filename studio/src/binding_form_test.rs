@@ -4635,8 +4635,8 @@ fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
         let check = |cx: &mut VisualTestContext, selected: Msg| {
             let mode = cx.debug_bounds("ea-text-mode-0").unwrap();
             let current = cx.debug_bounds("r4-binding-mode-current-0").unwrap();
-            let withheld = cx.debug_bounds("r4-binding-mode-withheld-0").unwrap();
-            assert!(mode.contains(&current.center()) && mode.contains(&withheld.center()));
+            assert!(mode.contains(&current.center()));
+            assert!(cx.debug_bounds("r4-binding-mode-withheld-0").is_none());
             let future = locale.label(Msg::Source(
                 "Expression and Resource",
                 "Biểu thức và Tài nguyên",
@@ -4655,7 +4655,15 @@ fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
             });
         };
         check(cx, Msg::EaModeValue);
-        dv21_click(cx, "ea-text-mode-0");
+        dv21_click(cx, "r4-binding-mode-current-0");
+        dv21_check_focus(&studio, cx, |s, _| dv21_form(s).rows[0].focus.clone());
+        check(cx, Msg::EaModeVariable);
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        check(cx, Msg::EaModeValue);
+        dv21_check_focus(&studio, cx, |s, _| dv21_form(s).rows[0].focus.clone());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         check(cx, Msg::EaModeVariable);
         assert_eq!(snapshot(&studio, cx), before, "mode browsing never applies");
         assert!(cx.debug_bounds("ea-text-variable-0").is_some());

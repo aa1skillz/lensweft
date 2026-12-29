@@ -5702,11 +5702,32 @@ impl BindingForm {
                 version: self.entry.version,
             })
             .map_err(|_| stale)?;
+            let variables = draft.document().variables();
+            let earlier_paths = match bindings.inputs.get(path.field.key) {
+                Some(Input::Variable(id))
+                    if factory
+                        .selected_declared_reference(path.field, variables, id)
+                        .is_none() =>
+                {
+                    draft
+                        .editor()
+                        .prior_produced_text_sources(
+                            lensweft_editor::PriorTextTarget::Insert(&target.slot),
+                            self.entry.id,
+                            self.entry.version,
+                            path.field,
+                            None,
+                        )
+                        .map_err(|_| locale.label(Msg::BindingUnavailable))?
+                }
+                _ => Vec::new(),
+            };
             let action = factory
                 .prepare_excel_read_file_insertion(
                     [path.field, sheet.field, range.field, table.field],
                     bindings,
-                    draft.document().variables(),
+                    variables,
+                    &earlier_paths,
                 )
                 .ok_or_else(|| locale.label(Msg::BindingUnavailable))?;
             draft
@@ -7430,8 +7451,11 @@ impl Studio {
                 if excel_read_fields
                     .is_some_and(|rows| rows.into_iter().any(|field| std::ptr::eq(field, f)))
                 {
+                    let workbook_path = prior_text_picker::excel_read_path(entry, f);
                     for (id, label) in &mut row.choices {
-                        if let Some(variable) = vars.iter().find(|variable| &variable.id == id) {
+                        if let Some(variable) = vars.iter().find(|variable| &variable.id == id)
+                            && (!workbook_path || variable.validate_reference(f).is_ok())
+                        {
                             *label = saved_parse_json_destination::caption(variable);
                         }
                     }
@@ -9687,9 +9711,11 @@ impl Studio {
             let csv_write = form.entry.csv_write_insert() && !form.editing();
             let csv_write_output = csv_write && csv_write_output_field(row.field);
             let excel_read_insert = form.entry.excel_read_file_insert();
-            let excel_read_output = excel_read_insert
-                && lensweft_editor::excel_read_file_v1_fields()
-                    .is_some_and(|[_, _, _, output]| std::ptr::eq(output, row.field));
+            let excel_read_fields = excel_read_insert
+                .then(lensweft_editor::excel_read_file_v1_fields)
+                .flatten();
+            let excel_read_output =
+                excel_read_fields.is_some_and(|[_, _, _, output]| std::ptr::eq(output, row.field));
             let excel_create = form.entry.excel_create_file_insert();
             let excel_create_output = excel_create && excel_create_file_output_field(row.field);
             let request_output = form.entry.request_input_insert()
@@ -10187,7 +10213,9 @@ impl Studio {
                     ("file-choice", i).into()
                 };
                 let read_text_destination = read_text_destination_field(form.entry, row.field);
-                let reveal_result_ring = compact_read_text && read_text_destination;
+                let reveal_choice_ring = (compact_read_text && read_text_destination)
+                    || excel_read_fields
+                        .is_some_and(|[_, _, range, _]| std::ptr::eq(range, row.field));
                 line = line.child(
                     button(theme, choice_id)
                         .when(log_message_field(form.entry).is_some(), |button| {
@@ -10201,7 +10229,7 @@ impl Studio {
                         })
                         .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
-                        .when(!reveal_result_ring, |button| {
+                        .when(!reveal_choice_ring, |button| {
                             button.children(form.exact_control_reveal(&row.focus))
                         })
                         .when(transfer_insert, |button| {
@@ -10527,7 +10555,7 @@ impl Studio {
                             this.cycle_binding_choice(i, &painted, w, cx)
                         }))
                         .map(|button| {
-                            if reveal_result_ring {
+                            if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.
                                 div()
                                     .relative()

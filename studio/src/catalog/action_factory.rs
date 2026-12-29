@@ -301,19 +301,21 @@ impl ActionPresentation {
         self.ordered_insert_projection(super::excel_read_file_v1_fields()?)
     }
 
-    /// Use the existing ordered provider contract. The Editor owns the literal
-    /// and persisted size admission. Nothing here opens a workbook.
+    /// Earlier path sources must come from the Editor at the insertion slot.
     pub(crate) fn prepare_excel_read_file_insertion(
         &self,
         rows: [&Field; 4],
         bindings: Bindings,
         variables: &[Variable],
+        earlier_paths: &[&Id],
     ) -> Option<Action> {
         let [path, sheet, range, output] =
             Self::ordered_insert_submission(self.excel_read_file_insert_fields()?, rows)?;
         for field in [path, sheet, range] {
             match bindings.inputs.get(field.key) {
-                Some(Input::Variable(id)) => {
+                Some(Input::Variable(id))
+                    if !std::ptr::eq(field, path) || !earlier_paths.contains(&id) =>
+                {
                     self.selected_declared_reference(field, variables, id)?;
                 }
                 Some(_) => (),
@@ -3187,7 +3189,7 @@ Hai  ",
             outputs: [("table".into(), variables[1].id.clone())].into(),
         };
         let Some(Action::Catalog(action)) =
-            factory.prepare_excel_read_file_insertion(rows, bindings.clone(), &variables)
+            factory.prepare_excel_read_file_insertion(rows, bindings.clone(), &variables, &[])
         else {
             panic!("valid ordered Excel bindings must use the actual Editor")
         };
@@ -3207,7 +3209,7 @@ Hai  ",
         ] {
             assert!(
                 factory
-                    .prepare_excel_read_file_insertion(bad, bindings.clone(), &variables)
+                    .prepare_excel_read_file_insertion(bad, bindings.clone(), &variables, &[])
                     .is_none()
             );
         }
@@ -3215,14 +3217,14 @@ Hai  ",
         private[0].scope = lensweft_editor::Scope::Local;
         assert!(
             factory
-                .prepare_excel_read_file_insertion(rows, bindings.clone(), &private)
+                .prepare_excel_read_file_insertion(rows, bindings.clone(), &private, &[])
                 .is_none()
         );
         let mut duplicate = variables.to_vec();
         duplicate.push(variables[1].clone());
         assert!(
             factory
-                .prepare_excel_read_file_insertion(rows, bindings, &duplicate)
+                .prepare_excel_read_file_insertion(rows, bindings, &duplicate, &[])
                 .is_none()
         );
     }

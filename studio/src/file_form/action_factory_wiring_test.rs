@@ -19760,6 +19760,379 @@ fn saved_excel_read_file_path_edits_only_existing_literal_or_workflow_input(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn excel_read_add_accepts_an_earlier_workbook_result(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    let mut seed = excel_read_workbook_source_fixture();
+    seed["body"].as_array_mut().unwrap().truncate(1);
+    mount_excel_read_workbook_source(&studio, cx, &seed, Locale::En);
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("excel.read_file@1");
+    cx.run_until_parked();
+    click(cx, "picker-excel.read_file");
+    let before = snapshot(&studio, cx);
+    stage_excel_read_workbook_result(&studio, cx, false);
+    let reveal = |cx: &mut VisualTestContext, index: usize| {
+        cx.update(|window, app| {
+            let row = &binding_form(studio.read(app)).rows[index];
+            let focus = row
+                .literal()
+                .map_or_else(|| row.focus.clone(), |input| input.focus_handle(app));
+            window.focus(&focus, app);
+            binding_form(studio.read(app)).reveal_focus(window, app);
+        });
+        cx.run_until_parked();
+    };
+    reveal(cx, 1);
+    cx.simulate_input("Ledger");
+    reveal(cx, 3);
+    click(cx, "excel-read-file-insert-destination");
+    studio.read_with(cx, |s, app| {
+        let rows = &binding_form(s).rows;
+        assert_eq!(rows[1].literal().unwrap().read(app).value(), "Ledger");
+        assert_eq!(rows[3].selected().unwrap().0.as_str(), "rows");
+    });
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.picker.is_none(),
+            "Add rejected the staged earlier Text result: {:?}",
+            s.picker.as_ref().and_then(|picker| picker.error)
+        );
+    });
+    let (after, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(after["body"][0], seed["body"][0]);
+    assert_eq!(
+        after["body"][1]["inputs"]["path"],
+        json!({"kind":"variable","id":"made"})
+    );
+    assert_eq!(after["body"][1]["outputs"]["table"], "rows");
+    assert_excel_read_workbook_roundtrip_and_undo(&studio, cx, before);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_excel_read_accepts_and_reopens_an_earlier_workbook_result(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    let seed = excel_read_workbook_source_fixture();
+    mount_excel_read_workbook_source(&studio, cx, &seed, Locale::Vi);
+    select(cx, 1);
+    let before = snapshot(&studio, cx);
+    for apply in [false, true] {
+        click(cx, "excel-read-file-saved-path");
+        stage_excel_read_workbook_result(&studio, cx, true);
+        assert_eq!(snapshot(&studio, cx), before);
+        click(
+            cx,
+            if apply {
+                "commit-insert"
+            } else {
+                "cancel-insert"
+            },
+        );
+        if !apply {
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+    }
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.picker.is_none(),
+            "Apply rejected the staged earlier Text result: {:?}",
+            s.picker.as_ref().and_then(|picker| picker.error)
+        );
+    });
+    let (after, depth) = snapshot(&studio, cx);
+    let mut expected = seed;
+    expected["revision"] = after["revision"].clone();
+    expected["body"][1]["inputs"]["path"] = json!({"kind":"variable","id":"made"});
+    assert_eq!((after, depth), (expected.clone(), before.1 + 1));
+    assert_excel_read_workbook_roundtrip_and_undo(&studio, cx, before);
+    mount_excel_read_workbook_source(&studio, cx, &expected, Locale::Vi);
+    select(cx, 1);
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let origin = Locale::Vi.format(Pattern::StepPosition { row: 1 });
+        assert!(tree.contains("Workbook · made") && tree.contains(&origin));
+    });
+    click(cx, "excel-read-file-saved-path");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            binding_form(s).rows[0].selected().unwrap().0.as_str(),
+            "made"
+        );
+    });
+    click(cx, "commit-insert");
+    assert_eq!(snapshot(&studio, cx), (expected, 0));
+
+    click(cx, "excel-read-file-saved-path");
+    studio.update(cx, |s, app| {
+        let draft = s.document.editable_mut().unwrap();
+        let selected = draft.selected.clone();
+        let target = draft.target_after_selection();
+        draft.insert(&target, &LOG, "newer revision").unwrap();
+        draft.undo().unwrap();
+        draft.selected = selected;
+        app.notify();
+    });
+    let newer = snapshot(&studio, cx);
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some(s.locale.label(Msg::FormStale))
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), newer);
+}
+
+#[cfg(debug_assertions)]
+fn excel_read_workbook_source_fixture() -> Value {
+    json!({
+        "schema_version":1,"workflow_id":"excel_computed_path","name":"Monthly report",
+        "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"file","name":"Workbook","type":"FilePath","scope":"input"},
+            {"id":"made","name":"Workbook","type":"Text","scope":"output"},
+            {"id":"unassigned","name":"Unassigned","type":"Text","scope":"output"},
+            {"id":"wrong_type","name":"Wrong type","type":"Text","scope":"input"},
+            {"id":"rows","name":"Rows","type":"DataTable","scope":"output"}
+        ],
+        "body":[
+            {"id":"trim","kind":"action","action":"text.trim","version":1,
+             "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" report.xlsx "}}},
+             "outputs":{"text":"made"}},
+            {"id":"read","kind":"action","action":"excel.read_file","version":1,
+             "inputs":{
+                 "path":{"kind":"literal","value":{"type":"FilePath","value":"archive.xlsx"}},
+                 "sheet":{"kind":"literal","value":{"type":"Text","value":"Ledger"}},
+                 "range":{"kind":"literal","value":{"type":"Text","value":""}}
+             },
+             "outputs":{"table":"rows"}}
+        ]
+    })
+}
+
+#[cfg(debug_assertions)]
+fn mount_excel_read_workbook_source(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    seed: &Value,
+    locale: Locale,
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(seed).unwrap()).unwrap()
+    else {
+        panic!("synthetic editable workflow");
+    };
+    studio.update_in(cx, |s, w, app| {
+        s.locale = locale;
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(workflow))),
+            "Monthly report",
+            w,
+            app,
+        );
+        w.focus(&s.search_trigger, app);
+    });
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+fn stage_excel_read_before_range(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    locale: Locale,
+    open_size: gpui::Size<Pixels>,
+) {
+    let mut seed = excel_read_workbook_source_fixture();
+    seed["body"].as_array_mut().unwrap().truncate(1);
+    cx.simulate_resize(open_size);
+    mount_excel_read_workbook_source(studio, cx, &seed, locale);
+    // The shell's command-search button can be absent at tiny widths.
+    studio.update_in(cx, |s, w, app| w.focus(&s.focus, app));
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("picker-search-controls").is_some());
+    cx.simulate_input("excel.read_file@1");
+    cx.run_until_parked();
+    studio.read_with(cx, |s, app| {
+        let entry = s.picker.as_ref().unwrap().available(app).unwrap();
+        assert_eq!((entry.id, entry.version), ("excel.read_file", 1));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        let form = binding_form(studio.read(app));
+        assert!(
+            form.rows[0]
+                .literal()
+                .unwrap()
+                .focus_handle(app)
+                .is_focused(w)
+        );
+    });
+    cx.simulate_input("report.xlsx");
+    let compact = size(px(352.), px(320.));
+    if open_size != compact {
+        cx.simulate_resize(compact);
+        cx.run_until_parked();
+    }
+    // Workbook Browse, Workbook mode, Worksheet value, Worksheet mode.
+    cx.simulate_keystrokes("tab tab tab");
+    cx.update(|w, app| {
+        let form = binding_form(studio.read(app));
+        assert!(
+            form.rows[1]
+                .literal()
+                .unwrap()
+                .focus_handle(app)
+                .is_focused(w)
+        );
+    });
+    cx.simulate_input(locale.label(Msg::Source("Ledger", "Sổ cái")));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(binding_form(studio.read(app)).rows[1].focus.is_focused(w)));
+}
+
+#[cfg(debug_assertions)]
+fn tab_to_excel_read_range(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("tab");
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+            w.simulate_next_frame(app);
+        });
+    }
+    cx.update(|w, app| {
+        let range = &binding_form(studio.read(app)).rows[2];
+        assert_eq!(range.field.key, "range");
+        assert!(range.focus.is_focused(w) && range.focus.is_rendered(w));
+        assert!(range.literal().is_none());
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn excel_read_range_tab_reveals_full_ring_above_sticky_actions(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    studio.update(cx, |s, app| {
+        s.own_frame = true;
+        app.notify();
+    });
+    let actions = |cx: &mut VisualTestContext| {
+        ["cancel-insert", "commit-insert"].map(|id| cx.debug_bounds(id).unwrap())
+    };
+    for locale in [Locale::Vi, Locale::En] {
+        for open_size in [size(px(352.), px(320.)), size(px(640.), px(480.))] {
+            stage_excel_read_before_range(&studio, cx, locale, open_size);
+            let before = snapshot(&studio, cx);
+            let footer = actions(cx);
+            tab_to_excel_read_range(&studio, cx);
+            let range = cx.debug_bounds("ea-text-mode-2").unwrap();
+            let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            let outset = px(metrics::FOCUS * 2.);
+            assert!(
+                range.top() - outset >= aperture.top()
+                    && range.bottom() + outset <= aperture.bottom()
+                    && range.left() - outset >= aperture.left()
+                    && range.right() + outset <= aperture.right(),
+                "{locale:?} opened at {open_size:?}: Range ring clipped, control={range:?}, aperture={aperture:?}"
+            );
+            assert_eq!(actions(cx), footer);
+            let dialog = cx.debug_bounds("insert-picker").unwrap();
+            for button in footer {
+                assert!(aperture.bottom() <= button.top());
+                assert!(dialog.contains(&button.origin) && dialog.contains(&button.bottom_right()));
+            }
+            click(cx, "cancel-insert");
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn stage_excel_read_workbook_result(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    keyboard: bool,
+) {
+    let mode = studio.read_with(cx, |s, _| {
+        let row = &binding_form(s).rows[0];
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["file", "made"]
+        );
+        assert_ne!(row.choices[0].1, row.choices[1].1);
+        row.focus.clone()
+    });
+    cx.update(|window, app| window.focus(&mode, app));
+    if keyboard {
+        release_excel_read_choice(cx, &mode, "ea-text-mode-0", |_| {});
+    } else {
+        cx.run_until_parked();
+        click(cx, "ea-text-mode-0");
+    }
+    let variable = studio.read_with(cx, |s, _| {
+        binding_form(s).rows[0].variable_focus().unwrap().clone()
+    });
+    cx.update(|window, app| {
+        window.focus(&variable, app);
+        binding_form(studio.read(app)).reveal_focus(window, app);
+    });
+    cx.run_until_parked();
+    for _ in 0..2 {
+        if keyboard {
+            release_excel_read_choice(cx, &variable, "ea-text-variable-0", |_| {});
+        } else {
+            click(cx, "ea-text-variable-0");
+        }
+    }
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            binding_form(s).rows[0].selected().unwrap().0.as_str(),
+            "made"
+        );
+    });
+}
+
+#[cfg(debug_assertions)]
+fn assert_excel_read_workbook_roundtrip_and_undo(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    mut before: (Value, usize),
+) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let bytes = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(!crate::studio::portable_draft::eligible(draft.document()));
+        draft.workflow_bytes()
+    });
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("reopen the authored workflow");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    let undone = snapshot(studio, cx);
+    before.0["revision"] = undone.0["revision"].clone();
+    assert_eq!(undone, before);
+    assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbook(
     cx: &mut TestAppContext,
 ) {

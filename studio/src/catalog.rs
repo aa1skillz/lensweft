@@ -1597,7 +1597,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         for (canonical, label) in rows.into_iter().zip([
             Msg::Source("File path", "Đường dẫn tệp"),
             Msg::Source("Worksheet", "Trang tính"),
-            Msg::Source("Optional range", "Vùng (không bắt buộc)"),
+            Msg::Source("Range", "Vùng"),
             Msg::Source("Table destination", "Bảng đích"),
         ]) {
             if std::ptr::eq(field, canonical) {
