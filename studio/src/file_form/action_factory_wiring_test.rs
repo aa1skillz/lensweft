@@ -32705,8 +32705,19 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     assert!(cx.debug_bounds("browser-target-origin").is_none());
     assert!(cx.debug_bounds("browser-target-scope-details").is_some());
     assert!(scope_description(cx).ends_with("Tab ID main_tab. Frame ID details_frame."));
-    click(cx, "browser-target-scope-disclosure");
+    pick(cx, "space");
+    let scope_bounds = cx.debug_bounds("browser-target-scope-disclosure").unwrap();
+    cx.simulate_mouse_down(scope_bounds.center(), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("browser-target-scope-disclosure"),
+        Some(scope_bounds)
+    );
+    cx.simulate_mouse_up(scope_bounds.center(), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_none());
     assert!(cx.debug_bounds("browser-target-origin").is_some());
+    let scope_focus = cx.update(|w, c| w.focused(c).unwrap());
     browser_type(&studio, cx, &timeout, "1200");
     for (control, value) in [
         (0, "https://other.invalid"),
@@ -32742,11 +32753,31 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     cx.run_until_parked();
     assert!(cx.debug_bounds("browser-target-options").is_none());
     assert!(cx.debug_bounds("browser-target-test-id").is_some());
+
+    pick(cx, "space");
+    // AccessKit Focus ends at the same Window::focus call.
+    cx.update(|w, c| w.focus(&scope_focus, c));
+    cx.run_until_parked();
+    let tree = a11y(cx);
+    let active = tree["gpui_focus"].as_str().unwrap();
+    assert_eq!(tree["nodes"][active]["aria"]["label"], "Page scope");
+    assert!(cx.debug_bounds("browser-target-options").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.update(|w, _| scope_focus.is_focused(w)));
+    studio.read_with(cx, |s, c| {
+        assert!(binding_form(s).editing());
+        assert_eq!(target[4].read(c).value(), "other_locator");
+    });
+    assert_eq!(snapshot(&studio, cx), before_reset);
+
     pick(cx, "space tab");
     assert!(cx.debug_bounds("browser-target-options").is_none());
     assert!(cx.update(|w, c| target[4].focus_handle(c).is_focused(w)));
 
-    pick(cx, "space end enter");
+    pick(cx, "space");
+    click(cx, "browser-target-option-text");
     assert!(cx.debug_bounds("browser-target-text").is_some());
     assert!(cx.debug_bounds("browser-target-test-id").is_none());
     browser_type(&studio, cx, &target[3], " Pending ");

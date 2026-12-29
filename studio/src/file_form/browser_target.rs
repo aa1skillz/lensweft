@@ -368,12 +368,18 @@ impl BrowserTargetDraft {
                 .child(control.clone())
         };
         let expanded = self.scope_expanded(cx);
+        let strategy = self.strategy.clone();
         div()
             .debug_selector(|| "browser-target-structured-controls".into())
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
+            .when(self.cursor.get().is_some(), |target| {
+                target.on_action(cx.listener(move |s, _: &Dismiss, w, c| {
+                    s.set_browser_strategy(index, &strategy, StrategyAction::Close, w, c);
+                }))
+            })
             .child(
                 div()
                     .flex()
@@ -529,7 +535,6 @@ impl BrowserTargetDraft {
         let focus = &self.strategy;
         let keyboard = focus.clone();
         let activate = focus.clone();
-        let escape = focus.clone();
         let tab_out = focus.clone();
         let backtab_out = focus.clone();
         let click = focus.clone();
@@ -595,7 +600,6 @@ impl BrowserTargetDraft {
                         .surface("browser-target-options", Surface::Menu, label)
                         .role(Role::ListBox)
                         .track_focus(&self.menu_focus)
-                        .occlude()
                         .aria_size_of_set(LocatorKind::ALL.len())
                         .debug_selector(|| "browser-target-options".into())
                         .flex()
@@ -650,13 +654,13 @@ impl BrowserTargetDraft {
                 )
             })
             .when(cursor.is_some(), |group| {
-                group
-                    .on_action(cx.listener(move |s, _: &Dismiss, w, c| {
-                        s.set_browser_strategy(index, &escape, StrategyAction::Close, w, c);
-                    }))
-                    .on_mouse_down_out(cx.listener(move |s, _, w, c| {
+                // Closing on press would move nearby controls before the click completes.
+                group.on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, w, c| {
                         s.set_browser_strategy(index, &outside, StrategyAction::Close, w, c);
-                    }))
+                    }),
+                )
             })
     }
 }
@@ -731,16 +735,17 @@ impl Studio {
             _ => return,
         };
         if current != next {
+            let menu_had_focus = target.menu_focus.is_focused(window);
             target.cursor.set(next);
-            if current.is_none() || next.is_none() {
+            if current.is_none() {
                 let active = target.strategy_focus();
                 window.focus(active, cx);
-                if next.is_some() {
-                    form.reveal_control.replace(Some(ControlRevealRequest {
-                        focus: active.clone(),
-                        token: Rc::new(()),
-                    }));
-                }
+                form.reveal_control.replace(Some(ControlRevealRequest {
+                    focus: active.clone(),
+                    token: Rc::new(()),
+                }));
+            } else if next.is_none() && menu_had_focus {
+                window.focus(focus, cx);
             }
             cx.notify();
         }
