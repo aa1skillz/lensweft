@@ -1374,6 +1374,22 @@ fn file_path_parity_exists_offers_prior_local_at_add(app: &mut TestAppContext) {
     );
     open_file_path_add(&studio, cx, "file.exists");
     assert_file_path_choices(&studio, cx);
+    for _ in 0..2 {
+        choose_read_text(&studio, cx, "path");
+    }
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    choose_read_text(&studio, cx, "exists");
+    assert_eq!(
+        read_text_selected(&studio, cx, "exists").as_deref(),
+        Some("exists_a")
+    );
+    commit(&studio, cx, "File Exists prior local");
+    let (wire, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(wire["body"][2]["inputs"]["path"], from("text_a"));
 }
 
 #[gpui::test]
@@ -1387,6 +1403,18 @@ fn file_path_parity_info_offers_prior_local_at_add(app: &mut TestAppContext) {
     );
     open_file_path_add(&studio, cx, "file.info");
     assert_file_path_choices(&studio, cx);
+    for _ in 0..2 {
+        choose_read_text(&studio, cx, "path");
+    }
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    click_file_path_control(cx, "file-info-insert-destination");
+    commit(&studio, cx, "File Info prior local");
+    let (wire, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(wire["body"][2]["inputs"]["path"], from("text_a"));
 }
 
 #[gpui::test]
@@ -1542,6 +1570,56 @@ fn file_path_parity_saved_exists_opens_path_and_all(app: &mut TestAppContext) {
     let (edited, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
     assert_eq!(edited["body"][2]["inputs"]["path"], from("text_a"));
+    assert_file_path_undo(&studio, cx, &before);
+}
+
+#[gpui::test]
+fn file_path_parity_shared_edit_offers_only_sources_available_to_all(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    let mut wire = file_path_parity_fixture("file.exists", Some(from("text_b")));
+    wire["body"].as_array_mut().unwrap().insert(
+        1,
+        json!({"id":"early","kind":"action","action":"file.exists","version":1,
+            "inputs":{"path":from("path_in")},"outputs":{"exists":"exists_b"}}),
+    );
+    mount(&studio, cx, &wire, Locale::En);
+    studio.update(cx, |s, c| {
+        s.document
+            .editable_mut()
+            .unwrap()
+            .additional_steps
+            .insert(Id::new("early").unwrap());
+        c.notify();
+    });
+    frame(cx);
+    let before = snapshot(&studio, cx);
+    click_file_path_control(cx, "shared-field-0");
+    studio.read_with(cx, |s, _| {
+        let form = form(s);
+        assert!(form.batch.is_some());
+        let path = read_text_row(form, "path");
+        assert_eq!(
+            path.choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["path_in", "text_a"]
+        );
+    });
+    assert_eq!(read_text_selected(&studio, cx, "path"), None);
+    for _ in 0..2 {
+        choose_read_text(&studio, cx, "path");
+    }
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    cx.simulate_keystrokes("ctrl-enter");
+    frame(cx);
+    let (edited, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(edited["body"][1]["inputs"]["path"], from("text_a"));
+    assert_eq!(edited["body"][3]["inputs"]["path"], from("text_a"));
     assert_file_path_undo(&studio, cx, &before);
 }
 

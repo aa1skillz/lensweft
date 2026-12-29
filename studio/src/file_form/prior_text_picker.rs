@@ -224,7 +224,7 @@ impl Row {
                 draft,
                 entry,
                 self.field,
-                read_text && matches!(mode, FormMode::Single(_)),
+                (read_text || exists_or_info) && matches!(mode, FormMode::Single(_)),
                 |_| true,
             )
             .unwrap_or_default(),

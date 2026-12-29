@@ -7922,7 +7922,7 @@ impl Studio {
                 .filter(|row| {
                     prior_text_picker::operand(entry, row.field)
                         || prior_text_picker::read_text_path(entry, row.field)
-                        || prior_text_picker::exists_or_info_path(entry, row.field)
+                        || (!batch && prior_text_picker::exists_or_info_path(entry, row.field))
                 })
                 .filter(|row| mixed_text_inputs.is_none() || row.text_modes.is_none())
                 .any(|row| {

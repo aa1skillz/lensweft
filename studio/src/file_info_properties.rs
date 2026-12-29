@@ -78,14 +78,10 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
     match binding {
         Input::FilePath(_) => Some(locale.label(PRIVATE_PATH_CONFIGURED).to_owned()),
         Input::Variable(id) => {
-            let (field, _) = fields()?;
             let variables = draft.document().variables();
-            let source = declared(variables, id, field).or_else(|| {
-                file_form::saved_file_info_prior_paths(draft)
-                    .contains(&id)
-                    .then(|| variables.iter().find(|variable| &variable.id == id))
-                    .flatten()
-            })?;
+            let source = path_choices(draft)
+                .into_iter()
+                .find(|variable| &variable.id == id)?;
             let scope = locale.label(match source.scope {
                 Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
                 Scope::Local => Msg::Source("Local", "Cục bộ"),
