@@ -952,7 +952,11 @@ impl Studio {
             .when_some(form.kind_picker.as_ref(), |field, picker| {
                 let compact = width < 420.;
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
-                let row_inset = px(if compact { metrics::SPACE_4 } else { metrics::SPACE_8 });
+                let row_inset = px(if compact {
+                    metrics::SPACE_4
+                } else {
+                    metrics::SPACE_8
+                });
                 let kinds = form.port.kinds();
                 let border = px(1.);
                 let menu_insets = px(8.) + border * 2.;
@@ -1103,7 +1107,11 @@ impl Studio {
             say(locale, "Set a default", "Đặt giá trị mặc định")
         };
         let toggle = parts
-            .check("data-port-default-set", toggle_label, form.default.is_some())
+            .check(
+                "data-port-default-set",
+                toggle_label,
+                form.default.is_some(),
+            )
             .when(narrow, |toggle| toggle.gap_1().max_w_full())
             .debug_selector(|| "data-port-default-set".into())
             .track_focus(&form.default_toggle);

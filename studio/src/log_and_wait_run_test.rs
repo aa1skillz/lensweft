@@ -336,6 +336,108 @@ mod log_and_wait {
     }
 
     #[gpui::test]
+    fn narrow_data_input_keeps_the_default_checkbox_reachable(app: &mut TestAppContext) {
+        for (locale, name, boolean, default_label) in [
+            (Locale::En, "Order confirmed", "Yes or no", "Set default"),
+            (Locale::Vi, "Đã xác nhận", "Có hoặc không", "Đặt mặc định"),
+        ] {
+            let (studio, cx) = mount(
+                app,
+                json!([log("arrival", "Delivery queued")]),
+                locale,
+                (352., 480.),
+            );
+            cx.simulate_accessibility_activation();
+            if cx.debug_bounds("right-panel-tabs").is_none() {
+                click_on(cx, "toggle-properties");
+            }
+            click_on(cx, "lower-data");
+            click_on(cx, "data-add-input");
+            cx.simulate_input(name);
+            loop_draw(cx);
+            let heading = cx.debug_bounds("data-port-heading").unwrap();
+            assert!(heading.size.height <= px(metrics::TITLE_LINE), "{locale:?}");
+
+            cx.simulate_keystrokes("tab down home down down down down enter");
+            cx.executor().advance_clock(Duration::from_millis(400));
+            loop_draw(cx);
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+                (Scalar::Boolean, false, false)
+            );
+
+            cx.simulate_keystrokes("enter");
+            loop_draw(cx);
+            let popup = cx.debug_bounds("dropdown-menu").unwrap();
+            let selected = cx.debug_bounds("data-port-kind-4").unwrap();
+            assert_eq!(popup.intersect(&selected), selected, "{locale:?}");
+            let tree: Wire =
+                cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+            let mut aria = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"]);
+            assert!(
+                aria.clone()
+                    .any(|a| a["role"] == "ComboBox" && a["value"] == boolean)
+            );
+            assert!(
+                aria.clone()
+                    .any(|a| a["role"] == "MenuItemRadio" && a["label"] == boolean)
+            );
+            assert!(aria.any(|a| a["role"] == "CheckBox" && a["label"] == default_label));
+
+            cx.simulate_keystrokes("escape");
+            cx.executor().advance_clock(Duration::from_millis(400));
+            loop_draw(cx);
+            let fields = cx.debug_bounds("data-port-fields").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: fields.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-280.))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            loop_draw(cx);
+            let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+            let field = cx.debug_bounds("data-port-type-select").unwrap();
+            assert_eq!(fields.intersect(&checkbox), checkbox, "{locale:?}");
+            assert!(checkbox.right() <= field.right(), "{locale:?}");
+            assert!(fields.bottom() <= cx.debug_bounds("data-port-apply").unwrap().top());
+
+            click_on(cx, "data-port-default-set");
+            assert_eq!(
+                studio.read_with(cx, |s, _| s.add_port_type_test_state()),
+                (Scalar::Boolean, false, true)
+            );
+            click_on(cx, "data-port-default-set");
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.add_port_type_test_state(),
+                    (Scalar::Boolean, false, false)
+                );
+                let draft = s.document.editable().unwrap();
+                assert!(draft.document().variables().is_empty());
+                assert_eq!(draft.editor().undo_depth(), 0);
+            });
+            click_on(cx, "data-port-apply");
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let [input] = draft.document().variables() else {
+                    panic!("Add must create exactly one workflow input");
+                };
+                assert_eq!(
+                    (&*input.name, input.scope, input.ty),
+                    (name, Scope::Input, Scalar::Boolean)
+                );
+                assert_eq!(draft.document().saved_value(&input.id), None);
+                assert_eq!(draft.editor().undo_depth(), 1);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn compact_data_type_popup_stays_inside_the_form(app: &mut TestAppContext) {
         let (studio, cx) = mount(
             app,
