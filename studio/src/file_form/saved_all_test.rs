@@ -1409,11 +1409,35 @@ fn file_path_parity_info_applies_offered_prior_output(app: &mut TestAppContext) 
         read_text_selected(&studio, cx, "path").as_deref(),
         Some("text_b")
     );
-    choose_read_text(&studio, cx, "info");
+    click_file_path_control(cx, "file-info-insert-destination");
+    assert_eq!(
+        read_text_selected(&studio, cx, "info").as_deref(),
+        Some("record_a")
+    );
     commit(&studio, cx, "File Info prior output");
     let (wire, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
     assert_eq!(wire["body"][2]["inputs"]["path"], from("text_b"));
+}
+
+fn click_file_path_control(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    frame(cx);
+}
+
+fn assert_file_path_undo(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    before: &(Value, usize),
+) {
+    cx.simulate_keystrokes("ctrl-z");
+    frame(cx);
+    let (mut undone, depth) = snapshot(studio, cx);
+    undone["revision"] = before.0["revision"].clone();
+    assert_eq!((undone, depth), before.clone());
 }
 
 #[gpui::test]
@@ -1421,18 +1445,51 @@ fn file_path_parity_saved_info_opens_properties_and_all(app: &mut TestAppContext
     let (studio, cx) = read_text_window(app);
     let wire = file_path_parity_fixture("file.info", Some(from("text_a")));
     mount(&studio, cx, &wire, Locale::Vi);
+    let before = snapshot(&studio, cx);
     assert!(cx.debug_bounds("file-info-path-source").is_some());
-    let path = cx.debug_bounds("edit-file-info-path").expect("Edit Path");
-    cx.simulate_click(path.center(), Default::default());
-    frame(cx);
+    click_file_path_control(cx, "edit-file-info-path");
     assert!(cx.debug_bounds("file-info-path-variable").is_some());
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("down escape");
     frame(cx);
+    assert_eq!(snapshot(&studio, cx), before);
+    cx.update(|w, c| assert!(studio.read(c).message_focus.is_focused(w)));
+
+    click_file_path_control(cx, "edit-file-info-path");
+    cx.simulate_keystrokes("down");
+    frame(cx);
+    click_file_path_control(cx, "apply-message");
+    let (rebound, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(rebound["body"][2]["inputs"]["path"], from("text_b"));
+    assert_eq!(
+        rebound["body"][2]["outputs"],
+        before.0["body"][2]["outputs"]
+    );
+    assert_file_path_undo(&studio, cx, &before);
+
+    mount(&studio, cx, &rebound, Locale::Vi);
     open(&studio, cx);
+    assert_file_path_choices(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    let before = snapshot(&studio, cx);
+    commit(&studio, cx, "File Info Edit All no-op");
+    assert_eq!(snapshot(&studio, cx), before);
+    open(&studio, cx);
+    for _ in 0..3 {
+        choose_read_text(&studio, cx, "path");
+    }
     assert_eq!(
         read_text_selected(&studio, cx, "path").as_deref(),
         Some("text_a")
     );
+    commit(&studio, cx, "File Info Edit All");
+    let (edited, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(edited["body"][2]["inputs"]["path"], from("text_a"));
+    assert_file_path_undo(&studio, cx, &before);
 }
 
 #[gpui::test]
@@ -1440,18 +1497,123 @@ fn file_path_parity_saved_exists_opens_path_and_all(app: &mut TestAppContext) {
     let (studio, cx) = read_text_window(app);
     let wire = file_path_parity_fixture("file.exists", Some(from("text_a")));
     mount(&studio, cx, &wire, Locale::En);
-    let path = cx.debug_bounds("file-edit-0").expect("Edit Path");
-    cx.simulate_click(path.center(), Default::default());
-    frame(cx);
+    let before = snapshot(&studio, cx);
+    click_file_path_control(cx, "file-edit-0");
     assert_eq!(
         read_text_selected(&studio, cx, "path").as_deref(),
         Some("text_a")
     );
+    choose_read_text(&studio, cx, "path");
     cx.simulate_keystrokes("escape");
     frame(cx);
+    assert_eq!(snapshot(&studio, cx), before);
+
+    click_file_path_control(cx, "file-edit-0");
+    choose_read_text(&studio, cx, "path");
+    commit(&studio, cx, "File Exists Edit Path");
+    let (rebound, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(rebound["body"][2]["inputs"]["path"], from("text_b"));
+    assert_eq!(
+        rebound["body"][2]["outputs"],
+        before.0["body"][2]["outputs"]
+    );
+    assert_file_path_undo(&studio, cx, &before);
+
+    mount(&studio, cx, &rebound, Locale::En);
     open(&studio, cx);
+    assert_file_path_choices(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    let before = snapshot(&studio, cx);
+    commit(&studio, cx, "File Exists Edit All no-op");
+    assert_eq!(snapshot(&studio, cx), before);
+    open(&studio, cx);
+    for _ in 0..3 {
+        choose_read_text(&studio, cx, "path");
+    }
     assert_eq!(
         read_text_selected(&studio, cx, "path").as_deref(),
         Some("text_a")
     );
+    commit(&studio, cx, "File Exists Edit All");
+    let (edited, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, 1);
+    assert_eq!(edited["body"][2]["inputs"]["path"], from("text_a"));
+    assert_file_path_undo(&studio, cx, &before);
+}
+
+#[gpui::test]
+fn file_path_parity_loop_item_depends_on_exact_add_position(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    for action in ["file.exists", "file.info"] {
+        let mut wire = file_path_parity_fixture(action, None);
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"item_path","name":"Current file","type":"Text","scope":"local"}));
+        let body = wire["body"].as_array_mut().unwrap();
+        let anchor = body.remove(1);
+        body.insert(
+            1,
+            json!({"id":"split","kind":"action","action":"text.split","version":1,
+            "inputs":{"text":lit("Text","one.txt,two.txt"),"delimiter":lit("Text",",")},
+            "outputs":{"parts":"list_a"}}),
+        );
+        body.insert(
+            2,
+            json!({"id":"each","kind":"for_each","items":"list_a","item":"item_path",
+            "body":[anchor]}),
+        );
+        mount(&studio, cx, &wire, Locale::En);
+        open_file_path_add(&studio, cx, action);
+        studio.read_with(cx, |s, _| {
+            let choices = &read_text_row(form(s), "path").choices;
+            assert_eq!(
+                choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["path_in", "text_a", "text_b", "item_path"]
+            );
+            assert!(choices[3].1.contains("Loop item"));
+        });
+        for _ in 0..4 {
+            choose_read_text(&studio, cx, "path");
+        }
+        assert_eq!(
+            read_text_selected(&studio, cx, "path").as_deref(),
+            Some("item_path")
+        );
+        let key = if action == "file.info" {
+            click_file_path_control(cx, "file-info-insert-destination");
+            "info"
+        } else {
+            choose_read_text(&studio, cx, "exists");
+            "exists"
+        };
+        assert!(read_text_selected(&studio, cx, key).is_some());
+        let before = snapshot(&studio, cx);
+        commit(&studio, cx, action);
+        let (inserted, depth) = snapshot(&studio, cx);
+        assert_eq!(depth, 1);
+        assert_eq!(
+            inserted["body"][2]["body"][1]["inputs"]["path"],
+            from("item_path")
+        );
+        assert_file_path_undo(&studio, cx, &before);
+
+        // Move the anchor after the loop. The declaration is still in the
+        // document, but the item only exists inside the loop body.
+        let body = wire["body"].as_array_mut().unwrap();
+        body[2]["body"] = json!([]);
+        body.insert(3, anchor);
+        mount(&studio, cx, &wire, Locale::En);
+        open_file_path_add(&studio, cx, action);
+        assert_file_path_choices(&studio, cx);
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+    }
 }
