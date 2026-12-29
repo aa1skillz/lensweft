@@ -987,8 +987,25 @@ fn read_text_path_edit_all_preserves_computed_source_and_properties(app: &mut Te
         &read_text_path_fixture(Some(from("text_a"))),
         Locale::Vi,
     );
-    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-    assert!(tree.contains("Report · text_a"), "{tree}");
+    let tree: Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let origin = Locale::Vi.format(Pattern::StepPosition { row: 1 });
+    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+        let aria = &node["aria"];
+        aria["role"] == "Button"
+            && aria["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("Report · text_a") && label.contains(&origin))
+    }));
+    let property = cx.debug_bounds("file-edit-0").expect("saved Path control");
+    cx.simulate_click(property.center(), Default::default());
+    frame(cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    cx.simulate_keystrokes("escape");
+    frame(cx);
     open(&studio, cx);
     assert_eq!(
         read_text_selected(&studio, cx, "path").as_deref(),
@@ -1003,7 +1020,16 @@ fn read_text_path_edit_all_preserves_computed_source_and_properties(app: &mut Te
 fn read_text_path_cannot_be_its_own_destination(app: &mut TestAppContext) {
     let (studio, cx) = read_text_window(app);
     mount(&studio, cx, &read_text_path_fixture(None), Locale::En);
+    let before = snapshot(&studio, cx);
     open_read_text_add(&studio, cx);
+    focus(&studio, cx, |form, c| {
+        read_text_row(form, "path")
+            .literal()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.simulate_input("  opaque/draft.txt  ");
+    frame(cx);
     choose_read_text(&studio, cx, "text");
     assert_eq!(
         read_text_selected(&studio, cx, "text").as_deref(),
@@ -1024,8 +1050,88 @@ fn read_text_path_cannot_be_its_own_destination(app: &mut TestAppContext) {
         read_text_selected(&studio, cx, "path").as_deref(),
         Some("text_b")
     );
-    assert_ne!(
+    assert_eq!(
         read_text_selected(&studio, cx, "text").as_deref(),
+        Some("later")
+    );
+    choose_read_text(&studio, cx, "path");
+    studio.read_with(cx, |s, c| {
+        let path = read_text_row(form(s), "path");
+        assert_eq!(
+            path.literal().unwrap().read(c).value(),
+            "  opaque/draft.txt  "
+        );
+    });
+    assert_eq!(snapshot(&studio, cx), before);
+    for _ in 0..3 {
+        choose_read_text(&studio, cx, "path");
+    }
+    commit(&studio, cx, "Add Read Text");
+    let (inserted, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(inserted["body"][2]["inputs"]["path"], from("text_b"));
+    assert_eq!(inserted["body"][2]["outputs"]["text"], "later");
+    assert!(!cx.did_prompt_for_paths());
+}
+
+#[gpui::test]
+fn read_text_path_edit_all_can_swap_staged_source_and_destination(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    mount(
+        &studio,
+        cx,
+        &read_text_path_fixture(Some(from("text_a"))),
+        Locale::En,
+    );
+    let before = snapshot(&studio, cx);
+    open(&studio, cx);
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(read_text_selected(&studio, cx, "path"), None);
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("path_in")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_a")
+    );
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("later")
+    );
+    choose_read_text(&studio, cx, "path");
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
         Some("text_b")
+    );
+    choose_read_text(&studio, cx, "text");
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_a")
+    );
+    assert_eq!(snapshot(&studio, cx), before);
+    commit(&studio, cx, "Edit Read Text");
+    let (changed, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1 + 1);
+    assert_eq!(changed["body"][2]["inputs"]["path"], from("text_b"));
+    assert_eq!(changed["body"][2]["outputs"]["text"], "text_a");
+
+    cx.simulate_keystrokes("ctrl-z");
+    frame(cx);
+    let (undone, depth) = snapshot(&studio, cx);
+    assert_eq!(depth, before.1);
+    assert_eq!(undone["body"], before.0["body"]);
+    mount(&studio, cx, &changed, Locale::En);
+    open(&studio, cx);
+    assert_eq!(
+        read_text_selected(&studio, cx, "path").as_deref(),
+        Some("text_b")
+    );
+    assert_eq!(
+        read_text_selected(&studio, cx, "text").as_deref(),
+        Some("text_a")
     );
 }

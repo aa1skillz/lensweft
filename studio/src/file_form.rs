@@ -1246,8 +1246,7 @@ fn read_text_saved_encoding_field(entry: &Entry, field: &Field) -> bool {
             .any(|canonical| std::ptr::eq(canonical, field))
 }
 
-// This is the existing writable Text destination, not a FilePath or an input.
-fn read_text_saved_destination_field(entry: &Entry, field: &Field) -> bool {
+fn read_text_destination_field(entry: &Entry, field: &Field) -> bool {
     (entry.id, entry.version) == ("file.read_text", 1)
         && field.role == FieldRole::Output
         && field.key == "text"
@@ -3139,6 +3138,22 @@ impl BindingForm {
             .flatten()
     }
 
+    fn read_text_other_choice(&self, index: usize) -> Option<&Id> {
+        let field = self.rows.get(index)?.field;
+        let counterpart = if prior_text_picker::read_text_path(self.entry, field) {
+            read_text_destination_field
+        } else if read_text_destination_field(self.entry, field) {
+            prior_text_picker::read_text_path
+        } else {
+            return None;
+        };
+        let other = self
+            .rows
+            .iter()
+            .find(|row| counterpart(self.entry, row.field))?;
+        other.selected().map(|(id, _)| id)
+    }
+
     fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
         self.control_reveal(focus, None, px(0.))
     }
@@ -4989,7 +5004,8 @@ impl BindingForm {
             || file_list_insert
             || unzip_insert
             || mkdir_insert
-            || browser_insert)
+            || browser_insert
+            || prior_text_picker::read_text(self.entry))
             && self
                 .inert_insert_pin
                 .as_ref()
@@ -5235,7 +5251,7 @@ impl BindingForm {
                 || split_parts_capacity
                 || legacy_path_capacity
                 || read_text_saved_encoding_field(self.entry, row.field)
-                || read_text_saved_destination_field(self.entry, row.field)
+                || read_text_destination_field(self.entry, row.field)
             {
                 let result = if replacement_capacity {
                     draft.set_replace_binding_with_diagnostic(
@@ -5385,6 +5401,17 @@ impl BindingForm {
             .flatten()
             .map(|[_, values, _]| values);
         for (index, row) in self.rows.iter().enumerate() {
+            if prior_text_picker::read_text_path(self.entry, row.field)
+                && row
+                    .selected()
+                    .is_some_and(|(path, _)| self.read_text_other_choice(index) == Some(path))
+            {
+                self.focus_refused_row(index, window, cx);
+                return Err(locale.label(Msg::Source(
+                    "Choose different data items for the path and the destination.",
+                    "Chọn mục dữ liệu khác nhau cho đường dẫn và đích.",
+                )));
+            }
             if let Some(destination) = self.saved_text_destination(row)
                 && row
                     .selected()
@@ -6918,6 +6945,7 @@ impl Studio {
         let inert_insert_pin = (entry.typed_pure_form()
             || saved_all
             || prior_text_insert
+            || prior_text_picker::read_text(entry)
             || date_add_fields.is_some()
             || date_format_fields.is_some()
             || parse_insert.is_some()
@@ -7197,7 +7225,7 @@ impl Studio {
                     } else {lensweft_editor::PriorTextTarget::Insert(&picker.target.slot)};
                     row.configure_pure(draft,target,entry,current,(theme,locale),cx);
                 }
-                row.offer_computed_paths(draft, &picker.target.slot, entry, current, &names, locale);
+                row.offer_computed_paths(draft, &picker.target.slot, entry, current, mode, locale);
                 let earlier = if current.is_some() && prior_text_picker::source(entry, f) {
                     prior_text_picker::saved_outputs(draft, entry, f, batch).ok()
                 } else if prior_text_insert && prior_text_picker::source(entry, f) {
@@ -7816,7 +7844,10 @@ impl Studio {
         }
         let loses_text_reference = current.is_some_and(|saved| {
             rows.iter()
-                .filter(|row| prior_text_picker::operand(entry, row.field))
+                .filter(|row| {
+                    prior_text_picker::operand(entry, row.field)
+                        || prior_text_picker::read_text_path(entry, row.field)
+                })
                 .filter(|row| mixed_text_inputs.is_none() || row.text_modes.is_none())
                 .any(|row| {
                     matches!(saved.inputs.get(row.field.key), Some(Input::Variable(id))
@@ -8211,6 +8242,7 @@ impl Studio {
         let pinned_insert_choice = saved_parse_json_all
             || form.entry.typed_pure_form()
             || prior_text_mode
+            || prior_text_picker::read_text(form.entry)
             || transfer_insert
             || mkdir_insert
             || (form.entry.file_info_insert() && form.insertion_rows())
@@ -8299,6 +8331,7 @@ impl Studio {
             .get(index)
             .and_then(|row| form.saved_text_destination(row))
             .cloned();
+        let other_read_text_choice = form.read_text_other_choice(index).cloned();
         let Some(row) = form.rows.get_mut(index) else {
             return;
         };
@@ -8367,7 +8400,14 @@ impl Studio {
         } else {
             row.choices.len()
         };
-        row.index = if !row.options.is_empty()
+        row.index = if let Some(other) = other_read_text_choice.as_ref() {
+            // Keep the unfiltered indices stable while the other row changes.
+            let first = usize::from(row.field.role == FieldRole::Output);
+            (row.index + 1..=choices)
+                .chain(first..=row.index)
+                .find(|&i| i == 0 || &row.choices[i - 1].0 != other)
+                .unwrap_or(row.index)
+        } else if !row.options.is_empty()
             && let Some(option) = CsvReadOption::exact(row.field)
         {
             if let Some(visit) = &mut form.csv_check {
@@ -10136,6 +10176,12 @@ impl Studio {
                     button(theme, choice_id)
                         .when(log_message_field(form.entry).is_some(), |button| {
                             button.debug_selector(|| "log-message-choice".into())
+                        })
+                        .when(prior_text_picker::read_text_path(form.entry, row.field), |button| {
+                            button.debug_selector(|| "read-text-path-choice".into())
+                        })
+                        .when(read_text_destination_field(form.entry, row.field), |button| {
+                            button.debug_selector(|| "read-text-destination-choice".into())
                         })
                         .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
