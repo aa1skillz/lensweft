@@ -217,8 +217,14 @@ fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
     open_variables(cx);
 
     assert!(cx.debug_bounds("define-columns-local_rows").is_some());
-    keys(cx, "alt-t home space");
+    keys(cx, "alt-t home space alt-l");
     cx.simulate_input("Staged declaration");
+    studio.read_with(cx, |s, c| {
+        assert_eq!(
+            s.variables.as_ref().unwrap().name.read(c).value(),
+            "Staged declaration"
+        );
+    });
     keys(cx, "alt-i");
     assert!(cx.debug_bounds("define-columns-input_rows").is_some());
     keys(cx, "alt-o");
