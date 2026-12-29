@@ -5,6 +5,11 @@ use gpui::AccessibleAction;
 use lensweft_editor::{BrowserLocator, TargetRef};
 use std::cell::Cell;
 
+#[path = "browser_target_reuse.rs"]
+mod reuse;
+
+pub(super) use reuse::supported as supports_wait_target_reuse;
+
 const FIND_BY: Msg = Msg::Source("Find by", "Tìm theo");
 const ORIGIN: Msg = Msg::Source("HTTPS origin", "Nguồn HTTPS");
 const TAB: Msg = Msg::Source("Tab ID", "ID tab");
@@ -68,12 +73,44 @@ pub(super) struct BrowserTargetDraft {
     cursor: Cell<Option<LocatorKind>>,
     scope_focus: FocusHandle,
     scope_expanded: Cell<Option<bool>>,
+    reuse: Option<reuse::Reuse>,
     _watches: Vec<gpui::Subscription>,
 }
 
 pub(super) struct BrowserTargetHeld {
     kind: LocatorKind,
     values: [String; 7],
+}
+
+impl BrowserTargetHeld {
+    fn from_target(target: Option<&TargetRef>) -> Self {
+        let mut values = <[String; 7]>::default();
+        let kind = if let Some(target) = target {
+            values[0].clone_from(&target.origin);
+            values[1].clone_from(&target.tab);
+            if let Some(frame) = &target.frame {
+                values[2].clone_from(frame);
+            }
+            match &target.locator {
+                BrowserLocator::TestId(value) => {
+                    values[4].clone_from(value);
+                    LocatorKind::TestId
+                }
+                BrowserLocator::Text(text) => {
+                    values[3].clone_from(text);
+                    LocatorKind::Text
+                }
+                BrowserLocator::RoleName { role, name } => {
+                    values[5].clone_from(role);
+                    values[6].clone_from(name);
+                    LocatorKind::RoleName
+                }
+            }
+        } else {
+            LocatorKind::TestId
+        };
+        Self { kind, values }
+    }
 }
 
 impl BrowserTargetDraft {
@@ -87,16 +124,10 @@ impl BrowserTargetDraft {
             Some(Input::TargetRef(target)) => Some(target),
             _ => None,
         };
-        let (kind, value, text, role, name) = match target.map(|target| &target.locator) {
-            Some(BrowserLocator::TestId(value)) => {
-                (LocatorKind::TestId, value.as_str(), "", "", "")
-            }
-            Some(BrowserLocator::Text(text)) => (LocatorKind::Text, "", text.as_str(), "", ""),
-            Some(BrowserLocator::RoleName { role, name }) => {
-                (LocatorKind::RoleName, "", "", role.as_str(), name.as_str())
-            }
-            None => (LocatorKind::TestId, "", "", "", ""),
-        };
+        let BrowserTargetHeld {
+            kind,
+            values: [origin, tab, frame, text, value, role, name],
+        } = BrowserTargetHeld::from_target(target);
         let mut field = |value: &str, label: Msg, placeholder: Msg| {
             cx.new(|cx| {
                 TextInput::new(theme, locale.label(placeholder), locale.label(label), cx)
@@ -106,40 +137,31 @@ impl BrowserTargetDraft {
         };
         let mut draft = Self {
             origin: field(
-                target.map_or("", |target| &target.origin),
+                &origin,
                 ORIGIN,
                 Msg::Source("https://example.com", "https://example.com"),
             ),
-            tab: field(
-                target.map_or("", |target| &target.tab),
-                TAB,
-                Msg::Source("e.g. main_tab", "VD main_tab"),
-            ),
-            frame: field(
-                target
-                    .and_then(|target| target.frame.as_deref())
-                    .unwrap_or(""),
-                FRAME,
-                TOP_LEVEL,
-            ),
+            tab: field(&tab, TAB, Msg::Source("e.g. main_tab", "VD main_tab")),
+            frame: field(&frame, FRAME, TOP_LEVEL),
             kind: Cell::new(kind),
             text: field(
-                text,
+                &text,
                 TEXT,
                 Msg::Source("e.g. Invoice status", "VD Trạng thái hóa đơn"),
             ),
             value: field(
-                value,
+                &value,
                 TEST_ID,
                 Msg::Source("e.g. invoice-status", "VD invoice-status"),
             ),
-            role: field(role, ROLE, Msg::Source("e.g. button", "VD button")),
-            name: field(name, NAME, Msg::Source("Exact name", "Tên chính xác")),
+            role: field(&role, ROLE, Msg::Source("e.g. button", "VD button")),
+            name: field(&name, NAME, Msg::Source("Exact name", "Tên chính xác")),
             strategy: cx.focus_handle().tab_stop(true),
             menu_focus: cx.focus_handle(),
             cursor: Cell::new(None),
             scope_focus: cx.focus_handle().tab_stop(true),
             scope_expanded: Cell::new(Some(true)),
+            reuse: None,
             _watches: Vec::new(),
         };
         draft._watches = draft
@@ -148,6 +170,14 @@ impl BrowserTargetDraft {
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
             .collect();
         draft
+    }
+
+    pub(super) fn enable_wait_reuse(
+        &mut self,
+        slot: Option<lensweft_editor::InsertionSlot>,
+        cx: &App,
+    ) {
+        self.reuse = Some(reuse::Reuse::new(slot, cx));
     }
 
     pub(super) fn all_inputs(&self) -> [&Entity<TextInput>; 7] {
@@ -195,7 +225,10 @@ impl BrowserTargetDraft {
             input.update(cx, |input, cx| input.restore_value(text, w, cx));
         }
         self.kind.set(held.kind);
-        self.cursor.set(None);
+        self.close_strategy(w, cx);
+        if let Some(reuse) = &self.reuse {
+            reuse.reset(w, cx);
+        }
         self.summarize_scope();
     }
 
@@ -229,7 +262,10 @@ impl BrowserTargetDraft {
     }
 
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
-        std::iter::once(self.strategy_focus().clone())
+        self.reuse
+            .iter()
+            .map(|reuse| reuse.active_focus().clone())
+            .chain(std::iter::once(self.strategy_focus().clone()))
             .chain(
                 self.match_inputs()
                     .into_iter()
@@ -384,6 +420,11 @@ impl BrowserTargetDraft {
             .flex_col()
             .min_w_0()
             .gap_2()
+            .children(
+                self.reuse
+                    .as_ref()
+                    .map(|reuse| reuse.render(form, index, parts, locale, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -690,6 +731,10 @@ impl Studio {
                 .get()
                 .is_some()
                 .then_some((index, &target.strategy))
+                .or_else(|| {
+                    let reuse = target.reuse.as_ref()?;
+                    reuse.is_open().then_some((index, &reuse.trigger))
+                })
         })
     }
 
@@ -715,11 +760,21 @@ impl Studio {
         else {
             return false;
         };
-        if &target.strategy != focus || form.composing(cx) || !target.close_strategy(window, cx) {
+        if form.composing(cx) {
             return false;
         }
-        cx.notify();
-        true
+        let closed = if &target.strategy == focus {
+            target.close_strategy(window, cx)
+        } else {
+            target
+                .reuse
+                .as_ref()
+                .is_some_and(|reuse| &reuse.trigger == focus && reuse.close(window, cx))
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
     }
 
     fn current_browser_target(&self, index: usize) -> Option<(&BindingForm, &BrowserTargetDraft)> {
@@ -794,6 +849,9 @@ impl Studio {
                 target.cursor.set(next);
             }
             if current.is_none() {
+                if let Some(reuse) = &target.reuse {
+                    reuse.close(window, cx);
+                }
                 let active = target.strategy_focus();
                 window.focus(active, cx);
                 form.reveal_control.replace(Some(ControlRevealRequest {

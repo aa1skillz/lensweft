@@ -7,7 +7,7 @@ pub(super) fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-pub(super) fn click(cx: &mut VisualTestContext, selector: &str) {
+pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));

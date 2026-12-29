@@ -7027,7 +7027,7 @@ impl Studio {
             && entry.factory_insert_only())
         .then(crate::catalog::date_parse_v1_fields)
         .flatten();
-        let Some(rows): Option<Vec<_>> = fields
+        let Some(mut rows): Option<Vec<_>> = fields
             .into_iter()
             .map(|f| {
                 if saved_set_variable_destination::field_for_entry(entry).is_some() {
@@ -7946,8 +7946,15 @@ impl Studio {
         };
         let wait_display_units =
             wait_duration_units::Visit::new(entry, mode, &rows, cx).map(Box::new);
-        if matches!(mode, FormMode::All) {
-            for target in rows.iter().filter_map(|row| row.browser_target.as_ref()) {
+        let can_reuse_wait = !batch && browser_target::supports_wait_target_reuse(entry);
+        for target in rows
+            .iter_mut()
+            .filter_map(|row| row.browser_target.as_mut())
+        {
+            if can_reuse_wait {
+                target.enable_wait_reuse(edit.is_none().then(|| picker.target.slot.clone()), cx);
+            }
+            if matches!(mode, FormMode::All) {
                 target.summarize_scope();
             }
         }
@@ -9818,9 +9825,25 @@ impl Studio {
                     )
                 })
                 .when(!form.editing() || form.rows.len() > 1, |line| {
-                    let heading = field_anatomy::heading(
-                        i, row.field, name, display_name, locale, theme,
-                    );
+                    let heading = if browser_target::supports_wait_target_reuse(form.entry) {
+                        field_anatomy::property_heading(
+                            i, row.field, name, display_name != name, locale, theme,
+                            ("r4-field-heading", i).into(), true,
+                        )
+                        .debug_selector(move || format!("r4-field-heading-{i}"))
+                        .when(row.field.required, |heading| {
+                            heading.child(
+                                div()
+                                    .debug_selector(move || format!("r4-field-required-{i}"))
+                                    .flex_none()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.danger))
+                                    .child("*"),
+                            )
+                        })
+                    } else {
+                        field_anatomy::heading(i, row.field, name, display_name, locale, theme)
+                    };
                     self.reset_by_key(form, i, line, cx)
                         .child(self.changed_heading(form, i, heading, theme, cx))
                 })
