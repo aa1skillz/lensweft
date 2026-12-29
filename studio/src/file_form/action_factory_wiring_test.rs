@@ -32679,6 +32679,16 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     let a11y = |cx: &mut VisualTestContext| {
         cx.update(|w, _| serde_json::from_str::<Value>(&w.debug_a11y_tree_json().unwrap()).unwrap())
     };
+    let scope_description = |cx: &mut VisualTestContext| {
+        a11y(cx)["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == "Page scope")
+            .and_then(|node| node["aria"]["description"].as_str())
+            .expect("complete scope summary in the accessibility tree")
+            .to_owned()
+    };
     let refocus_strategy = |cx: &mut VisualTestContext| {
         studio.update_in(cx, |s, w, c| {
             w.focus(&strategy, c);
@@ -32693,6 +32703,8 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     };
     let before_reset = snapshot(&studio, cx);
     assert!(cx.debug_bounds("browser-target-origin").is_none());
+    assert!(cx.debug_bounds("browser-target-scope-details").is_some());
+    assert!(scope_description(cx).ends_with("Tab ID main_tab. Frame ID details_frame."));
     click(cx, "browser-target-scope-disclosure");
     assert!(cx.debug_bounds("browser-target-origin").is_some());
     browser_type(&studio, cx, &timeout, "1200");
@@ -32704,6 +32716,13 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     ] {
         browser_type(&studio, cx, &target[control], value);
     }
+    refocus_strategy(cx);
+    click(cx, "browser-target-scope-disclosure");
+    assert!(cx.debug_bounds("browser-target-origin").is_none());
+    assert_eq!(
+        scope_description(cx),
+        "HTTPS origin https://other.invalid. Tab ID other_tab. Frame ID other_frame."
+    );
     pick(cx, "space down");
     let tree = a11y(cx);
     let nodes = tree["nodes"].as_object().unwrap();
@@ -32723,6 +32742,9 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     cx.run_until_parked();
     assert!(cx.debug_bounds("browser-target-options").is_none());
     assert!(cx.debug_bounds("browser-target-test-id").is_some());
+    pick(cx, "space tab");
+    assert!(cx.debug_bounds("browser-target-options").is_none());
+    assert!(cx.update(|w, c| target[4].focus_handle(c).is_focused(w)));
 
     pick(cx, "space end enter");
     assert!(cx.debug_bounds("browser-target-text").is_some());
@@ -32774,10 +32796,14 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     assert_eq!(snapshot(&studio, cx), before_reset);
     assert!(cx.debug_bounds("browser-target-origin").is_none());
     assert!(cx.debug_bounds("browser-target-test-id").is_some());
+    assert!(scope_description(cx).ends_with("Tab ID main_tab. Frame ID details_frame."));
 
     browser_type(&studio, cx, &timeout, "1000");
     pick(cx, "space end enter");
     browser_type(&studio, cx, &target[3], &"x".repeat(257));
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| assert!(s.picker.is_some()));
+    assert_eq!(snapshot(&studio, cx), before_reset);
     pick(cx, "space home enter");
     click(cx, "commit-insert");
     assert_browser_wait(&studio, cx, &initial);

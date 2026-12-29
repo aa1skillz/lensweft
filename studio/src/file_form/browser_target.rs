@@ -8,6 +8,7 @@ use std::cell::Cell;
 const FIND_BY: Msg = Msg::Source("Find by", "Tìm theo");
 const ORIGIN: Msg = Msg::Source("HTTPS origin", "Nguồn HTTPS");
 const TAB: Msg = Msg::Source("Tab ID", "ID tab");
+const FRAME_ID: Msg = Msg::Source("Frame ID", "ID frame");
 const FRAME: Msg = Msg::Source("Frame ID (optional)", "ID frame (tùy chọn)");
 const TEST_ID: Msg = Msg::Source("Test ID value", "Giá trị Test ID");
 const TEXT: Msg = Msg::Source("Exact text", "Văn bản chính xác");
@@ -63,6 +64,7 @@ pub(super) struct BrowserTargetDraft {
     role: Entity<TextInput>,
     name: Entity<TextInput>,
     pub(super) strategy: FocusHandle,
+    menu_focus: FocusHandle,
     cursor: Cell<Option<LocatorKind>>,
     scope_focus: FocusHandle,
     scope_expanded: Cell<Option<bool>>,
@@ -134,6 +136,7 @@ impl BrowserTargetDraft {
             role: field(role, ROLE, Msg::Source("e.g. button", "VD button")),
             name: field(name, NAME, Msg::Source("Exact name", "Tên chính xác")),
             strategy: cx.focus_handle().tab_stop(true),
+            menu_focus: cx.focus_handle(),
             cursor: Cell::new(None),
             scope_focus: cx.focus_handle().tab_stop(true),
             scope_expanded: Cell::new(Some(true)),
@@ -207,8 +210,16 @@ impl BrowserTargetDraft {
         }
     }
 
+    fn strategy_focus(&self) -> &FocusHandle {
+        if self.cursor.get().is_some() {
+            &self.menu_focus
+        } else {
+            &self.strategy
+        }
+    }
+
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
-        std::iter::once(self.strategy.clone())
+        std::iter::once(self.strategy_focus().clone())
             .chain(
                 self.match_inputs()
                     .into_iter()
@@ -437,9 +448,16 @@ impl BrowserTargetDraft {
         cx: &Context<Studio>,
     ) -> Div {
         const SELECTOR: &str = "browser-target-scope-disclosure";
-        let (origin, _, _) = self.read_parts(cx);
+        let (origin, tab, frame) = self.read_parts(cx);
         let label = locale.label(PAGE_SCOPE);
         let origin = origin.to_owned();
+        let scope = if frame.is_empty() {
+            locale.label(TOP_LEVEL).to_owned()
+        } else {
+            format!("{} {frame}", locale.label(FRAME_ID))
+        };
+        let tab = format!("{} {tab}", locale.label(TAB));
+        let description = format!("{} {origin}. {tab}. {scope}.", locale.label(ORIGIN));
         let focus = &self.scope_focus;
         let click = focus.clone();
         let key = focus.clone();
@@ -453,8 +471,24 @@ impl BrowserTargetDraft {
             .track_focus(focus)
             .when(!expanded, |control| {
                 control
-                    .aria_description(origin.clone())
-                    .child(parts.caption(origin).min_w_0().truncate())
+                    .aria_description(description.clone())
+                    .tooltip(commands::tip(parts.theme, &description))
+                    .child(
+                        div()
+                            .debug_selector(|| "browser-target-scope-details".into())
+                            .flex()
+                            .flex_wrap()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_x_2()
+                            .child(parts.caption(origin).min_w_0().truncate())
+                            .child(
+                                parts
+                                    .caption(format!("{tab} · {scope}"))
+                                    .min_w_0()
+                                    .truncate(),
+                            ),
+                    )
             })
             .key_context("ActivateChoice")
             .on_click(cx.listener(move |s, _, w, c| {
@@ -512,17 +546,6 @@ impl BrowserTargetDraft {
             .debug_selector(|| SELECT.into())
             .h(px(36.))
             .track_focus(focus)
-            .capture_key_down(cx.listener(move |studio, event, w, c| {
-                studio.browser_strategy_key(index, &keyboard, event, w, c);
-            }))
-            .on_action(cx.listener(move |s, _: &Tab, w, c| {
-                s.set_browser_strategy(index, &tab_out, StrategyAction::Close, w, c);
-                c.propagate();
-            }))
-            .on_action(cx.listener(move |s, _: &BackTab, w, c| {
-                s.set_browser_strategy(index, &backtab_out, StrategyAction::Close, w, c);
-                c.propagate();
-            }))
             .on_click(cx.listener(move |s, _, w, c| {
                 s.set_browser_strategy(index, &click, StrategyAction::Toggle, w, c);
             }))
@@ -542,7 +565,18 @@ impl BrowserTargetDraft {
             .flex_col()
             .gap_1()
             .min_w_0()
-            .children(form.control_reveal(focus, None, px(4.)))
+            .children(form.control_reveal(self.strategy_focus(), None, px(4.)))
+            .capture_key_down(cx.listener(move |s, event, w, c| {
+                s.browser_strategy_key(index, &keyboard, event, w, c);
+            }))
+            .on_action(cx.listener(move |s, _: &Tab, w, c| {
+                s.set_browser_strategy(index, &tab_out, StrategyAction::Close, w, c);
+                c.propagate();
+            }))
+            .on_action(cx.listener(move |s, _: &BackTab, w, c| {
+                s.set_browser_strategy(index, &backtab_out, StrategyAction::Close, w, c);
+                c.propagate();
+            }))
             .child(div().text_size(px(metrics::CAPTION)).child(label))
             .child(trigger)
             .when_some(cursor, |group, current| {
@@ -550,6 +584,8 @@ impl BrowserTargetDraft {
                     parts
                         .surface("browser-target-options", Surface::Menu, label)
                         .role(Role::ListBox)
+                        .track_focus(&self.menu_focus)
+                        .occlude()
                         .aria_size_of_set(LocatorKind::ALL.len())
                         .debug_selector(|| "browser-target-options".into())
                         .flex()
@@ -680,16 +716,17 @@ impl Studio {
             }
             _ => return,
         };
-        if !matches!(action, StrategyAction::Close) {
-            window.focus(focus, cx);
-        }
         if current != next {
             target.cursor.set(next);
-            if next.is_some() && current.is_none() {
-                form.reveal_control.replace(Some(ControlRevealRequest {
-                    focus: focus.clone(),
-                    token: Rc::new(()),
-                }));
+            if current.is_none() || next.is_none() {
+                let active = target.strategy_focus();
+                window.focus(active, cx);
+                if next.is_some() {
+                    form.reveal_control.replace(Some(ControlRevealRequest {
+                        focus: active.clone(),
+                        token: Rc::new(()),
+                    }));
+                }
             }
             cx.notify();
         }
@@ -703,13 +740,13 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !focus.is_focused(window) || event.keystroke.modifiers != gpui::Modifiers::default() {
+        if event.keystroke.modifiers != gpui::Modifiers::default() {
             return;
         }
         let Some((_, target)) = self.current_browser_target(index) else {
             return;
         };
-        if target.strategy != *focus || !focus.is_rendered(window) {
+        if target.strategy != *focus || !target.strategy_focus().is_focused(window) {
             return;
         }
         let key = event.keystroke.key.as_str();
