@@ -1,6 +1,7 @@
-//! Narrow Runtime V1 authoring admission for prior-produced values.
-//! Not a runtime executor, general variable mode, or capability grant.
+//! Definite-assignment admission for prior-produced values in the Editor.
+//! Runtime V1 checks execution eligibility separately.
 use super::subflow::{publish_call, Walk};
+use super::workflow::browser;
 use super::{
     all_nodes, Action, Binding, Branch, BranchStep, Change, Command, EditError, EditorSession, Id,
     IfV2Condition, IfV2Target, Input, InsertionSlot, Node, RowCell, Scalar, Scope, Variable,
@@ -960,6 +961,17 @@ fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
         })
 }
 
+fn browser_output_type(action: &super::CatalogAction, key: &str) -> Option<Scalar> {
+    let ty = match (action.id, action.version, key) {
+        (browser::GET_TEXT_ID, browser::VERSION, "text") => Scalar::Text,
+        (browser::EXTRACT_TABLE_ID, browser::VERSION, "table") => Scalar::DataTable,
+        _ => return None,
+    };
+    // The Editor separately validates Browser bindings and session lifecycle.
+    // The exact profile establishes only these data outputs for authoring.
+    browser::is_profile(action.id, action.version).then_some(ty)
+}
+
 fn scalar_set_value(action: &str, version: u32, key: &str) -> bool {
     (action, version, key)
         == (
@@ -1192,6 +1204,7 @@ pub(super) fn publish_outputs<'a>(
             Some(Scalar::Text)
         } else {
             structured_producer_type(action.id, action.version, key)
+                .or_else(|| browser_output_type(action, key))
         };
         let typed_destination = document
             .variables
