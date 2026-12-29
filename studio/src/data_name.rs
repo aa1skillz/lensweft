@@ -17,12 +17,17 @@ const KINDS: [Scalar; 6] = [
     Scalar::List,
 ];
 
+const TYPE_ROW_HEIGHT: f32 = 28.;
+const COMPACT_TYPE_ROWS: usize = 4;
+
 /// The three focus groups are also the immediate children of the vertical scroller.
 struct NewValueRows {
     scroll: ScrollHandle,
     groups: [FocusHandle; 3],
     _reveal: [Subscription; 3],
     _dismiss: Subscription,
+    name_at_rest: Rc<Cell<bool>>,
+    _name_preview: [Subscription; 2],
     type_focus: FocusHandle,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
@@ -30,7 +35,7 @@ struct NewValueRows {
 }
 
 impl NewValueRows {
-    fn new(window: &mut Window, cx: &mut Context<Studio>) -> Self {
+    fn new(name: &FocusHandle, window: &mut Window, cx: &mut Context<Studio>) -> Self {
         let scroll = ScrollHandle::new();
         let groups = std::array::from_fn(|_| cx.focus_handle());
         let reveal = std::array::from_fn(|row| {
@@ -48,16 +53,35 @@ impl NewValueRows {
                 cx.notify();
             }
         });
+        let name_at_rest = Rc::new(Cell::new(false));
+        let focus_state = name_at_rest.clone();
+        let focused = cx.on_focus_in(name, window, move |_, _, cx| {
+            focus_state.set(false);
+            cx.notify();
+        });
+        let focus_state = name_at_rest.clone();
+        let blurred = cx.on_focus_out(name, window, move |_, _, _, cx| {
+            focus_state.set(true);
+            cx.notify();
+        });
         Self {
             scroll,
             groups,
             _reveal: reveal,
             _dismiss: dismiss,
+            name_at_rest,
+            _name_preview: [focused, blurred],
             type_focus: cx.focus_handle().tab_stop(true),
             menu_focus,
             menu_scroll: ScrollHandle::new(),
             cursor: None,
         }
+    }
+
+    fn reveal_type_option(&self, index: usize) {
+        // Keep the compact list aligned to whole rows as focus moves.
+        self.menu_scroll
+            .scroll_to_top_of_item(index.saturating_sub(COMPACT_TYPE_ROWS - 1));
     }
 }
 
@@ -152,7 +176,7 @@ impl Studio {
         });
         let typed = cx.observe(&input, |_, _, cx| cx.notify());
         window.focus(&focus, cx);
-        let rows = old.is_none().then(|| NewValueRows::new(window, cx));
+        let rows = old.is_none().then(|| NewValueRows::new(&focus, window, cx));
         let stop = || cx.focus_handle().tab_stop(true);
         let naming = Naming {
             pin,
@@ -308,6 +332,35 @@ impl Studio {
     /// The field with Enter and Escape, and below it what was wrong.
     fn data_name_field(&self, naming: &Naming, theme: Theme, cx: &Context<Self>) -> Div {
         let wrong = naming.refusal(cx).map(|words| self.locale.label(words));
+        let input = naming.input.read(cx);
+        let preview = naming
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.name_at_rest.get())
+            && !input.is_composing()
+            && !input.value().is_empty();
+        let editor = div()
+            .id("data-name-editor")
+            .debug_selector(|| "data-name".into())
+            .relative()
+            .child(naming.input.clone())
+            .when(preview, |editor| {
+                // The native editor continues to own the unabridged value, AX
+                // node, pointer input and selection. This layer only paints.
+                editor.tooltip(commands::tip(theme, input.value())).child(
+                    div()
+                        .debug_selector(|| "data-name-preview".into())
+                        .absolute()
+                        .inset(px(1.))
+                        .rounded(px(metrics::CONTROL_RADIUS - 1.))
+                        .bg(rgb(theme.workspace))
+                        .flex()
+                        .items_center()
+                        .px(px(11.))
+                        .line_height(px(metrics::BODY_LINE))
+                        .child(div().min_w_0().truncate().child(input.value().to_owned())),
+                )
+            });
         div()
             .flex_1()
             .min_w_0()
@@ -316,11 +369,7 @@ impl Studio {
             .on_action(cx.listener(|s, _: &Dismiss, w, c| {
                 s.leave_data_name(w, c);
             }))
-            .child(
-                div()
-                    .debug_selector(|| "data-name".into())
-                    .child(naming.input.clone()),
-            )
+            .child(editor)
             .children(wrong.map(|words| {
                 div()
                     .id("data-name-wrong")
@@ -359,7 +408,7 @@ impl Studio {
             .position(|&kind| kind == naming.ty)
             .unwrap_or(0);
         rows.cursor = Some(selected);
-        rows.menu_scroll.scroll_to_item(selected);
+        rows.reveal_type_option(selected);
         rows.scroll.scroll_to_item(1);
         window.focus(&rows.menu_focus, cx);
         cx.notify();
@@ -418,7 +467,7 @@ impl Studio {
                     _ => last,
                 };
                 rows.cursor = Some(next);
-                rows.menu_scroll.scroll_to_item(next);
+                rows.reveal_type_option(next);
                 cx.notify();
             }
             _ => return,
@@ -438,11 +487,14 @@ impl Studio {
         let theme = parts.theme;
         let label = say(self.locale, "Type", "Loại");
         let value = view::type_words(naming.ty, self.locale);
-        let visible = if compact && naming.ty == Scalar::List {
-            say(self.locale, "List", "Danh sách")
-        } else {
-            value
+        let visible_type = |kind| {
+            if compact && kind == Scalar::List {
+                say(self.locale, "List", "Danh sách")
+            } else {
+                view::type_words(kind, self.locale)
+            }
         };
+        let visible = visible_type(naming.ty);
         let expand = cx.entity().downgrade();
         let collapse = expand.clone();
         let trigger = parts
@@ -481,12 +533,14 @@ impl Studio {
                         .debug_selector(|| "data-name-type-list".into())
                         .track_focus(&rows.menu_focus)
                         .track_scroll(&rows.menu_scroll)
-                        .max_h(px(if compact { 112. } else { 216. }))
+                        .when(compact, |list| {
+                            list.max_h(px(TYPE_ROW_HEIGHT * COMPACT_TYPE_ROWS as f32))
+                        })
                         .overflow_hidden()
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .p_1()
+                        .px_1()
                         .occlude()
                         .on_mouse_down_out(cx.listener(|s, _, w, c| {
                             s.close_name_types(w, c);
@@ -505,6 +559,7 @@ impl Studio {
                         .children(KINDS.into_iter().enumerate().map(|(index, kind)| {
                             let id = format!("data-kind-{index}");
                             let words = view::type_words(kind, self.locale);
+                            let visible = visible_type(kind);
                             let selected = naming.ty == kind;
                             div()
                                 .id(id.clone())
@@ -518,16 +573,23 @@ impl Studio {
                                 .items_center()
                                 .gap_1()
                                 .px_1()
-                                .py_1()
-                                .min_h(px(28.))
+                                .h(px(TYPE_ROW_HEIGHT))
                                 .rounded(px(metrics::CONTROL_RADIUS))
                                 .when(index == cursor, |row| {
                                     row.aria_active_descendant().bg(rgb(theme.selection))
                                 })
                                 .hover(move |style| style.bg(rgb(theme.hover)))
                                 .cursor_pointer()
-                                .child(div().flex_none().child(library::check(theme, selected)))
-                                .child(div().min_w_0().whitespace_normal().child(words))
+                                .child(
+                                    div()
+                                        .w(px(16.))
+                                        .flex_none()
+                                        .child(library::check(theme, selected)),
+                                )
+                                .child(div().min_w_0().truncate().child(visible))
+                                .when(visible != words, |option| {
+                                    option.tooltip(commands::tip(theme, words))
+                                })
                                 .on_click(cx.listener(move |s, _, w, c| {
                                     s.choose_name_type(kind, w, c);
                                 }))

@@ -965,7 +965,7 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
         );
     }
     assert!(says(cx, view::say(locale, "Use as input", "Làm đầu vào")));
-    check_name_type_accessibility(cx, false);
+    check_name_type_accessibility(cx, locale, false);
     assert!(cx.debug_bounds("data-kind-0").is_none());
     let focus = studio.read_with(cx, |s, c| {
         s.data
@@ -978,29 +978,47 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
             .focus_handle(c)
     });
     cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
-    cx.simulate_input("Delivery date");
+    let typed = view::say(
+        locale,
+        "Delivery date for international customer orders",
+        "Ngày giao hàng cho các đơn hàng quốc tế",
+    );
+    cx.simulate_input(typed);
     let before = named(&studio, cx);
     keys(cx, "tab");
     let type_focus = cx.update(|w, c| w.focused(c).unwrap());
     assert_ne!(focus, type_focus);
+    assert!(cx.debug_bounds("data-name-preview").is_some());
+    assert!(says(cx, typed));
     keys(cx, "down");
     let list = cx.debug_bounds("data-name-type-list").unwrap();
     assert_eq!(fields.intersect(&list), list, "{extent:?} {locale:?}");
-    check_name_type_accessibility(cx, true);
+    check_name_type_accessibility(cx, locale, true);
     let first = cx.debug_bounds("data-kind-0").unwrap();
     assert_eq!(list.intersect(&first), first);
     keys(cx, "end");
     let list = cx.debug_bounds("data-name-type-list").unwrap();
     let last = cx.debug_bounds("data-kind-5").unwrap();
     assert_eq!(list.intersect(&last), last);
-    check_name_type_active_option(cx, "data-kind-5");
+    if extent.0 < 1000. {
+        let first_visible = cx.debug_bounds("data-kind-2").unwrap();
+        assert_eq!(list.top(), first_visible.top());
+    }
+    check_name_type_active_option(cx, view::type_words(Scalar::List, locale), false);
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-name-type-list").is_none());
     cx.update(|w, _| assert!(type_focus.is_focused(w)));
 
-    keys(cx, "enter shift-tab");
+    keys(cx, "space");
+    check_name_type_accessibility(cx, locale, true);
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "shift-tab");
     assert!(cx.debug_bounds("data-name-type-list").is_none());
     cx.update(|w, _| assert!(focus.is_focused(w)));
+
+    assert!(cx.debug_bounds("data-name-preview").is_none());
+    keys(cx, "end");
+    cx.simulate_input(" 2027");
 
     keys(cx, "tab enter tab");
     assert!(cx.debug_bounds("data-name-type-list").is_none());
@@ -1025,32 +1043,35 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
     assert!(cx.debug_bounds("data-new-line").is_none());
     assert_eq!(
         named(&studio, cx).last().unwrap(),
-        "Delivery date Text Local"
+        &format!("{typed} 2027 Text Local")
     );
 }
 
-fn check_name_type_accessibility(cx: &mut VisualTestContext, expanded: bool) {
+fn check_name_type_accessibility(cx: &mut VisualTestContext, locale: Locale, expanded: bool) {
     let tree: serde_json::Value =
         cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
     let nodes = tree["nodes"].as_object().unwrap();
-    let choice = nodes
+    let label = view::say(locale, "Type", "Loại");
+    let aria = nodes
         .values()
-        .find(|node| node["element_id"] == "data-name-type-select")
-        .unwrap();
-    let aria = &choice["aria"];
-    assert_eq!(aria["role"], "ComboBox");
+        .map(|node| &node["aria"])
+        .find(|aria| aria["role"] == "ComboBox" && aria["label"] == label)
+        .expect("Type combobox in the mounted accessibility tree");
     assert_eq!(aria["expanded"], expanded);
     let actions = aria["on_action"].as_array().unwrap();
     assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
 }
 
-fn check_name_type_active_option(cx: &mut VisualTestContext, option: &str) {
+fn check_name_type_active_option(cx: &mut VisualTestContext, label: &str, selected: bool) {
     let tree: serde_json::Value =
         cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
-    let active = tree["active_descendant_focus"].as_str().unwrap();
-    let node = &tree["nodes"][active];
-    assert_eq!(node["element_id"], option);
-    assert_eq!(node["aria"]["role"], "ListBoxOption");
+    let active = tree["active_descendant_focus"]
+        .as_str()
+        .expect("active Type option in the mounted accessibility tree");
+    let aria = &tree["nodes"][active]["aria"];
+    assert_eq!(aria["role"], "ListBoxOption");
+    assert_eq!(aria["label"], label);
+    assert_eq!(aria["selected"], selected);
 }
 
 #[gpui::test]
@@ -1114,7 +1135,7 @@ fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mu
     cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
     keys(cx, "tab enter");
     assert!(cx.debug_bounds("data-name-type-list").is_some());
-    check_name_type_active_option(cx, "data-kind-3");
+    check_name_type_active_option(cx, "Date", true);
     keys(cx, "escape");
     click(cx, "lower-results");
     assert!(cx.debug_bounds("data-new-line").is_none());
