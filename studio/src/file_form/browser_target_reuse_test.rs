@@ -265,7 +265,10 @@ fn options(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 
 fn select_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
     studio.update_in(cx, |s, w, c| {
-        s.select_steps(&id(name), false, false);
+        s.document
+            .editable_mut()
+            .unwrap()
+            .select_steps(&id(name), false, false);
         s.show_properties_dock(w, c);
         c.notify();
     });
