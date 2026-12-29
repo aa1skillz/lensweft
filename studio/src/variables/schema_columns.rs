@@ -322,6 +322,7 @@ impl Studio {
     ) {
         let valid = self.variables.as_ref().is_some_and(|form| {
             &form.schema_trigger == painted
+                && form.format_record_review.is_none()
                 && form.schema_columns.is_none()
                 && !form.name.read(cx).is_composing()
                 && self.variable_schema_target(form, index) == Some(table)
@@ -413,10 +414,12 @@ impl Studio {
         let form = self.variables.as_mut().expect("checked Variables");
         form.schema_columns = None;
         self.forget_look();
-        let form = self.variables.as_mut().expect("checked Variables");
+        let form = self.variables.as_ref().expect("checked Variables");
         let parent = form.schema_trigger.clone();
-        let restore = if Rc::ptr_eq(&form.session, &self.document_session) {
+        let restore = if self.variable_schema_target(form, form.selected).is_some() {
             parent.clone()
+        } else if form.scope == Scope::Output {
+            form.list.clone()
         } else {
             form.name.focus_handle(cx)
         };

@@ -1,0 +1,427 @@
+use super::*;
+use gpui::{TestAppContext, VisualTestContext, size};
+use lensweft_editor::workflow::{WorkflowDraft, browser};
+use lensweft_editor::{
+    Action, Bindings, BrowserLocator, EditorSession, Input, Node, TargetRef, WorkflowDocument,
+};
+use std::{fs, path::Path};
+
+fn id(value: &str) -> Id {
+    Id::new(value).unwrap()
+}
+
+fn fixture() -> WorkflowDraft {
+    let session = id("session");
+    let extract = |step, target: &str, table| Node::Action {
+        id: id(step),
+        action: Action::catalog(
+            browser::EXTRACT_TABLE_ID,
+            1,
+            Bindings {
+                inputs: [
+                    ("session".into(), Input::Variable(session.clone())),
+                    (
+                        "target".into(),
+                        Input::TargetRef(
+                            TargetRef::new(
+                                "https://invoice.example.invalid".into(),
+                                "invoice-tab".into(),
+                                None,
+                                BrowserLocator::TestId(target.into()),
+                            )
+                            .unwrap(),
+                        ),
+                    ),
+                ]
+                .into(),
+                outputs: [("table".into(), id(table))].into(),
+            },
+        )
+        .unwrap(),
+    };
+    let nodes = vec![
+        Node::Action {
+            id: id("launch"),
+            action: Action::catalog(
+                browser::LAUNCH_ID,
+                1,
+                Bindings {
+                    inputs: [
+                        ("profile".into(), Input::Text("synthetic".into())),
+                        ("headless".into(), Input::Boolean(true)),
+                    ]
+                    .into(),
+                    outputs: [("session".into(), session.clone())].into(),
+                },
+            )
+            .unwrap(),
+        },
+        extract("extract", "invoice-lines", "invoice_rows"),
+        extract("extract_local", "invoice-summary", "local_rows"),
+        Node::Action {
+            id: id("close"),
+            action: Action::catalog(
+                browser::CLOSE_ID,
+                1,
+                Bindings {
+                    inputs: [("session".into(), Input::Variable(session.clone()))].into(),
+                    outputs: Default::default(),
+                },
+            )
+            .unwrap(),
+        },
+    ];
+    let variables = [
+        (
+            "session",
+            "Browser session",
+            Scalar::BrowserSession,
+            Scope::Local,
+        ),
+        (
+            "invoice_rows",
+            "Invoice rows",
+            Scalar::DataTable,
+            Scope::Output,
+        ),
+        (
+            "sorted_rows",
+            "Sorted rows",
+            Scalar::DataTable,
+            Scope::Output,
+        ),
+        (
+            "local_rows",
+            "Invoice summary",
+            Scalar::DataTable,
+            Scope::Local,
+        ),
+        (
+            "input_rows",
+            "Reference rows",
+            Scalar::DataTable,
+            Scope::Input,
+        ),
+        ("output_text", "Invoice status", Scalar::Text, Scope::Output),
+    ]
+    .map(|(key, name, ty, scope)| Variable {
+        id: id(key),
+        name: name.into(),
+        ty,
+        scope,
+    });
+    let document =
+        WorkflowDocument::with_variables(id("invoice_workflow"), 0, nodes, variables.to_vec())
+            .unwrap();
+    WorkflowDraft::new("Invoice reconciliation", EditorSession::new(document))
+}
+
+fn mount(
+    app: &mut TestAppContext,
+    viewport: (f32, f32),
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(viewport.0), px(viewport.1)));
+    studio.update_in(cx, |s, w, _| {
+        s.library_show_all = true;
+        w.activate_window();
+    });
+    cx.run_until_parked();
+    (studio, cx)
+}
+
+fn open(cx: &mut VisualTestContext, path: &Path) {
+    cx.simulate_keystrokes("ctrl-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+    cx.run_until_parked();
+}
+
+fn open_variables(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("view.variables");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("local-variables").is_some());
+}
+
+fn keys(cx: &mut VisualTestContext, keystrokes: &str) {
+    cx.simulate_keystrokes(keystrokes);
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn state(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Vec<u8>, usize) {
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        (draft.workflow_bytes(), draft.editor().undo_depth())
+    })
+}
+
+fn bind_keys(app: &mut TestAppContext) {
+    app.update(|cx| {
+        super::super::bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+}
+
+fn assert_sort(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    use lensweft_editor::workflow::typed_table::{TypedTableConfig, saved_typed_table};
+
+    studio.read_with(cx, |s, _| {
+        let body = s.document.editable().unwrap().document().body();
+        assert_eq!(body[1].id(), &id("extract"));
+        let Node::Action { action, .. } = &body[2] else {
+            panic!("expected a Sort after Extract Table");
+        };
+        assert_eq!(action.id(), "data.sort");
+        let Action::Catalog(sort) = action else {
+            panic!("expected a Catalog Sort")
+        };
+        assert_eq!(
+            sort.bindings().inputs.get("table"),
+            Some(&Input::Variable(id("invoice_rows")))
+        );
+        assert_eq!(
+            sort.bindings().outputs.get("table"),
+            Some(&id("sorted_rows"))
+        );
+        let Some(TypedTableConfig::Sort(keys)) = saved_typed_table(sort) else {
+            panic!("expected typed Sort keys");
+        };
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].column.saved_name(), Some("Invoice number"));
+    });
+}
+
+#[gpui::test]
+fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
+    use super::super::table_form::presses;
+
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    let saved = dir.path().join("invoice-sorted.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1440., 900.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    open_variables(cx);
+
+    assert!(cx.debug_bounds("define-columns-local_rows").is_some());
+    keys(cx, "alt-t home space alt-l");
+    cx.simulate_input("Staged declaration");
+    studio.read_with(cx, |s, c| {
+        assert_eq!(
+            s.variables.as_ref().unwrap().name.read(c).value(),
+            "Staged declaration"
+        );
+    });
+    keys(cx, "alt-i");
+    assert!(cx.debug_bounds("define-columns-input_rows").is_some());
+    keys(cx, "alt-o");
+    assert!(cx.debug_bounds("define-columns-invoice_rows").is_some());
+    assert!(cx.debug_bounds("define-columns-sorted_rows").is_none());
+    assert!(cx.debug_bounds("variable-lens-2").is_none());
+    assert!(cx.debug_bounds("variable-type-0").is_none());
+    assert!(cx.debug_bounds("add-variable").is_none());
+
+    keys(cx, "down enter");
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
+    keys(cx, "home");
+
+    // A previous Add invocation cannot declare anything from the Output page.
+    studio.update_in(cx, |s, w, c| s.add_variable(w, c));
+    keys(cx, "tab");
+    cx.update(|w, c| {
+        let form = studio.read(c).variables.as_ref().unwrap();
+        assert!(form.schema_trigger.is_focused(w));
+    });
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    keys(cx, "enter");
+    cx.simulate_input("Discarded");
+    keys(cx, "escape");
+    cx.update(|w, c| {
+        let form = studio.read(c).variables.as_ref().unwrap();
+        assert!(form.schema_trigger.is_focused(w));
+    });
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.begin_define_columns(&id("invoice_rows"))
+                .unwrap()
+                .columns
+                .is_empty()
+        );
+    });
+
+    keys(cx, "space");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    keys(cx, "enter");
+    cx.simulate_input("Invoice number");
+    keys(cx, "shift-tab shift-tab enter");
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
+    studio.read_with(cx, |s, _| {
+        let schema = s.begin_define_columns(&id("invoice_rows")).unwrap();
+        assert_eq!(schema.columns.len(), 1);
+        assert_eq!(schema.columns[0].1.caption, "Invoice number");
+        for sibling in ["local_rows", "input_rows"] {
+            assert!(
+                s.begin_define_columns(&id(sibling))
+                    .unwrap()
+                    .columns
+                    .is_empty()
+            );
+        }
+    });
+    keys(cx, "alt-l");
+    cx.update(|w, c| {
+        let form = studio.read(c).variables.as_ref().unwrap();
+        assert_eq!(form.ty, Scalar::Boolean);
+        assert_eq!(form.name.read(c).value(), "Staged declaration");
+        assert!(form.name.focus_handle(c).is_focused(w));
+    });
+    assert!(cx.debug_bounds("define-columns-local_rows").is_some());
+    keys(cx, "alt-i");
+    assert!(cx.debug_bounds("define-columns-input_rows").is_some());
+    keys(cx, "escape");
+    assert_eq!(state(&studio, cx), before);
+
+    keys(cx, "alt-3 alt-3 home down");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.document.editable().unwrap().selected_node().unwrap().id(),
+            &id("extract")
+        );
+    });
+    studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
+    keys(cx, "a");
+    cx.simulate_input("data.sort");
+    cx.run_until_parked();
+    click(cx, "picker-sort-authorized");
+    assert!(cx.debug_bounds("table-form").is_some());
+    studio.read_with(cx, |s, _| {
+        let offered = s.readable_tables(s.picker.as_ref().unwrap());
+        assert_eq!(
+            offered
+                .iter()
+                .map(|(table, _)| table.clone())
+                .collect::<Vec<_>>(),
+            [id("invoice_rows")]
+        );
+    });
+    assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+    presses::first_key(&studio, cx, 0, 0);
+    assert_eq!(state(&studio, cx), before);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let authored = state(&studio, cx);
+    assert_eq!(authored.1, before.1 + 1);
+    assert_sort(&studio, cx);
+
+    keys(cx, "ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert_eq!(fs::read(&saved).unwrap(), authored.0);
+    assert!(cx.simulate_close());
+
+    let (reopened, cx) = mount(app, (1440., 900.));
+    open(cx, &saved);
+    assert_eq!(state(&reopened, cx), (authored.0, 0));
+    assert_sort(&reopened, cx);
+    reopened.read_with(cx, |s, _| assert!(s.tabular_metadata.is_none()));
+    open_variables(cx);
+    keys(cx, "alt-o");
+    assert!(cx.debug_bounds("define-columns-sorted_rows").is_none());
+    click(cx, "define-columns-invoice_rows");
+    assert!(cx.debug_bounds("schema-column-0").is_some());
+    reopened.read_with(cx, |s, _| {
+        let schema = s.begin_define_columns(&id("invoice_rows")).unwrap();
+        assert_eq!(schema.columns.len(), 1);
+        assert_eq!(schema.columns[0].1.caption, "Invoice number");
+    });
+    click(cx, "schema-cancel");
+    assert_sort(&reopened, cx);
+}
+
+#[gpui::test]
+fn output_columns_cancel_and_refuse_stale_same_wire_at_1280(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1280., 720.));
+    studio.update(cx, |s, c| {
+        s.locale = crate::catalog::Locale::Vi;
+        s.apply_theme(true, c);
+    });
+    open(cx, &path);
+    let before = state(&studio, cx);
+    open_variables(cx);
+    click(cx, "variable-output");
+    cx.simulate_resize(size(px(420.), px(570.)));
+    cx.run_until_parked();
+    let dialog = cx.debug_bounds("local-variables").unwrap();
+    for control in [
+        "variable-output",
+        "define-columns-invoice_rows",
+        "cancel-variable",
+    ] {
+        let bounds = cx.debug_bounds(control).unwrap();
+        assert!(
+            dialog.contains(&bounds.origin) && dialog.contains(&bounds.center()),
+            "{control}"
+        );
+        assert!(
+            bounds.right() <= dialog.right() && bounds.bottom() <= dialog.bottom(),
+            "{control}"
+        );
+    }
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    cx.run_until_parked();
+    let trigger = studio.read_with(cx, |s, _| {
+        s.variables.as_ref().unwrap().schema_trigger.clone()
+    });
+    click(cx, "define-columns-invoice_rows");
+    click(cx, "schema-add");
+    cx.simulate_input("Discarded");
+    click(cx, "schema-cancel");
+    assert_eq!(state(&studio, cx), before);
+
+    click(cx, "define-columns-invoice_rows");
+    click(cx, "schema-add");
+    cx.simulate_input("Stale column");
+    let OpenedWorkflow::Editable(same_wire) = decode(&before.0).unwrap() else {
+        panic!("editable invoice fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            crate::model::Document::Editable(Box::new(crate::model::Draft::new(same_wire))),
+            "Same workflow in a new session",
+            w,
+            c,
+        );
+    });
+    cx.run_until_parked();
+    click(cx, "schema-apply");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    studio.read_with(cx, |s, _| assert!(s.tabular_metadata.is_none()));
+    click(cx, "schema-cancel");
+    assert!(cx.debug_bounds("define-columns-invoice_rows").is_none());
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.variables.as_ref().unwrap().list.is_focused(w));
+        s.open_schema_columns(0, &id("invoice_rows"), &trigger, w, c);
+    });
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
+    assert_eq!(state(&studio, cx), before);
+}
