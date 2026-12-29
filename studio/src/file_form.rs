@@ -9411,6 +9411,15 @@ impl Studio {
             && form.saved_all()
             && parse_json_insert_fields(form.entry).is_some()
             && parse_json_insert_literal(form.entry, &form.rows).is_none();
+        let compact_read_text = compact && prior_text_picker::read_text(form.entry);
+        // Leave room for the Path and Encoding editors above the result.
+        // The dialog still caps the scroll viewport on shorter windows.
+        let field_cap = if compact_read_text {
+            px(336.)
+        } else {
+            field_cap
+        };
+        let show_role_headings = grouped && !compact_parse_reference && !compact_read_text;
         // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
             let target = form.edit.as_ref()?;
@@ -9452,8 +9461,8 @@ impl Studio {
             .flex_col()
             .gap_1()
             .px_3()
-            .when(compact, |body| body.py_1())
-            .when(!compact, |body| body.py_2())
+            .when(compact && !compact_read_text, |body| body.py_1())
+            .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
             .child(
                 if let [row] = form.rows.as_slice()
@@ -9840,7 +9849,7 @@ impl Studio {
                         .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
                         .font_weight(FontWeight::SEMIBOLD).child(title))
                 })
-                .when(grouped && !compact_parse_reference, |line| {
+                .when(show_role_headings, |line| {
                     use properties_sections::Kind;
                     let kind = Kind::from_role(&row.field.role);
                     if i != 0 && Kind::from_role(&form.rows[i - 1].field.role) == kind {

@@ -1218,3 +1218,78 @@ fn read_text_path_paste_add_round_trips_tabs(app: &mut TestAppContext) {
 fn read_text_path_paste_edit_all_round_trips_tabs(app: &mut TestAppContext) {
     read_text_path_paste_journey(app, true);
 }
+
+#[gpui::test]
+fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut TestAppContext) {
+    let (studio, cx) = read_text_window(app);
+    let compact = size(px(640.), px(480.));
+    let assert_visible = |cx: &mut VisualTestContext, selector| {
+        let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let field = cx.debug_bounds(selector).unwrap();
+        assert!(
+            field.top() >= aperture.top()
+                && field.bottom() <= aperture.bottom()
+                && field.left() >= aperture.left()
+                && field.right() <= aperture.right(),
+            "{selector} is clipped: field={field:?}, aperture={aperture:?}"
+        );
+    };
+    for locale in [Locale::En, Locale::Vi] {
+        for path in [from("text_a"), lit("FilePath", "report.txt")] {
+            cx.simulate_resize(compact);
+            let mut wire = read_text_path_fixture(Some(path));
+            wire["body"][2]["inputs"]["encoding"] = lit("Text", "utf-8");
+            mount(&studio, cx, &wire, locale);
+            let before = snapshot(&studio, cx);
+            open(&studio, cx);
+
+            for selector in [
+                "r4-config-field-row-0",
+                "r4-config-field-row-1",
+                "r4-config-field-row-2",
+            ] {
+                assert_visible(cx, selector);
+            }
+            assert!(cx.debug_bounds("configuration-role-heading-0").is_none());
+            assert!(cx.debug_bounds("configuration-role-heading-2").is_none());
+            assert!(cx.debug_bounds("r4-config-support-notice").is_some());
+
+            cx.simulate_resize(size(px(352.), px(320.)));
+            focus(&studio, cx, |form, _| {
+                read_text_row(form, "path").focus.clone()
+            });
+            cx.simulate_keystrokes("alt-pagedown");
+            frame(cx);
+            assert_visible(cx, "r4-field-heading-2");
+            assert_visible(cx, "read-text-destination-choice");
+            cx.update(|w, app| {
+                let form = form(studio.read(app));
+                assert!(read_text_row(form, "text").focus.is_focused(w));
+            });
+            let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            let dialog = cx.debug_bounds("insert-picker").unwrap();
+            for button in ["cancel-insert", "commit-insert"] {
+                let bounds = cx.debug_bounds(button).unwrap();
+                assert!(fields.bottom() <= bounds.top() && dialog.contains(&bounds.center()));
+            }
+            cx.simulate_keystrokes("alt-pageup");
+            frame(cx);
+            assert_visible(cx, "read-text-path-choice");
+            cx.update(|w, app| {
+                let form = form(studio.read(app));
+                assert!(BindingForm::row_has_focus(
+                    read_text_row(form, "path"),
+                    w,
+                    app
+                ));
+            });
+            cx.simulate_keystrokes("escape");
+            frame(cx);
+            cx.update(|w, app| {
+                assert!(studio.read(app).picker.is_none());
+                assert!(w.focused(app).is_some_and(|focus| focus.is_rendered(w)));
+            });
+            assert_eq!(snapshot(&studio, cx), before);
+        }
+    }
+}
