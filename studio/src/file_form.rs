@@ -3021,19 +3021,45 @@ impl BindingForm {
 }
 
 impl BindingForm {
-    pub(super) fn browser_picker_action_title(&self, locale: Locale) -> Option<String> {
-        browser_picker_action_title(self.entry, locale)
+    pub(super) fn has_browser_picker_heading(&self) -> bool {
+        matches!(
+            (self.entry.id, self.entry.version),
+            (
+                crate::catalog::BROWSER_WAIT_ID
+                    | crate::catalog::BROWSER_GET_TEXT_ID
+                    | crate::catalog::BROWSER_EXTRACT_TABLE_ID,
+                1
+            )
+        )
     }
 
-    pub(super) fn browser_picker_heading(&self, locale: Locale) -> Option<String> {
-        self.browser_picker_action_title(locale).map(|action| {
-            let mode = if self.editing() {
-                locale.label(Msg::FormEditBinding)
-            } else {
-                locale.label(Msg::AddAction)
-            };
-            format!("{mode} · {action}")
-        })
+    pub(super) fn browser_picker_step(&self, draft: &Draft, locale: Locale) -> Option<String> {
+        if self.rows.len() <= 1 {
+            return None;
+        }
+        let node = self.live_saved_step(draft)?;
+        let row = prior_text_picker::position(draft, node.id())?;
+        let step = locale.format(Pattern::StepPosition { row });
+        let name = draft.localized_title(node, locale);
+        if name == locale.label(self.entry.title) {
+            Some(step)
+        } else {
+            Some(format!("{step} · {name}"))
+        }
+    }
+
+    // An authored label is meaningful only for this exact live saved visit.
+    fn live_saved_step<'a>(&self, draft: &'a Draft) -> Option<&'a Node> {
+        let target = self.edit.as_ref()?;
+        if draft.binding_target().as_ref() != Some(target) {
+            return None;
+        }
+        let node = draft.selected_node()?;
+        matches!(node, Node::Action { action, .. }
+            if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, self.entry))
+                || (self.saved_all()
+                    && (action.id(), action.version()) == (self.entry.id, self.entry.version)))
+        .then_some(node)
     }
 
     fn saved_text_destination(&self, row: &Row) -> Option<&Id> {
@@ -3433,17 +3459,7 @@ impl BindingForm {
         if self.batch.is_some() {
             return Some(px(520.));
         }
-        if !self.editing()
-            && matches!(
-                (self.entry.id, self.entry.version),
-                (
-                    crate::catalog::BROWSER_WAIT_ID
-                        | crate::catalog::BROWSER_GET_TEXT_ID
-                        | crate::catalog::BROWSER_EXTRACT_TABLE_ID,
-                    1
-                )
-            )
-        {
+        if !self.editing() && self.has_browser_picker_heading() {
             return Some(px(640.));
         }
         (self.editing() && self.rows.len() > 1)
@@ -6350,16 +6366,6 @@ impl BindingForm {
         }
         Ok(true)
     }
-}
-
-fn browser_picker_action_title(entry: &'static Entry, locale: Locale) -> Option<String> {
-    matches!(
-        entry.id,
-        crate::catalog::BROWSER_WAIT_ID
-            | crate::catalog::BROWSER_GET_TEXT_ID
-            | crate::catalog::BROWSER_EXTRACT_TABLE_ID
-    )
-    .then(|| locale.label(entry.title).to_owned())
 }
 
 impl Studio {
@@ -9399,18 +9405,9 @@ impl Studio {
             field_cap
         };
         let show_role_headings = grouped && !compact_parse_reference && !compact_read_text;
-        // An authored label is meaningful only for this exact live saved visit.
         let authored = self.document.editable().and_then(|draft| {
-            let target = form.edit.as_ref()?;
-            if draft.binding_target().as_ref() != Some(target) {
-                return None;
-            }
-            let node = draft.selected_node()?;
-            matches!(node, Node::Action { action, .. }
-                if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, form.entry))
-                    || (form.saved_all()
-                        && (action.id(), action.version()) == (form.entry.id, form.entry.version)))
-            .then(|| draft.localized_title(node, locale))
+            form.live_saved_step(draft)
+                .map(|node| draft.localized_title(node, locale))
         });
         let section_visit = self
             .picker
@@ -9443,7 +9440,8 @@ impl Studio {
             .when(compact && !compact_read_text, |body| body.py_1())
             .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
-            .child(if browser_target::supports_wait_target_reuse(form.entry) {
+            .child(if form.has_browser_picker_heading() {
+                // Retain the first scroll item so row reveal keeps the same index.
                 div().into_any_element()
             } else if let [row] = form.rows.as_slice()
                 && form.editing()
