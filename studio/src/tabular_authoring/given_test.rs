@@ -272,3 +272,196 @@ fn a_late_answer_waits_and_leaves_the_other_tables_alone(app: &mut TestAppContex
         assert!(s.only_recalled([&id("other")]) && !s.only_recalled([&id("raw")]));
     });
 }
+
+fn web_tables() -> Draft {
+    use lensweft_editor::workflow::{WorkflowDraft, browser};
+    use lensweft_editor::{Bindings, BrowserLocator, EditorSession, Scope, TargetRef, Variable};
+
+    let step = |key, action, bindings| Node::Action {
+        id: id(key),
+        action: Action::catalog(action, 1, bindings).unwrap(),
+    };
+    let extract = |key, target: &str, table| {
+        let target = TargetRef::new(
+            "https://invoices.example.invalid".into(),
+            "invoice_tab".into(),
+            None,
+            BrowserLocator::TestId(target.into()),
+        )
+        .unwrap();
+        step(
+            key,
+            browser::EXTRACT_TABLE_ID,
+            Bindings {
+                inputs: [
+                    ("session".into(), Input::Variable(id("session"))),
+                    ("target".into(), Input::TargetRef(target)),
+                ]
+                .into(),
+                outputs: [("table".into(), id(table))].into(),
+            },
+        )
+    };
+    let body = vec![
+        step(
+            "launch",
+            browser::LAUNCH_ID,
+            Bindings {
+                inputs: [
+                    ("profile".into(), Input::Text("Synthetic".into())),
+                    ("headless".into(), Input::Boolean(true)),
+                ]
+                .into(),
+                outputs: [("session".into(), id("session"))].into(),
+            },
+        ),
+        extract("extract", "invoice-lines", "raw"),
+        extract("sibling", "invoice-summary", "other"),
+    ];
+    let variables = [
+        (
+            "session",
+            "Invoice browser",
+            Scalar::BrowserSession,
+            Scope::Local,
+        ),
+        ("raw", "Invoice rows", Scalar::DataTable, Scope::Output),
+        ("other", "Invoice summary", Scalar::DataTable, Scope::Output),
+        ("sorted", "Sorted rows", Scalar::DataTable, Scope::Output),
+    ]
+    .map(|(key, name, ty, scope)| Variable {
+        id: id(key),
+        name: name.into(),
+        ty,
+        scope,
+    });
+    let doc = lensweft_editor::WorkflowDocument::with_variables(
+        id("invoices"),
+        1,
+        body,
+        variables.into(),
+    )
+    .unwrap();
+    let mut draft = Draft::new(WorkflowDraft::new("Invoices", EditorSession::new(doc)));
+    draft.selected = Some(id("extract"));
+    draft
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
+fn search(studio: &Entity<Studio>, cx: &mut VisualTestContext, step: &str, query: &str) {
+    studio.update_in(cx, |s, w, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.select_steps(&id(step), false, false);
+        let slot = draft.target_after_selection();
+        s.open_picker(slot, None, true, w, c);
+    });
+    cx.run_until_parked();
+    cx.simulate_input(query);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
+    use crate::studio::table_form::presses;
+    use gpui::{px, size};
+
+    app.update(|c| {
+        crate::studio::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (width, height) in [(1440., 900.), (1280., 720.)] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(web_tables())), "", w, c);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.variables");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-o");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("local-variables").is_some());
+        for (selector, name) in [
+            ("define-columns-raw", "Invoice number"),
+            ("define-columns-other", "Total"),
+        ] {
+            click(cx, selector);
+            click(cx, "schema-add");
+            cx.simulate_input(name);
+            click(cx, "schema-apply");
+        }
+        click(cx, "cancel-variable");
+
+        search(&studio, cx, "extract", "data.sort");
+        click(cx, "picker-sort-authorized");
+        assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+        click(cx, "cancel-insert");
+
+        studio.update_in(cx, |s, w, c| s.show_properties_dock(w, c));
+        cx.run_until_parked();
+        click(cx, "file-edit-1");
+        click(cx, "browser-target-test-id");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("payment-lines");
+        cx.run_until_parked();
+        click(cx, "commit-insert");
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Some(Node::Action {
+                action: Action::Catalog(extract),
+                ..
+            }) = draft.node(&id("extract"))
+            else {
+                panic!("expected the original Extract web table step");
+            };
+            assert_eq!(extract.bindings().outputs["table"], id("raw"));
+            let Input::TargetRef(target) = &extract.bindings().inputs["target"] else {
+                panic!("expected a saved target");
+            };
+            assert_eq!(
+                target.locator,
+                lensweft_editor::BrowserLocator::TestId("payment-lines".into())
+            );
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+
+        search(&studio, cx, "extract", "data.sort");
+        assert!(
+            cx.debug_bounds("picker-sort-authorized").is_none(),
+            "Add Sort must not offer the columns defined for the old target"
+        );
+        click(cx, "cancel-insert");
+
+        search(&studio, cx, "sibling", "data.filter");
+        click(cx, "picker-filter-authorized");
+        assert_eq!(presses::all_columns(&studio, cx), ["Total"]);
+        studio.read_with(cx, |s, _| {
+            let tables = s.readable_tables(s.picker.as_ref().unwrap());
+            assert_eq!(
+                tables.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                [id("other")]
+            );
+        });
+        click(cx, "cancel-insert");
+
+        studio.update(cx, |s, c| {
+            undo(s);
+            c.notify();
+        });
+        search(&studio, cx, "extract", "data.sort");
+        click(cx, "picker-sort-authorized");
+        assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+        click(cx, "cancel-insert");
+    }
+}
