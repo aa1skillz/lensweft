@@ -209,13 +209,14 @@ impl crate::catalog::action_factory::ActionPresentation {
         self.ordered_insert_projection(crate::catalog::file_info_v1_fields()?)
     }
 
-    /// Stage only a FilePath binding and an existing writable Record. No file is read.
+    /// Earlier Text paths must come from the Editor at the form's exact position.
     pub(super) fn prepare_file_info_insert(
         &self,
         path: &Field,
         output: &Field,
         bindings: Bindings,
         variables: &[Variable],
+        earlier_paths: &[&Id],
     ) -> Result<Action, EditError> {
         let [path, output] = Self::ordered_insert_submission(
             self.file_info_insert_fields()
@@ -225,6 +226,7 @@ impl crate::catalog::action_factory::ActionPresentation {
         .ok_or(EditError::InvalidBinding)?;
         match bindings.inputs.get(path.key) {
             Some(Input::FilePath(value)) if !value.trim().is_empty() => (),
+            Some(Input::Variable(id)) if earlier_paths.contains(&id) => (),
             Some(Input::Variable(id)) => {
                 self.selected_workflow_input(path, variables, id)
                     .ok_or(EditError::InvalidScope)?;
@@ -530,6 +532,29 @@ pub(super) fn step_position(draft: &Draft, step: &Id) -> Option<usize> {
 
 pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
     saved_all::editable(draft)
+}
+
+/// Computed File Info paths available before the selected saved step.
+pub(super) fn saved_file_info_prior_paths(draft: &Draft) -> Vec<&Id> {
+    let (Some([path, _]), Some(node)) = (crate::catalog::file_info_v1_fields(), &draft.selected)
+    else {
+        return Vec::new();
+    };
+    let document = draft.document();
+    draft
+        .editor()
+        .prior_produced_text_sources(
+            lensweft_editor::PriorTextTarget::Saved {
+                workflow: document.id(),
+                revision: document.revision(),
+                node,
+            },
+            FILE_INFO_ID,
+            1,
+            path,
+            None,
+        )
+        .unwrap_or_default()
 }
 
 fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
@@ -5634,12 +5659,33 @@ impl BindingForm {
                 version: 1,
             })
             .map_err(|_| stale)?;
+            let variables = draft.document().variables();
+            let earlier_paths = match bindings.inputs.get(path.field.key) {
+                Some(Input::Variable(id))
+                    if factory
+                        .selected_workflow_input(path.field, variables, id)
+                        .is_none() =>
+                {
+                    draft
+                        .editor()
+                        .prior_produced_text_sources(
+                            lensweft_editor::PriorTextTarget::Insert(&target.slot),
+                            FILE_INFO_ID,
+                            1,
+                            path.field,
+                            None,
+                        )
+                        .map_err(|_| locale.label(Msg::BindingUnavailable))?
+                }
+                _ => Vec::new(),
+            };
             let action = factory
                 .prepare_file_info_insert(
                     path.field,
                     output.field,
                     bindings,
-                    draft.document().variables(),
+                    variables,
+                    &earlier_paths,
                 )
                 .map_err(|error| {
                     locale.label(crate::model::bounded_authoring_error(
@@ -7876,6 +7922,7 @@ impl Studio {
                 .filter(|row| {
                     prior_text_picker::operand(entry, row.field)
                         || prior_text_picker::read_text_path(entry, row.field)
+                        || (!batch && prior_text_picker::exists_or_info_path(entry, row.field))
                 })
                 .filter(|row| mixed_text_inputs.is_none() || row.text_modes.is_none())
                 .any(|row| {
@@ -9441,6 +9488,11 @@ impl Studio {
             && parse_json_insert_fields(form.entry).is_some()
             && parse_json_insert_literal(form.entry, &form.rows).is_none();
         let compact_read_text = compact && prior_text_picker::read_text(form.entry);
+        let compact_file_path = field_cap < px(320.)
+            && matches!(
+                (form.entry.id, form.entry.version),
+                ("file.exists" | "file.info", 1)
+            );
         // Leave room for the Path and Encoding editors above the result.
         // The dialog still caps the scroll viewport on shorter windows.
         let field_cap = if compact_read_text {
@@ -10213,7 +10265,8 @@ impl Studio {
                     ("file-choice", i).into()
                 };
                 let read_text_destination = read_text_destination_field(form.entry, row.field);
-                let reveal_choice_ring = (compact_read_text && read_text_destination)
+                let reveal_choice_ring = compact_file_path
+                    || (compact_read_text && read_text_destination)
                     || excel_read_fields
                         .is_some_and(|[_, _, range, _]| std::ptr::eq(range, row.field));
                 line = line.child(

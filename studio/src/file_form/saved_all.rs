@@ -57,8 +57,9 @@ fn prepare(
     entry: &Entry,
     rows: &[&'static Field],
     bindings: Bindings,
-    vars: &[Variable],
+    draft: &Draft,
 ) -> Option<Action> {
+    let vars = draft.document().variables();
     let factory = present(ActionIdentity {
         id: entry.id,
         version: entry.version,
@@ -100,7 +101,19 @@ fn prepare(
         ("file.write_text", &[a, b, c, d, e]) => {
             factory.prepare_file_write_text_insertion([a, b, c, d, e], bindings, vars)
         }
-        (FILE_INFO_ID, &[a, b]) => factory.prepare_file_info_insert(a, b, bindings, vars).ok(),
+        (FILE_INFO_ID, &[path, output]) => {
+            let earlier_paths = match bindings.inputs.get(path.key) {
+                Some(Input::Variable(id))
+                    if factory.selected_workflow_input(path, vars, id).is_none() =>
+                {
+                    saved_file_info_prior_paths(draft)
+                }
+                _ => Vec::new(),
+            };
+            factory
+                .prepare_file_info_insert(path, output, bindings, vars, &earlier_paths)
+                .ok()
+        }
         (BUSINESS_ID, &[a, b]) => factory.prepare_business_insert([a, b], bindings, vars),
         (ENVIRONMENT_ID, &[a, b]) => factory.prepare_environment_insertion([a, b], bindings, vars),
         (NOTIFY_ID, &[a, b]) => factory.prepare_notify_insertion([a, b], bindings, vars),
@@ -130,12 +143,7 @@ pub(super) fn editable(draft: &Draft) -> Option<&'static Entry> {
     };
     let entry = registered_entry(action.id(), action.version()).filter(|entry| supported(entry))?;
     let rows = form_fields(entry, FormMode::Insert)?;
-    let same = prepare(
-        entry,
-        &rows,
-        node.bindings().clone(),
-        draft.document().variables(),
-    )?;
+    let same = prepare(entry, &rows, node.bindings().clone(), draft)?;
     (&same == action).then_some(entry)
 }
 
@@ -292,9 +300,7 @@ impl BindingForm {
             return Err(locale.label(typed_editors::DATE_ADD_RANGE));
         }
         let rows: Vec<_> = self.rows.iter().map(|row| row.field).collect();
-        let Some(Action::Catalog(node)) =
-            prepare(self.entry, &rows, bindings, draft.document().variables())
-        else {
+        let Some(Action::Catalog(node)) = prepare(self.entry, &rows, bindings, draft) else {
             let blank = self.rows.iter().position(|row| {
                 row.literal()
                     .is_some_and(|input| input.read(cx).value().trim().is_empty())
