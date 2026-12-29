@@ -483,6 +483,7 @@ impl WorkflowDraft {
         };
         let copied = matches!(&command, Command::InsertSteps { .. });
         let previous = self.editor.orientation();
+        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let mut projected_metadata =
             { renamed.as_ref() }.map(|(id, label)| self.metadata.with_label(id, label.as_deref()));
         let deleted = match &command {
@@ -524,6 +525,13 @@ impl WorkflowDraft {
             }
             _ => None,
         };
+        if let Some(state) = undo {
+            let mut restored = self.metadata.as_ref().clone();
+            restored.undo_regroup(state);
+            restored.restore_node(state);
+            restored.undo_rename(state);
+            projected_metadata = Some(restored);
+        }
         let blocks = blocks::BlockEdit::of(&command, self.layout(), self.editor.document().body())
             .map_err(DraftEditError::Edit)?;
         if blocks
@@ -532,7 +540,6 @@ impl WorkflowDraft {
         {
             return Ok(());
         }
-        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         // Keep only the declarations this Undo takes out of the workflow.
         // This includes implicit locals created by structural edits.
         let reserved_before = undo.map(|_| {

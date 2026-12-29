@@ -1527,12 +1527,12 @@ impl EditorSession {
             validate_wire(candidate)
         };
         let result = if matches!(&command, Command::Undo) {
-            let entry = self.undo.last().cloned().ok_or(EditError::NothingToUndo);
+            let Some(entry) = self.undo.last().cloned() else {
+                return Err(EditError::NothingToUndo);
+            };
             let mut candidate = self.detached();
-            if let Ok(entry) = entry.clone() {
-                candidate.undo.push(entry);
-            }
-            let result = entry.and_then(|_| candidate.dispatch_command(command, origin));
+            candidate.undo.push(entry);
+            let result = candidate.dispatch_command(command, origin);
             result.and_then(|_| {
                 control::validate(candidate.document.body())?;
                 prior_text::validate(&candidate.document)?;
