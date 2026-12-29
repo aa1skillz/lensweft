@@ -60,8 +60,12 @@ fn saved(draft: &Draft) -> Option<(&Input, &Id)> {
     let (path, output) = fields()?;
     let variables = draft.document().variables();
     let binding = step.bindings().inputs.get(path.key)?;
-    if !matches!(binding, Input::FilePath(_) | Input::Variable(_)) {
-        return None;
+    match binding {
+        Input::FilePath(_) => (),
+        Input::Variable(id) => {
+            path_source(draft, id)?;
+        }
+        _ => return None,
     }
     let destination = step.bindings().outputs.get(output.key)?;
     declared(variables, destination, output)?;
@@ -79,9 +83,7 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
         Input::FilePath(_) => Some(locale.label(PRIVATE_PATH_CONFIGURED).to_owned()),
         Input::Variable(id) => {
             let variables = draft.document().variables();
-            let source = path_choices(draft)
-                .into_iter()
-                .find(|variable| &variable.id == id)?;
+            let source = path_source(draft, id)?;
             let scope = locale.label(match source.scope {
                 Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
                 Scope::Local => Msg::Source("Local", "Cục bộ"),
@@ -92,6 +94,12 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
         }
         _ => None,
     }
+}
+
+fn path_source<'a>(draft: &'a Draft, id: &Id) -> Option<&'a Variable> {
+    path_choices(draft)
+        .into_iter()
+        .find(|variable| &variable.id == id)
 }
 
 fn path_choices(draft: &Draft) -> Vec<&Variable> {
@@ -270,10 +278,8 @@ impl Edit {
     fn staged(&self, value: &str, draft: &Draft) -> Option<Input> {
         if self.variable {
             let selected = self.selected.as_ref()?;
-            path_choices(draft)
-                .iter()
-                .any(|variable| &variable.id == selected)
-                .then(|| Input::Variable(selected.clone()))
+            path_source(draft, selected)?;
+            Some(Input::Variable(selected.clone()))
         } else {
             // Never use trim's result as the value. A legacy blank can be kept
             // only when its saved variant and every byte are unchanged.
@@ -937,6 +943,50 @@ mod tests {
             }
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn saved_file_info_path_source_refuses_missing_and_later_ids() {
+        let mut wire = workflow(json!({"kind":"variable","id":"report_path"}), false);
+        let variables = wire["variables"].as_array_mut().unwrap();
+        variables.extend([
+            json!({"id":"report_path","name":"Report path","type":"Text","scope":"local"}),
+            json!({"id":"published_path","name":"Published path","type":"Text","scope":"output"}),
+            json!({"id":"later_path","name":"Later path","type":"Text","scope":"local"}),
+        ]);
+        let trim = |id: &str, output: &str| {
+            json!({"id":id,"kind":"action","action":"text.trim","version":1,
+                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" report.csv "}}},
+                "outputs":{"text":output}})
+        };
+        let body = wire["body"].as_array_mut().unwrap();
+        body.insert(0, trim("prepare", "report_path"));
+        body.insert(1, trim("publish", "published_path"));
+        body.push(trim("later", "later_path"));
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("expected editable File Info workflow");
+        };
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("inspect").unwrap());
+        for (name, scope) in [
+            ("path_in", Scope::Input),
+            ("report_path", Scope::Local),
+            ("published_path", Scope::Output),
+        ] {
+            assert_eq!(
+                path_source(&draft, &Id::new(name).unwrap()).unwrap().scope,
+                scope
+            );
+        }
+        for name in ["retired_path", "later_path", "wrong_scope"] {
+            assert!(
+                path_source(&draft, &Id::new(name).unwrap()).is_none(),
+                "{name}"
+            );
+        }
+        assert!(Pin::current(&Rc::new(()), &draft).is_some());
     }
 
     fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
