@@ -122,10 +122,8 @@ fn mount(
 ) -> (Entity<Studio>, &mut VisualTestContext) {
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(viewport.0), px(viewport.1)));
-    studio.update_in(cx, |s, w, _| {
-        s.library_show_all = true;
-        w.activate_window();
-    });
+    cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
     cx.run_until_parked();
     (studio, cx)
 }
@@ -137,12 +135,29 @@ fn open(cx: &mut VisualTestContext, path: &Path) {
     cx.run_until_parked();
 }
 
-fn open_variables(cx: &mut VisualTestContext) {
-    cx.simulate_keystrokes("ctrl-k");
-    cx.simulate_input("view.variables");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+fn show_output(cx: &mut VisualTestContext) {
+    if cx.debug_bounds("lower-data").is_none() {
+        click(cx, "toggle-properties");
+    }
+    if cx.debug_bounds("data-page").is_none() {
+        click(cx, "lower-data");
+    }
+    click(cx, "data-item-invoice_rows");
+}
+
+fn manage_data(cx: &mut VisualTestContext) {
+    click(cx, "data-manage");
     assert!(cx.debug_bounds("local-variables").is_some());
+}
+
+fn search(cx: &mut VisualTestContext, query: &str) {
+    keys(cx, "ctrl-a");
+    cx.simulate_input(query);
+    cx.run_until_parked();
+}
+
+fn says(cx: &mut VisualTestContext, words: &str) -> bool {
+    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(words))
 }
 
 fn keys(cx: &mut VisualTestContext, keystrokes: &str) {
@@ -214,7 +229,24 @@ fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     open(cx, &path);
     let before = state(&studio, cx);
-    open_variables(cx);
+    show_output(cx);
+    assert!(says(cx, "Manage data → Output tables → Define columns"));
+    assert!(!says(cx, "Run the workflow to see its columns and rows."));
+    assert!(cx.debug_bounds("data-output-columns-route").is_some());
+    click(cx, "data-item-sorted_rows");
+    assert!(cx.debug_bounds("data-output-columns-route").is_none());
+    click(cx, "data-item-invoice_rows");
+
+    click(cx, "designer-canvas-steps");
+    click(cx, "steps-row-insert/extract");
+    assert!(cx.debug_bounds("insert-picker").is_some());
+    search(cx, "Sort rows");
+    assert!(cx.debug_bounds("picker-columns-needed").is_some());
+    assert!(cx.debug_bounds("picker-sort-authorized").is_none());
+    assert!(says(cx, "No columns defined for “Invoice rows”"));
+    keys(cx, "escape");
+    show_output(cx);
+    manage_data(cx);
 
     assert!(cx.debug_bounds("define-columns-local_rows").is_some());
     keys(cx, "alt-t home space alt-l");
@@ -238,8 +270,6 @@ fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("define-columns-dialog").is_none());
     keys(cx, "home");
 
-    // A previous Add invocation cannot declare anything from the Output page.
-    studio.update_in(cx, |s, w, c| s.add_variable(w, c));
     keys(cx, "tab");
     cx.update(|w, c| {
         let form = studio.read(c).variables.as_ref().unwrap();
@@ -295,17 +325,10 @@ fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
     keys(cx, "escape");
     assert_eq!(state(&studio, cx), before);
 
-    keys(cx, "alt-3 alt-3 home down");
-    studio.read_with(cx, |s, _| {
-        assert_eq!(
-            s.document.editable().unwrap().selected_node().unwrap().id(),
-            &id("extract")
-        );
-    });
-    studio.update_in(cx, |s, w, c| w.focus(&s.search_trigger, c));
-    keys(cx, "a");
-    cx.simulate_input("data.sort");
-    cx.run_until_parked();
+    click(cx, "designer-canvas-steps");
+    click(cx, "steps-row-insert/extract");
+    search(cx, "Sort rows");
+    assert!(cx.debug_bounds("picker-columns-needed").is_none());
     click(cx, "picker-sort-authorized");
     assert!(cx.debug_bounds("table-form").is_some());
     studio.read_with(cx, |s, _| {
@@ -319,7 +342,13 @@ fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
         );
     });
     assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
-    presses::first_key(&studio, cx, 0, 0);
+    for selector in ["sort-0-column", "table-form-result-variable"] {
+        presses::press(cx, selector);
+        keys(cx, "home enter");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
     assert_eq!(state(&studio, cx), before);
     assert_eq!(presses::apply(&studio, cx), None);
     let authored = state(&studio, cx);
@@ -338,8 +367,9 @@ fn output_columns_author_sort_and_reopen_at_1440(app: &mut TestAppContext) {
     assert_eq!(state(&reopened, cx), (authored.0, 0));
     assert_sort(&reopened, cx);
     reopened.read_with(cx, |s, _| assert!(s.tabular_metadata.is_none()));
-    open_variables(cx);
-    keys(cx, "alt-o");
+    show_output(cx);
+    manage_data(cx);
+    click(cx, "variable-output");
     assert!(cx.debug_bounds("define-columns-sorted_rows").is_none());
     click(cx, "define-columns-invoice_rows");
     assert!(cx.debug_bounds("schema-column-0").is_some());
@@ -367,8 +397,39 @@ fn output_columns_cancel_and_refuse_stale_same_wire_at_1280(app: &mut TestAppCon
     });
     open(cx, &path);
     let before = state(&studio, cx);
-    open_variables(cx);
+    click(cx, "designer-canvas-steps");
+    click(cx, "steps-row-insert/launch");
+    search(cx, "Sắp xếp hàng");
+    assert!(cx.debug_bounds("picker-columns-needed").is_none());
+    keys(cx, "escape");
+    click(cx, "steps-row-insert/extract");
+    for (query, offer) in [
+        ("Sắp xếp hàng", "picker-sort-authorized"),
+        ("Lọc hàng", "picker-filter-authorized"),
+        ("Nhóm hàng", "picker-group-authorized"),
+        ("Ánh xạ cột", "picker-map-columns-authorized"),
+        ("Nối bảng", "picker-join-authorized"),
+        ("Kiểm tra hàng", "picker-validate-authorized"),
+    ] {
+        search(cx, query);
+        assert!(
+            cx.debug_bounds("picker-columns-needed").is_some(),
+            "{query}"
+        );
+        assert!(cx.debug_bounds(offer).is_none(), "{query}");
+        assert!(says(
+            cx,
+            "Dữ liệu → Quản lý dữ liệu → Bảng đầu ra → Định nghĩa cột"
+        ));
+    }
+    keys(cx, "escape");
+    show_output(cx);
+    assert!(says(cx, "Quản lý dữ liệu → Bảng đầu ra → Định nghĩa cột"));
+    manage_data(cx);
     click(cx, "variable-output");
+    // A previous Add invocation cannot declare anything from Output tables.
+    studio.update_in(cx, |s, w, c| s.add_variable(w, c));
+    assert_eq!(state(&studio, cx), before);
     cx.simulate_resize(size(px(420.), px(570.)));
     cx.run_until_parked();
     let dialog = cx.debug_bounds("local-variables").unwrap();
