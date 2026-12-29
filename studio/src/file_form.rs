@@ -3123,6 +3123,11 @@ impl BindingForm {
         Some(self.rows.get(row)?.selected()?.1.clone())
     }
 
+    pub(super) fn test_choice_id(&self, key: &str) -> Option<&str> {
+        let row = self.rows.iter().find(|row| row.field.key == key)?;
+        row.selected().map(|(id, _)| id.as_str())
+    }
+
     pub(super) fn test_choices(&self, row: usize) -> Vec<String> {
         let row = self.rows.get(row);
         row.into_iter()

@@ -1706,6 +1706,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
 fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     use lensweft_editor::{Action, Id, Input, Node};
     let original = draft(studio, cx).document().clone();
+    let history_before = draft(studio, cx).editor().history_state();
     let focus = studio.read(cx).library_search.focus_handle(cx);
     window.focus(&focus, cx);
     press(
@@ -1727,21 +1728,31 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         Some(("file.read_text", 1))
     );
     press(window, cx, &["enter"]);
-    assert!(matches!(
-        studio.read(cx).picker.as_ref().unwrap().phase,
-        super::Phase::Bindings(_)
-    ));
-    // Pass the file dialog, then cycle each input from literal to its sole type-compatible input variable.
-    // The destination cycles past the local variable to the declared output.
-    press(
-        window,
-        cx,
-        &[
-            "tab", "tab", "space", "tab", "tab", "space", "tab", "space", "space", "tab", "tab",
-            "enter",
-        ],
-    );
+    let assert_choice = |cx: &App, key, expected| {
+        let picker = studio.read(cx).picker.as_ref().expect("Read Text Insert");
+        let super::Phase::Bindings(form) = &picker.phase else {
+            panic!("expected Read Text bindings");
+        };
+        assert_eq!(form.test_choice_id(key), expected, "{key}");
+    };
+    assert_choice(cx, "path", None);
+    // Tab past Browse to the path choice. The earlier Trim writes `dest`,
+    // which precedes the workflow FilePath input in declaration order.
+    press(window, cx, &["tab", "tab", "space"]);
+    assert_choice(cx, "path", Some("dest"));
+    press(window, cx, &["space"]);
+    assert_choice(cx, "path", Some("path_in"));
+    press(window, cx, &["tab", "tab", "space"]);
+    assert_choice(cx, "encoding", Some("encoding_in"));
+    press(window, cx, &["tab", "space"]);
+    assert_choice(cx, "text", Some("dest"));
+    press(window, cx, &["space"]);
+    assert_choice(cx, "text", Some("out"));
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert_eq!(draft(studio, cx).editor().history_state(), history_before);
+    press(window, cx, &["tab", "tab", "enter"]);
     let current = draft(studio, cx);
+    assert_eq!(current.editor().undo_depth(), 1);
     let Node::Action {
         action: Action::Catalog(node),
         ..
