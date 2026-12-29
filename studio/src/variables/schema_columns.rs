@@ -19,7 +19,7 @@ mod from_file;
 pub(in crate::studio) use from_file::HeaderDialog;
 use from_file::{FROM_FILE, FROM_FILE_HINT, FromFile};
 
-pub(super) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
+pub(in crate::studio) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
 const CAPTION: Msg = Msg::Source("Column name", "Tên cột");
 const ADD: Msg = Msg::Source("Add column", "Thêm cột");
 const REMOVE: Msg = Msg::Source("Remove column", "Xóa cột");
@@ -413,7 +413,12 @@ impl Studio {
         }
         let form = self.variables.as_mut().expect("checked Variables");
         form.schema_columns = None;
+        let return_to_picker = form.picker_columns_return.is_some();
         self.forget_look();
+        if return_to_picker {
+            self.close_variables(window, cx);
+            return;
+        }
         let form = self.variables.as_ref().expect("checked Variables");
         let parent = form.schema_trigger.clone();
         let restore = if self.variable_schema_target(form, form.selected).is_some() {

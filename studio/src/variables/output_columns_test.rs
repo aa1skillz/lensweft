@@ -11,6 +11,10 @@ fn id(value: &str) -> Id {
 }
 
 fn fixture() -> WorkflowDraft {
+    fixture_with_summary_scope(Scope::Local)
+}
+
+fn fixture_with_summary_scope(summary_scope: Scope) -> WorkflowDraft {
     let session = id("session");
     let extract = |step, target: &str, table| Node::Action {
         id: id(step),
@@ -94,7 +98,7 @@ fn fixture() -> WorkflowDraft {
             "local_rows",
             "Invoice summary",
             Scalar::DataTable,
-            Scope::Local,
+            summary_scope,
         ),
         (
             "input_rows",
@@ -417,10 +421,21 @@ fn output_columns_cancel_and_refuse_stale_same_wire_at_1280(app: &mut TestAppCon
             "{query}"
         );
         assert!(cx.debug_bounds(offer).is_none(), "{query}");
-        assert!(says(
-            cx,
-            "Dữ liệu → Quản lý dữ liệu → Bảng đầu ra → Định nghĩa cột"
-        ));
+        assert!(
+            cx.debug_bounds("picker-define-columns").is_some(),
+            "{query}"
+        );
+        assert!(says(cx, "Chưa định nghĩa cột cho “Invoice rows”"));
+        keys(cx, "down enter");
+        assert!(
+            cx.debug_bounds("define-columns-dialog").is_some(),
+            "{query}"
+        );
+        keys(cx, "escape");
+        studio.read_with(cx, |s, c| {
+            assert_eq!(s.picker.as_ref().unwrap().value(c), query);
+            assert!(s.tabular_metadata.is_none());
+        });
     }
     keys(cx, "escape");
     show_output(cx);
@@ -564,6 +579,15 @@ fn output_columns_direct_keyboard_cancel_and_stale_document(app: &mut TestAppCon
     let before = state(&studio, cx);
     sort_search(cx, "Sắp xếp hàng");
     assert!(cx.debug_bounds("picker-define-columns").is_some());
+    let first_offer = studio.read_with(cx, |s, _| {
+        s.picker
+            .as_ref()
+            .unwrap()
+            .columns_offer_epoch
+            .borrow()
+            .clone()
+            .unwrap()
+    });
     keys(cx, "down enter");
     assert!(cx.debug_bounds("define-columns-dialog").is_some());
     keys(cx, "enter");
@@ -579,6 +603,8 @@ fn output_columns_direct_keyboard_cancel_and_stale_document(app: &mut TestAppCon
         assert!(picker.phase.focus_handle(c).is_focused(w));
     });
 
+    studio.update_in(cx, |s, w, c| s.begin_picker_columns(&first_offer, w, c));
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
     keys(cx, "tab tab space");
     assert!(cx.debug_bounds("define-columns-dialog").is_some());
     click(cx, "schema-add");
@@ -600,5 +626,55 @@ fn output_columns_direct_keyboard_cancel_and_stale_document(app: &mut TestAppCon
     click(cx, "schema-cancel");
     assert!(cx.debug_bounds("insert-picker").is_none());
     studio.read_with(cx, |s, _| assert!(s.tabular_metadata.is_none()));
+    assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
+fn output_columns_direct_refuses_ambiguous_prior_outputs(app: &mut TestAppContext) {
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(
+        &path,
+        fixture_with_summary_scope(Scope::Output)
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    let (studio, cx) = mount(app, (1440., 900.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    click(cx, "designer-canvas-steps");
+    click(cx, "steps-row-insert/extract_local");
+    search(cx, "Sort rows");
+    assert!(cx.debug_bounds("picker-columns-needed").is_some());
+    assert!(cx.debug_bounds("picker-define-columns").is_none());
+    assert!(says(cx, "Several tables need columns."));
+    keys(cx, "down enter");
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
+    assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
+fn output_columns_direct_refuses_a_painted_offer_after_slot_change(app: &mut TestAppContext) {
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1440., 900.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    sort_search(cx, "Sort rows");
+    studio.update_in(cx, |s, w, c| {
+        let picker = s.picker.as_mut().unwrap();
+        let offer = picker.columns_offer_epoch.borrow().clone().unwrap();
+        // The old hit target is still rendered. Invoice rows is still a
+        // prior Output behind the second Extract, but this is another gap.
+        picker.target.slot.left = Some(id("extract_local"));
+        picker.target.slot.right = Some(id("close"));
+        s.begin_picker_columns(&offer, w, c);
+        assert!(s.variables.is_none());
+        assert!(s.tabular_metadata.is_none());
+    });
     assert_eq!(state(&studio, cx), before);
 }

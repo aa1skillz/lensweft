@@ -51,7 +51,7 @@ impl Picker {
         let offers = [&self.table_choice_focus]
             .into_iter()
             .chain(&self.predicate_offer_focus)
-            .chain([&self.grouping_offer_focus]);
+            .chain([&self.columns_offer_focus, &self.grouping_offer_focus]);
         let results = self.search_results(cx);
         let rows = results
             .iter()

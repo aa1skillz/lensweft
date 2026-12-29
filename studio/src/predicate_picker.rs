@@ -45,6 +45,7 @@ const OFFERED: [Offered; 6] = [
     Offered::Validate,
 ];
 use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
+use variables::DEFINE_COLUMNS;
 const INCOMPLETE: Msg = Msg::Source(
     "Add at least one rule and choose each result table.",
     "Thêm ít nhất một quy tắc và chọn từng bảng kết quả.",
@@ -158,6 +159,41 @@ impl Offer {
             && self.group == other.group
             && self.locale == other.locale
     }
+}
+
+pub(super) struct ColumnsOffer {
+    pin: DraftPin,
+    lease: Option<Rc<()>>,
+    table: Id,
+    slot: InsertionSlot,
+    search: FocusHandle,
+    query: String,
+    group: Option<Group>,
+    locale: Locale,
+}
+
+impl ColumnsOffer {
+    fn same_paint(&self, other: &Self) -> bool {
+        self.pin.revision == other.pin.revision
+            && self.pin.orientation == other.pin.orientation
+            && Rc::ptr_eq(&self.pin.session, &other.pin.session)
+            && match (&self.lease, &other.lease) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.table == other.table
+            && self.slot == other.slot
+            && self.search == other.search
+            && self.query == other.query
+            && self.group == other.group
+            && self.locale == other.locale
+    }
+}
+
+enum MissingOutputColumns<'a> {
+    One(&'a Id),
+    Several,
 }
 
 #[derive(Clone, Copy)]
@@ -360,7 +396,7 @@ fn error_advice(error: PredicateApplyIssue) -> Msg {
 }
 
 impl Studio {
-    fn predicate_search_available(&self, picker: &Picker, cx: &App) -> bool {
+    pub(super) fn predicate_search_available(&self, picker: &Picker, cx: &App) -> bool {
         picker.searching()
             && picker.action_preview.is_none()
             && !picker.family_menu_open
@@ -420,14 +456,11 @@ impl Studio {
         self.table_offer(step, source.clone(), picker, cx)
     }
 
-    /// Explain an absent option for a table already written at this insertion
-    /// point. The status has no activation handler or offer epoch.
-    fn predicate_columns_needed(
-        &self,
+    fn missing_output_columns<'a>(
+        &'a self,
         picker: &Picker,
-        theme: Theme,
         cx: &App,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<MissingOutputColumns<'a>> {
         if picker.saved_table.is_some() || !self.predicate_search_available(picker, cx) {
             return None;
         }
@@ -444,7 +477,7 @@ impl Studio {
             .as_ref()
             .filter(|a| a.pin.matches(self));
         let prior = draft.editor().prior_tables(&picker.target.slot).ok()?;
-        let table = prior.into_iter().find(|id| {
+        let mut missing = prior.into_iter().filter(|id| {
             document
                 .variables()
                 .iter()
@@ -457,31 +490,158 @@ impl Studio {
                         Err(MetadataError::SchemaUnavailable)
                     )
                 })
-        })?;
+        });
+        let first = missing.next()?;
         // The offers area also hosts a table switcher when several sources
         // have columns. Keep that control tied to actual action offers.
         if attached.is_some() && self.readable_tables(picker).len() >= 2 {
             return None;
         }
-        let name = source_caption(draft, table)?;
-        let route = locale.label(OUTPUT_COLUMNS_ROUTE);
-        let title = locale.label(Msg::Source("Columns needed", "Cần định nghĩa cột"));
-        let words = match locale {
-            Locale::En => format!("No columns defined for “{name}”. Open Data → {route}."),
-            Locale::Vi => format!("Chưa định nghĩa cột cho “{name}”. Mở Dữ liệu → {route}."),
+        Some(if missing.next().is_none() {
+            MissingOutputColumns::One(first)
+        } else {
+            MissingOutputColumns::Several
+        })
+    }
+
+    fn columns_offer(&self, picker: &Picker, table: &Id, cx: &App) -> Option<ColumnsOffer> {
+        Some(ColumnsOffer {
+            pin: DraftPin::current(self)?,
+            lease: self
+                .tabular_metadata
+                .as_ref()
+                .map(|attached| attached.lease.clone()),
+            table: table.clone(),
+            slot: picker.target.slot.clone(),
+            search: picker.phase.focus_handle(cx),
+            query: picker.value(cx).to_owned(),
+            group: picker.filter.group,
+            locale: picker.filter.locale,
+        })
+    }
+
+    fn predicate_columns_needed(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let locale = picker.filter.locale;
+        let mut cache = picker.columns_offer_epoch.borrow_mut();
+        let (words, current) = match self.missing_output_columns(picker, cx) {
+            Some(MissingOutputColumns::One(table)) => {
+                let name = source_caption(self.document.editable()?, table)?;
+                let words = match locale {
+                    Locale::En => format!("No columns defined for “{name}”."),
+                    Locale::Vi => format!("Chưa định nghĩa cột cho “{name}”."),
+                };
+                (words, self.columns_offer(picker, table, cx))
+            }
+            Some(MissingOutputColumns::Several) => {
+                let route = locale.label(OUTPUT_COLUMNS_ROUTE);
+                let words = match locale {
+                    Locale::En => {
+                        format!("Several tables need columns. Choose a table in Data → {route}.")
+                    }
+                    Locale::Vi => {
+                        format!("Nhiều bảng cần định nghĩa cột. Chọn bảng trong Dữ liệu → {route}.")
+                    }
+                };
+                (words, None)
+            }
+            None => {
+                *cache = None;
+                return None;
+            }
         };
+        if cache
+            .as_deref()
+            .zip(current.as_ref())
+            .is_none_or(|(painted, current)| !painted.same_paint(current))
+        {
+            *cache = current.map(Rc::new);
+        }
+        let action = cache.as_ref().map(|offer| {
+            let click = Rc::clone(offer);
+            let key = Rc::clone(offer);
+            let label = locale.label(DEFINE_COLUMNS);
+            let control = button(theme, ("picker-define-columns", Rc::as_ptr(offer) as usize))
+                .debug_selector(|| "picker-define-columns".into())
+                .track_focus(&picker.columns_offer_focus)
+                .key_context("ActivateChoice")
+                .aria_label(label)
+                .aria_description(words.clone())
+                .child(label)
+                .capture_key_down(cx.listener(|_, event: &KeyDownEvent, w, c| {
+                    if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        w.prevent_default();
+                        c.stop_propagation();
+                    }
+                }))
+                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                    if s.picker
+                        .as_ref()
+                        .is_some_and(|p| p.columns_offer_focus.is_focused(w))
+                    {
+                        s.begin_picker_columns(&key, w, c);
+                    }
+                }))
+                .on_click(cx.listener(move |s, _, w, c| s.begin_picker_columns(&click, w, c)));
+            div()
+                .flex()
+                .px_1()
+                .pb_1()
+                .child(crate::ui::dialog::secondary(theme, control))
+        });
+        let title = locale.label(Msg::Source("Columns needed", "Cần định nghĩa cột"));
         Some(
             div()
-                .id("picker-columns-needed")
-                .debug_selector(|| "picker-columns-needed".into())
-                .role(Role::Status)
-                .aria_label(format!("{title}. {words}"))
-                .px_2()
-                .py_1()
-                .whitespace_normal()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_color(rgb(theme.muted)).child(words)),
+                .id("picker-columns-repair")
+                .px_1()
+                .pb_1()
+                .child(
+                    div()
+                        .id("picker-columns-needed")
+                        .debug_selector(|| "picker-columns-needed".into())
+                        .role(Role::Status)
+                        .aria_label(format!("{title}. {words}"))
+                        .px_1()
+                        .py_1()
+                        .whitespace_normal()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_color(rgb(theme.muted)).child(words)),
+                )
+                .children(action),
         )
+    }
+
+    pub(super) fn begin_picker_columns(
+        &mut self,
+        offer: &Rc<ColumnsOffer>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        if !w.is_window_active()
+            || !offer.pin.matches(self)
+            || !offer.search.is_rendered(w)
+            || !picker.columns_offer_focus.is_rendered(w)
+            || picker
+                .columns_offer_epoch
+                .borrow()
+                .as_ref()
+                .is_none_or(|paint| !Rc::ptr_eq(paint, offer))
+            || !matches!(self.missing_output_columns(picker, cx), Some(MissingOutputColumns::One(id)) if id == &offer.table)
+            || self
+                .columns_offer(picker, &offer.table, cx)
+                .is_none_or(|current| !offer.same_paint(&current))
+            || OFFERED
+                .iter()
+                .any(|&step| self.predicate_offer(step, picker, cx).is_some())
+        {
+            return;
+        }
+        self.open_picker_columns(&offer.table, &offer.pin, w, cx);
     }
 
     fn table_offer(
@@ -602,6 +762,8 @@ impl Studio {
             .collect();
         if buttons.is_empty() {
             buttons.extend(self.predicate_columns_needed(picker, theme, cx));
+        } else {
+            picker.columns_offer_epoch.take();
         }
         buttons
     }

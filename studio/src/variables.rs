@@ -15,8 +15,8 @@ pub(super) use data::tile as type_tile;
 
 #[path = "variables/schema_columns.rs"]
 mod schema_columns;
-pub(super) use schema_columns::HeaderDialog;
-use schema_columns::{DEFINE_COLUMNS, SAVED_WITH_STEPS, SchemaColumns};
+pub(super) use schema_columns::{DEFINE_COLUMNS, HeaderDialog};
+use schema_columns::{SAVED_WITH_STEPS, SchemaColumns};
 
 use super::{
     ActivateChoice, DraftPin, Phase, Picker, Studio,
@@ -307,8 +307,14 @@ struct FormatRecordReview {
     caller: FocusHandle,
 }
 
+struct PickerColumnsReturn {
+    picker: Picker,
+    pin: DraftPin,
+}
+
 pub(super) struct Variables {
     format_record_review: Option<FormatRecordReview>,
+    picker_columns_return: Option<PickerColumnsReturn>,
     session: Rc<()>,
     workflow: Id,
     revision: u64,
@@ -527,6 +533,7 @@ impl Studio {
         window.focus(&name.focus_handle(cx), cx);
         self.variables = Some(Variables {
             format_record_review: None,
+            picker_columns_return: None,
             session: Rc::clone(&self.document_session),
             workflow,
             revision,
@@ -598,6 +605,52 @@ impl Studio {
             caller,
         });
         cx.notify();
+    }
+
+    pub(super) fn open_picker_columns(
+        &mut self,
+        table: &Id,
+        pin: &DraftPin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.document.editable().and_then(|draft| {
+            scoped_variables(draft.document().variables(), Scope::Output)
+                .position(|variable| &variable.id == table)
+        }) else {
+            return;
+        };
+        let Some(picker) = self.picker.take() else {
+            return;
+        };
+        self.open_variables(window, cx);
+        let Some(form) = &mut self.variables else {
+            self.picker = Some(picker);
+            return;
+        };
+        // The returning search must issue new controls, even after Cancel.
+        picker.columns_offer_epoch.take();
+        picker.predicate_offer_epoch.take();
+        picker.grouping_offer_epoch.take();
+        form.scope = Scope::Output;
+        form.picker_columns_return = Some(PickerColumnsReturn {
+            picker,
+            pin: pin.clone(),
+        });
+        let trigger = form.schema_trigger.clone();
+        self.open_schema_columns(index, table, &trigger, window, cx);
+        if self
+            .variables
+            .as_ref()
+            .is_some_and(|form| form.schema_columns.is_none())
+        {
+            let error = self.variables.as_ref().and_then(|form| form.error);
+            self.close_variables(window, cx);
+            self.set_status(
+                error.unwrap_or_else(|| self.locale.label(Msg::FormStale)),
+                true,
+            );
+        }
     }
 
     fn has_output_tables(&self) -> bool {
@@ -695,6 +748,21 @@ impl Studio {
             return;
         }
         if let Some(form) = self.variables.take() {
+            if let Some(continuation) = form.picker_columns_return {
+                if self.picker.is_none() {
+                    if continuation.pin.matches(self)
+                        && self.predicate_search_available(&continuation.picker, cx)
+                    {
+                        window.focus(&continuation.picker.phase.focus_handle(cx), cx);
+                        self.picker = Some(continuation.picker);
+                    } else {
+                        window.focus(&self.focus, cx);
+                        self.set_notice(Msg::FormStale, true);
+                    }
+                }
+                cx.notify();
+                return;
+            }
             if let Some(review) = form.format_record_review {
                 let current = !self.file_busy
                     && self.picker.is_none()
@@ -2409,8 +2477,12 @@ impl Studio {
         (form.find.is_none()
             && Rc::ptr_eq(&form.session, &self.document_session)
             && doc.id() == &form.workflow
-            && doc.revision() == form.revision)
-            .then(|| Rc::clone(&form.schema_visit))
+            && doc.revision() == form.revision
+            && form
+                .picker_columns_return
+                .as_ref()
+                .is_none_or(|continuation| continuation.pin.matches(self)))
+        .then(|| Rc::clone(&form.schema_visit))
     }
 
     fn variable_schema_target(&self, form: &Variables, index: usize) -> Option<&Id> {
