@@ -836,6 +836,38 @@ impl Studio {
             self.locale.label(RECORD_DESTINATION),
             record_destination_caption(current, self.locale)?
         );
+        let scope = self.locale.label(match current.scope {
+            Scope::Local => Msg::Source("Local", "Cục bộ"),
+            Scope::Output => Msg::Source("Output", "Đầu ra"),
+            Scope::Input => return None,
+        });
+        let destination = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("file-info-destination-name")
+                    .debug_selector(|| "file-info-destination-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(file_form::variable_label(
+                        current,
+                        &file_form::name_counts(variables),
+                    )),
+            )
+            .child(
+                div()
+                    .id("file-info-destination-scope")
+                    .debug_selector(|| "file-info-destination-scope".into())
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(scope),
+            );
         let source_label = self.locale.label(PATH_SOURCE);
         let source_summary = path_source_summary(draft, &pin.original, self.locale)?;
         let record_open = pin.clone();
@@ -848,8 +880,9 @@ impl Studio {
                 .debug_selector(|| "edit-file-info-destination".into())
                 .track_focus(&self.file_focus[1])
                 .px_2()
-                .aria_label(caption.clone())
-                .child(div().min_w_0().truncate().child(caption))
+                .aria_label(caption)
+                .child(destination)
+                .child(Icon::Expanded.glyph(theme.muted).flex_none())
                 .on_click(cx.listener(move |this, _, w, c| {
                     this.begin_file_info(record_open.clone(), true, w, c)
                 }))
@@ -859,8 +892,10 @@ impl Studio {
                 .id("file-info-destination-incumbent")
                 .debug_selector(|| "file-info-destination-incumbent".into())
                 .role(Role::Label)
-                .aria_label(caption.clone())
-                .child(caption)
+                .aria_label(caption)
+                .flex()
+                .px_2()
+                .child(destination)
                 .into_any_element()
         };
         Some(
@@ -2233,6 +2268,14 @@ mod tests {
             json!({"id":"local_record","name":"Record","type":"Record","scope":"local"}),
             json!({"id":"input_record","name":"Record","type":"Record","scope":"input"}),
         ]);
+        let assert_destination_layout = |cx: &mut gpui::VisualTestContext| {
+            let control = cx.debug_bounds("edit-file-info-destination").unwrap();
+            let name = cx.debug_bounds("file-info-destination-name").unwrap();
+            let scope = cx.debug_bounds("file-info-destination-scope").unwrap();
+            assert!(name.size.width > px(0.) && scope.size.width > px(0.));
+            assert!(control.left() <= name.left() && name.right() < scope.left());
+            assert!(scope.right() <= control.right());
+        };
         let aria_label = |cx: &mut gpui::VisualTestContext, selector, expected: &str| {
             cx.update(|w, app| {
                 w.refresh();
@@ -2271,6 +2314,7 @@ mod tests {
             });
             install(&studio, cx, &wire);
             let before = snapshot(&studio, cx);
+            assert_destination_layout(cx);
             aria_label(cx, "edit-file-info-destination", output);
             click(cx, "edit-file-info-destination");
             aria_label(cx, "file-info-destination-choice", output);
@@ -2292,6 +2336,7 @@ mod tests {
             applied["revision"] = json!(10);
             applied["body"][0]["outputs"]["info"] = json!("local_record");
             assert_eq!(snapshot(&studio, cx), (applied.clone(), before.1 + 1));
+            assert_destination_layout(cx);
             aria_label(cx, "edit-file-info-destination", local);
             let bytes =
                 studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
