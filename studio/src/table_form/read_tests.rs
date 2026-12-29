@@ -294,32 +294,33 @@ fn path_choices_fixture(
     });
     settle(cx);
     if saved {
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        settle(cx);
         click(cx, "saved-read-edit");
+        cx.simulate_resize(size(px(640.), px(480.)));
+        settle(cx);
     } else {
         add_read(cx);
     }
     (studio, cx)
 }
 
-fn check_path_choices(cx: &mut VisualTestContext) {
+fn check_path_choices(cx: &mut VisualTestContext, expected: &[&str]) {
     cx.simulate_accessibility_activation();
     settle(cx);
     click(cx, "read-path-variable");
-    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-    for rejected in [
-        "Picked local file",
-        "Picked output file",
-        "Raw text input",
-        "Later path",
-    ] {
-        assert!(
-            !tree.contains(rejected),
-            "ineligible path choice: {rejected}"
-        );
-    }
-    for accepted in ["Orders file", "Prepared path"] {
-        assert!(tree.contains(accepted), "missing path choice: {accepted}");
-    }
+    let tree: Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let mut choices: Vec<_> = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|node| &node["aria"])
+        .filter(|aria| aria["role"] == "MenuItemRadio")
+        .filter_map(|aria| aria["label"].as_str())
+        .collect();
+    choices.sort_unstable();
+    assert_eq!(choices, expected);
     cx.simulate_keystrokes("escape");
     cx.executor().advance_clock(Duration::from_millis(300));
     settle(cx);
@@ -328,7 +329,7 @@ fn check_path_choices(cx: &mut VisualTestContext) {
 #[gpui::test]
 fn add_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
     let (studio, cx) = path_choices_fixture(app, false);
-    check_path_choices(cx);
+    check_path_choices(cx, &["Orders file", "Prepared path"]);
     choose(&studio, cx, Open::File, 0);
     assert_eq!(presses::apply(&studio, cx), None);
     assert_eq!(body(&studio, cx)[3]["inputs"]["path"]["id"], "input_file");
@@ -338,7 +339,7 @@ fn add_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
 fn saved_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
     let (studio, cx) = path_choices_fixture(app, true);
     let before = body(&studio, cx);
-    check_path_choices(cx);
+    check_path_choices(cx, &["Nhập đường dẫn", "Orders file", "Prepared path"]);
     choose(&studio, cx, Open::File, 1);
     assert_eq!(presses::apply(&studio, cx), None);
     let after = body(&studio, cx);
