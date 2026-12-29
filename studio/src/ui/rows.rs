@@ -436,6 +436,16 @@ impl RowsView {
         self.table.focus_handle(cx)
     }
 
+    /// Whether the default column widths fit in the available viewer space.
+    pub(crate) fn fits_width(&self, available: f32, cx: &App) -> bool {
+        let mut right = NUMBER;
+        right <= available
+            && self.table.read(cx).delegate().widths.iter().all(|width| {
+                right += width;
+                right <= available
+            })
+    }
+
     /// `name` is what a screen reader calls the table.
     pub fn view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
         let table = KitTable::new(&self.table)

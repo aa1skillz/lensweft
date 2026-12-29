@@ -15,8 +15,10 @@ const DIMMED: f32 = 0.55;
 const LIST_NARROW: f32 = 168.;
 pub(in crate::studio) const ITEM: f32 = 44.;
 const COMPACT_ITEM: f32 = 28.;
-/// The list and the viewer stand beside each other from here on.
+/// The side list gets its wider size from here on.
 const WIDE: f32 = 900.;
+const GRID_INSET: f32 = metrics::SPACE_16;
+const GRID_BORDER: f32 = 1.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
     let word = match (locale, total) {
@@ -522,12 +524,14 @@ impl Studio {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let list = (self.lower_is_full() || results.items.len() > 1) && !results.items.is_empty();
-        let stacked = list && width < 420.;
-        let room = if list && !stacked {
-            width - list_width
-        } else {
-            width
-        };
+        let beside = width - list_width;
+        let stacked = list
+            && (width < 420.
+                || results.rows.as_ref().is_some_and(|rows| {
+                    // The grid loses its margins and two border edges inside the viewer.
+                    !rows.fits_width(beside - 2. * (GRID_INSET + GRID_BORDER), cx)
+                }));
+        let room = if list && !stacked { beside } else { width };
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, theme, cx),
             None => div()
@@ -555,6 +559,10 @@ impl Studio {
             .when(stacked, |body| body.flex_col())
             .when(list, |body| {
                 let width = if stacked { width } else { list_width };
+                let previous = results.scroll[0].bounds().size.width;
+                if (previous - px(width)).abs() > px(1.) {
+                    results.show_item();
+                }
                 body.child(self.results_list(results, width, stacked, theme, cx))
             })
             .child(
@@ -776,9 +784,9 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .mx_4()
+                    .mx(px(GRID_INSET))
                     .mb_3()
-                    .border_1()
+                    .border(px(GRID_BORDER))
                     .border_color(rgb(theme.border))
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .overflow_hidden()
