@@ -314,11 +314,8 @@ impl ActionPresentation {
         for field in [path, sheet, range] {
             match bindings.inputs.get(field.key) {
                 Some(Input::Variable(id))
-                    if std::ptr::eq(field, path) && earlier_paths.contains(&id) =>
+                    if !std::ptr::eq(field, path) || !earlier_paths.contains(&id) =>
                 {
-                    ()
-                }
-                Some(Input::Variable(id)) => {
                     self.selected_declared_reference(field, variables, id)?;
                 }
                 Some(_) => (),
