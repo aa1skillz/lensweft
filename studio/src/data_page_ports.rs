@@ -1112,7 +1112,13 @@ impl Studio {
                 toggle_label,
                 form.default.is_some(),
             )
-            .when(narrow, |toggle| toggle.gap_1().max_w_full())
+            .when(narrow, |toggle| {
+                toggle.gap_1().max_w_full().aria_label(say(
+                    locale,
+                    "Set default for input",
+                    "Đặt mặc định cho đầu vào",
+                ))
+            })
             .debug_selector(|| "data-port-default-set".into())
             .track_focus(&form.default_toggle);
         let choice = if form.default.is_some() {

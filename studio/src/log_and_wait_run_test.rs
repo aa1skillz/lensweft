@@ -338,8 +338,18 @@ mod log_and_wait {
     #[gpui::test]
     fn narrow_data_input_keeps_the_default_checkbox_reachable(app: &mut TestAppContext) {
         for (locale, name, boolean, default_label) in [
-            (Locale::En, "Order confirmed", "Yes or no", "Set default"),
-            (Locale::Vi, "Đã xác nhận", "Có hoặc không", "Đặt mặc định"),
+            (
+                Locale::En,
+                "Order confirmed",
+                "Yes or no",
+                "Set default for input",
+            ),
+            (
+                Locale::Vi,
+                "Đã xác nhận",
+                "Có hoặc không",
+                "Đặt mặc định cho đầu vào",
+            ),
         ] {
             let (studio, cx) = mount(
                 app,
