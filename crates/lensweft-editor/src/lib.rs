@@ -1348,6 +1348,7 @@ impl EditorSession {
                                 "data.parse_json"
                                     | "clipboard.read"
                                     | "data.lookup"
+                                    | "file.read_text"
                                     | "text.replace"
                                     | "text.trim"
                                     | "text.split"
@@ -1362,7 +1363,10 @@ impl EditorSession {
             } => {
                 check_binding_edit(node.id, node.version)
                     || (persisted_draft
-                        && matches!((node.id, node.version), ("text.split" | "csv.read", 1)))
+                        && matches!(
+                            (node.id, node.version),
+                            ("text.split" | "csv.read" | "file.read_text", 1)
+                        ))
             }
             Command::SetBinding {
                 binding:
