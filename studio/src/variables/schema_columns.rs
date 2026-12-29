@@ -330,11 +330,17 @@ impl Studio {
         if self.file_busy || !valid {
             return;
         }
-        let title = self
-            .document
-            .editable()
-            .and_then(|draft| draft.document().variables().iter().find(|v| &v.id == table))
-            .map(|variable| variable.name.clone());
+        let title = self.document.editable().and_then(|draft| {
+            if self.variables.as_ref()?.picker_columns_return.is_some() {
+                return super::super::predicate_picker::source_caption(draft, table);
+            }
+            draft
+                .document()
+                .variables()
+                .iter()
+                .find(|v| &v.id == table)
+                .map(|variable| variable.name.clone())
+        });
         let Some(title) = title else { return };
         let table = &table.clone();
         self.recall_columns(table, None);

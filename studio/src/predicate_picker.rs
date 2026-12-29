@@ -461,7 +461,10 @@ impl Studio {
         picker: &Picker,
         cx: &App,
     ) -> Option<MissingOutputColumns<'a>> {
-        if picker.saved_table.is_some() || !self.predicate_search_available(picker, cx) {
+        if picker.saved_table.is_some()
+            || self.open_file_request.is_some()
+            || !self.predicate_search_available(picker, cx)
+        {
             return None;
         }
         let locale = picker.filter.locale;
@@ -609,7 +612,16 @@ impl Studio {
                         .py_1()
                         .whitespace_normal()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_color(rgb(theme.muted)).child(words)),
+                        .child(
+                            div()
+                                .id("picker-columns-detail")
+                                .min_w_0()
+                                .text_color(rgb(theme.muted))
+                                .when(action.is_some(), |detail| {
+                                    detail.line_clamp(2).tooltip(commands::tip(theme, &words))
+                                })
+                                .child(words),
+                        ),
                 )
                 .children(action),
         )

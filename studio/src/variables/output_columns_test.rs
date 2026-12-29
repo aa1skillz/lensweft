@@ -11,10 +11,10 @@ fn id(value: &str) -> Id {
 }
 
 fn fixture() -> WorkflowDraft {
-    fixture_with_summary_scope(Scope::Local)
+    fixture_with_output(Scope::Local, "Invoice rows")
 }
 
-fn fixture_with_summary_scope(summary_scope: Scope) -> WorkflowDraft {
+fn fixture_with_output(summary_scope: Scope, invoice_name: &str) -> WorkflowDraft {
     let session = id("session");
     let extract = |step, target: &str, table| Node::Action {
         id: id(step),
@@ -84,7 +84,7 @@ fn fixture_with_summary_scope(summary_scope: Scope) -> WorkflowDraft {
         ),
         (
             "invoice_rows",
-            "Invoice rows",
+            invoice_name,
             Scalar::DataTable,
             Scope::Output,
         ),
@@ -636,7 +636,7 @@ fn output_columns_direct_refuses_ambiguous_prior_outputs(app: &mut TestAppContex
     let path = dir.path().join("invoice.lwflow");
     fs::write(
         &path,
-        fixture_with_summary_scope(Scope::Output)
+        fixture_with_output(Scope::Output, "Invoice rows")
             .to_bytes()
             .unwrap(),
     )
@@ -676,5 +676,33 @@ fn output_columns_direct_refuses_a_painted_offer_after_slot_change(app: &mut Tes
         assert!(s.variables.is_none());
         assert!(s.tabular_metadata.is_none());
     });
+    assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
+fn output_columns_direct_keeps_the_action_visible_with_a_long_table_name(app: &mut TestAppContext) {
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    let name = format!(
+        "Invoice rows {}all periods",
+        "with itemized totals for ".repeat(48)
+    );
+    fs::write(
+        &path,
+        fixture_with_output(Scope::Local, &name).to_bytes().unwrap(),
+    )
+    .unwrap();
+    let (studio, cx) = mount(app, (1024., 768.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    sort_search(cx, "Sort rows");
+    let dialog = cx.debug_bounds("insert-picker").unwrap();
+    let control = cx.debug_bounds("picker-define-columns").unwrap();
+    assert!(control.bottom() <= dialog.bottom() && control.right() <= dialog.right());
+    assert!(says(cx, &name));
+    click(cx, "picker-define-columns");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    keys(cx, "escape");
     assert_eq!(state(&studio, cx), before);
 }

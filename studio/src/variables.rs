@@ -645,6 +645,7 @@ impl Studio {
             .is_some_and(|form| form.schema_columns.is_none())
         {
             let error = self.variables.as_ref().and_then(|form| form.error);
+            self.forget_look();
             self.close_variables(window, cx);
             self.set_status(
                 error.unwrap_or_else(|| self.locale.label(Msg::FormStale)),
