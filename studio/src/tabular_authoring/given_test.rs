@@ -273,7 +273,7 @@ fn a_late_answer_waits_and_leaves_the_other_tables_alone(app: &mut TestAppContex
     });
 }
 
-fn web_tables() -> Draft {
+fn web_tables(extract_id: &str) -> Draft {
     use lensweft_editor::workflow::{WorkflowDraft, browser};
     use lensweft_editor::{Bindings, BrowserLocator, EditorSession, Scope, TargetRef, Variable};
 
@@ -315,7 +315,7 @@ fn web_tables() -> Draft {
                 outputs: [("session".into(), id("session"))].into(),
             },
         ),
-        extract("extract", "invoice-lines", "raw"),
+        extract(extract_id, "invoice-lines", "raw"),
         extract("sibling", "invoice-summary", "other"),
     ];
     let variables = [
@@ -343,8 +343,18 @@ fn web_tables() -> Draft {
     )
     .unwrap();
     let mut draft = Draft::new(WorkflowDraft::new("Invoices", EditorSession::new(doc)));
-    draft.selected = Some(id("extract"));
+    draft.selected = Some(id(extract_id));
     draft
+}
+
+#[test]
+fn output_columns_source_distinguishes_replacement_extracts() {
+    let before = web_tables("extract");
+    let replacement = web_tables("replacement");
+    let raw = id("raw");
+    let other = id("other");
+    assert!(Source::of(&before, &raw) != Source::of(&replacement, &raw));
+    assert!(Source::of(&before, &other) == Source::of(&replacement, &other));
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -380,7 +390,12 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(width), px(height)));
         studio.update_in(cx, |s, w, c| {
-            s.replace_document(Document::Editable(Box::new(web_tables())), "", w, c);
+            s.replace_document(
+                Document::Editable(Box::new(web_tables("extract"))),
+                "",
+                w,
+                c,
+            );
             w.activate_window();
         });
         cx.run_until_parked();

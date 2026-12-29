@@ -2,8 +2,8 @@
 //! file of a step. The live columns belong to one state of the draft. This
 //! list outlives an edit, so that a file has to be chosen only once.
 //!
-//! Only names are kept, in memory, until another workflow opens. They help to
-//! fill in forms. A run looks for each name in the file that it reads.
+//! Names and their source are kept in memory until another workflow opens.
+//! They help fill in forms. A run looks for each name in the table it reads.
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -14,9 +14,14 @@ use std::{
 use gpui::{AppContext, Context};
 use lensweft_editor::{
     Action, Id, Node, Scalar,
-    workflow::column_identity::{
-        authoring_provider::{ColumnChange, ColumnSpec, SchemaChange, validate_schema_definition},
-        definable_table,
+    workflow::{
+        browser::EXTRACT_TABLE_ID,
+        column_identity::{
+            authoring_provider::{
+                ColumnChange, ColumnSpec, SchemaChange, validate_schema_definition,
+            },
+            definable_table,
+        },
     },
 };
 use lensweft_runtime::runtime_v1::{TableHeader, table_header, table_path};
@@ -25,7 +30,7 @@ use lensweft_wait::{Deadline, StopSignal};
 use super::{AttachedTabularMetadata, DraftPin, Studio};
 use crate::{model::Draft, studio::Picker};
 
-/// Undo can bring an earlier file back, so its columns stay in the list. The
+/// Undo can bring an earlier source back, so its columns stay in the list. The
 /// oldest ones go first.
 const MAX_GIVEN: usize = 256;
 
@@ -39,19 +44,41 @@ pub(in crate::studio) struct GivenColumns {
     late: Vec<Id>,
 }
 
-/// What a table comes from: the file that its step names, and how it is read.
-/// Another file or another way to read it can give other columns.
+/// What a table comes from. Another file, reader or Browser target can give
+/// other columns.
 #[derive(Clone, PartialEq)]
 struct Source {
     path: Option<String>,
     header: Option<TableHeader>,
+    // Browser actions are root-only. Preserve the order of producers in case
+    // more than one writes this table. Keep the exact authored bindings private
+    // and in memory, like the file path.
+    browser_producers: Vec<(Id, Action)>,
 }
 
 impl Source {
     fn of(draft: &Draft, table: &Id) -> Self {
+        let document = draft.document();
+        let browser_producers = document
+            .body()
+            .iter()
+            .filter_map(|node| {
+                let Node::Action {
+                    id,
+                    action: action @ Action::Catalog(catalog),
+                } = node
+                else {
+                    return None;
+                };
+                (action.id() == EXTRACT_TABLE_ID
+                    && catalog.bindings().outputs.get("table") == Some(table))
+                .then(|| (id.clone(), action.clone()))
+            })
+            .collect();
         Self {
-            path: table_path(draft.document(), table).map(str::to_owned),
-            header: table_header(draft.document(), table),
+            path: table_path(document, table).map(str::to_owned),
+            header: table_header(document, table),
+            browser_producers,
         }
     }
 }
