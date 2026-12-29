@@ -315,7 +315,10 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let name = self.column(column, cx).name;
         let origin = column.checked_sub(1).and_then(|at| self.origins.get(at));
-        div()
+        let header = div();
+        #[cfg(test)]
+        let header = header.debug_selector(move || format!("result-row-header-{column}"));
+        header
             .w_full()
             .min_w_0()
             .child(div().truncate().child(name))
@@ -347,10 +350,13 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        match column.checked_sub(1) {
+        let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
             Some(at) => cell_text(self.raw(row, at), self.numbers[at], cx.theme().warning),
-        }
+        };
+        #[cfg(test)]
+        let cell = cell.debug_selector(move || format!("result-row-cell-{row}-{column}"));
+        cell
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {

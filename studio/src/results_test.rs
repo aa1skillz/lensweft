@@ -174,6 +174,96 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_short_results_table_shows_every_column_and_amount_on_desktop(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let exceptions = result_export::tests::read_table(
+        b"invoice,unpaid_minor,ledger_minor,difference\n\
+          0002,25000,24999,amount\n\
+          0003,30000,,only_unpaid\n\
+          0005,,7200,only_ledger\n",
+    );
+    give(
+        &studio,
+        cx,
+        vec![("first", table(4, 2)), ("second", Value::Table(exceptions))],
+    );
+
+    for (width, height) in [(1440., 900.), (1366., 768.), (1280., 720.), (1024., 768.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+
+        let grid = cx.debug_bounds("result-rows").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.size.width > px(0.) && canvas.right() <= grid.left());
+        for selector in [
+            "result-row-cell-0-3",
+            "result-row-header-1",
+            "result-row-header-2",
+            "result-row-header-3",
+            "result-row-header-4",
+            "result-row-cell-2-4",
+        ] {
+            let part = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is missing at {width}×{height}"));
+            assert!(
+                part.size.width > px(0.) && grid.intersect(&part) == part,
+                "{selector} ({part:?}) is clipped by {grid:?} at {width}×{height}"
+            );
+        }
+        assert!(says(cx, "24999") && says(cx, "difference"));
+    }
+
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    click(cx, "run-export-semicolon");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.choices.separator,
+            crate::studio::choices::Separator::Semicolon
+        )
+    });
+    click(cx, "run-export-copy");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("0002\t25000\t24999\tamount"));
+}
+
+#[gpui::test]
+fn a_wide_result_still_scrolls_to_its_last_column_with_the_canvas_open(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1024., 768.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(3, 40)),
+            ("second", Value::Text("done".into())),
+        ],
+    );
+
+    let grid = cx.debug_bounds("result-rows").unwrap();
+    let last = "result-row-header-40";
+    assert!(
+        cx.debug_bounds(last)
+            .is_none_or(|header| header.right() > grid.right())
+    );
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(grid.center().x, grid.top() + px(12.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(-5000.), px(0.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let header = cx
+        .debug_bounds(last)
+        .expect("horizontal scroll reveals the final column");
+    assert_eq!(grid.intersect(&header), header);
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= grid.left());
+}
+
+#[gpui::test]
 fn medium_results_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
     give(
