@@ -210,6 +210,16 @@ impl BrowserTargetDraft {
         }
     }
 
+    fn close_strategy(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.cursor.take().is_none() {
+            return false;
+        }
+        if self.menu_focus.is_focused(window) && self.strategy.is_rendered(window) {
+            window.focus(&self.strategy, cx);
+        }
+        true
+    }
+
     fn strategy_focus(&self) -> &FocusHandle {
         if self.cursor.get().is_some() {
             &self.menu_focus
@@ -691,8 +701,24 @@ impl Studio {
         let Some((index, focus)) = self.browser_strategy_menu() else {
             return false;
         };
-        let focus = focus.clone();
-        self.set_browser_strategy(index, &focus, StrategyAction::Close, window, cx);
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &self.picker
+        else {
+            return false;
+        };
+        let Some(target) = form
+            .rows
+            .get(index)
+            .and_then(|row| row.browser_target.as_ref())
+        else {
+            return false;
+        };
+        if &target.strategy != focus || form.composing(cx) || !target.close_strategy(window, cx) {
+            return false;
+        }
+        cx.notify();
         true
     }
 
@@ -742,9 +768,15 @@ impl Studio {
             return;
         }
         let current = target.cursor.get();
+        if matches!(action, StrategyAction::Close)
+            || matches!(action, StrategyAction::Toggle) && current.is_some()
+        {
+            if target.close_strategy(window, cx) {
+                cx.notify();
+            }
+            return;
+        }
         let next = match action {
-            StrategyAction::Close => None,
-            StrategyAction::Toggle if current.is_some() => None,
             StrategyAction::Move(kind) if current.is_some() => Some(kind),
             StrategyAction::Pick(kind) if current.is_some() && !form.composing(cx) => {
                 target.kind.set(kind);
@@ -756,8 +788,11 @@ impl Studio {
             _ => return,
         };
         if current != next {
-            let menu_had_focus = target.menu_focus.is_focused(window);
-            target.cursor.set(next);
+            if next.is_none() {
+                target.close_strategy(window, cx);
+            } else {
+                target.cursor.set(next);
+            }
             if current.is_none() {
                 let active = target.strategy_focus();
                 window.focus(active, cx);
@@ -765,8 +800,6 @@ impl Studio {
                     focus: active.clone(),
                     token: Rc::new(()),
                 }));
-            } else if next.is_none() && menu_had_focus {
-                window.focus(focus, cx);
             }
             cx.notify();
         }
@@ -804,3 +837,7 @@ impl Studio {
         }
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+#[path = "browser_target_dismiss_test.rs"]
+mod dismiss_test;
