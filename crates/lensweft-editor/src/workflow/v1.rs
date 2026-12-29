@@ -1086,6 +1086,7 @@ fn validate_layout(value: &Value, body: &[Node]) -> Projection<Orientation> {
 enum EncodeDepth {
     Persisted,
     TextInsertCapacity,
+    UndoCapacity,
 }
 
 pub(super) fn encode(
@@ -1102,6 +1103,15 @@ pub(super) fn check_text_insert_capacity(
     metadata: &Metadata,
 ) -> Result<(), WorkflowError> {
     encode_with_depth(editor, metadata, EncodeDepth::TextInsertCapacity).map(|_| ())
+}
+
+// Undo may revisit an admitted draft with fields too deep to persist.
+// Count the complete restored wire, but never expose those bytes to Save.
+pub(super) fn check_undo_capacity(
+    editor: &EditorSession,
+    metadata: &Metadata,
+) -> Result<(), WorkflowError> {
+    encode_with_depth(editor, metadata, EncodeDepth::UndoCapacity).map(|_| ())
 }
 
 fn encode_with_depth(
@@ -1311,13 +1321,15 @@ fn encode_body(
                     ..
                 } => (6, rules.wire_bytes()),
             };
-            if depth + wire_depth > MAX_JSON_DEPTH
-                && !(depth_check == EncodeDepth::TextInsertCapacity
-                    && matches!(node, Node::Action { action, .. }
-                        if crate::text_insert_preflights_capacity_only(action)))
-            {
-                // Only the already-admitted Text leaf may outgrow field depth
-                // in this non-persisting check. Branch recursion is unchanged.
+            // Only field depth can be waived. Keep the bound on recursive
+            // branch traversal even when measuring an Undo candidate.
+            let check_fields = match depth_check {
+                EncodeDepth::Persisted => true,
+                EncodeDepth::TextInsertCapacity => !matches!(node, Node::Action { action, .. }
+                    if crate::text_insert_preflights_capacity_only(action)),
+                EncodeDepth::UndoCapacity => false,
+            };
+            if depth > MAX_JSON_DEPTH || (check_fields && depth + wire_depth > MAX_JSON_DEPTH) {
                 return Err(WorkflowError::TooDeep);
             }
             // A lower bound on encoded size, before allocating the wire tree.

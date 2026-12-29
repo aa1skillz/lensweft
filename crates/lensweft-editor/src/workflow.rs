@@ -559,7 +559,7 @@ impl WorkflowDraft {
             .unwrap_or(&self.metadata);
         // Preserve the existing depth-only authoring contract for these ordinary
         // Inserts; still count the full wire when size and depth both overflow.
-        let capacity_only = matches!(
+        let text_insert_capacity = matches!(
             &command,
             Command::InsertAction { action, slot, .. }
                 if crate::text_insert_preflights_capacity_only(action)
@@ -567,7 +567,7 @@ impl WorkflowDraft {
                     && slot.scope.iter().all(|step| {
                         matches!(step.branch, crate::Branch::Then | crate::Branch::Else)
                     })
-        ) || matches!(&command, Command::Undo);
+        );
         let mut wire_too_large = false;
         self.editor
             .dispatch_with_authoring_wire(command, origin, binding_detail, |candidate| {
@@ -577,7 +577,9 @@ impl WorkflowDraft {
                     metadata
                 });
                 let metadata = regrouped.as_ref().unwrap_or(metadata);
-                let checked = if capacity_only {
+                let checked = if undo.is_some() {
+                    v1::check_undo_capacity(candidate, metadata)
+                } else if text_insert_capacity {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
                     v1::encode(candidate, metadata).and_then(|bytes| {
