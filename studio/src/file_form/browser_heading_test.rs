@@ -113,7 +113,7 @@ fn fixture() -> Draft {
     draft
 }
 
-fn click(cx: &mut VisualTestContext, selector: &str) {
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
@@ -215,12 +215,9 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
             });
             cx.run_until_parked();
 
-            let (field_index, field) = entry
-                .fields()
-                .enumerate()
-                .find(|(_, field)| field.role == FieldRole::Input && field.key == "target")
-                .unwrap();
-            click(cx, &format!("file-edit-{field_index}"));
+            let field = entry.fields().nth(1).unwrap();
+            assert_eq!((field.key, &field.role), ("target", &FieldRole::Input));
+            click(cx, "file-edit-1");
             let title = format!(
                 "{} · {} · {action}",
                 locale.label(Msg::FormEditBinding),

@@ -327,7 +327,7 @@ mod action_factory_wiring_test;
 #[path = "file_form/lookup_test.rs"]
 mod lookup_test;
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[path = "file_form/browser_heading_test.rs"]
 mod browser_heading_test;
 
