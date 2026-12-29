@@ -5350,7 +5350,11 @@ impl Studio {
             _ => None,
         };
         let add = locale.label(Msg::AddAction);
-        let title = edit.as_deref().unwrap_or(add).to_owned();
+        let browser_heading = match &picker.phase {
+            Phase::Bindings(form) => form.browser_picker_heading(locale),
+            _ => None,
+        };
+        let title = browser_heading.unwrap_or_else(|| edit.as_deref().unwrap_or(add).to_owned());
         let commit = if preview.is_some() {
             locale.label(Msg::Source("Configure", "Cấu hình"))
         } else if edit.is_some() {

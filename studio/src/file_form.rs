@@ -327,6 +327,10 @@ mod action_factory_wiring_test;
 #[path = "file_form/lookup_test.rs"]
 mod lookup_test;
 
+#[cfg(test)]
+#[path = "file_form/browser_heading_test.rs"]
+mod browser_heading_test;
+
 #[cfg(all(test, debug_assertions))]
 #[path = "file_form/recipe_test.rs"]
 mod recipe_test;
@@ -3017,6 +3021,21 @@ impl BindingForm {
 }
 
 impl BindingForm {
+    pub(super) fn browser_picker_action_title(&self, locale: Locale) -> Option<String> {
+        browser_picker_action_title(self.entry, locale)
+    }
+
+    pub(super) fn browser_picker_heading(&self, locale: Locale) -> Option<String> {
+        self.browser_picker_action_title(locale).map(|action| {
+            let mode = if self.editing() {
+                locale.label(Msg::FormEditBinding)
+            } else {
+                locale.label(Msg::AddAction)
+            };
+            format!("{mode} · {action}")
+        })
+    }
+
     fn saved_text_destination(&self, row: &Row) -> Option<&Id> {
         (self.editing() && prior_text_picker::operand(self.entry, row.field))
             .then(|| prior_text_picker::staged_destination(self))
@@ -6333,6 +6352,16 @@ impl BindingForm {
     }
 }
 
+fn browser_picker_action_title(entry: &'static Entry, locale: Locale) -> Option<String> {
+    matches!(
+        entry.id,
+        crate::catalog::BROWSER_WAIT_ID
+            | crate::catalog::BROWSER_GET_TEXT_ID
+            | crate::catalog::BROWSER_EXTRACT_TABLE_ID
+    )
+    .then(|| locale.label(entry.title).to_owned())
+}
+
 impl Studio {
     pub(super) fn configure_bindings(
         &mut self,
@@ -9414,56 +9443,56 @@ impl Studio {
             .when(compact && !compact_read_text, |body| body.py_1())
             .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
-            .child(
-                if let [row] = form.rows.as_slice()
-                    && form.editing()
-                {
-                    // The saved modal title already names the exact field;
-                    // use its existing action-title row for typed metadata.
-                    field_anatomy::heading(
-                        0,
-                        row.field,
-                        form_label(form.entry, row.field, locale),
-                        if batch {
-                            field_anatomy::caption(
-                                row.field,
-                                form_label(form.entry, row.field, locale),
-                                locale,
-                            )
-                        } else {
-                            locale.label(form.entry.title)
-                        },
-                        locale,
-                        theme,
-                    )
-                    .into_any_element()
-                } else {
-                    configuration_header::Header {
-                        entry: form.entry,
-                        authored,
-                        locale,
-                        theme,
-                        surface: "r4-config",
-                        compact,
-                        step: authored
-                            .and_then(|_| self.document.editable())
-                            .and_then(|d| prior_text_picker::position(d, d.selected.as_ref()?)),
-                        identity: ElementId::Name(
-                            format!(
-                                "configuration-action-header-{:p}-{}-{}-{}",
-                                Rc::as_ptr(&self.document_session),
-                                form.entry.id,
-                                form.entry.version,
-                                locale.name()
-                            )
-                            .into(),
-                        ),
-                        show_tip: true,
-                    }
-                    .render()
-                    .into_any_element()
-                },
-            )
+            .child(if browser_target::supports_wait_target_reuse(form.entry) {
+                div().into_any_element()
+            } else if let [row] = form.rows.as_slice()
+                && form.editing()
+            {
+                // The saved modal title already names the exact field;
+                // use its existing action-title row for typed metadata.
+                field_anatomy::heading(
+                    0,
+                    row.field,
+                    form_label(form.entry, row.field, locale),
+                    if batch {
+                        field_anatomy::caption(
+                            row.field,
+                            form_label(form.entry, row.field, locale),
+                            locale,
+                        )
+                    } else {
+                        locale.label(form.entry.title)
+                    },
+                    locale,
+                    theme,
+                )
+                .into_any_element()
+            } else {
+                configuration_header::Header {
+                    entry: form.entry,
+                    authored,
+                    locale,
+                    theme,
+                    surface: "r4-config",
+                    compact,
+                    step: authored
+                        .and_then(|_| self.document.editable())
+                        .and_then(|d| prior_text_picker::position(d, d.selected.as_ref()?)),
+                    identity: ElementId::Name(
+                        format!(
+                            "configuration-action-header-{:p}-{}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            form.entry.id,
+                            form.entry.version,
+                            locale.name()
+                        )
+                        .into(),
+                    ),
+                    show_tip: true,
+                }
+                .render()
+                .into_any_element()
+            })
             .child(
                 div()
                     .id("configuration-support-notice")
