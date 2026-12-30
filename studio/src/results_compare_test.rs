@@ -21,6 +21,9 @@ impl FileHost for Files {
         _: usize,
         _: &ReadCheck<'_>,
     ) -> Result<Vec<u8>, ReadError> {
+        if read.path == "replacement.csv" {
+            return Ok(b"key,first,second,status\n1,a,a,same\n".to_vec());
+        }
         Ok(self.0[usize::from(read.path == "b.csv")]
             .as_bytes()
             .to_vec())
@@ -147,15 +150,7 @@ fn later_writer_missing_facts_stale_revision_and_lengths_fall_back() {
     let (draft, report) = fixture(
         source,
         source,
-        vec![
-            comparison("all"),
-            sort(
-                "later",
-                "out",
-                &[("column_p_0000000000000001:key", "asc")],
-                "out",
-            ),
-        ],
+        vec![comparison("all"), read("later", "replacement.csv", "out")],
     );
     assert_eq!(report.terminal, Terminal::Succeeded);
     assert!(capture(&draft, &report).is_empty());
@@ -171,12 +166,11 @@ fn later_writer_missing_facts_stale_revision_and_lengths_fall_back() {
 
 #[test]
 fn duplicate_swapped_and_renamed_output_columns_are_refused() {
+    let (draft, report) = fixture("key,key\n1,a", "key,value\n1,b", vec![comparison("all")]);
+    assert!(matches!(report.terminal, Terminal::Failed(_)));
+    assert!(capture(&draft, &report).is_empty());
     let (draft, mut report) = fixture("key,value\n1,a", "key,value\n1,b", vec![comparison("all")]);
-    for header in [
-        "key,first,first,status",
-        "key,second,first,status",
-        "key,renamed,second,status",
-    ] {
+    for header in ["key,second,first,status", "key,renamed,second,status"] {
         report.outputs[0].1 = Value::Table(super::super::result_export::tests::read_table(
             format!("{header}\n1,a,b,Value\n").as_bytes(),
         ));
