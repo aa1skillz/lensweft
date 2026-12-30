@@ -106,20 +106,48 @@ impl Studio {
         let width = px((if alone { OPEN } else { LANE }) * zoom);
         let gap = px(BESIDE * zoom);
         let multiple = tables.len() > 1;
-        let split = if multiple {
+        let (left, right) =
+            self.world_to_screen((line.0 / zoom, line.1 / zoom))
+                .map_or((width, width), |anchor| {
+                    let view = self.clear_view();
+                    let inset = gap + px(3.);
+                    (
+                        (anchor.x - view.left() - inset).clamp(px(0.), width),
+                        (view.right() - anchor.x - inset).clamp(px(0.), width),
+                    )
+                });
+        let compact = multiple && left.min(right) < px(72. * zoom);
+        let on_left = left > right;
+        let split = if compact {
+            if on_left { 2 } else { 0 }
+        } else if multiple {
             tables.len().div_ceil(2)
         } else {
-            0
+            usize::from(right < px(48. * zoom) && on_left)
         };
+        let extra = compact.then(|| {
+            tables[1..]
+                .iter()
+                .map(|(id, name)| match rows(id) {
+                    Some(count) => format!("{name}. {count}"),
+                    None => name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        });
+        let extra_count = tables.len() - 1;
         let mut before = Vec::new();
         let mut after = Vec::new();
-        for (at, (id, name)) in tables.into_iter().enumerate() {
+        let visible = if compact { 2 } else { tables.len() };
+        for (at, (id, name)) in tables.into_iter().take(visible).enumerate() {
             let rows = rows(&id);
             let selector = format!("flowchart-table-{}-{}", node.id().as_str(), id.as_str());
-            let spoken = match &rows {
+            let summary = extra.as_ref().filter(|_| at == 1);
+            let spoken = summary.cloned().unwrap_or_else(|| match &rows {
                 Some(rows) => format!("{name}. {rows}"),
                 None => name.clone(),
-            };
+            });
+            let label = summary.map_or(name, |_| format!("+{extra_count}"));
             let hint = if rows.is_some() {
                 Msg::Source(
                     "Show the rows of the last run",
@@ -139,7 +167,7 @@ impl Studio {
                     move || selector
                 })
                 .aria_label(spoken.clone())
-                .flex_shrink(1.)
+                .flex_shrink(if summary.is_some() { 0. } else { 1. })
                 .min_w_0()
                 .max_w(width)
                 .h_full()
@@ -150,19 +178,21 @@ impl Studio {
                 .tooltip(rail::status_tip(theme, &tip))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .gap(px(4. * zoom))
-                .child(
-                    Icon::Table
-                        .glyph(theme.muted)
-                        .size(px(12. * zoom))
-                        .flex_none(),
-                )
+                .when(summary.is_none(), |item| {
+                    item.child(
+                        Icon::Table
+                            .glyph(theme.muted)
+                            .size(px(12. * zoom))
+                            .flex_none(),
+                    )
+                })
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.ink))
-                        .child(name),
+                        .child(label),
                 )
                 .when(!multiple, |item| {
                     item.children(rows.map(|rows| div().flex_none().child(rows)))
@@ -187,7 +217,7 @@ impl Studio {
             div()
                 .debug_selector(move || selector)
                 .absolute()
-                .left(px(line.0) - width - gap)
+                .left(px(line.0) - left - gap)
                 .top(px(
                     line.1 + (crate::graph::Graph::MIDDLE - HEIGHT / 2.) * zoom
                 ))
@@ -200,7 +230,7 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(
                     div()
-                        .w(width)
+                        .w(left)
                         .h_full()
                         .flex_none()
                         .flex()
@@ -210,7 +240,7 @@ impl Studio {
                 )
                 .child(
                     div()
-                        .w(width)
+                        .w(right)
                         .h_full()
                         .flex_none()
                         .flex()
