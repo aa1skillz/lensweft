@@ -422,6 +422,15 @@ fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
 
 #[gpui::test]
 fn compare_tables_never_leaves_out_a_shared_column_unasked(app: &mut TestAppContext) {
+    compare_tables_accepts_omitted_columns_by_key(app, "enter");
+}
+
+#[gpui::test]
+fn compare_tables_accepts_omitted_columns_with_space(app: &mut TestAppContext) {
+    compare_tables_accepts_omitted_columns_by_key(app, "space");
+}
+
+fn compare_tables_accepts_omitted_columns_by_key(app: &mut TestAppContext, key: &'static str) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
@@ -442,10 +451,29 @@ fn compare_tables_never_leaves_out_a_shared_column_unasked(app: &mut TestAppCont
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before);
     assert!(cx.debug_bounds("table-form").is_some());
-    // Apply has moved the keyboard to the button that accepts it.
-    keys(cx, "enter");
+    let focused_label = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| {
+            let tree: Wire = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            let focus = tree["gpui_focus"].as_str().expect("focused control");
+            tree["nodes"][focus]["aria"]["label"].clone()
+        })
+    };
+    assert_eq!(focused_label(cx), "Use the columns below");
+    let consent = cx.debug_bounds("compare-accept-columns").unwrap();
+    let settings = cx.debug_bounds("table-form-settings").unwrap();
+    assert!(consent.top() >= settings.top() && consent.bottom() <= settings.bottom());
+
+    keys(cx, key);
+    assert_eq!(bytes(&studio, cx), before);
+    assert!(cx.debug_bounds("compare-too-many").is_some());
+    // The focused button activates on key release, as it does on mouse release.
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(cx);
     assert!(cx.debug_bounds("compare-too-many").is_none());
     assert!(says(cx, "In both tables but not compared: amount."));
+    assert_eq!(focused_label(cx), "Add comparison column");
+    assert_eq!(bytes(&studio, cx), before);
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("table-form").is_none());
     assert_ne!(bytes(&studio, cx), before);
