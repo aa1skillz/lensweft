@@ -88,6 +88,9 @@ pub type WebGet = for<'a> fn(
 /// Construct only after showing the selected needs and connections to the user.
 /// Keep the same snapshot through preflight and execution. Never construct for
 /// preview. A missing connection must not turn into an anonymous request.
+/// Stop ends the wait: a request that has begun may still reach the server, for
+/// up to 300 seconds. The form must say so. Do not use this host for requests
+/// that write before the transport can cancel them.
 pub struct ConfirmedWeb<'a> {
     pub run: &'a RunKey,
     pub confirmed: &'a [WebNeed],
