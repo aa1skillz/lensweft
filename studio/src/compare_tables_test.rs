@@ -4,6 +4,11 @@ const COMPARE_INVOICES: [&str; 2] = [
     "invoice,amount_minor\n0004,10\n0002,24999\n0005,7200\n0001,12000\n",
 ];
 
+const COMPARE_SHOPS: [&str; 2] = [
+    "id,shop,amount\n0001,North Market Grocery,2634810\n0002,Riverside Food Hall,7182540\n0003,Harbor Corner Store,4312660\n0004,Parkside Bakery,3827100\n",
+    "id,shop,amount\n0001,North Market Grocer,2634811\n0002,Riverside Food Halls,7182540\n0003,Harbor Corner Store,4312660\n0005,Elm Street Grocer,2976110\n",
+];
+
 fn wide_comparison_files() -> [String; 2] {
     let mut columns = vec!["Invoice reference".to_owned()];
     columns.extend(
@@ -65,10 +70,26 @@ fn compare_fresh(
     directory: &std::path::Path,
     fixtures: [&str; 2],
 ) {
+    compare_fresh_named(
+        studio,
+        cx,
+        directory,
+        ["unpaid.csv", "ledger.csv"],
+        fixtures,
+    );
+}
+
+fn compare_fresh_named(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    directory: &std::path::Path,
+    files: [&str; 2],
+    fixtures: [&str; 2],
+) {
     assert!(studio.read_with(cx, |s, _| {
         s.document.editable().unwrap().document().body().is_empty()
     }));
-    for (name, text) in ["unpaid.csv", "ledger.csv"].into_iter().zip(fixtures) {
+    for (name, text) in files.into_iter().zip(fixtures) {
         let file = directory.join(name);
         std::fs::write(&file, text).unwrap();
         keys(cx, "a");
@@ -112,6 +133,7 @@ fn wait_for_comparison(cx: &mut VisualTestContext, words: &str) {
 
 fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Vec<String>> {
     let before = bytes(studio, cx);
+    let prior_run = studio.read_with(cx, |s, _| s.last_run().map(|(_, identity)| identity));
     setup(cx);
     for confirm in ["run-file-confirm-0", "run-file-confirm-1"] {
         if cx.debug_bounds(confirm).is_some() {
@@ -120,6 +142,20 @@ fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Ve
         }
     }
     click(cx, "runtime-v1-submit");
+    for _ in 0..200 {
+        if studio.read_with(cx, |s, _| {
+            s.last_run()
+                .is_some_and(|(_, identity)| Some(identity) != prior_run)
+        }) {
+            break;
+        }
+        comparison_pause(cx);
+    }
+    assert_ne!(
+        studio.read_with(cx, |s, _| s.last_run().map(|(_, identity)| identity)),
+        prior_run,
+        "the new run must finish"
+    );
     assert_eq!(terminal(studio, cx), runtime_v1::Terminal::Succeeded);
     assert_eq!(bytes(studio, cx), before);
     studio.read_with(cx, |s, _| {
@@ -133,6 +169,122 @@ fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Ve
             .map(|row| row.cells().to_vec())
             .collect()
     })
+}
+
+#[gpui::test]
+fn compare_tables_shows_every_digit_of_changed_amounts(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let fixtures = [
+        "id,amount,shop\n0001,2634810,North Market Grocery\n0002,7182540,Riverside Food Hall\n",
+        "id,amount,shop\n0001,2634811,North Market Grocery\n0002,7182540,Riverside Food Halls\n",
+    ];
+    compare_fresh_named(
+        &studio,
+        cx,
+        directory.path(),
+        ["one.csv", "two.csv"],
+        fixtures,
+    );
+    wait_for_comparison(cx, "0 same · 2 different · 0 only in One · 0 only in Two");
+
+    for bounds in [(1440., 900.), (1366., 768.), (1920., 1080.), (1280., 720.)] {
+        resize(cx, bounds);
+        let grid = cx.debug_bounds("table-form-table").unwrap();
+        for (selector, amount) in [
+            ("compare-preview-cell-0-1", "2634810"),
+            ("compare-preview-cell-0-2", "2634811"),
+        ] {
+            let cell = cx.debug_bounds(selector).unwrap();
+            let needed = cx.update(|window, _| {
+                let measure = |text: &str| {
+                    let run = gpui::TextRun {
+                        len: text.len(),
+                        font: gpui::Font {
+                            weight: FontWeight::SEMIBOLD,
+                            ..crate::style::interface_font()
+                        },
+                        color: rgb(0).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window
+                        .text_system()
+                        .shape_line(text.to_owned().into(), px(metrics::BODY), &[run], None)
+                        .width
+                };
+                measure(amount) + measure("≠") + px(12.)
+            });
+            assert_eq!(grid.intersect(&cell), cell, "{amount} at {bounds:?}");
+            assert!(
+                cell.size.width >= needed,
+                "{amount} at {bounds:?}: {cell:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn compare_tables_shows_the_first_shop_pair_and_marks_the_scroll_edge(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh_named(
+        &studio,
+        cx,
+        directory.path(),
+        ["one.csv", "two.csv"],
+        COMPARE_SHOPS,
+    );
+    wait_for_comparison(cx, "1 same · 2 different · 1 only in One · 1 only in Two");
+
+    for bounds in [(1440., 900.), (1366., 768.), (1280., 720.)] {
+        resize(cx, bounds);
+        let grid = cx.debug_bounds("table-form-table").unwrap();
+        let key = cx.debug_bounds("compare-preview-cell-0-0").unwrap();
+        for (selector, edge) in [
+            ("compare-preview-cell-0-1", "compare-preview-cell-0-1-edge"),
+            ("compare-preview-cell-0-2", "compare-preview-cell-0-2-edge"),
+        ] {
+            let cell = cx.debug_bounds(selector).unwrap();
+            assert!(cell.left() >= key.right(), "{bounds:?}");
+            assert_eq!(grid.intersect(&cell), cell, "{selector} at {bounds:?}");
+            assert!(cx.debug_bounds(edge).is_none());
+        }
+    }
+    let cell = cx.debug_bounds("compare-preview-cell-0-1").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: cell.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(-48.), px(0.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("compare-preview-cell-0-1-edge").is_some());
+}
+
+#[gpui::test]
+fn compare_tables_reruns_keep_the_results_list_choice(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+
+    run_comparison(&studio, cx);
+    assert!(cx.debug_bounds("results-list").is_none());
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_some());
+    run_comparison(&studio, cx);
+    assert!(cx.debug_bounds("results-list").is_some());
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_none());
+    run_comparison(&studio, cx);
+    assert!(cx.debug_bounds("results-list").is_none());
 }
 
 #[gpui::test]
@@ -444,7 +596,12 @@ fn compare_tables_accepts_omitted_columns_by_key(app: &mut TestAppContext, key: 
         )
     };
     let files = [file("100"), file("999")];
-    compare_fresh(&studio, cx, directory.path(), files.each_ref().map(|f| &**f));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        files.each_ref().map(|f| &**f),
+    );
     wait_for_comparison(cx, "1 same · 0 different");
     assert!(says(cx, "Not compared: amount."));
     let before = bytes(&studio, cx);
@@ -489,7 +646,12 @@ fn compare_tables_matches_rows_by_a_column_with_a_long_name(app: &mut TestAppCon
         format!("{key},amount\n0001,5\n0002,7\n"),
         format!("{key},amount\n0002,8\n0001,5\n"),
     ];
-    compare_fresh(&studio, cx, directory.path(), files.each_ref().map(|f| &**f));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        files.each_ref().map(|f| &**f),
+    );
     wait_for_comparison(cx, "1 same · 1 different");
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("table-form").is_none());

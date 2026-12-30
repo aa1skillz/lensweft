@@ -1,6 +1,7 @@
 //! The same table surface as other previews, with one mark on each changed cell.
 use super::*;
 use crate::ui::rows::{cell_text, cell_words, number_columns};
+use gpui::{AvailableSpace, Font, GlobalElementId, LayoutId, TextRun, relative};
 use gpui_component::{
     ActiveTheme, Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
@@ -10,8 +11,32 @@ use std::sync::Arc;
 
 const HEADER_HEIGHT: f32 = 44.;
 const PINNED_KEY_WIDTH: f32 = 132.;
-const PINNED_ANSWER_WIDTH: f32 = 136.;
-const VALUE_COLUMN_WIDTH: f32 = 176.;
+const MIN_ANSWER_WIDTH: f32 = 96.;
+const MAX_PINNED_ANSWER_WIDTH: f32 = 136.;
+const MAX_VALUE_WIDTH: f32 = 188.;
+const MAX_HEADING_WIDTH: f32 = 112.;
+const CELL_GAP: f32 = 4.;
+const CHANGED_PADDING: f32 = 4.;
+
+fn text_width(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight,
+            ..crate::style::interface_font()
+        },
+        color: rgb(0).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(size), &[run], None)
+            .width,
+    )
+}
 
 pub(super) struct CompareGrid {
     table: Arc<DataTable>,
@@ -23,6 +48,7 @@ pub(super) struct CompareGrid {
     widths: Vec<f32>,
     last_width: f32,
     pinned_keys: usize,
+    pinned_answer: bool,
     theme: Theme,
 }
 
@@ -71,7 +97,7 @@ impl TableDelegate for CompareGrid {
         let field = Column::new(format!("compare-column-{column}"), name).width(px(width));
         if column < self.pinned_keys {
             field.fixed_left()
-        } else if self.pinned_keys > 0 && column + 1 == self.headers.len() {
+        } else if self.pinned_answer && column + 1 == self.headers.len() {
             field.fixed_right()
         } else {
             field
@@ -108,39 +134,51 @@ impl TableDelegate for CompareGrid {
         &mut self,
         row: usize,
         column: usize,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let changed = self.changed(row, column);
         let warning = cx.theme().warning;
         let id = format!("compare-preview-cell-{row}-{column}");
         let raw = self.raw(row, column);
-        let pinned_or_status = column < self.pinned_keys || column + 1 == self.headers.len();
+        let decorate = |cell: Div| {
+            cell.when(changed, |cell| {
+                cell.bg(rgb(self.theme.warning).opacity(0.13))
+                    .text_color(rgb(self.theme.ink))
+                    .rounded(px(metrics::SPACE_4))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+        };
+        let base = || div().w_full().h_full().min_w_0().flex().items_center();
+        let shown = shorten(raw);
+        let full = decorate(base().gap(px(CELL_GAP)))
+            .when(changed, |cell| {
+                cell.px(px(CHANGED_PADDING))
+                    .child(div().flex_none().child("≠"))
+            })
+            .child(cell_text(&shown, self.numbers[column], warning));
+        let edge = (!raw.is_empty()).then(|| {
+            let edge = decorate(base().justify_center()).child("…");
+            #[cfg(test)]
+            let edge = {
+                let id = id.clone();
+                edge.debug_selector(move || format!("{id}-edge"))
+            };
+            edge.into_any_element()
+        });
         div()
             .id(id.clone())
             .debug_selector(move || id)
             .w_full()
             .min_w_0()
-            .flex()
-            .items_center()
-            .gap_1()
-            .when(pinned_or_status && !raw.is_empty(), |cell| {
+            .when(!raw.is_empty(), |cell| {
                 cell.tooltip(commands::tip(self.theme, &cell_words(raw, self.locale)))
             })
-            .when(changed, |cell| {
-                cell.bg(rgb(self.theme.warning).opacity(0.13))
-                    .text_color(rgb(self.theme.ink))
-                    .rounded(px(metrics::SPACE_4))
-                    .px_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("≠"),
-                    )
+            .child(CompareCell {
+                full: Some(full.into_any_element()),
+                edge,
+                height: window.line_height().max(px(15.)),
             })
-            .child(cell_text(raw, self.numbers[column], warning))
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
@@ -154,6 +192,98 @@ impl TableDelegate for CompareGrid {
             }
             .into(),
         )
+    }
+}
+
+// Keep the shared cell renderer's space marks and put an ellipsis before its
+// display limit when a cell is unusually long.
+fn shorten(raw: &str) -> std::borrow::Cow<'_, str> {
+    let value = raw.trim();
+    let mut chars = value.char_indices();
+    let Some((cut, _)) = chars.nth(199).filter(|_| chars.next().is_some()) else {
+        return raw.into();
+    };
+    let start = raw.len() - raw.trim_start().len();
+    format!("{}…{}", &raw[..start + cut], &raw[start + value.len()..]).into()
+}
+
+// The table clips scrollable columns after their text has been laid out.
+// A clipped slice gets a marker of its own so it cannot display half a value.
+struct CompareCell {
+    full: Option<AnyElement>,
+    edge: Option<AnyElement>,
+    height: Pixels,
+}
+
+impl Element for CompareCell {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = gpui::Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = self.height.into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let clip = window.content_mask().bounds;
+        let visible = bounds.intersect(&clip);
+        let (cell, left, width) = if visible.size.width == bounds.size.width {
+            (&mut self.full, bounds.left(), bounds.size.width)
+        } else if visible.size.width >= px(metrics::BODY + 2.) {
+            (&mut self.edge, visible.left(), visible.size.width)
+        } else {
+            return None;
+        };
+        let mut cell = cell.take()?;
+        cell.layout_as_root(
+            size(
+                AvailableSpace::Definite(width),
+                AvailableSpace::Definite(bounds.size.height),
+            ),
+            window,
+            cx,
+        );
+        cell.prepaint_at(point(left, bounds.top()), window, cx);
+        Some(cell)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        cell: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(cell) = cell {
+            cell.paint(window, cx);
+        }
     }
 }
 
@@ -179,11 +309,25 @@ impl RenderOnce for CompareSurface {
             };
             let width = f32::from(self.width);
             let natural_width = leading.iter().sum::<f32>();
-            // Keep enough room to reveal one complete value column between the
-            // pinned edges, so a partially visible number cannot be mistaken
-            // for the value it contains.
-            let mut remaining = width - PINNED_ANSWER_WIDTH - VALUE_COLUMN_WIDTH;
-            let pinned = if natural_width + last > width && leading.len() > grid.keys {
+            let pair_width = leading.iter().skip(grid.keys).take(2).sum::<f32>();
+            let first_key = leading
+                .first()
+                .copied()
+                .unwrap_or_default()
+                .min(PINNED_KEY_WIDTH);
+            let overflow = natural_width + last > width && pair_width > 0.;
+            // The first comparison pair gets room before the status column.
+            let answer_room = width - first_key - pair_width;
+            let pinned_answer = overflow && answer_room >= MIN_ANSWER_WIDTH;
+            let answer_width = last
+                .clamp(MIN_ANSWER_WIDTH, MAX_PINNED_ANSWER_WIDTH)
+                .min(answer_room);
+            let mut remaining = if pinned_answer {
+                width - pair_width - answer_width
+            } else {
+                (width - pair_width).max(first_key)
+            };
+            let pinned = if overflow {
                 leading
                     .iter()
                     .take(grid.keys)
@@ -195,20 +339,26 @@ impl RenderOnce for CompareSurface {
             } else {
                 0
             };
-            let last_width = if pinned > 0 {
-                PINNED_ANSWER_WIDTH
+            let last_width = if pinned_answer {
+                answer_width
             } else {
                 last.max(width - natural_width)
             };
-            if grid.last_width != last_width || grid.pinned_keys != pinned {
+            if grid.last_width != last_width
+                || grid.pinned_keys != pinned
+                || grid.pinned_answer != pinned_answer
+            {
                 grid.last_width = last_width;
                 grid.pinned_keys = pinned;
+                grid.pinned_answer = pinned_answer;
                 table.refresh(cx);
             }
         });
         div()
             .key_context("LensweftKit")
             .size_full()
+            .font(crate::style::interface_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(metrics::BODY))
             .child(
                 KitTable::new(&self.table)
@@ -248,27 +398,67 @@ impl CompareRowsView {
             })
             .collect();
         let numbers = number_columns(headers.len(), table.rows().iter().map(|row| row.cells()));
+        let padding = gpui_component::Size::Size(px(metrics::ROW_COMPACT)).table_cell_padding();
+        let padding = f32::from(padding.left + padding.right) + 2.;
+        let measure = |text: &str, size, weight| {
+            let line: String = text
+                .chars()
+                .take(48)
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect();
+            text_width(window, &line, size, weight)
+        };
+        let change_mark =
+            measure("≠", metrics::BODY, FontWeight::SEMIBOLD) + CELL_GAP + 2. * CHANGED_PADDING;
         let widths: Vec<_> = headers
             .iter()
             .enumerate()
             .map(|(at, (title, source))| {
-                let heading = title
-                    .chars()
-                    .count()
-                    .max(source.as_ref().map_or(0, |source| source.chars().count()));
+                let heading = measure(title, metrics::BODY, FontWeight::SEMIBOLD)
+                    .max(source.as_ref().map_or(0., |source| {
+                        measure(source, metrics::CAPTION, FontWeight::NORMAL)
+                    }))
+                    .min(MAX_HEADING_WIDTH - padding);
+                let is_value = at >= keys && at + 1 < headers.len();
                 let cells = table
                     .rows()
                     .iter()
                     .take(40)
-                    .map(|row| row.cells()[at].chars().take(30).count())
-                    .max()
-                    .unwrap_or_default();
-                (f32::max(heading as f32 * 8. + 20., cells as f32 * 7. + 22.)).clamp(
-                    82.,
+                    .enumerate()
+                    .map(|(row, data)| {
+                        let changed = is_value
+                            && masks
+                                .get(row)
+                                .is_some_and(|mask| mask & (1 << ((at - keys) / 2)) != 0);
+                        let raw = &data.cells()[at];
+                        let text = measure(
+                            raw.trim(),
+                            metrics::BODY,
+                            if changed {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            },
+                        );
+                        // The shared cell uses a 6 px mark and 1 px gap per space.
+                        let spaces = |from: &mut dyn Iterator<Item = char>| {
+                            from.take(4).take_while(|ch| ch.is_whitespace()).count() as f32
+                        };
+                        let before = spaces(&mut raw.chars());
+                        let after = if raw.trim().is_empty() {
+                            0.
+                        } else {
+                            spaces(&mut raw.chars().rev())
+                        };
+                        text + (before + after) * 7. + if changed { change_mark } else { 0. }
+                    })
+                    .fold(0., f32::max);
+                (heading.max(cells).ceil() + padding).clamp(
+                    56.,
                     if at + 1 == headers.len() {
                         260.
                     } else {
-                        VALUE_COLUMN_WIDTH
+                        MAX_VALUE_WIDTH
                     },
                 )
             })
@@ -286,6 +476,7 @@ impl CompareRowsView {
             widths,
             last_width,
             pinned_keys: 0,
+            pinned_answer: false,
             theme,
         };
         Self {

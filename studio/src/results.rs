@@ -265,6 +265,9 @@ impl Results {
         }
         // A run that gave nothing takes nothing away.
         let failed = stopped || report.terminal != Terminal::Succeeded;
+        let show_items = before
+            .as_ref()
+            .is_some_and(|old| Rc::ptr_eq(&old.pin.session, &pin.session) && old.show_items);
         let previous = before.filter(|_| failed).and_then(Self::into_previous);
         let summary = Summary::capture(draft, &report, locale, cx);
         let mut items = Vec::new();
@@ -356,7 +359,7 @@ impl Results {
             items: items.into_iter().map(|item| (item, stop())).collect(),
             item,
             has_final_table: final_table.is_some(),
-            show_items: previous.is_some(),
+            show_items,
             show_export_options: false,
             rows: None,
             text: String::new(),
