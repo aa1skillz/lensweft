@@ -1,11 +1,11 @@
 //! The request through WinHTTP: certificates and proxy are those of Windows.
-use crate::{Address, Answer, Limits, WebError};
+use crate::{Address, Answer, Limits, WebError, WireAnswer};
 use lensweft_connections::{Connection, Host, Secret};
 use std::{
     ffi::c_void,
     ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{sync_channel, RecvTimeoutError},
         Arc,
     },
@@ -18,6 +18,27 @@ use zeroize::Zeroizing;
 /// How soon a Stop is noticed.
 const LOOK: Duration = Duration::from_millis(50);
 
+// Held by the worker until WinHTTP actually returns, even after Stop.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+struct Slot<'a>(&'a AtomicUsize);
+
+impl<'a> Slot<'a> {
+    fn take(active: &'a AtomicUsize) -> Result<Self, WebError> {
+        active
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 16).then_some(n + 1)
+            })
+            .map_err(|_| WebError::TooManyRequestsEnding)?;
+        Ok(Self(active))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Read `address`, with the secret of `connection` if there is one: it is sent only
 /// when the address is on the host of the connection, and `Connection::hide` takes
 /// it out of the answer.
@@ -25,12 +46,15 @@ const LOOK: Duration = Duration::from_millis(50);
 /// After a Stop or at the end of the time the caller goes on at once. The request
 /// itself ends a little later on its own thread, and its answer is dropped: WinHTTP
 /// does not allow closing a request that another thread waits for.
-pub fn get(
+pub fn get<'a>(
     address: &Address,
-    connection: Option<(&Connection, &Secret)>,
+    connection: Option<(&'a Connection, &'a Secret)>,
     limits: Limits,
     stopped: &dyn Fn() -> bool,
-) -> Result<Answer, WebError> {
+) -> Result<WireAnswer<'a>, WebError> {
+    if stopped() {
+        return Err(WebError::Stopped);
+    }
     let header = match connection {
         None => None,
         Some((connection, secret)) => {
@@ -44,9 +68,11 @@ pub fn get(
     };
     let left = Arc::new(AtomicBool::new(false));
     let (give, take) = sync_channel(1);
+    let slot = Slot::take(&ACTIVE)?;
     let work = {
         let (address, left) = (address.clone(), left.clone());
         move || {
+            let _slot = slot;
             let work = Work {
                 end,
                 bytes: limits.bytes,
@@ -76,11 +102,7 @@ pub fn get(
         }
     };
     left.store(true, Ordering::Release);
-    let mut answer = result?;
-    if let Some((connection, secret)) = connection {
-        answer.bytes = connection.hide(secret, answer.bytes);
-    }
-    Ok(answer)
+    Ok(WireAnswer::new(result?, connection))
 }
 
 /// `Name: value`, wiped after use.
@@ -124,7 +146,17 @@ fn last_error() -> WebError {
         ERROR_WINHTTP_TIMEOUT => WebError::TimedOut,
         ERROR_WINHTTP_NAME_NOT_RESOLVED => WebError::NoSuchHost,
         ERROR_WINHTTP_CANNOT_CONNECT | ERROR_WINHTTP_CONNECTION_ERROR => WebError::NoConnection,
-        ERROR_WINHTTP_SECURE_FAILURE => WebError::Certificate,
+        ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED | ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED_PROXY => {
+            WebError::ClientCertificate
+        }
+        ERROR_WINHTTP_SECURE_FAILURE
+        | ERROR_WINHTTP_SECURE_INVALID_CA
+        | ERROR_WINHTTP_SECURE_INVALID_CERT
+        | ERROR_WINHTTP_SECURE_CERT_CN_INVALID
+        | ERROR_WINHTTP_SECURE_CERT_DATE_INVALID
+        | ERROR_WINHTTP_SECURE_CERT_REVOKED
+        | ERROR_WINHTTP_SECURE_CERT_REV_FAILED
+        | ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE => WebError::Certificate,
         code => WebError::System(code),
     }
 }
@@ -166,7 +198,7 @@ impl Work<'_> {
     fn wait_at_most(&self, handle: &Handle) -> Result<(), WebError> {
         let rest = self.rest()?;
         // SAFETY: the handle is open.
-        done(unsafe { WinHttpSetTimeouts(handle.0, rest, rest, rest, rest) })
+        done(unsafe { WinHttpSetTimeouts(handle.0, rest, connect_timeout(rest), rest, rest) })
     }
 
     fn run(
@@ -174,6 +206,7 @@ impl Work<'_> {
         address: &Address,
         header: Option<Zeroizing<Vec<u16>>>,
     ) -> Result<Answer, WebError> {
+        let signed_in = header.is_some();
         let agent = wide("Lensweft");
         let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
         // SAFETY: `agent` ends with zero; without a named proxy both are null.
@@ -215,6 +248,13 @@ impl Work<'_> {
             | WINHTTP_DISABLE_REDIRECTS
             | WINHTTP_DISABLE_KEEP_ALIVE;
         set(&request, WINHTTP_OPTION_DISABLE_FEATURE, off)?;
+        set(
+            &request,
+            WINHTTP_OPTION_AUTOLOGON_POLICY,
+            WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+        )?;
+        // Keep Windows trust, time and hostname checks. Do not opt into online
+        // revocation lookups to additional destinations outside this consent.
         // An answer that breaks off is an error, and not a short answer.
         set(&request, WINHTTP_OPTION_REQUIRE_STREAM_END, 1)?;
         let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -240,22 +280,24 @@ impl Work<'_> {
         let empty = matches!(status, 204 | 304);
         // In pieces the last one says that it is the last, and a length beside
         // that does not count.
-        let in_pieces = says(WINHTTP_QUERY_TRANSFER_ENCODING).is_some();
-        let length = says(WINHTTP_QUERY_CONTENT_LENGTH).filter(|_| !empty && !in_pieces);
+        let in_pieces = says(WINHTTP_QUERY_TRANSFER_ENCODING)?.is_some();
+        let length = says(WINHTTP_QUERY_CONTENT_LENGTH)?.filter(|_| !empty && !in_pieces);
         let length = match length {
             Some(length) => Some(length.trim().parse().map_err(|_| WebError::UnknownEnd)?),
             None if empty || in_pieces => None,
             None => return Err(WebError::UnknownEnd),
         };
-        let packed = says(WINHTTP_QUERY_CONTENT_ENCODING);
+        let packed = says(WINHTTP_QUERY_CONTENT_ENCODING)?;
         if packed.is_some_and(|how| !how.eq_ignore_ascii_case("identity")) {
             return Err(WebError::Packed);
         }
-        let redirect = match status {
-            300..400 => {
-                says(WINHTTP_QUERY_LOCATION).and_then(|to| target_host(&to, address.host()))
-            }
-            _ => None,
+        let redirect = if !signed_in && (300..400).contains(&status) {
+            says(WINHTTP_QUERY_LOCATION)
+                .ok()
+                .flatten()
+                .and_then(|to| target_host(&to, address.host()))
+        } else {
+            None
         };
         let bytes = self.content(&request)?;
         // WinHTTP calls it a success when the server goes away before the end.
@@ -264,7 +306,7 @@ impl Work<'_> {
         }
         Ok(Answer {
             status,
-            content_type: says(WINHTTP_QUERY_CONTENT_TYPE),
+            content_type: says(WINHTTP_QUERY_CONTENT_TYPE)?,
             redirect,
             bytes,
         })
@@ -301,6 +343,10 @@ impl Work<'_> {
     }
 }
 
+fn connect_timeout(remaining_ms: i32) -> i32 {
+    remaining_ms.min(30_000)
+}
+
 fn target_host(to: &str, own: &Host) -> Option<Host> {
     if to.starts_with('/') && !to.starts_with("//") {
         return Some(own.clone());
@@ -325,8 +371,8 @@ fn status(request: &Handle) -> Result<u16, WebError> {
     Ok(u16::try_from(status).unwrap_or(0))
 }
 
-/// None when the answer has no such header, or a very long one.
-fn text_header(request: &Handle, what: u32) -> Option<String> {
+/// Only an absent header permits a default.
+fn text_header(request: &Handle, what: u32) -> Result<Option<String>, WebError> {
     let mut text = vec![0_u16; 4096];
     let mut size = (text.len() * size_of::<u16>()) as u32;
     // SAFETY: `text` has room for `size` bytes.
@@ -341,7 +387,15 @@ fn text_header(request: &Handle, what: u32) -> Option<String> {
         )
     };
     let units = size as usize / size_of::<u16>();
-    (found != 0).then(|| String::from_utf16_lossy(&text[..units]))
+    if found == 0 {
+        return match last_error() {
+            WebError::System(ERROR_WINHTTP_HEADER_NOT_FOUND) => Ok(None),
+            error => Err(error),
+        };
+    }
+    String::from_utf16(&text[..units])
+        .map(Some)
+        .map_err(|_| WebError::Packed)
 }
 
 #[cfg(test)]
@@ -352,6 +406,36 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
     };
+
+    fn get(
+        address: &Address,
+        pair: Option<(&Connection, &Secret)>,
+        limits: Limits,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Answer, WebError> {
+        super::get(address, pair, limits, stopped)?.finish(
+            |answer| String::from_utf8(answer.bytes.clone()).map_err(|_| WebError::Packed),
+            || Ok(()),
+        )
+    }
+
+    #[test]
+    fn stopped_workers_hold_their_slots_until_they_exit() {
+        let active = AtomicUsize::new(0);
+        let mut workers: Vec<_> = (0..16).map(|_| Slot::take(&active).unwrap()).collect();
+        assert!(matches!(
+            Slot::take(&active),
+            Err(WebError::TooManyRequestsEnding)
+        ));
+        workers.pop();
+        assert!(Slot::take(&active).is_ok());
+    }
+
+    #[test]
+    fn connect_wait_is_capped_by_both_the_step_and_thirty_seconds() {
+        assert_eq!(connect_timeout(250), 250);
+        assert_eq!(connect_timeout(300_000), 30_000);
+    }
 
     const LIMITS: Limits = Limits {
         bytes: 1024 * 1024,
@@ -401,7 +485,7 @@ mod tests {
         let (connection, secret) = connection(address.host());
         let found = get(&address, Some((&connection, &secret)), LIMITS, &|| false).unwrap();
         assert_eq!((found.status, &found.bytes[..]), (200, &b"{\"a\":1}"[..]));
-        assert_eq!(found.content_type.as_deref(), Some("application/json"));
+        assert_eq!(found.content_type, None);
         let asked = server.join().unwrap();
         assert!(asked.starts_with("GET /v1?a=%20b HTTP/1.1\r\n"), "{asked}");
         assert!(asked.contains("\r\nAuthorization: Bearer key-1\r\n"));
@@ -449,6 +533,24 @@ mod tests {
         let found = get(&address, None, LIMITS, &|| false).unwrap();
         assert_eq!((found.status, &found.bytes[..]), (401, &b"no"[..]));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn redirect_status_survives_an_unreadable_location_and_signed_in_omits_it() {
+        let long_location = format!("https://b.example/{}", "a".repeat(4096));
+        for (location, signed_in) in [
+            (long_location.as_str(), false),
+            (long_location.as_str(), true),
+            ("https://b.example/x", true),
+        ] {
+            let head = format!("302 Found\r\nLocation: {location}");
+            let (address, server) = serve(answer(&head, b""), Duration::ZERO);
+            let (connection, secret) = connection(address.host());
+            let pair = signed_in.then_some((&connection, &secret));
+            let found = get(&address, pair, LIMITS, &|| false).unwrap();
+            assert_eq!((found.status, found.redirect), (302, None));
+            server.join().unwrap();
+        }
     }
 
     #[test]
@@ -523,7 +625,6 @@ mod tests {
 
     #[test]
     fn a_server_without_tls_is_refused() {
-        // A wrong certificate still needs a test with a server that has one.
         let (mut address, _server) = serve(answer("200 OK", b""), Duration::ZERO);
         address.plain = false;
         let limits = Limits {

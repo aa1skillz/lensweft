@@ -360,7 +360,11 @@ impl<'a> Operation<'a> {
             }
             Family::Confirm => Self::Confirm(Confirm::admit(node, person)?),
             Family::Web => Self::Web(WebStep::admit(node)?),
-            Family::Script => Self::Script(ScriptStep::admit(node, script)?),
+            Family::Script if !script => return Err(Failure::NoScripts),
+            Family::Script => Self::Script(ScriptStep::admit(
+                node,
+                lensweft_editor::script::SCRIPT_STEP,
+            )?),
             Family::Business => {
                 let code =
                     Binding::text(bindings.inputs.get("code").ok_or(Failure::InvalidBinding)?)?;
@@ -662,7 +666,7 @@ impl<'a> Operation<'a> {
                 Value::Boolean(a.evaluate(node, host, values, person, budget)?)
             }
             Self::Web(a) => return single(a.evaluate(node, host, values, budget)?),
-            Self::Script(a) => return a.evaluate(host, values, budget, notes),
+            Self::Script(a) => return a.evaluate(node, host, values, budget, notes),
             Self::Log(_) | Self::Business(..) => return Err(Failure::InvalidBinding),
             Self::Read(a) => {
                 let read = FileRead {
