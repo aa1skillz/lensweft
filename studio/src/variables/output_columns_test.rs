@@ -140,11 +140,11 @@ fn open(cx: &mut VisualTestContext, path: &Path) {
 }
 
 fn show_output(cx: &mut VisualTestContext) {
-    if cx.debug_bounds("lower-data").is_none() {
+    if cx.debug_bounds("data-tab").is_none() {
         click(cx, "toggle-properties");
     }
     if cx.debug_bounds("data-page").is_none() {
-        click(cx, "lower-data");
+        click(cx, "data-tab");
     }
     click(cx, "data-item-invoice_rows");
 }

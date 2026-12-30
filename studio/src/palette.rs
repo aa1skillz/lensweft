@@ -942,13 +942,6 @@ impl Studio {
                     self.set_notice(Msg::SearchStale, true);
                     return;
                 }
-                // The form goes back to the workflow, not to what hides it.
-                let restore = if self.page_open() {
-                    self.leave_results(window, cx);
-                    self.focus.clone()
-                } else {
-                    restore
-                };
                 self.insert_at(target, Some(restore), window, cx)
             }
             TestPortableText | TestPortableSplit => {
@@ -1001,26 +994,6 @@ impl Studio {
         }
         if self.blocked(cx) {
             return;
-        }
-        // The other commands act on what the results hide.
-        if !matches!(
-            command,
-            Undo | RedoIfEdit
-                | FindStep
-                | StepNumbers
-                | Save
-                | SaveAs
-                | New
-                | Open
-                | Home
-                | Test
-                | RunAll
-                | RunUpTo
-                | Data
-                | Appearance
-                | ExecutionSettings
-        ) {
-            self.leave_results(window, cx);
         }
         match command {
             Debugger => self.open_debugger(window, cx),

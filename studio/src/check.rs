@@ -662,7 +662,6 @@ impl Studio {
         if self.document.editable().is_none() || self.blocked(c) {
             return;
         }
-        self.leave_results(w, c);
         self.restore_columns();
         self.refresh_check(w, c);
         if !self.show_panel(Panel::Properties, w) {
@@ -738,10 +737,7 @@ impl Studio {
             return;
         };
         let key = finding.field;
-        self.show_properties_dock(w, c);
-        if self.check_open() {
-            return;
-        }
+        self.show_properties_tab();
         w.focus(&self.focus, c);
         let pin = DraftPin::current(self);
         // The input has to be drawn before it can take the keyboard.
@@ -873,7 +869,20 @@ impl Studio {
             .size_full()
             .flex_none()
             // The list stands in for Properties, so the tabs stay above it.
-            .child(self.dock_bar(theme, c))
+            .child(
+                self.properties_head(
+                    div()
+                        .id("check-title")
+                        .debug_selector(|| "check-title".into())
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(locale.label(TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(locale.label(TITLE)),
+                    theme,
+                    c,
+                ),
+            )
             .child(
                 div()
                     .flex()

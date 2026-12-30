@@ -276,7 +276,7 @@ fn select_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) 
             .editable_mut()
             .unwrap()
             .select_steps(&id(name), false, false);
-        s.show_properties_dock(w, c);
+        s.close_results(w, c);
         c.notify();
     });
     settle(cx);

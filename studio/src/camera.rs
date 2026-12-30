@@ -52,6 +52,17 @@ const MAX: f32 = 2.;
 
 pub(super) const ZOOM: Msg = Msg::Source("Zoom", "Thu phóng");
 
+/// The canvas on its way to a step, so the eye can go along.
+struct Glide {
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    /// Where it was left. Anything else means that somebody moved the canvas.
+    at: Point<Pixels>,
+    began: std::time::Instant,
+}
+
+const GLIDE: f32 = 0.2;
+
 fn bounded_zoom(target: f32) -> f32 {
     (target * 100.).round().clamp(MIN * 100., MAX * 100.) / 100.
 }
@@ -135,6 +146,7 @@ pub(super) struct Navigation {
     fit_visit: Rc<()>,
     pub(super) layout_reveal: Option<Rc<FitSelectionPaint>>,
     reveal_journey: Option<reveal_journey::Journey>,
+    glide: Option<Glide>,
     resize_focus: Option<Rc<resize_focus::ResizeFocus>>,
     branch_caller: Option<Rc<BranchCaller>>,
     overview: overview::Slot,
@@ -559,7 +571,6 @@ impl Studio {
     fn navigable(&self, cx: &App) -> bool {
         // The pointer listeners sit on the window, above any dialog's occlusion.
         !self.blocked(cx)
-            && !self.page_open()
             && !self.variables_over_workbench()
             && self.workbench.drawer.is_none()
             && self.workbench.drag.is_none()
@@ -1682,6 +1693,81 @@ impl Studio {
 
     // A reveal pans at the existing zoom; it must never substitute Fit.
     // Both the compact Layout command and wide Overview use this live aperture.
+    /// The canvas has another size after this frame. The chosen step is still in
+    /// sight then, moved no further than it has to.
+    pub(super) fn keep_chosen_step_in_sight(&self, window: &mut Window, cx: &Context<Self>) {
+        after_designer_layout(window, cx, |s, w, c| {
+            let Some(draft) = s.document.editable() else {
+                return;
+            };
+            let Some(step) = draft.selected.clone() else {
+                return;
+            };
+            let id = format!("node-{}", step.as_str());
+            let cards = s.canvas_controls.borrow();
+            let card = cards.get(&id).map(|card| card.bounds.get());
+            drop(cards);
+            let view = s.clear_view();
+            let Some(card) = card.filter(|card| !card.is_empty() && !view.is_empty()) else {
+                return;
+            };
+            let room = px(24.);
+            let shift = |start: Pixels, end: Pixels, from: Pixels, to: Pixels| {
+                (from + room - start).max(px(0.)) - (end - to + room).max(px(0.))
+            };
+            let by = point(
+                shift(card.left(), card.right(), view.left(), view.right()),
+                shift(card.top(), card.bottom(), view.top(), view.bottom()),
+            );
+            if by != Point::default() {
+                s.glide_to(s.scroll.offset() + by, w, c);
+            }
+        });
+    }
+
+    fn glide_to(&mut self, to: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.retire_focus_camera_return();
+        if cx.reduce_motion() {
+            self.scroll_to(to, window);
+            return;
+        }
+        let from = self.scroll.offset();
+        self.navigation.glide = Some(Glide {
+            from,
+            to,
+            at: from,
+            began: cx.background_executor().now(),
+        });
+        self.glide_on(window, cx);
+    }
+
+    fn glide_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.scroll.offset();
+        let Some(glide) = &mut self.navigation.glide else {
+            return;
+        };
+        let part = cx.background_executor().now().duration_since(glide.began);
+        let part = (part.as_secs_f32() / GLIDE).min(1.);
+        if now != glide.at {
+            self.navigation.glide = None;
+            return;
+        }
+        let eased = 1. - (1. - part).powi(3);
+        let next = glide.from + (glide.to - glide.from) * eased;
+        glide.at = next;
+        self.scroll_to(next, window);
+        if let Some(glide) = &mut self.navigation.glide {
+            // The ends of the canvas can hold it back.
+            glide.at = self.scroll.offset();
+        }
+        if part < 1. {
+            cx.on_next_frame(window, |s, w, c| s.glide_on(w, c));
+        } else {
+            self.navigation.glide = None;
+        }
+        cx.notify();
+    }
+
     fn reveal_camera_bounds(
         &self,
         viewport: Bounds<Pixels>,
@@ -2195,14 +2281,9 @@ impl Studio {
         let return_label = self
             .locale
             .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
-        let room = if self.stacked_footer(shell) {
-            canvas_width
-        } else {
-            canvas_width - self.footer_controls_width(shell)
-        };
         let footer = match column {
             Some((cell, _)) => footer::Footer::column(cell, shell.percent),
-            None => footer::Footer::measure(room, shell.percent),
+            None => footer::Footer::measure(canvas_width, shell.percent),
         };
         let overview = self.overview_hud(
             scale.is_some(),
@@ -2217,7 +2298,7 @@ impl Studio {
                 + usize::from(overview.is_some()),
         );
         let parent = self.flow_parent_button(
-            scale.is_some() && (stands || parent_reveal::has_room(room, used)),
+            scale.is_some() && (stands || parent_reveal::has_room(canvas_width, used)),
             stands.then_some(footer.cell),
             height,
             theme,
@@ -3795,8 +3876,8 @@ mod selection_fit_tests {
                     (true, ..) => At::Action,
                     (_, true, _) => At::Button,
                     (.., true) => At::Step,
-                    _ if s.sheet.tabs[0].is_focused(w) => At::Data,
-                    _ if s.sheet.tabs[1].is_focused(w) => At::Results,
+                    _ if s.sheet.data_tab.is_focused(w) => At::Data,
+                    _ if s.sheet.bar.is_focused(w) => At::Results,
                     _ => At::Else,
                 };
                 (at, home)

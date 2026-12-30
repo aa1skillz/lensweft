@@ -103,6 +103,8 @@ struct Part {
 pub(super) struct Panel {
     pin: DraftPin,
     reach: Reach,
+    /// The keyboard was in Results, which are made anew.
+    in_results: bool,
     origin: FocusHandle,
     launch: FocusHandle,
     back: FocusHandle,
@@ -597,20 +599,13 @@ impl Studio {
             active.disconnected || active.requested_stop || active.stepping.is_some()
         };
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
-        !self.sheet.low && self.results_sheet().is_some() && !active.is_some_and(leaves)
+        self.results_sheet().is_some() && !active.is_some_and(leaves)
     }
 
     /// What the last run gave keeps its place while the next one is prepared
     /// and while it is on.
-    pub(super) fn run_body(
-        &self,
-        shell: &Shell,
-        reserve: f32,
-        window: &Window,
-        theme: Theme,
-        c: &Context<Self>,
-    ) -> Div {
-        self.workbench_body(shell.clone(), reserve, window, theme, c)
+    pub(super) fn run_body(&self, shell: &Shell, theme: Theme, c: &Context<Self>) -> Div {
+        self.workbench_body(shell, theme, c)
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
@@ -688,11 +683,6 @@ impl Studio {
         // What stops it is shown where it can be fixed.
         if self.check_holds_run(part.as_ref(), w, c) {
             return;
-        }
-        // The run shows on the workflow, and its results come after it.
-        // The run is seen in the flowchart, or in Results that lies over it.
-        if self.data_open() {
-            self.uncover_workflow();
         }
         let Some(pin) = DraftPin::current(self) else {
             return;
@@ -800,6 +790,7 @@ impl Studio {
         self.in_memory = Some(Panel {
             pin,
             reach,
+            in_results: self.sheet.panel.contains_focused(w, c),
             origin: w.focused(c).unwrap_or_else(|| self.focus.clone()),
             launch,
             back,
@@ -1387,7 +1378,7 @@ impl Studio {
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
-            self.show_ended_run(ended, w, c);
+            self.show_ended_run(ended, (!panel.in_results).then_some(panel.origin), w, c);
             return false;
         }
         if disconnected {
@@ -1990,7 +1981,7 @@ mod tests {
             // Escape goes back. The marks stay while the workflow is the same.
             test.simulate_keystrokes("escape");
             draw(test);
-            assert!(test.debug_bounds("results-page").is_none());
+            assert!(test.debug_bounds("results-sheet").is_none());
             assert!(test.debug_bounds("results-sheet").is_none());
             assert!(test.debug_bounds("r4-run-terminal-mark-first").is_some());
             studio.update_in(test, |s, w, c| {
@@ -2511,21 +2502,21 @@ mod tests {
                 let low = height < 640.;
                 assert_eq!(test.debug_bounds("results-sheet").is_none(), low);
                 if low {
-                    assert!(test.debug_bounds("results-page").is_some());
+                    assert!(test.debug_bounds("results-sheet").is_some());
                     test.simulate_keystrokes("escape");
                     draw(test);
-                    assert!(test.debug_bounds("results-page").is_none());
+                    assert!(test.debug_bounds("results-sheet").is_none());
                     test.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
-                    if test.debug_bounds("lower-results").is_none() {
+                    if test.debug_bounds("results-toggle").is_none() {
                         let open = test.debug_bounds("toggle-properties").unwrap();
                         test.simulate_click(open.center(), Modifiers::default());
                         draw(test);
                     }
-                    let tab = test.debug_bounds("lower-results").unwrap();
+                    let tab = test.debug_bounds("results-toggle").unwrap();
                     assert!(tab.right() <= px(width));
                     test.simulate_click(tab.center(), Modifiers::default());
                     draw(test);
-                    let page = test.debug_bounds("results-page").expect("the view");
+                    let page = test.debug_bounds("results-sheet").expect("the view");
                     assert!(page.right() <= px(width) && page.bottom() <= px(height));
                 }
                 let canvas = test.debug_bounds("designer-scroll").unwrap();

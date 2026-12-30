@@ -78,7 +78,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             let viewer = test.debug_bounds("result-viewer").unwrap();
             let bounds = test.debug_bounds(selector).expect(selector);
             assert!(viewer.contains(&bounds.center()), "{selector}: {bounds:?}");
-            let results_tab = studio.read_with(test, |s, _| s.sheet.tabs[1].clone());
+            let results_tab = studio.read_with(test, |s, _| s.sheet.bar.clone());
             test.update(|w, c| w.focus(&results_tab, c));
             let mut save_seen = false;
             for _ in 0..12 {

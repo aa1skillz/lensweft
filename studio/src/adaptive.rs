@@ -43,13 +43,10 @@ impl Studio {
             state.prefs[Side::Right as usize].open = true;
             state.drawer = Some(Side::Right);
         }
-        if self.lower_tab().is_some() && (!state.focus || state.right_dock_in_focus) {
-            // Data and Results share the Properties edge. Their content is
-            // wider than Properties and must resize the Canvas at every width.
-            state = state.with_right_sheet();
-        } else if state.focus && state.right_dock_in_focus {
+        if state.focus && state.right_dock_in_focus {
             state = state.with_right_dock(state.pref(Side::Right).size);
         }
+        state.results = self.results_room();
         state
     }
 
@@ -91,10 +88,10 @@ impl Studio {
         let mut next = self.workbench.clone();
         if panel == Panel::Properties && next.focus {
             if next.right_dock_in_focus && next.drawer.is_none() {
-                self.close_lower(window, cx);
-                return;
-            }
-            if self.reveal_open_lower(window, cx) {
+                self.cancel_resize();
+                self.workbench.right_dock_in_focus = false;
+                window.focus(&self.focus, cx);
+                cx.notify();
                 return;
             }
         }
@@ -102,13 +99,9 @@ impl Studio {
         if panel == Panel::Properties
             && self.document.editable().is_some()
             && (!next.focus || next.drawer.is_some() || w >= FOCUS_DOCK_W)
-            && (compact_properties_dock || next.right_dock || self.lower_tab().is_some())
+            && (compact_properties_dock || next.right_dock)
         {
             let open = !self.show_panel(panel, window);
-            self.close_lower(window, cx);
-            if self.lower_tab().is_some() {
-                return;
-            }
             self.cancel_resize();
             next = self.workbench.clone();
             if next.focus {
@@ -141,7 +134,11 @@ impl Studio {
         self.accept_layout(next);
         self.drawer_from = None;
         if panel == Panel::Actions && self.show_panel(panel, window) {
-            window.focus(&self.library_search.focus_handle(cx), cx);
+            if self.data_open() {
+                self.data_takes_keys(window, cx);
+            } else {
+                window.focus(&self.library_search.focus_handle(cx), cx);
+            }
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
             self.focus_properties_entry(window, cx);
         } else if self.workbench.focus {
@@ -243,9 +240,7 @@ impl Studio {
         ];
         let gone = window.focused(cx);
         let edges = [&self.library_trigger, &self.properties_trigger];
-        if gone.as_ref().is_some_and(|gone| edges.contains(&gone))
-            && (self.workbench.focus || self.page_open())
-        {
+        if gone.as_ref().is_some_and(|gone| edges.contains(&gone)) && self.workbench.focus {
             self.give_keys_to_the_workspace(window, cx);
             return;
         }
@@ -346,7 +341,8 @@ impl Studio {
                 // the canvas or in the open header, return with the shell.
                 || previous == self.library_trigger
                 || previous == self.properties_trigger
-                || self.dock_stops().contains(&&previous)
+                || previous == self.sheet.data_tab
+                || previous == self.sheet.bar
             {
                 window.focus(&previous, cx);
             } else {
@@ -366,8 +362,7 @@ impl Studio {
             self.toggle_focus(window, cx);
             return;
         }
-        if layer.is_none() && next.right_dock && Self::compact(window) && self.lower_tab().is_none()
-        {
+        if layer.is_none() && next.right_dock && Self::compact(window) {
             next.right_dock = false;
             self.workbench = next;
             window.focus(self.trigger(Side::Right, window), cx);
@@ -396,75 +391,73 @@ impl Studio {
         self.workbench.drag = None;
     }
 
-    fn sizing_right_sheet(&self, side: Side) -> bool {
-        side == Side::Right && self.lower_tab().is_some()
+    fn accept_panel_resize(&mut self, side: Side, mut next: State) {
+        if side == Side::Bottom {
+            if let Some(height) = next.results
+                && next.results != self.results_room()
+            {
+                self.choose(|choices| choices.sheet = u16::try_from(height).ok());
+            }
+            self.cancel_resize();
+            return;
+        }
+        next.results = None;
+        if side == Side::Right && self.workbench.right_dock_in_focus {
+            // Keep the new width, with the Workspace's visibility intact.
+            next.right_dock = self.workbench.right_dock;
+            next.prefs[Side::Right as usize].open = self.workbench.pref(Side::Right).open;
+            next.drawer = self.workbench.drawer;
+        }
+        self.accept_layout(next);
     }
 
     fn resize_state(&self, side: Side) -> State {
-        if self.sizing_right_sheet(side) {
-            self.workbench.with_right_sheet()
-        } else if side == Side::Right && self.workbench.right_dock_in_focus {
+        if side == Side::Bottom || self.workbench.right_dock_in_focus {
             self.presentation()
         } else {
             self.workbench.clone()
         }
     }
 
-    fn accept_panel_resize(&mut self, side: Side, mut next: State) {
-        if self.sizing_right_sheet(side) {
-            self.workbench.keep_right_sheet_resize(next);
-        } else {
-            if side == Side::Right && self.workbench.right_dock_in_focus {
-                // Keep the new width, with the Workspace's visibility intact.
-                next.right_dock = self.workbench.right_dock;
-                next.prefs[Side::Right as usize].open = self.workbench.pref(Side::Right).open;
-                next.drawer = self.workbench.drawer;
-            }
-            self.accept_layout(next);
-        }
-    }
-
-    fn separator(&self, side: Side, width: i32, cx: &Context<Self>) -> impl IntoElement {
+    fn separator(&self, side: Side, width: i32, cx: &Context<Self>) -> Stateful<Div> {
         let theme = self.theme();
         const HIT: f32 = 9.;
         let gap = crate::workbench::m::GUTTER as f32;
-        let sheet = self.sizing_right_sheet(side);
-        let (min, max, _) = if sheet {
-            self.workbench.with_right_sheet().panel_range(side)
-        } else {
-            side.range()
-        };
-        let label = match (side, sheet) {
-            (Side::Left, _) => Msg::ResizeActions,
-            (_, true) => Msg::Source("Resize right panel", "Đổi độ rộng bảng bên phải"),
-            _ => Msg::ResizeProperties,
+        let (min, max, _) = self.resize_state(side).panel_range(side);
+        let (group, label) = match side {
+            Side::Left => (
+                "left-splitter",
+                Msg::Source("Resize left panel", "Đổi độ rộng bảng bên trái"),
+            ),
+            Side::Right => ("right-splitter", Msg::ResizeProperties),
+            Side::Bottom => (
+                "results-splitter",
+                Msg::Source("Resize Results", "Đổi độ cao Kết quả"),
+            ),
         };
         let label = self.locale.label(label);
         let help = self.locale.label(Msg::ResizeHelp);
         let active = self.workbench.drag.is_some_and(|d| d.side == side);
-        let group = if side == Side::Left {
-            "left-splitter"
-        } else {
-            "right-splitter"
-        };
+        let across = side == Side::Bottom;
+        let edge = px(-(gap + HIT) / 2.);
         div()
             .group(group)
             .id(("separator", side as usize))
             .debug_selector(move || group.into())
             .absolute()
-            .top_0()
-            .bottom_0()
-            .w(px(HIT))
             // Centred in the ground between two sheets.
-            .when(side == Side::Left, |d| d.right(px(-(gap + HIT) / 2.)))
-            .when(side == Side::Right, |d| d.left(px(-(gap + HIT) / 2.)))
+            .map(|line| match side {
+                Side::Left => line.top_0().bottom_0().w(px(HIT)).right(edge),
+                Side::Right => line.top_0().bottom_0().w(px(HIT)).left(edge),
+                Side::Bottom => line.left_0().right_0().h(px(HIT)).top(edge),
+            })
             .child(
                 div()
                     .absolute()
-                    .left(px(HIT / 2. - 1.))
-                    .w(px(2.))
-                    .top_4()
-                    .bottom_4()
+                    .map(|line| match across {
+                        true => line.top(px(HIT / 2. - 1.)).h(px(2.)).left_4().right_4(),
+                        false => line.left(px(HIT / 2. - 1.)).w(px(2.)).top_4().bottom_4(),
+                    })
                     .rounded_full()
                     .map(|line| {
                         // Quiet when the pointer only passes, clear while it drags.
@@ -478,12 +471,18 @@ impl Studio {
                     }),
             )
             .occlude()
-            .cursor_col_resize()
+            .map(|line| match across {
+                true => line.cursor_row_resize(),
+                false => line.cursor_col_resize(),
+            })
             .track_focus(&self.separators[side as usize])
             .role(Role::Splitter)
             .aria_label(label)
             .aria_description(help)
-            .aria_orientation(gpui::Orientation::Vertical)
+            .aria_orientation(match across {
+                true => gpui::Orientation::Horizontal,
+                false => gpui::Orientation::Vertical,
+            })
             .aria_min_numeric_value(min.into())
             .aria_max_numeric_value(max.into())
             .aria_numeric_value(width.into())
@@ -500,16 +499,22 @@ impl Studio {
                 {
                     return;
                 }
-                let direction = if side == Side::Left { 1 } else { -1 };
-                let (w, h) = viewport(window);
-                let state = this.resize_state(side);
-                let next = match event.keystroke.key.as_str() {
-                    "left" => state.key_resize_docked(side, -direction, mods.shift, w, h),
-                    "right" => state.key_resize_docked(side, direction, mods.shift, w, h),
-                    "home" | "enter" => state.reset_size(side),
+                let step = match (side, event.keystroke.key.as_str()) {
+                    (Side::Left, "left") | (Side::Right, "right") | (Side::Bottom, "down") => -1,
+                    (Side::Left, "right") | (Side::Right, "left") | (Side::Bottom, "up") => 1,
+                    (_, "home" | "enter") => 0,
                     _ => return,
                 };
-                this.accept_panel_resize(side, next);
+                let (w, h) = viewport(window);
+                let state = this.resize_state(side);
+                if step == 0 {
+                    this.reset_panel_size(side);
+                } else {
+                    let next = state.key_resize_docked(side, step, mods.shift, w, h);
+                    if next != state {
+                        this.accept_panel_resize(side, next);
+                    }
+                }
                 window.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
@@ -524,20 +529,29 @@ impl Studio {
                     }
                     window.focus(&this.separators[side as usize], cx);
                     if event.click_count == 2 {
-                        let next = this.resize_state(side).reset_size(side);
-                        this.accept_panel_resize(side, next);
+                        this.reset_panel_size(side);
                     } else {
-                        this.drag_start = event.position.x;
-                        let next = if this.sizing_right_sheet(side) {
-                            this.workbench.begin_right_sheet_drag(width)
-                        } else {
-                            this.workbench.begin_drag(side)
-                        };
-                        this.workbench = next;
+                        this.drag_start = event.position;
+                        this.workbench = this.workbench.begin_drag_at(side, width);
                     }
                     cx.notify();
                 }),
             )
+    }
+
+    pub(super) fn results_separator(&self, height: i32, cx: &Context<Self>) -> Stateful<Div> {
+        self.separator(Side::Bottom, height, cx)
+    }
+
+    fn reset_panel_size(&mut self, side: Side) {
+        if side == Side::Bottom {
+            // As high as the rows need, as before anybody chose a height.
+            self.choose(|choices| choices.sheet = None);
+            self.cancel_resize();
+        } else {
+            let next = self.resize_state(side).reset_size(side);
+            self.accept_panel_resize(side, next);
+        }
     }
 
     // Listen at window capture phase even over occluding children. A root div's
@@ -630,15 +644,14 @@ impl Studio {
             return;
         };
         if !self.blocked(cx) && event.pressed_button == Some(MouseButton::Left) {
-            let delta = f32::from(event.position.x - self.drag_start) as i32;
+            let moved = event.position - self.drag_start;
+            let delta = match drag.side {
+                Side::Left => moved.x,
+                Side::Right => -moved.x,
+                Side::Bottom => -moved.y,
+            };
             let state = self.resize_state(drag.side);
-            self.workbench.drag = state
-                .drag_to(if drag.side == Side::Left {
-                    delta
-                } else {
-                    -delta
-                })
-                .drag;
+            self.workbench.drag = state.drag_to(f32::from(delta) as i32).drag;
         } else {
             self.cancel_resize();
         }
@@ -747,6 +760,7 @@ impl Studio {
         let closed = closed.filter(|panel| panel_is_closed(layout, panel.side()));
         let toggles = closed.map(|panel| {
             let button = self.panel_toggle(panel, false, theme, cx);
+            let editable = self.document.editable().is_some();
             let ground = layout.side_strip_width(panel.side()) as f32;
             let edge = px(ground + TOGGLE_INSET);
             // At rest only its glyphs, on the ground of the canvas.
@@ -755,13 +769,12 @@ impl Studio {
                 .top(px((PANEL_HEAD - TOGGLE) / 2.))
                 .occlude();
             match panel {
-                Panel::Actions => corner.left(edge).child(button),
+                Panel::Actions => corner.left(edge).child(button).when(editable, |corner| {
+                    corner.child(self.closed_data_button(theme, cx))
+                }),
                 Panel::Properties => corner
                     .right(edge)
-                    .when(self.document.editable().is_some(), |corner| {
-                        corner.child(self.dock_tabs(false, theme, cx))
-                    })
-                    .child(button),
+                    .child(button.children(self.waiting_step_dot(theme))),
             }
         });
         toggles.collect()
@@ -776,30 +789,30 @@ impl Studio {
     ) -> impl IntoElement {
         let side = panel.side();
         let solved = layout.panel(side);
-        let progress = panel == Panel::Properties && self.progress_beside() && !self.run_on_page();
+        let progress = panel == Panel::Properties && self.stepping_beside();
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
-                .actions_panel(self.document.editable(), theme, cx)
+                .left_panel(self.document.editable(), solved.size as f32, theme, cx)
                 .into_any_element(),
             // The list of the run lies here, above the locked workbench.
             (Panel::Properties, _) if progress => div().into_any_element(),
             (Panel::Properties, Document::Editable(draft)) if self.check_open() => {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
-            (Panel::Properties, _) if self.lower_tab().is_some() => self
-                .dock_panel_content(solved.size as f32, theme, cx)
-                .into_any_element(),
             (Panel::Properties, Document::Editable(draft)) => {
                 self.properties_panel(draft, theme, cx).into_any_element()
             }
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
-                .child(self.panel_header(
-                    Panel::Properties,
-                    self.locale.label(Msg::Properties),
-                    theme,
-                    cx,
-                ))
+                .child(
+                    self.properties_head(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.locale.label(Msg::Properties)),
+                        theme,
+                        cx,
+                    ),
+                )
                 .child(div().p_3().child(read_only_message(workflow, self.locale)))
                 .into_any_element(),
         };
@@ -870,8 +883,6 @@ pub(super) struct Shell {
     pub bar_end: f32,
     /// The widest zoom percentage in the text of the canvas buttons.
     pub percent: f32,
-    /// The names of the tabs in the head of the right panel.
-    pub tab_names: [f32; 3],
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
 }
@@ -996,6 +1007,7 @@ impl Studio {
         if form.is_some() {
             state.prefs.iter_mut().for_each(|panel| panel.open = false);
             state.drawer = None;
+            state.results = None;
         }
         let mut layout = state.solve_r4_measured(
             w,
@@ -1005,6 +1017,7 @@ impl Studio {
             widths.views.ceil() as i32,
         );
         layout.canvas.y += above;
+        layout.results.y += above;
         let end = layout.canvas.x + layout.canvas.w;
         let beside = form.map_or(0, |start| (end - start).max(0));
         layout.canvas.w -= beside;
@@ -1022,8 +1035,6 @@ impl Studio {
             save_slot: shell_bar::save_slot(save),
             bar_end,
             percent: shape("200%", font).0,
-            tab_names: lower_panel::NAMES
-                .map(|name| shape_with_weight(self.locale.label(name), font, FontWeight::MEDIUM).0),
             menu_width,
             menu_max_size: commands::placement::menu_size(w, h),
         }
@@ -1814,8 +1825,10 @@ mod tests {
             });
             let dot = test.debug_bounds("r4-properties-selected-dot");
             assert_eq!(dot.is_some(), chosen);
-            let tab = test.debug_bounds("right-properties-tab").unwrap();
-            assert!(dot.is_none_or(|dot| tab.contains(&dot.center())));
+            assert!(dot.is_none_or(|dot| at[1].contains(&dot.center())));
+            // Data stays one press away beside the button of its panel.
+            let data = test.debug_bounds("data-tab").unwrap();
+            assert!(canvas.contains(&data.center()) && data.left() >= at[0].right());
             assert!(
                 studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(400.)
             );
@@ -1837,23 +1850,21 @@ mod tests {
                     assert!(names.contains(&name));
                 }
             });
-            // Focus takes the icons away and gives the keyboard back to them.
-            for at in 0..3 {
-                test.update(|w, c| w.focus(&studio.read(c).dock_stops()[at].clone(), c));
-                draw_condition_designer(test);
-                test.simulate_keystrokes("ctrl-alt-f");
-                draw_condition_designer(test);
-                assert!(test.debug_bounds("closed-panel-tabs").is_none());
-                test.simulate_keystrokes("ctrl-alt-f");
-                draw_condition_designer(test);
-                test.update(|w, c| assert!(studio.read(c).dock_stops()[at].is_focused(w), "{at}"));
-            }
+            // Focus takes the icon away and gives the keyboard back to it.
+            test.update(|w, c| w.focus(&studio.read(c).sheet.data_tab.clone(), c));
+            draw_condition_designer(test);
+            test.simulate_keystrokes("ctrl-alt-f");
+            draw_condition_designer(test);
+            assert!(test.debug_bounds("data-tab").is_none());
+            test.simulate_keystrokes("ctrl-alt-f");
+            draw_condition_designer(test);
+            test.update(|w, c| assert!(studio.read(c).sheet.data_tab.is_focused(w)));
             click(test, "toggle-properties");
             click(test, "toggle-actions");
             studio.read_with(test, |s, _| assert_eq!(s.workbench.prefs, before.2));
             test.simulate_resize(size(px(640.), px(480.)));
             draw_condition_designer(test);
-            assert!(test.debug_bounds("right-panel-tabs").is_some());
+            assert!(test.debug_bounds("properties-head").is_some());
             studio.read_with(test, |s, _| assert!(s.workbench.drawer.is_none()));
             // The R4 title-bar command (same exact existing Focus command)
             // owns one toggle; do not create a second Focus control here.
@@ -1880,34 +1891,20 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn right_dock_tabs_keep_the_workflow_and_camera_live(app: &mut TestAppContext) {
+    fn data_and_the_panels_keep_the_workflow_and_camera_live(app: &mut TestAppContext) {
         app.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
-        let settle_dock = |test: &mut VisualTestContext| {
-            for _ in 0..3 {
-                test.run_until_parked();
-                test.update(|w, c| {
-                    w.refresh();
-                    w.simulate_next_frame(c);
-                    w.draw(c).clear(c);
-                });
-            }
-        };
-        for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 640., 480.)] {
+        for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 1280., 720.)] {
             let (studio, test) = mount_condition_designer(app, locale, width, height, "alt-1");
             let click = |test: &mut VisualTestContext, selector| {
                 let bounds = test
                     .debug_bounds(selector)
                     .unwrap_or_else(|| panic!("{selector}"));
-                assert!(
-                    bounds.left() >= px(0.) && bounds.right() <= px(width),
-                    "{selector}: {bounds:?}"
-                );
                 test.simulate_click(bounds.center(), Default::default());
-                settle_dock(test);
+                draw_condition_designer(test);
             };
             let draft = |test: &mut VisualTestContext| {
                 studio.read_with(test, |s, _| {
@@ -1919,145 +1916,52 @@ mod tests {
                     )
                 })
             };
-            if test.debug_bounds("right-panel-tabs").is_none() {
-                click(test, "toggle-properties");
-            }
             click(test, "if-condition");
             let before = draft(test);
             assert_eq!(before.2.as_ref().map(Id::as_str), Some("has_attachment"));
-            studio.read_with(test, |s, _| {
-                assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
-            });
-            let original_canvas = test.debug_bounds("designer-scroll").unwrap();
             click(test, "zoom-in");
-            click(test, "flowchart-overview-toggle");
-            assert!(test.debug_bounds("flowchart-overview-map").is_some());
-            click(test, "flowchart-overview-toggle");
             let camera = studio.read_with(test, |s, _| s.camera);
             assert!(matches!(camera, Camera::Manual(_)));
-            studio.update_in(test, |s, w, c| {
-                let paint = s.fit_selection_paint(c).unwrap();
-                s.reveal_camera_selection(&paint, w, c);
-            });
-            settle_dock(test);
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            let offset = studio.read_with(test, |s, _| s.scroll.offset());
 
-            let selected_is_visible = |test: &mut VisualTestContext| {
-                let canvas = test.debug_bounds("designer-scroll").unwrap();
-                studio.read_with(test, |s, _| {
-                    let card = s.canvas_controls.borrow()["node-has_attachment"]
-                        .bounds
-                        .get();
-                    assert!(
-                        canvas.contains(&card.center()),
-                        "{width}: {canvas:?}, {card:?}"
-                    );
-                });
-            };
-            selected_is_visible(test);
-            let mut pan = None;
-            for (selector, tab) in [
-                ("lower-data", lower_panel::Tab::Data),
-                ("lower-results", lower_panel::Tab::Results),
-            ] {
-                click(test, selector);
-                let canvas = test.debug_bounds("designer-scroll").unwrap();
-                let sheet = test.debug_bounds("right-panel-content").unwrap();
-                let title = test
-                    .debug_bounds(match tab {
-                        lower_panel::Tab::Data => "dock-data-title",
-                        lower_panel::Tab::Results => "dock-results-title",
-                    })
-                    .expect("active sheet heading");
-                assert!(
-                    title.left() >= sheet.left()
-                        && title.right() <= test.debug_bounds("toggle-properties").unwrap().left()
-                );
-                let camera_chip = test.debug_bounds("designer-camera-strip").unwrap();
-                assert!(canvas.right() <= sheet.left());
-                assert!(canvas.size.width < original_canvas.size.width);
-                assert!(camera_chip.right() <= sheet.left());
-                assert!(test.debug_bounds("lower-bar").is_none());
-                test.update(|w, c| {
-                    let s = studio.read(c);
-                    assert_eq!(s.lower_tab(), Some(tab));
-                    assert!(
-                        s.presentation()
-                            .solve_r4(width as i32, height as i32)
-                            .drawer
-                            .is_none()
-                    );
-                    assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
-                    assert!(s.camera == camera);
-                });
-                selected_is_visible(test);
-                assert!(draft(test) == before);
-                if tab == lower_panel::Tab::Data {
-                    studio.update(test, |s, c| {
-                        let max = s.scroll.max_offset();
-                        let offset = s.scroll.offset();
-                        s.scroll.set_offset(point(
-                            (offset.x - px(2.)).max(-max.x),
-                            (offset.y - px(2.)).max(-max.y),
-                        ));
-                        c.notify();
-                    });
-                    settle_dock(test);
-                    let offset = studio.read_with(test, |s, _| s.scroll.offset());
-                    if width == 640. {
-                        assert!(offset.x < px(0.) || offset.y < px(0.));
-                    }
-                    pan = Some(offset);
-                } else {
-                    assert_eq!(
-                        studio.read_with(test, |s, _| s.scroll.offset()),
-                        pan.unwrap()
-                    );
-                }
-            }
-
-            test.simulate_keystrokes("down enter");
-            settle_dock(test);
-            test.update(|w, c| {
-                let s = studio.read(c);
-                assert!(s.lower_tab().is_none());
-                assert!(s.condition_focus.is_focused(w));
+            // The other tab of a panel that is there already moves nothing.
+            click(test, "data-tab");
+            assert_eq!(test.debug_bounds("designer-scroll"), Some(canvas));
+            assert!(test.debug_bounds("properties-head").is_some());
+            assert!(test.debug_bounds("results-bar").is_some());
+            studio.read_with(test, |s, _| {
+                assert!(s.data_open() && s.camera == camera);
+                assert_eq!(s.scroll.offset(), offset);
             });
-            click(test, "lower-data");
+            assert!(draft(test) == before);
+            // The check takes the place of Properties and leaves Data alone.
             test.simulate_keystrokes("f5");
-            settle_dock(test);
+            draw_condition_designer(test);
             assert!(test.debug_bounds("check-panel").is_some());
+            assert!(test.debug_bounds("data-page").is_some());
             click(test, "check-close");
-            click(test, "lower-data");
-            test.simulate_resize(size(px(728.), px(568.)));
-            settle_dock(test);
-            let sheet = test.debug_bounds("right-panel-content").unwrap();
-            assert!(test.debug_bounds("designer-scroll").unwrap().right() <= sheet.left());
-            test.simulate_resize(size(px(width), px(height)));
-            settle_dock(test);
             test.simulate_keystrokes("ctrl-alt-b");
-            settle_dock(test);
-            // Closed, the same tabs wait as icons in the corner of the canvas.
-            assert!(test.debug_bounds("right-panel-tabs").is_none());
-            let tabs = test.debug_bounds("closed-panel-tabs").unwrap();
-            for tab in ["lower-data", "lower-results"] {
-                assert!(tabs.contains(&test.debug_bounds(tab).unwrap().center()));
-            }
-            assert!(test.debug_bounds("lower-bar").is_none());
-            assert!(test.debug_bounds("flowchart-overview-toggle").is_some());
+            draw_condition_designer(test);
+            // Results end where the canvas ends, with the panel or without it.
+            let wide = test.debug_bounds("designer-scroll").unwrap();
+            assert!(wide.size.width > canvas.size.width);
+            let bar = test.debug_bounds("results-dock").unwrap();
+            assert_eq!((bar.left(), bar.right()), (wide.left(), wide.right()));
             test.update(|w, c| {
                 let s = studio.read(c);
                 assert!(s.properties_trigger.is_focused(w));
                 assert!(s.camera == camera);
             });
+            click(test, "actions-tab");
+            assert!(test.debug_bounds("data-page").is_none());
             assert!(draft(test) == before);
         }
     }
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn a_compact_panel_docks_and_opens_data_and_results_from_its_tabs(app: &mut TestAppContext) {
-        use lower_panel::Tab;
-
+    fn a_compact_window_opens_data_over_the_workflow_and_gives_it_back(app: &mut TestAppContext) {
         app.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
@@ -2084,94 +1988,33 @@ mod tests {
                 })
             };
             let before = snapshot(test);
-            let open = |test: &mut VisualTestContext| {
-                test.simulate_keystrokes("ctrl-alt-b");
+            for keyboard in [false, true] {
+                let at = test.debug_bounds("data-tab").expect("Data on the canvas");
+                if keyboard {
+                    test.update(|w, c| w.focus(&studio.read(c).sheet.data_tab.clone(), c));
+                    test.simulate_keystrokes("enter");
+                } else {
+                    test.simulate_click(at.center(), Default::default());
+                }
                 draw_condition_designer(test);
+                assert!(test.debug_bounds("data-page").is_some(), "{width}");
+                assert!(test.debug_bounds("left-panel-tabs").is_some());
                 test.update(|w, c| {
                     let s = studio.read(c);
-                    let layout = s.measure_shell(w, c.text_scale_factor()).layout;
-                    assert_eq!(layout.panel(Side::Right).mode, Mode::Docked, "{width}");
-                    assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
+                    assert!(s.data_open());
+                    assert_eq!(s.workbench.drawer, Some(Side::Left));
+                    assert!(s.panel_focus[Panel::Actions as usize].contains_focused(w, c));
                 });
-                let rail = test
-                    .debug_bounds("right-panel-tabs")
-                    .expect("visible right rail");
-                let column = test.debug_bounds("right-panel-column").unwrap();
-                // In the head of the panel, and no column of their own.
-                assert!(rail.bottom() <= column.top() + px(PANEL_HEAD));
-                assert_eq!(column.intersect(&rail), rail);
-                assert!(test.debug_bounds("right-splitter").is_some());
-            };
-            let closed = |test: &mut VisualTestContext| {
-                assert!(test.debug_bounds("right-panel-tabs").is_none(), "{width}");
+                // F6 does not lead behind what lies over the workflow.
+                test.simulate_keystrokes("f6");
                 test.update(|w, c| {
                     let s = studio.read(c);
-                    assert!(s.workbench.drawer.is_none() && s.lower_tab().is_none());
-                    assert!(s.properties_trigger.is_focused(w));
+                    assert!(s.panel_focus[Panel::Actions as usize].contains_focused(w, c));
                 });
-            };
-            assert!(test.debug_bounds("right-panel-tabs").is_none());
-            open(test);
-            test.simulate_keystrokes("ctrl-alt-b");
-            draw_condition_designer(test);
-            closed(test);
-
-            let tab_to_tabs = |test: &mut VisualTestContext| {
-                for _ in 0..32 {
-                    if test.update(|w, c| studio.read(c).dock_properties_tab.is_focused(w)) {
-                        return;
-                    }
-                    test.simulate_keystrokes("tab");
-                    draw_condition_designer(test);
-                }
-                panic!("Properties tab is not reachable with Tab at {width} DIP");
-            };
-            open(test);
-            tab_to_tabs(test);
-            test.simulate_keystrokes("ctrl-alt-f");
-            draw_condition_designer(test);
-            assert!(test.debug_bounds("right-panel-tabs").is_none());
-            test.simulate_keystrokes("escape");
-            draw_condition_designer(test);
-            test.update(|w, c| {
-                let s = studio.read(c);
-                assert!(!s.workbench.focus && s.workbench.drawer.is_none());
-                assert!(s.dock_properties_tab.is_focused(w));
-            });
-            test.simulate_keystrokes("escape");
-            draw_condition_designer(test);
-            closed(test);
-
-            for (tab, selector, keys) in [
-                (Tab::Data, "lower-data", "down enter"),
-                (Tab::Results, "lower-results", "end space"),
-            ] {
-                for keyboard in [false, true] {
-                    open(test);
-                    if keyboard {
-                        tab_to_tabs(test);
-                        test.simulate_keystrokes(keys);
-                    } else {
-                        let target = test.debug_bounds(selector).unwrap();
-                        test.simulate_click(target.center(), Default::default());
-                    }
-                    draw_condition_designer(test);
-                    let canvas = test.debug_bounds("designer-scroll").unwrap();
-                    let content = test.debug_bounds("right-panel-content").unwrap();
-                    assert!(canvas.right() <= content.left());
-                    assert!(test.debug_bounds("lower-bar").is_none());
-                    test.update(|w, c| {
-                        let s = studio.read(c);
-                        let layout = s.measure_shell(w, c.text_scale_factor()).layout;
-                        assert_eq!(s.lower_tab(), Some(tab));
-                        assert!(s.workbench.drawer.is_none());
-                        assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
-                        assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
-                    });
-                    test.simulate_keystrokes("ctrl-alt-b");
-                    draw_condition_designer(test);
-                    closed(test);
-                }
+                test.simulate_keystrokes("escape");
+                draw_condition_designer(test);
+                assert!(test.debug_bounds("data-page").is_none(), "{width}");
+                studio.read_with(test, |s, _| assert!(s.workbench.drawer.is_none()));
             }
             assert_eq!(snapshot(test), before);
         }
@@ -2199,11 +2042,11 @@ mod tests {
         for (width, height) in [(352., 320.), (728., 568.), (1440., 900.)] {
             test.simulate_resize(size(px(width), px(height)));
             draw_condition_designer(test);
-            if test.debug_bounds("right-panel-tabs").is_none() {
+            if test.debug_bounds("properties-head").is_none() {
                 test.simulate_keystrokes("ctrl-alt-b");
                 draw_condition_designer(test);
             }
-            for tab in ["lower-data", "lower-results", "right-properties-tab"] {
+            for tab in ["data-tab"] {
                 let bounds = test.debug_bounds(tab).unwrap();
                 test.simulate_click(bounds.center(), Default::default());
                 draw_condition_designer(test);
@@ -2248,7 +2091,7 @@ mod tests {
         assert!(test.debug_bounds("empty-workflow-add").is_some());
         test.simulate_keystrokes("ctrl-alt-b");
         draw_condition_designer(test);
-        for tab in ["lower-data", "lower-results", "right-properties-tab"] {
+        for tab in ["data-tab"] {
             let bounds = test.debug_bounds(tab).unwrap();
             test.simulate_click(bounds.center(), Default::default());
             draw_condition_designer(test);
@@ -2282,13 +2125,10 @@ mod tests {
             )
         };
         let before = studio.read_with(test, snapshot);
-        click(test, "toggle-properties");
-        click(test, "lower-data");
+        click(test, "data-tab");
         click(test, "data-add-input");
         test.simulate_input("Incoming");
         draw_condition_designer(test);
-
-        click(test, "toggle-actions");
         assert_eq!(
             studio.read_with(test, |s, _| s.workbench.drawer),
             Some(Side::Left)
@@ -2297,7 +2137,7 @@ mod tests {
         assert!(studio.read_with(test, |s, _| s.menu == Some(Menu::File)));
         test.simulate_keystrokes("home down down down down down down down down down enter");
         draw_condition_designer(test);
-        assert!(studio.read_with(test, |s, _| s.data_open() && s.workbench.drawer.is_none()));
+        assert!(studio.read_with(test, |s, _| s.data_open()));
         assert_eq!(studio.read_with(test, snapshot), before);
         assert!(test.debug_bounds("data-port-form").is_some());
         test.simulate_input(" draft");
@@ -2318,41 +2158,24 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn focus_mode_keeps_data_visible_when_opened_and_reopened(app: &mut TestAppContext) {
+    fn focus_mode_takes_data_away_and_brings_it_back(app: &mut TestAppContext) {
         let (studio, test) = setup(app);
-        resize(test, 640);
-        test.simulate_keystrokes("ctrl-alt-f ctrl-alt-b");
-        draw_condition_designer(test);
-        studio.read_with(test, |s, _| {
-            assert!(s.workbench.focus && s.workbench.drawer.is_none());
-        });
-        let data = test.debug_bounds("lower-data").unwrap().center();
-        test.simulate_click(data, Default::default());
-        draw_condition_designer(test);
-        let assert_docked = |test: &mut VisualTestContext| {
-            let canvas = test.debug_bounds("designer-scroll").unwrap();
-            let panel = test.debug_bounds("right-panel-content").unwrap();
-            assert!(canvas.right() <= panel.left());
-            test.update(|w, c| {
-                let s = studio.read(c);
-                assert!(s.data_open() && s.workbench.focus && s.workbench.drawer.is_none());
-                assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
-            });
+        let click = |test: &mut VisualTestContext, selector| {
+            let bounds = test.debug_bounds(selector).expect(selector);
+            test.simulate_click(bounds.center(), Default::default());
+            draw_condition_designer(test);
         };
-        assert_docked(test);
-
+        click(test, "data-tab");
+        assert!(test.debug_bounds("data-page").is_some());
         test.simulate_keystrokes("ctrl-alt-f");
         draw_condition_designer(test);
-        studio.read_with(test, |s, _| assert!(!s.workbench.focus && s.data_open()));
-        assert!(test.debug_bounds("right-panel-content").is_some());
-
-        test.simulate_keystrokes("ctrl-alt-f");
-        draw_condition_designer(test);
+        assert!(test.debug_bounds("data-page").is_none());
+        assert!(test.debug_bounds("results-bar").is_none(), "Focus is calm");
         studio.read_with(test, |s, _| assert!(s.workbench.focus && s.data_open()));
-        assert!(test.debug_bounds("right-panel-content").is_none());
-        test.simulate_keystrokes("ctrl-alt-b");
+        test.simulate_keystrokes("ctrl-alt-f");
         draw_condition_designer(test);
-        assert_docked(test);
+        assert!(test.debug_bounds("data-page").is_some());
+        assert!(test.debug_bounds("results-bar").is_some());
     }
 
     #[cfg(all(target_os = "linux", debug_assertions))]

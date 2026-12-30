@@ -78,7 +78,7 @@ fn look(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 }
 
 fn open(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    studio.update_in(cx, |s, w, c| s.open_results(w, c));
     look(studio, cx);
 }
 
@@ -104,7 +104,7 @@ fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
 fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) {
     let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
     settle(cx);
-    if cx.debug_bounds("right-panel-tabs").is_none() {
+    if cx.debug_bounds("properties-head").is_none() {
         press(cx, "toggle-properties");
     }
     for (locale, data, results) in [
@@ -117,7 +117,7 @@ fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) 
         });
         settle(cx);
         // Data's own group sits inside the newly labelled sheet group.
-        for (selector, expected, count) in [("lower-data", data, 2), ("lower-results", results, 1)]
+        for (selector, expected, count) in [("data-tab", data, 2), ("results-toggle", results, 1)]
         {
             press(cx, selector);
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
@@ -190,7 +190,7 @@ fn the_runs_of_this_workflow_are_listed_and_the_keyboard_walks_them(app: &mut Te
     assert_eq!(chosen(&studio, cx), 2);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("results-page").is_none());
+    assert!(cx.debug_bounds("results-sheet").is_none());
 }
 
 #[gpui::test]
@@ -244,7 +244,7 @@ fn the_list_is_turned_off_and_removed_only_after_a_question(app: &mut TestAppCon
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("run-list-remove").is_none());
-    assert!(cx.debug_bounds("results-page").is_some());
+    assert!(cx.debug_bounds("results-sheet").is_some());
     assert_eq!(kept(&studio, cx).0, 2);
     press(cx, "run-list-clear");
     press(cx, "run-list-remain");

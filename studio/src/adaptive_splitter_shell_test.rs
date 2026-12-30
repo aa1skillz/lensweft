@@ -35,13 +35,10 @@ fn focus_properties_splitter_resizes_the_dock_and_preserves_workspace_visibility
             s.open_results(w, c);
         });
         draw(test);
-        let properties = test.debug_bounds("right-properties-tab").unwrap();
-        test.simulate_click(properties.center(), Default::default());
-        draw(test);
         let (before, canvas) = test.update(|w, c| {
             let s = studio.read(c);
             let splitter = s.separators[Side::Right as usize].clone();
-            assert!(s.workbench.focus && s.lower_tab().is_none());
+            assert!(s.workbench.focus && !s.sheet.results);
             assert!(splitter.is_rendered(w));
             let before = (s.workbench.clone(), s.clear_view().size.width);
             w.focus(&splitter, c);

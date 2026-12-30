@@ -205,6 +205,11 @@ impl Studio {
         if self.focus_open_result(w, c) {
             return;
         }
+        self.focus_step_in_view(w, c);
+    }
+
+    /// The chosen step, or the workflow while none is chosen.
+    pub(super) fn focus_step_in_view(&self, w: &mut Window, c: &mut Context<Self>) {
         let controls = self.canvas_controls.borrow();
         let control = self
             .document
@@ -1130,7 +1135,7 @@ mod tests {
         cx.simulate_keystrokes("escape ctrl-k i n s p e c t o r enter");
         cx.run_until_parked();
         let design = cx.debug_bounds("designer-scroll").unwrap();
-        let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
+        let tabs = cx.debug_bounds("properties-head").unwrap();
         assert!(design.right() <= tabs.left());
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -1139,7 +1144,7 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        assert!(cx.debug_bounds("properties-head").is_none());
         assert!(cx.debug_bounds("designer-scroll").unwrap().size.width > design.size.width);
         cx.simulate_keystrokes("ctrl-k a c t i o n s enter");
         assert_eq!(

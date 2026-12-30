@@ -920,7 +920,7 @@ fn subflow_canvas_retires_on_same_wire_document_replacement(app: &mut TestAppCon
 #[gpui::test]
 fn subflow_canvas_refuses_invalid_parent_data_before_close(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, fixture());
-    click(cx, "lower-data");
+    click(cx, "data-tab");
     click(cx, "data-item-count");
     click(cx, "data-saved");
     cx.simulate_keystrokes("ctrl-a");

@@ -270,37 +270,53 @@ fn clock(seconds: u64) -> String {
 /// Where the progress of a run is.
 #[derive(Clone, Copy, PartialEq)]
 enum Room {
-    /// In place of Properties.
+    /// In place of Properties, for a run that goes step by step.
     Beside,
-    /// Over the lower part of the flowchart, this high.
-    Below(f32),
-    /// One line, in a window with no room for a list.
+    /// In place of Results, with the list of the steps.
+    Below,
+    /// In place of the line of Results. The steps have their marks above it.
     Line,
 }
 
-const LINE: f32 = 44.;
-
 impl Studio {
-    fn progress_room(&self, shell: &Shell, window: &Window) -> Option<Room> {
-        let progress = &self.in_memory.as_ref()?.active.as_ref()?.progress;
-        if !progress.shown {
+    fn progress_room(&self, shell: &Shell) -> Option<Room> {
+        let active = self.in_memory.as_ref()?.active.as_ref()?;
+        if !active.progress.shown {
             return None;
         }
-        let height = f32::from(window_frame::screen_size(window).height);
-        let docked = shell.layout.panel(Side::Right).mode == Mode::Docked;
-        Some(match docked && !shell.layout.focus {
-            true => Room::Beside,
-            false if height >= 430. => Room::Below((height * 0.38).clamp(168., 280.).floor()),
-            false => Room::Line,
+        Some(match shell.layout.results.h {
+            _ if self.stepping_beside() => Room::Beside,
+            height if height > crate::workbench::m::RESULTS_BAR => Room::Below,
+            _ => Room::Line,
         })
     }
 
-    /// Whether Properties makes place for the run.
+    /// The progress of a run is on the screen.
     pub(in crate::studio) fn progress_beside(&self) -> bool {
         self.in_memory
             .as_ref()
             .and_then(|panel| panel.active.as_ref())
             .is_some_and(|active| active.progress.shown)
+    }
+
+    /// Step by step has the place of Properties, where that is docked.
+    pub(in crate::studio) fn stepping_beside(&self) -> bool {
+        self.stepping_shows() && {
+            let mut state = self.workbench.clone();
+            state.drawer = None;
+            let layout = state.solve_r4(self.last_width, self.last_height);
+            !layout.focus && layout.panel(Side::Right).mode == Mode::Docked
+        }
+    }
+
+    /// What there is to read or to press needs more than one line.
+    pub(in crate::studio) fn run_needs_a_list(&self) -> bool {
+        let active = self.in_memory.as_ref().and_then(|run| run.active.as_ref());
+        active.is_some_and(|active| {
+            active.disconnected
+                || active.requested_stop
+                || active.shows_stop() && !self.stepping_beside()
+        })
     }
 
     /// The workbench during a run: it can be seen and not edited.
@@ -315,25 +331,10 @@ impl Studio {
         let mut shell = self.measure_shell(window, c.text_scale_factor());
         // An open drawer would take the place of the list.
         shell.layout.drawer = None;
-        let gap = shell.layout.chrome.status;
-        let room = self.progress_room(&shell, window);
-        let rows = active.progress.lines.len() + usize::from(active.progress.more > 0);
-        // Leave the step inspector and the recovery action their full space.
-        let compact = !active.shows_stop() && !active.disconnected;
-        let content = LINE + 40. + rows as f32 * metrics::ROW_COMPACT;
+        let room = self.progress_room(&shell).filter(|_| !self.run_on_page());
         let page = self.run_on_page();
-        let sheet = self.results_sheet().filter(|_| !page);
-        let sheet = sheet.map(|_| self.lower_height(window));
-        let room = room.filter(|_| !page);
-        let below = match room {
-            // It takes the place of the results, and nothing moves.
-            Some(Room::Below(_) | Room::Line) if sheet.is_some() => sheet.unwrap_or_default(),
-            Some(Room::Below(height)) if compact => height.min(content),
-            Some(Room::Below(height)) => height,
-            Some(Room::Line) => LINE,
-            _ => 0.,
-        };
-        let canvas = shell.layout.canvas;
+        let gap = shell.layout.chrome.status;
+        let below = shell.layout.results;
         let right = shell.layout.panel(Side::Right).size as f32;
         let actions = shell.layout.panel(Side::Left);
         let actions = match actions.mode {
@@ -348,15 +349,14 @@ impl Studio {
         let place = match room {
             Some(Room::Beside) => place
                 .top_0()
-                .bottom(px(gap as f32))
-                .when(compact, |place| place.max_h(px(content)))
+                .bottom(px(shell.layout.below_canvas() as f32))
                 .right(px(shell.layout.gutter as f32))
                 .w(px(right)),
-            _ => place
-                .bottom(px(gap as f32 + self.footer_height(&shell)))
-                .left(px(canvas.x as f32))
-                .w(px(canvas.w as f32))
-                .h(px(below)),
+            None | Some(_) => place
+                .bottom(px(gap as f32))
+                .left(px(below.x as f32))
+                .w(px(below.w as f32))
+                .h(px(below.h as f32)),
         };
         let surface = room.map(|room| {
             place.child(TabPlace::Below.wrap(self.progress_view(
@@ -405,7 +405,7 @@ impl Studio {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.run_body(&shell, below, window, theme, c))
+                    .child(self.run_body(&shell, theme, c))
                     .child(
                         div()
                             .id("runtime-v1-readonly-designer-scrim")
@@ -551,8 +551,8 @@ impl Studio {
             .items_center()
             .gap_2()
             .min_w_0()
-            .h(px(LINE))
-            .px_4()
+            .h(px(crate::workbench::m::RESULTS_BAR as f32))
+            .px_3()
             .child(run_rows::disc(status.icon(), status.tone(theme)))
             .child(
                 div()
@@ -563,7 +563,6 @@ impl Studio {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(metrics::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(words),
             )

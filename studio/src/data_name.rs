@@ -707,7 +707,6 @@ impl Studio {
                     div()
                         .id("data-new-fields")
                         .debug_selector(|| "data-new-fields".into())
-                        .track_focus(&page.list_focus)
                         .track_scroll(&rows.scroll)
                         .flex()
                         .flex_1()

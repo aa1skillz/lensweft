@@ -338,7 +338,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.results_have_keys(window, cx) {
+        if !self.data_has_keys(window, cx) {
             return false;
         }
         let Some(form) = self

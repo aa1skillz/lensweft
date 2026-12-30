@@ -109,6 +109,16 @@ struct Pair {
     grouped: bool,
 }
 
+/// Which numbers stand beside the two views.
+#[derive(Clone, Copy, PartialEq)]
+enum Counts {
+    Every,
+    /// Only the rows that are left out.
+    Short,
+    /// The line with the answer of the run has them.
+    Said,
+}
+
 /// What the engine said about the rows, without a copy of any cell.
 struct Facts {
     step: Id,
@@ -885,6 +895,50 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
+        let (notice, views, choices) =
+            self.differences_parts(differences, Counts::Every, theme, cx);
+        // The numbers stand beside the view, the choices have a line of their own.
+        div()
+            .debug_selector(|| "differences-bar".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(notice)
+            .child(views)
+            .children(choices)
+    }
+
+    /// The same beside the buttons for the table. The answer of the run stands
+    /// above it, so only what that leaves out is said here.
+    pub(super) fn differences_line(
+        &self,
+        differences: Option<&Differences>,
+        said: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> (Option<Stateful<Div>>, Div) {
+        let counts = if said { Counts::Said } else { Counts::Short };
+        let (notice, views, choices) = self.differences_parts(differences, counts, theme, cx);
+        let bar = div()
+            .debug_selector(|| "differences-bar".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(views)
+            .children(choices);
+        (notice, bar)
+    }
+
+    fn differences_parts(
+        &self,
+        differences: Option<&Differences>,
+        counts: Counts,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> (Option<Stateful<Div>>, Div, Option<Div>) {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
@@ -912,14 +966,8 @@ impl Studio {
             .segments("result-view", say("View", "Cách xem"))
             .flex_none()
             .children(views);
-        let bar = div()
-            .debug_selector(|| "differences-bar".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(6.));
         let Some(differences) = differences.filter(|_| !plain) else {
-            return bar.child(line().child(views));
+            return (None, line().child(views), None);
         };
         let grid = differences.table.read(cx).delegate();
         let facts = &grid.facts;
@@ -984,38 +1032,36 @@ impl Studio {
                     let left_out = say("left out", "không liệt kê");
                     quiet.push(format!("{}, {left_out}", words(state, count)));
                 }
-            } else {
+            } else if counts == Counts::Every {
                 quiet.push(words(state, count));
             }
         }
         // Without a row the words in the table's place say it all, and without
         // a pair the words on top.
         let unmatched = facts.unmatched();
-        if facts.rows.is_empty() || unmatched {
+        if facts.rows.is_empty() || unmatched || counts == Counts::Said {
             quiet.clear();
         }
         let notice = unmatched.then(|| self.unmatched_notice(facts, theme, cx));
         let quiet = quiet.join(" · ");
-        // The numbers stand beside the view, the choices have a line of their own.
-        bar.children(notice)
-            .child(line().gap_3().child(views).when(!quiet.is_empty(), |bar| {
-                bar.child(
-                    div()
-                        .id("difference-counts")
-                        .debug_selector(|| "difference-counts".into())
-                        .role(Role::Label)
-                        .aria_label(quiet.clone())
-                        .flex_1()
-                        .min_w(px(160.))
-                        .text_size(px(metrics::CAPTION))
-                        .line_height(px(metrics::CAPTION_LINE))
-                        .text_color(rgb(theme.muted))
-                        .child(quiet),
-                )
-            }))
-            .when(several, |bar| {
-                bar.child(line().gap_1().children(all).children(buttons))
-            })
+        let views = line().gap_3().child(views).when(!quiet.is_empty(), |bar| {
+            bar.child(
+                div()
+                    .id("difference-counts")
+                    .debug_selector(|| "difference-counts".into())
+                    .role(Role::Label)
+                    .aria_label(quiet.clone())
+                    .when(counts == Counts::Every, |line| {
+                        line.flex_1().min_w(px(160.))
+                    })
+                    .text_size(px(metrics::CAPTION))
+                    .line_height(px(metrics::CAPTION_LINE))
+                    .text_color(rgb(theme.muted))
+                    .child(quiet),
+            )
+        });
+        let choices = several.then(|| line().gap_1().children(all).children(buttons));
+        (notice, views, choices)
     }
 }
 

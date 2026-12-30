@@ -12,9 +12,10 @@ use gpui::{
 use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
+/// Actions and Data are two tabs, and F6 goes round the parts of the window.
 #[gpui::test]
-fn right_dock_tabs_stand_in_the_head_of_their_panel(cx: &mut gpui::TestAppContext) {
-    use super::{Locale, Msg, data_page, lower_panel::Tab};
+fn the_parts_of_the_window_are_reached_by_key(cx: &mut gpui::TestAppContext) {
+    use super::{Locale, Msg, Panel, data_page};
 
     cx.update(|app| {
         bind_keys(app);
@@ -25,106 +26,80 @@ fn right_dock_tabs_stand_in_the_head_of_their_panel(cx: &mut gpui::TestAppContex
     cx.simulate_keystrokes("alt-1");
     for (width, height, locale) in [
         (1440., 900., Locale::En),
-        (728., 568., Locale::Vi),
-        (352., 320., Locale::En),
+        (1366., 768., Locale::Vi),
+        (1280., 720., Locale::En),
+        (1920., 1080., Locale::Vi),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
-        cx.run_until_parked();
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            let open = cx
-                .debug_bounds("toggle-properties")
-                .expect("show right panel");
-            cx.simulate_click(open.center(), Default::default());
-            cx.run_until_parked();
-        }
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.apply_theme(locale == Locale::Vi, c);
-            w.focus(&s.dock_properties_tab, c);
+            w.activate_window();
+            w.focus(&s.actions_tab, c);
             c.notify();
         });
         cx.run_until_parked();
-        let tabs = cx
-            .debug_bounds("right-panel-tabs")
-            .expect("right panel tab group");
-        let column = cx.debug_bounds("right-panel-column").unwrap();
-        let properties = cx.debug_bounds("right-properties-tab").unwrap();
-        let data = cx.debug_bounds("lower-data").expect("Data");
-        let results = cx.debug_bounds("lower-results").expect("Results");
-        assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
-        assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
-        assert!(tabs.left() >= column.left() && tabs.bottom() <= column.top() + px(48.));
-        assert!(properties.right() <= data.left() && data.right() <= results.left());
-        for tab in [properties, data, results] {
-            assert!(tabs.contains(&tab.center()));
-            // One shape for all three, first, middle and last.
-            assert_eq!(
-                (tab.top(), tab.size.height),
-                (properties.top(), data.size.height)
-            );
-            assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
-        }
-        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= tabs.left());
-
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-        cx.update(|w, c| {
-            assert!(studio.read(c).sheet.tabs[0].is_focused(w));
+        let at = |cx: &mut gpui::VisualTestContext, name| cx.debug_bounds(name).expect(name);
+        let [tabs, actions, data] = ["left-panel-tabs", "actions-tab", "data-tab"].map(|n| at(cx, n));
+        let canvas = at(cx, "designer-scroll");
+        let [head, bar] = ["properties-head", "results-bar"].map(|name| at(cx, name));
+        // Left, middle, right, and the line below the last two.
+        assert!(tabs.contains(&actions.center()) && tabs.contains(&data.center()));
+        assert!(actions.right() <= data.left() && data.right() <= canvas.left());
+        assert_eq!((actions.top(), actions.size.height), (data.top(), data.size.height));
+        assert!(canvas.right() <= head.left() && canvas.bottom() <= bar.top());
+        assert!(bar.left() >= tabs.right() && bar.right() >= head.right() - px(1.));
+        assert!(bar.bottom() <= px(height));
+        cx.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
-            for name in [
-                Msg::Properties,
-                data_page::TITLE,
-                Msg::Source("Results", "Kết quả"),
-            ]
-            .map(|message| locale.label(message))
-            {
-                assert!(
-                    tree.contains(name),
-                    "missing {name} in the accessibility tree"
-                );
+            for name in [Msg::Actions, data_page::TITLE, Msg::Source("Results", "Kết quả")] {
+                let name = locale.label(name);
+                assert!(tree.contains(name), "missing {name}");
             }
         });
-        // The tab with the keyboard says its name, in it or right below it.
-        let name = cx.debug_bounds("dock-data-title").unwrap();
-        let data = cx.debug_bounds("lower-data").unwrap();
-        assert!(name.right() <= data.right());
-        assert!(data.contains(&name.center()) || name.top() >= data.bottom());
-        assert_eq!(cx.debug_bounds("right-panel-tabs"), Some(tabs));
-        cx.simulate_keystrokes("enter");
+
+        // The arrows go from one tab to the other, and Enter opens it.
+        cx.simulate_keystrokes("right enter");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Data)));
-        let dock = cx.debug_bounds("right-panel-content").unwrap();
-        let canvas = cx.debug_bounds("designer-scroll").unwrap();
-        let nav = cx.debug_bounds("right-panel-tabs").unwrap();
-        assert_eq!(nav.center().y, tabs.center().y);
-        assert!(canvas.size.width > px(0.) && canvas.right() <= nav.left());
-        assert!(dock.contains(&nav.center()));
-        let camera = cx.debug_bounds("designer-camera-strip").unwrap();
-        assert!(
-            camera.left() >= canvas.left() && camera.right() <= canvas.right(),
-            "{width}×{height}: camera {camera:?}, canvas {canvas:?}"
-        );
-        let close = cx
-            .debug_bounds("toggle-properties")
-            .expect("hide right panel");
-        cx.simulate_click(close.center(), Default::default());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("data-page").is_none());
-        assert!(cx.debug_bounds("right-panel-tabs").is_none());
-        studio.update_in(cx, |s, w, _| assert!(s.properties_trigger.is_focused(w)));
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        studio.update_in(cx, |s, w, c| w.focus(&s.dock_properties_tab, c));
-        cx.simulate_keystrokes("end space");
-        cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Results)));
-        // The tabs end at the button of the panel, so each keeps its place.
-        let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
-        assert_eq!((tabs.right(), tabs.top()), (nav.right(), nav.top()));
+        assert!(studio.read_with(cx, |s, _| s.data_open()));
+        assert!(cx.debug_bounds("data-page").is_some());
+        assert_eq!(at(cx, "left-panel-tabs"), tabs);
+        assert_eq!(at(cx, "designer-scroll"), canvas);
+        // The line stands under the open one.
+        let line = at(cx, "open-tab-line");
+        assert!(line.left() >= data.left() && line.right() <= data.right());
+
+        let place = |s: &Studio, w: &Window, c: &App| {
+            let inside = |panel| s.panel_focus[panel as usize].contains_focused(w, c);
+            if inside(Panel::Actions) {
+                "left"
+            } else if inside(Panel::Properties) {
+                "right"
+            } else if s.sheet.panel.contains_focused(w, c) {
+                "bottom"
+            } else {
+                "canvas"
+            }
+        };
+        let mut walk = Vec::new();
+        for keys in ["f6", "f6", "f6", "shift-f6", "shift-f6", "shift-f6"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            walk.push(studio.update_in(cx, |s, w, c| place(s, w, c)));
+        }
+        // Before a run there is nothing to reach in Results.
+        assert_eq!(walk, ["canvas", "right", "left", "right", "canvas", "left"]);
+
+        // Escape gives the keyboard to the workflow and leaves the panel.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), None));
-        studio.update_in(cx, |s, w, _| assert!(s.focus.is_focused(w)));
+        studio.update_in(cx, |s, w, _| {
+            assert!(s.data_open());
+            assert!(s.focus.is_focused(w));
+            s.close_data();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("data-page").is_none());
     }
 }
 

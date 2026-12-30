@@ -155,6 +155,7 @@ fn comparison_facts_are_only_exposed_on_the_results_page(app: &mut gpui::TestApp
                 took: Duration::ZERO,
                 until: None,
             },
+            None,
             w,
             c,
         );

@@ -269,6 +269,23 @@ pub(super) struct Batch {
 }
 
 impl Studio {
+    /// The head of Properties while several steps are chosen.
+    pub(in crate::studio) fn group_heading(&self, draft: &Draft) -> Stateful<Div> {
+        let count = selected(draft).len();
+        let heading = match self.locale {
+            Locale::En => format!("{count} steps selected"),
+            Locale::Vi => format!("Đã chọn {count} bước"),
+        };
+        div()
+            .id("shared-heading")
+            .debug_selector(|| "shared-count".into())
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(heading.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(heading)
+    }
+
     pub(in crate::studio) fn shared_properties(
         &self,
         draft: &Draft,
@@ -278,24 +295,12 @@ impl Studio {
         let nodes = selected(draft);
         let count = nodes.len();
         let locale = self.locale;
-        let heading = match locale {
-            Locale::En => format!("{count} steps selected"),
-            Locale::Vi => format!("Đã chọn {count} bước"),
-        };
         let panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .child(
-                div()
-                    .id("shared-heading")
-                    .debug_selector(|| "shared-count".into())
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(heading),
-            )
+            .px_3()
+            .pb_3()
             .child(self.group_commands(theme, cx))
             .children(self.block_section(draft, theme, cx));
         // A block has its own words. Its steps rarely share a field.

@@ -62,7 +62,7 @@ fn log_with_team(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestCo
     let mut draft = Draft::new(flow);
     draft.selected = Some(Id::new("first").unwrap());
     show(&studio, cx, draft, Locale::En);
-    click(cx, "lower-data");
+    click(cx, "data-tab");
     click(cx, "data-new");
     cx.simulate_input("Team");
     settle(cx);
@@ -185,7 +185,7 @@ fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
 #[gpui::test]
 fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut TestAppContext) {
     let (studio, cx, _) = log_with_team(app);
-    click(cx, "lower-results");
+    click(cx, "results-toggle");
     assert!(cx.debug_bounds("results-none").is_some());
     double_click_second_log(&studio, cx);
     assert!(cx.debug_bounds("results-none").is_none());

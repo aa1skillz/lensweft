@@ -113,6 +113,10 @@ pub(crate) fn init_studio_kit(cx: &mut App) {
         cx.set_global(StudioKitStartup(false));
         return;
     }
+    // A test looks at where things come to rest. The ones about the way there
+    // turn the motion on.
+    #[cfg(test)]
+    cx.set_reduce_motion(true);
     let keymap = cx.key_bindings();
     let original: Vec<_> = keymap.borrow().bindings().cloned().collect();
     gpui_component::init(cx);

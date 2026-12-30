@@ -124,6 +124,8 @@ mod flowchart_paint;
 mod flowchart_paint_test;
 #[path = "flowchart_tables.rs"]
 mod flowchart_tables;
+#[path = "flowchart_threads.rs"]
+mod flowchart_threads;
 #[path = "tabular_authoring/grouping.rs"]
 mod grouping_picker;
 #[cfg(test)]
@@ -312,6 +314,8 @@ actions!(
         ReturnBranchCaller,
         ToggleProperties,
         ToggleFocus,
+        NextRegion,
+        PreviousRegion,
         AddLibraryResult,
         NextLibraryResult,
         PreviousLibraryResult,
@@ -357,6 +361,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("space", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("ctrl-alt-f", ToggleFocus, context),
+        KeyBinding::new("f6", NextRegion, context),
+        KeyBinding::new("shift-f6", PreviousRegion, context),
         KeyBinding::new("ctrl-b", ToggleActions, context),
         KeyBinding::new("ctrl-alt-b", ToggleProperties, context),
         KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
@@ -411,6 +417,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Results")),
         KeyBinding::new("ctrl-alt-f", ToggleFocus, Some("Results")),
+        KeyBinding::new("f6", NextRegion, Some("Results")),
+        KeyBinding::new("shift-f6", PreviousRegion, Some("Results")),
         KeyBinding::new("ctrl-alt-b", ToggleProperties, Some("Results")),
         KeyBinding::new("tab", Tab, Some("Results")),
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
@@ -720,10 +728,10 @@ pub struct Studio {
     library_trigger: FocusHandle,
     workbench: State,
     preferences: Option<preferences::Store>,
-    separators: [FocusHandle; 2],
+    separators: [FocusHandle; 3],
     last_width: i32,
     last_height: i32,
-    drag_start: Pixels,
+    drag_start: Point<Pixels>,
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
     /// The reader chose the plain table over the differences. It holds while
@@ -732,8 +740,7 @@ pub struct Studio {
     properties_trigger: FocusHandle,
     /// What had the keyboard in the last frame, and whether a press gave it.
     focus_seen: (Option<FocusHandle>, bool),
-    dock_properties_tab: FocusHandle,
-    tab_names: Cell<lower_panel::TabNames>,
+    actions_tab: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
     /// The card whose step was opened in the panel that lies over the canvas.
@@ -1162,14 +1169,13 @@ impl Studio {
             workbench: State::default(),
             last_width: adaptive::viewport(window).0,
             last_height: adaptive::viewport(window).1,
-            drag_start: px(0.),
+            drag_start: Point::default(),
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
             plain_comparison: false,
             properties_trigger: cx.focus_handle().tab_stop(true),
             focus_seen: (None, false),
-            dock_properties_tab: cx.focus_handle().tab_stop(true),
-            tab_names: Cell::default(),
+            actions_tab: cx.focus_handle().tab_stop(true),
             before_focus: None,
             before_focus_drawer: None,
             drawer_from: None,
@@ -2637,43 +2643,13 @@ impl Studio {
         }
     }
 
-    fn footer_height(&self, _shell: &Shell) -> f32 {
-        0.
-    }
-
-    /// The right dock owns Data and Results. The Canvas keeps its full height
-    /// and no longer reserves a lower footer for those views.
-    fn workbench_body(
-        &self,
-        mut shell: Shell,
-        progress: f32,
-        window: &Window,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        self.fit_dock_tabs(&shell, window);
-        let reserve = progress;
-        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
+    /// The left panel, the workflow and Properties, with Results below the last
+    /// two.
+    fn workbench_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+        let layout = &shell.layout;
+        let right = layout.panel(Side::Right).mode == Mode::Docked;
         div()
             .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(self.editor_body_above(&shell, theme, reserve, cx))
-    }
-
-    /// The same body with `reserve` DIP kept free below the Canvas only, so what
-    /// lies there keeps to the centre column and both panels keep full height.
-    fn editor_body_above(
-        &self,
-        shell: &Shell,
-        theme: Theme,
-        reserve: f32,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let layout = &shell.layout;
-        div()
             .flex()
             .flex_col()
             .flex_1()
@@ -2695,38 +2671,55 @@ impl Studio {
                     .pr(px(
                         (layout.side_strip_width(Side::Right) + shell.beside) as f32
                     ))
-                    .child(match &self.document {
-                        Document::Editable(draft) => div()
-                            .relative()
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .min_h_0()
                             .min_w_0()
-                            .child(self.designer(draft, shell, theme, cx))
-                            .child(div().flex_none().h(px(reserve)))
-                            .into_any_element(),
-                        Document::ReadOnly { path, workflow } => self
-                            .read_only_view(
-                                path,
-                                read_only_message(workflow, self.locale),
-                                shell,
-                                theme,
-                                cx,
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(match &self.document {
+                                        Document::Editable(draft) => div()
+                                            .relative()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .min_w_0()
+                                            .child(self.designer(draft, shell, theme, cx))
+                                            .into_any_element(),
+                                        Document::ReadOnly { path, workflow } => self
+                                            .read_only_view(
+                                                path,
+                                                read_only_message(workflow, self.locale),
+                                                shell,
+                                                theme,
+                                                cx,
+                                            )
+                                            .into_any_element(),
+                                    })
+                                    .when(right, |body| {
+                                        body.child(TabPlace::Beside.wrap(self.panel_view(
+                                            Panel::Properties,
+                                            layout,
+                                            theme,
+                                            cx,
+                                        )))
+                                    }),
                             )
-                            .into_any_element(),
-                    })
-                    .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
-                        body.child(TabPlace::Beside.wrap(self.panel_view(
-                            Panel::Properties,
-                            layout,
-                            theme,
-                            cx,
-                        )))
-                    })
-                    .when(!self.page_open(), |body| {
-                        body.children(self.closed_panel_toggles(layout, theme, cx))
-                    })
+                            .children(self.results_dock(shell, theme, cx).map(|dock| {
+                                // It ends where the panel above it ends.
+                                let edge = if right { layout.gutter as f32 } else { 0. };
+                                TabPlace::Below.wrap(div().flex_none().mr(px(edge)).child(dock))
+                            })),
+                    )
+                    .children(self.closed_panel_toggles(layout, theme, cx))
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.
@@ -2758,52 +2751,21 @@ impl Studio {
                         ))
                     })
                     .children(
-                        self.placing_dock(shell, reserve, theme, cx)
+                        self.placing_dock(shell, theme, cx)
                             .map(|dock| TabPlace::Below.wrap(dock)),
                     )
                     .children(
-                        self.notice_view(shell, reserve, theme, cx)
+                        self.notice_view(shell, theme, cx)
                             .map(|notice| TabPlace::Below.wrap(notice)),
                     ),
             )
     }
 
-    fn panel_header(
-        &self,
-        panel: Panel,
-        title: impl IntoElement,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let toggle = || self.panel_toggle(panel, true, theme, cx);
-        div()
-            // Keys that edit a step, such as Delete, never act from this header.
-            .key_context("PanelHeader")
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_none()
-            .h(px(adaptive::PANEL_HEAD))
-            .px(px(adaptive::TOGGLE_INSET))
-            .when(panel == Panel::Properties, |head| head.pl_3())
-            .when(panel == Panel::Actions, |head| head.child(toggle()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .when(panel == Panel::Properties, |head| head.child(toggle()))
-    }
-
-    fn actions_panel(
+    /// Actions or Data, below their two tabs.
+    fn left_panel(
         &self,
         draft: Option<&Draft>,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -2813,8 +2775,28 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(Panel::Actions, self.locale.label(Msg::Actions), theme, cx))
-            .child(self.library(draft, theme, cx))
+            .child(
+                div()
+                    // Keys that edit a step, such as Delete, never act from here.
+                    .key_context("PanelHeader")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
+                    .h(px(adaptive::PANEL_HEAD))
+                    .px(px(adaptive::TOGGLE_INSET))
+                    .child(self.panel_toggle(Panel::Actions, true, theme, cx))
+                    .child(self.left_tabs(theme, cx))
+                    .child(self.dock_heading(if self.data_open() {
+                        data_page::TITLE
+                    } else {
+                        Msg::Actions
+                    })),
+            )
+            .map(|panel| match self.data_page_view(width, theme, cx) {
+                Some(data) => panel.child(data),
+                None => panel.child(self.library(draft, theme, cx)),
+            })
     }
 
     fn step_text_input(
@@ -3419,16 +3401,13 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.dock_bar(theme, cx))
+                .child(self.properties_head(self.group_heading(draft), theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
         let content = if let Some(parts) = log_parts::editing_parts(draft) {
             div()
                 .p_3()
-                .child(
-                    self.step_heading(draft, &LOG, theme, cx)
-                        .debug_selector(|| "log-edit-heading".into()),
-                )
+                .children(self.step_notes(draft, theme, cx))
                 .child(self.message_field(
                     &log_parts::summary(draft, &parts, self.locale),
                     theme,
@@ -3516,12 +3495,15 @@ impl Studio {
                             };
                             (locale.label(Msg::Execution), value)
                         });
-                    // The shared notice already says how the step executes.
-                    let label = if known && label == locale.label(Msg::Execution) {
-                        ""
-                    } else {
-                        label
-                    };
+                    // The shared notice already says how the step executes, and
+                    // a panel with nothing but settings needs no name for them.
+                    let settings = locale.label(Msg::Source("Settings", "Cài đặt"));
+                    let label =
+                        if label == settings || known && label == locale.label(Msg::Execution) {
+                            ""
+                        } else {
+                            label
+                        };
                     (label, value)
                 }
                 Node::ForEach { .. } => ("", self.loop_properties(draft, node, theme, cx)),
@@ -3590,52 +3572,14 @@ impl Studio {
                     )
                 }
             };
-            // Below the supported height the step's control matters more than its title.
-            let low = self.last_height < 430;
             div()
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .p_3()
+                .px_3()
+                .pb_3()
                 .gap_2()
-                .child(match registered {
-                    Some(entry) => self.step_heading(draft, entry, theme, cx),
-                    None => {
-                        let tone = theme.tone(node_family(node));
-                        let title = draft.localized_title(node, locale);
-                        let named = match file_form::step_position(draft, node.id()) {
-                            Some(row) => {
-                                let step = locale.format(Pattern::StepPosition { row });
-                                format!("{step} · {title}")
-                            }
-                            None => title.to_owned(),
-                        };
-                        let header = div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_none()
-                                    .size(px(if low { 16. } else { 28. }))
-                                    .rounded(px(metrics::CONTROL_RADIUS))
-                                    .bg(rgb(tone.fill))
-                                    .child(node_icon(node).glyph(tone.ink)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_size(px(if low { metrics::BODY } else { metrics::TITLE }))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(named),
-                            );
-                        self.step_heading_with(draft, header, theme, cx)
-                    }
-                })
+                .children(self.step_notes(draft, theme, cx))
                 .child(
                     div()
                         .when(!label.is_empty(), |pane| {
@@ -3698,7 +3642,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.dock_bar(theme, cx))
+            .child(self.properties_head(self.step_title(draft, theme, cx), theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),
@@ -4375,7 +4319,6 @@ impl Studio {
     ) {
         let opens_properties = Self::compact(window)
             && self.workbench.drawer != Some(Side::Left)
-            && self.lower_tab().is_none()
             && !self.show_panel(Panel::Properties, window);
         // Wide and compact cards both act on the exact visit that painted them.
         if self.blocked(cx)
@@ -4548,6 +4491,9 @@ impl Studio {
                 _ => None,
             })
             .collect();
+        let threads = (self.in_memory.is_none() && std::env::var_os("LW_THREADS").is_some())
+            .then(|| self.step_threads(draft, &graph.items, z, theme))
+            .flatten();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
         let items = graph.items.into_iter().map(|item| {
@@ -4718,7 +4664,7 @@ impl Studio {
             graph.size,
             z,
             (frames, connectors),
-            tables.into_iter().chain(items).chain(tags),
+            threads.into_iter().chain(tables).chain(items).chain(tags),
         )
     }
 
@@ -5903,7 +5849,6 @@ impl Studio {
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
         self.refresh_check(window, cx);
-        self.sheet.low = !Self::sheet_fits(window);
         self.refresh_data(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
@@ -6010,6 +5955,8 @@ impl Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NextRegion, w, c| this.next_region(false, w, c)))
+            .on_action(cx.listener(|this, _: &PreviousRegion, w, c| this.next_region(true, w, c)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.sheet.table_escape_down
                     && event.keystroke.key == "escape"
@@ -6209,7 +6156,7 @@ impl Studio {
                 if this
                     .workbench
                     .drag
-                    .is_some_and(|drag| drag.side == Side::Right)
+                    .is_some_and(|drag| drag.side != Side::Left)
                 {
                     this.cancel_resize();
                     cx.notify();
@@ -6317,7 +6264,7 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.workbench_body(shell.clone(), 0., window, theme, cx))
+                            .child(self.workbench_body(&shell, theme, cx))
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
@@ -6360,11 +6307,9 @@ impl Studio {
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
                 |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
-        if !self.page_open() {
-            self.canvas_controls
-                .get_mut()
-                .retain(|_, control| control.drawn);
-        }
+        self.canvas_controls
+            .get_mut()
+            .retain(|_, control| control.drawn);
         if let Some(panel) = &self.binding_lens {
             self.contextual_binding_lens(panel, root, theme, window, cx)
                 .into_any_element()

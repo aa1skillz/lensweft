@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Header<'a> {
     pub entry: &'static Entry,
     pub compact: bool,
+    /// The place of the step under its name, and not before it.
+    pub step_below: bool,
     pub step: Option<usize>,
     pub authored: Option<&'a str>,
     pub locale: Locale,
@@ -20,6 +22,7 @@ impl Header<'_> {
             entry,
             authored,
             step,
+            step_below,
             compact,
             locale,
             theme,
@@ -37,6 +40,13 @@ impl Header<'_> {
             description.push_str(&format!(" · {step}"));
         }
         let tip = format!("{title} · {description}");
+        // The name alone is the heading. What else is known stands below it.
+        let below: Vec<String> = { position.iter() }
+            .filter(|_| step_below)
+            .cloned()
+            .chain((title != catalog).then(|| catalog.to_owned()))
+            .collect();
+        let position = position.filter(|_| !step_below);
         let tone = theme.tone(library::icons::family(entry.id));
         div()
             .id(identity)
@@ -71,7 +81,7 @@ impl Header<'_> {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .when(!step_below, |names| names.gap_1())
                     .child(
                         div()
                             .debug_selector(move || format!("{surface}-action-title"))
@@ -88,14 +98,14 @@ impl Header<'_> {
                                 |step| format!("{step} · {title}"),
                             )),
                     )
-                    .when(title != catalog, |names| {
+                    .when(!below.is_empty(), |names| {
                         names.child(
                             div()
                                 .debug_selector(move || format!("{surface}-catalog-title"))
                                 .text_color(rgb(theme.muted))
                                 .text_size(px(metrics::CAPTION))
                                 .truncate()
-                                .child(catalog),
+                                .child(below.join(", ")),
                         )
                     }),
             )

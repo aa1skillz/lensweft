@@ -563,10 +563,6 @@ impl Results {
         })
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
     pub(super) fn status(&self) -> ExecutionStatus {
         match self.report.terminal {
             Terminal::Succeeded if self.stopped => ExecutionStatus::Stopped,
@@ -608,17 +604,20 @@ impl Results {
         items.find(|(item, _)| *item == wanted).map(|(_, f)| f)
     }
 
-    fn shows_item_list(&self, full: bool) -> bool {
-        if self.has_final_table {
-            self.show_items && self.items.len() > 1
-        } else {
-            (full || self.items.len() > 1) && !self.items.is_empty()
-        }
+    fn shows_item_list(&self) -> bool {
+        self.items.len() > 1 && (self.show_items || !self.folds())
+    }
+
+    /// One thing is the answer, a table or what went wrong, and the others wait
+    /// behind a button.
+    fn folds(&self) -> bool {
+        let problem = matches!(self.items.first(), Some((Item::Problem, _)));
+        self.items.len() > 1 && (self.has_final_table || problem)
     }
 
     /// Focus the selected row when the list is visible, or the reader otherwise.
-    fn first_focus(&self, sheet: &results_sheet::Sheet, plain: bool, cx: &App) -> FocusHandle {
-        if self.shows_item_list(sheet.full || sheet.low)
+    pub(super) fn first_focus(&self, sheet: &results_sheet::Sheet, plain: bool, cx: &App) -> FocusHandle {
+        if self.shows_item_list()
             && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
         {
             return focus.clone();
@@ -626,7 +625,7 @@ impl Results {
         match &self.rows {
             Some(_) => self.grid_focus(plain, cx),
             None if self.item.is_some() => self.focus.reading.clone(),
-            None => sheet.tabs[1].clone(),
+            None => sheet.bar.clone(),
         }
     }
 
@@ -783,6 +782,10 @@ impl Results {
 
     /// The most rows and the most entries in the list that there are to see.
     pub(super) fn extent(&self) -> (usize, usize) {
+        if self.item == Some(Item::Problem) && !self.shows_item_list() {
+            // A sentence and a button leave the room to the steps.
+            return (3, 0);
+        }
         let rows = self.items.iter().map(|(item, _)| match *item {
             Item::Output(at) => match &self.report.outputs[at].1 {
                 Value::Table(table) => table.rows().len(),
@@ -988,18 +991,22 @@ impl Studio {
         }
     }
 
-    fn reveal_results_dock(&mut self) {
-        self.close_data();
-        self.show_properties_tab();
-        self.sheet.results = true;
+    /// The canvas gets lower. The chosen step stays in sight on it.
+    fn reveal_results_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench.drawer = None;
-        self.workbench.right_dock_in_focus = self.workbench.focus;
+        self.sheet.leaving = None;
+        if std::mem::replace(&mut self.sheet.results, true) {
+            return;
+        }
+        self.cancel_resize();
+        self.keep_chosen_step_in_sight(window, cx);
     }
 
     /// The report of the run came. The workbench is free again.
     pub(super) fn show_ended_run(
         &mut self,
         ended: Ended,
+        had_keys: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1011,18 +1018,36 @@ impl Studio {
         let mut results = Results::new(ended, before, draft, self.locale, now, cx);
         results.open_rows(self.locale, window, cx);
         results.show_item();
-        // A low window has no room for both, so the results get all of it.
-        self.sheet.low = !Self::sheet_fits(window);
-        self.reveal_results_dock();
+        let failed = results.failed_step().cloned();
+        self.results = Some(results);
+        self.reveal_results_dock(window, cx);
         self.sheet.unread = true;
         self.sheet.follow[lower_panel::Tab::Results as usize] = true;
-        if !self.lower_is_full() {
-            results.page = Page::Results;
-        }
-        let focus = results.first_focus(&self.sheet, self.plain_comparison, cx);
+        // The run ended by itself: the keyboard stays where the user has it.
+        // Results that had it are made anew, and have it again then.
+        let focus = match had_keys {
+            Some(had) if had.is_rendered(window) => had,
+            Some(_) => self.focus.clone(),
+            None => { self.results.as_ref() }.map_or_else(
+                || self.focus.clone(),
+                |results| results.first_focus(&self.sheet, self.plain_comparison, cx),
+            ),
+        };
         window.focus(&focus, cx);
-        self.results = Some(results);
+        if let Some(step) = failed.filter(|step| self.step_is_there(step)) {
+            self.show_failed_step(&step, window, cx);
+        }
         cx.notify();
+    }
+
+    /// The step that a run stopped at is chosen and in sight, so its settings
+    /// stand beside the words about it.
+    fn show_failed_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.document.editable_mut() {
+            draft.additional_steps.clear();
+            draft.selected = Some(step.clone());
+        }
+        self.keep_chosen_step_in_sight(window, cx);
     }
 
     /// Another workflow took the place of the one that ran.
@@ -1078,10 +1103,6 @@ impl Studio {
         }
     }
 
-    pub(super) fn sheet_fits(window: &Window) -> bool {
-        window_frame::screen_size(window).height >= px(640.)
-    }
-
     /// The results, as long as they say what the workflow does now.
     fn current_results(&self) -> Option<&Results> {
         let results = self.results.as_ref()?;
@@ -1122,19 +1143,37 @@ impl Studio {
     /// The open results go along with the step that is chosen in the workflow.
     pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        if !self
-            .lower_tab()
-            .is_some_and(|tab| self.sheet.follow[tab as usize])
-        {
-            return;
-        }
-        if self.results_sheet().is_some()
+        let [data, results] = self.sheet.follow;
+        if results
+            && self.results_sheet().is_some()
             && !self.last_run_is_old()
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
         }
-        self.data_follows(step, window, cx);
+        if data {
+            self.data_follows(step, window, cx);
+        }
+    }
+
+    /// The rows of this table in the last run, where there is room for them.
+    pub(super) fn open_rows_of_data(
+        &mut self,
+        id: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.results.as_ref().and_then(|last| {
+            let report = &last.report;
+            if let Some(at) = report.outputs.iter().position(|(output, _)| output == id) {
+                return Some(Item::Output(at));
+            }
+            let table = current_table(report, id)?;
+            let at = { report.tables.iter() }.position(|one| std::ptr::eq(one, table))?;
+            item_at(report, at)
+        });
+        self.sheet.follow[lower_panel::Tab::Results as usize] = false;
+        self.open_rows_item(item, window, cx);
     }
 
     /// The rows of a step, under the workflow where both have room.
@@ -1188,8 +1227,7 @@ impl Studio {
 
     /// The results of a run, with the workflow above them.
     pub(super) fn results_sheet(&self) -> Option<&Results> {
-        let open = self.lower_split() == Some(lower_panel::Tab::Results);
-        self.results.as_ref().filter(|_| open)
+        self.results.as_ref().filter(|_| self.sheet.results)
     }
 
     /// A press meant for Stop, or the second half of a double click on it, can
@@ -1209,23 +1247,28 @@ impl Studio {
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
-        if self.saved_value_holds(window, cx) {
+        // Without a run there is nothing below the line.
+        if self.saved_value_holds(window, cx) || !self.results_can_open() {
             return;
         }
-        self.reveal_results_dock();
+        self.reveal_results_dock(window, cx);
         self.sheet.unread = false;
-        if let Some(results) = &self.results {
-            results.show_item();
-            let focus = match results.page {
-                Page::Results => results.first_focus(&self.sheet, self.plain_comparison, cx),
-                page => results.focus.pages[page as usize].clone(),
-            };
-            window.focus(&focus, cx);
-        } else {
-            window.focus(&self.sheet.tabs[1], cx);
-        }
+        self.focus_results(window, cx);
         self.open_run_list(window, cx);
         cx.notify();
+    }
+
+    /// The keyboard goes to what one reads first there.
+    pub(super) fn focus_results(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = self.results.as_ref().filter(|_| self.sheet.results) else {
+            return window.focus(&self.sheet.bar, cx);
+        };
+        results.show_item();
+        let focus = match results.page {
+            Page::Results => results.first_focus(&self.sheet, self.plain_comparison, cx),
+            page => results.focus.pages[page as usize].clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn choose_results_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -1260,7 +1303,7 @@ impl Studio {
         self.sheet.follow[lower_panel::Tab::Results as usize] = false;
         results.show(item, locale, window, cx);
         results.show_item();
-        let focus = if results.shows_item_list(self.sheet.full || self.sheet.low) {
+        let focus = if results.shows_item_list() {
             focus
         } else {
             results.first_focus(&self.sheet, self.plain_comparison, cx)
@@ -1299,6 +1342,18 @@ impl Studio {
     }
 
     /// Go to the step in the flowchart or in the list of steps.
+    /// Opens the step that a run stopped at, or shows it first where another
+    /// one is chosen.
+    fn mend_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = { self.document.editable() }.is_some_and(|draft| {
+            draft.selected.as_ref() == Some(step) && draft.additional_steps.is_empty()
+        });
+        match chosen && !self.blocked(cx) {
+            true => self.edit_step(window, cx),
+            false => self.show_run_step(step, window, cx),
+        }
+    }
+
     pub(super) fn show_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) || !self.step_is_there(step) {
             return;
@@ -1307,7 +1362,6 @@ impl Studio {
             draft.additional_steps.clear();
             draft.selected = Some(step.clone());
         }
-        self.uncover_workflow();
         window.focus(&self.focus, cx);
         cx.notify();
         // The step has to be drawn before it can be scrolled to.
@@ -1370,7 +1424,7 @@ impl Studio {
             took: old.took,
             until: None,
         };
-        self.show_ended_run(ended, window, cx);
+        self.show_ended_run(ended, None, window, cx);
     }
 
     #[cfg(all(test, target_os = "linux", debug_assertions))]

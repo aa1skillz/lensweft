@@ -38,7 +38,7 @@ fn opened(
         w.focus(&s.focus, c);
     });
     settle(cx);
-    click(cx, "lower-data");
+    click(cx, "data-tab");
     (studio, cx)
 }
 
@@ -282,7 +282,7 @@ fn what_cannot_be_kept_holds_everything_until_it_is_repaired(app: &mut TestAppCo
         held(&studio, cx);
         click(cx, "toggle-properties");
         held(&studio, cx);
-        click(cx, "lower-results");
+        click(cx, "results-toggle");
         held(&studio, cx);
         // The window asks before it drops it.
         assert!(!studio.update_in(cx, |s, w, c| s.should_close(w, c)));

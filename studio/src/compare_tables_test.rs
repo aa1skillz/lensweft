@@ -493,7 +493,7 @@ fn compare_tables_result_leads_the_data_above_its_rows(app: &mut TestAppContext)
         let of = |name: &str| variables.iter().find(|one| one.name == name).unwrap();
         ["Differences", "Unpaid", "Ledger"].map(|name| of(name).id.as_str().to_owned())
     });
-    click(cx, "lower-data");
+    click(cx, "data-tab");
     let rows = names.map(|id| {
         let name: &'static str = Box::leak(format!("data-item-{id}").into_boxed_str());
         cx.debug_bounds(name).unwrap()
@@ -1114,7 +1114,7 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     let wire: Wire = serde_json::from_slice(&bytes(&studio, cx)).unwrap();
     let first = wire["body"][2]["inputs"]["left"]["id"].as_str().unwrap();
     let source = Box::leak(format!("data-item-{first}").into_boxed_str());
-    click(cx, "lower-data");
+    click(cx, "data-tab");
     click(cx, source);
     click(cx, "data-rename");
     cx.simulate_input("Outstanding invoices awaiting payment");

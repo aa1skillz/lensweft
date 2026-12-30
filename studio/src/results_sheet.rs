@@ -1,29 +1,28 @@
 //! Run sheet state and the reserved height used by the run progress view.
 use super::*;
 
-/// The run outcome and page switcher.
-pub(super) const HEAD: f32 = metrics::BAR;
+/// The line with the answer.
+pub(super) const HEAD: f32 = crate::workbench::m::RESULTS_BAR as f32;
 const VIEWER_BAR: f32 = 48.;
-const LEAST: f32 = 168.;
-/// What the workflow above keeps, and what it keeps in a low window.
-const ABOVE: [f32; 2] = [220., 160.];
+pub(super) const LEAST: f32 = 168.;
 pub(super) struct Sheet {
-    /// The tab Results is open. Data knows by itself.
+    /// Results are open below the workflow. Closed, their line stays.
     pub(super) results: bool,
-    pub(super) last: lower_panel::Tab,
     /// A newly delivered run has not yet been inspected.
     pub(super) unread: bool,
-    /// The user gave it the room of the workflow too.
-    pub(super) full: bool,
-    /// The window is too low for both.
-    pub(super) low: bool,
     /// Escape already closed the full table on this key press.
     pub(super) table_escape_down: bool,
     /// Picking a value by hand pauses following on that tab only.
     pub(super) follow: [bool; 2],
+    /// The last height on the screen, for the way down.
+    pub(super) height: Cell<i32>,
+    /// While they go down, what was in them is still drawn.
+    pub(super) leaving: Option<gpui::Task<()>>,
     pub(super) panel: FocusHandle,
-    pub(super) tabs: [FocusHandle; 2],
-    pub(super) chip: FocusHandle,
+    pub(super) data_tab: FocusHandle,
+    /// The button that opens and closes Results.
+    pub(super) bar: FocusHandle,
+    pub(super) pins: [FocusHandle; 2],
 }
 
 impl Sheet {
@@ -31,15 +30,15 @@ impl Sheet {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             results: false,
-            last: lower_panel::Tab::Data,
             unread: false,
-            full: false,
-            low: false,
             table_escape_down: false,
             follow: [true; 2],
+            height: Cell::new(0),
+            leaving: None,
             panel: cx.focus_handle(),
-            tabs: std::array::from_fn(|_| stop()),
-            chip: stop(),
+            data_tab: stop(),
+            bar: stop(),
+            pins: std::array::from_fn(|_| stop()),
         }
     }
 }
@@ -54,35 +53,24 @@ fn natural(rows: usize, items: usize, screen: f32) -> f32 {
     (HEAD + table.max(list)).clamp(208., most).floor()
 }
 
-fn most(screen: f32) -> f32 {
-    let above = ABOVE[usize::from(screen < 800.)];
-    (screen - above).min(screen * 0.72).max(LEAST).floor()
-}
-
 impl Studio {
-    /// Results has one line of words to show.
-    fn lower_is_line(&self) -> bool {
-        self.lower_tab() == Some(lower_panel::Tab::Results)
-            && match &self.results {
-                Some(results) => results.is_empty() && !results.shows_pages(),
-                None => !self.has_run_list(),
-            }
-    }
-
-    pub(super) fn lower_height(&self, window: &Window) -> f32 {
-        let screen = f32::from(window_frame::screen_size(window).height);
-        let results = self.results.as_ref().filter(|_| !self.data_open());
-        if self.lower_is_line() {
-            // It needs no room of a table.
-            108.
-        } else if let Some(chosen) = self.choices.sheet {
-            f32::from(chosen).clamp(LEAST, most(screen))
+    /// What the open Results take, with their line. The canvas keeps its own
+    /// least height, whatever this says.
+    pub(super) fn results_height(&self) -> i32 {
+        let screen = self.last_height as f32;
+        let results = self.results.as_ref();
+        let height = if let Some(chosen) = self.choices.sheet {
+            f32::from(chosen).max(LEAST)
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (rows, items) = results.extent();
             natural(rows, items, screen)
+        } else if self.sheet.height.get() as f32 >= LEAST {
+            // Another page of the same run keeps the height.
+            self.sheet.height.get() as f32
         } else {
             (screen * 0.42).clamp(260., 440.).floor()
-        }
+        };
+        height as i32
     }
 }
 
@@ -304,7 +292,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{most, natural};
+    use super::natural;
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     fn table_result(
@@ -549,13 +537,8 @@ mod tests {
     ) {
         use super::*;
         let (studio, test) = table_result(app);
-        for full in [false, true] {
-            studio.update_in(test, |s, w, c| {
-                if full {
-                    s.open_results_over(w, c);
-                }
-                assert_eq!(s.lower_is_full(), full);
-            });
+        for lost in [false, true] {
+            studio.update_in(test, |s, w, c| s.open_results(w, c));
             let opener = test.update(|w, c| w.focused(c).expect("result reader focus"));
             test.simulate_keystrokes("ctrl-enter");
             test.run_until_parked();
@@ -573,21 +556,17 @@ mod tests {
                 test.run_until_parked();
                 studio.read_with(test, |s, _| {
                     assert!(s.results.as_ref().unwrap().table_view.is_none());
-                    assert_eq!(s.lower_tab(), Some(lower_panel::Tab::Results));
-                    assert_eq!(s.lower_is_full(), full);
+                    assert!(s.sheet.results);
                 });
                 assert!(test.update(|w, _| opener.is_focused(w)));
             }
             // The next physical press must also work if the first key-up was lost.
-            if full {
+            if !lost {
                 test.simulate_event(gpui::KeyUpEvent { keystroke });
             }
             test.simulate_keystrokes("escape");
             test.run_until_parked();
-            studio.read_with(test, |s, _| {
-                assert_eq!(s.lower_tab(), full.then_some(lower_panel::Tab::Results));
-                assert!(!s.lower_is_full());
-            });
+            studio.read_with(test, |s, _| assert!(!s.sheet.results));
         }
     }
 
@@ -597,7 +576,5 @@ mod tests {
         assert!(natural(6, 0, 1000.) > natural(4, 0, 1000.));
         assert_eq!(natural(10_000, 2, 1000.), 420.);
         assert_eq!(natural(2, 40, 700.), 294.);
-        assert_eq!(most(1040.), 748.);
-        assert_eq!(most(640.), 460.);
     }
 }

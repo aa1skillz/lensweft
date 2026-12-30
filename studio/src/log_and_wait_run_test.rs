@@ -42,10 +42,10 @@ mod log_and_wait {
         let mut observed = Vec::new();
         for key in ["enter", "space"] {
             let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
-            if cx.debug_bounds("right-panel-tabs").is_none() {
+            if cx.debug_bounds("properties-head").is_none() {
                 click_on(cx, "toggle-properties");
             }
-            click_on(cx, "lower-data");
+            click_on(cx, "data-tab");
             click_on(cx, "data-add-input");
             cx.simulate_input("Order count");
             cx.simulate_keystrokes("tab");
@@ -111,10 +111,10 @@ mod log_and_wait {
     fn data_type_combobox_exposes_expand_and_collapse(app: &mut TestAppContext) {
         let (_, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
         cx.simulate_accessibility_activation();
-        if cx.debug_bounds("right-panel-tabs").is_none() {
+        if cx.debug_bounds("properties-head").is_none() {
             click_on(cx, "toggle-properties");
         }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order count");
         cx.simulate_keystrokes("tab");
@@ -150,10 +150,10 @@ mod log_and_wait {
     #[gpui::test]
     fn mouse_picking_a_data_input_type_keeps_the_default_unset(app: &mut TestAppContext) {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
-        if cx.debug_bounds("right-panel-tabs").is_none() {
+        if cx.debug_bounds("properties-head").is_none() {
             click_on(cx, "toggle-properties");
         }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order");
         loop_draw(cx);
@@ -213,10 +213,10 @@ mod log_and_wait {
     #[gpui::test]
     fn dismissed_data_type_rows_cannot_change_the_input_or_set_a_default(app: &mut TestAppContext) {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
-        if cx.debug_bounds("right-panel-tabs").is_none() {
+        if cx.debug_bounds("properties-head").is_none() {
             click_on(cx, "toggle-properties");
         }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order count");
         cx.simulate_keystrokes("tab down");
@@ -299,10 +299,10 @@ mod log_and_wait {
                     locale,
                     extent,
                 );
-                if cx.debug_bounds("right-panel-tabs").is_none() {
+                if cx.debug_bounds("properties-head").is_none() {
                     click_on(cx, "toggle-properties");
                 }
-                click_on(cx, "lower-data");
+                click_on(cx, "data-tab");
                 click_on(cx, "data-add-input");
                 cx.simulate_input(match locale {
                     Locale::Vi => "Mã giao hàng",
@@ -358,10 +358,10 @@ mod log_and_wait {
                 (352., 480.),
             );
             cx.simulate_accessibility_activation();
-            if cx.debug_bounds("right-panel-tabs").is_none() {
+            if cx.debug_bounds("properties-head").is_none() {
                 click_on(cx, "toggle-properties");
             }
-            click_on(cx, "lower-data");
+            click_on(cx, "data-tab");
             click_on(cx, "data-add-input");
             cx.simulate_input(name);
             loop_draw(cx);
@@ -455,10 +455,10 @@ mod log_and_wait {
             Locale::Vi,
             (640., 480.),
         );
-        if cx.debug_bounds("right-panel-tabs").is_none() {
+        if cx.debug_bounds("properties-head").is_none() {
             click_on(cx, "toggle-properties");
         }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Mã giao hàng");
         cx.simulate_keystrokes("tab down");
@@ -526,10 +526,10 @@ mod log_and_wait {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("order-log.lwflow");
-        if cx.debug_bounds("right-panel-tabs").is_none() {
+        if cx.debug_bounds("properties-head").is_none() {
             click_on(cx, "toggle-properties");
         }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order");
         loop_draw(cx);
@@ -685,7 +685,7 @@ mod log_and_wait {
             s.in_memory_generation
         });
 
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, format!("data-item-{}", input.as_str()).leak());
         click_on(cx, "data-saved-ask");
         studio.read_with(cx, |s, _| {
@@ -698,7 +698,7 @@ mod log_and_wait {
                 None
             );
         });
-        click_on(cx, "lower-results");
+        click_on(cx, "results-toggle");
         assert!(cx.debug_bounds("run-results-old").is_some());
         assert!(loop_tree(cx).contains("From before your last change"));
 
@@ -726,7 +726,7 @@ mod log_and_wait {
         });
         cx.simulate_keystrokes("escape");
         loop_draw(cx);
-        click_on(cx, "lower-results");
+        click_on(cx, "results-toggle");
         assert!(cx.debug_bounds("run-results-old").is_some());
     }
 
@@ -877,13 +877,13 @@ mod log_and_wait {
                         s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c)
                     );
                 });
-                click_on(cx, "lower-results");
+                click_on(cx, "results-toggle");
                 assert!(cx.debug_bounds("run-log-entry-1").is_some());
                 assert!(cx.debug_bounds("run-log-entry-2").is_none());
                 click_on(cx, "right-properties-tab");
                 click_on(cx, "toggle-properties");
                 assert!(cx.debug_bounds("properties-scroll").is_none());
-                assert!(cx.debug_bounds("right-panel-tabs").is_none());
+                assert!(cx.debug_bounds("properties-head").is_none());
                 studio.update_in(cx, |s, w, _| {
                     assert!(s.focus.is_focused(w));
                     assert!(s.workbench.focus);
@@ -1044,7 +1044,7 @@ mod log_and_wait {
             let (studio, cx) = loop_mount(app, draft, locale, (1440., 900.));
             cx.simulate_keystrokes("ctrl-f5");
             loop_finish(cx);
-            studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+            studio.update_in(cx, |s, w, c| s.open_results(w, c));
             loop_draw(cx);
             click_on(cx, "results-tab-steps");
             loop_draw(cx);
@@ -1096,7 +1096,7 @@ mod log_and_wait {
                 let log = &s.last_report().unwrap().log;
                 assert_eq!((log.entries.len(), log.omitted), (128, 1));
             });
-            studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+            studio.update_in(cx, |s, w, c| s.open_results(w, c));
             loop_draw(cx);
             click_on(cx, "results-tab-steps");
             loop_draw(cx);
@@ -1144,6 +1144,6 @@ mod log_and_wait {
         cx.simulate_keystrokes("shift-tab");
         loop_draw(cx);
         assert!(cx.update(|w, _| list.is_focused(w)));
-        studio.read_with(cx, |s, _| assert!(s.results_full()));
+        studio.read_with(cx, |s, _| assert!(s.sheet.results));
     }
 }

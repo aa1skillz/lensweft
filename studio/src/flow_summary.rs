@@ -47,6 +47,35 @@ impl Studio {
                 .is_some_and(|draft| draft.selected_node().is_none())
     }
 
+    /// Without a chosen step the head of Properties names the workflow.
+    pub(super) fn flow_title(&self, _: &Draft, theme: Theme) -> Div {
+        let title = self.document.title();
+        let name = title.strip_suffix(".lwflow").unwrap_or(&title).to_owned();
+        let none = self
+            .locale
+            .label(Msg::Source("No step chosen", "Chưa chọn bước nào"));
+        div()
+            .min_w_0()
+            .child(
+                div()
+                    .id("r4-flow-summary-name")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(name.clone())
+                    .line_clamp(2)
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .text_size(px(metrics::CAPTION))
+                    .line_height(px(metrics::CAPTION_LINE))
+                    .text_color(rgb(theme.muted))
+                    .child(none),
+            )
+    }
+
     /// What the workflow is, and the one thing to do next.
     pub(super) fn flow_summary(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
         let locale = self.locale;
@@ -102,13 +131,12 @@ impl Studio {
                 Some((say("Add a step", "Thêm bước"), Icon::Plus, go)),
             )
         } else if self.results.is_some() {
-            let go: Act = |s, w, c| s.open_results(w, c);
             (
                 say(
-                    "Look at what the last run gave.",
-                    "Xem kết quả của lượt chạy gần nhất.",
+                    "What the last run gave is in Results, below the workflow.",
+                    "Kết quả lượt chạy gần nhất nằm trong Kết quả, bên dưới quy trình.",
                 ),
-                Some((say("Open Results", "Mở Kết quả"), Icon::Runs, go)),
+                None,
             )
         } else {
             (
@@ -155,9 +183,7 @@ impl Studio {
                 .whitespace_normal()
                 .child(words)
         };
-        // A drawer covers the Data tab. Only there is the shortcut needed.
-        let drawer = self.workbench.drawer.is_some();
-        div().p_3().child(
+        div().px_3().pb_3().child(
             div()
                 .id("r4-flow-summary")
                 .debug_selector(|| "r4-flow-summary".into())
@@ -167,11 +193,6 @@ impl Studio {
                 .flex_col()
                 .gap_3()
                 .min_w_0()
-                .child(
-                    div()
-                        .child(heading("r4-flow-summary-name", name, 2))
-                        .child(quiet(say("No step chosen", "Chưa chọn bước nào"))),
-                )
                 .child(step_summary::rows(rows, locale, theme))
                 .child(
                     div()
@@ -191,23 +212,9 @@ impl Studio {
                         ),
                 )
                 .children(press_next.map(|(words, icon, go)| {
-                    press("flow-next", Button::Secondary, words, icon, go).when(!drawer, |button| {
-                        button.track_focus(&self.flow_summary_focus)
-                    })
-                }))
-                .when(drawer, |panel| {
-                    panel.child(
-                        press(
-                            "flow-data",
-                            Button::Quiet,
-                            say("Tables and values", "Bảng và giá trị"),
-                            Icon::Table,
-                            |s, w, c| s.toggle_data(w, c),
-                        )
-                        .justify_start()
-                        .track_focus(&self.flow_summary_focus),
-                    )
-                }),
+                    press("flow-next", Button::Secondary, words, icon, go)
+                        .track_focus(&self.flow_summary_focus)
+                })),
         )
     }
 }
@@ -338,9 +345,9 @@ mod tests {
                 "Run is on the bar"
             );
             assert!(test.debug_bounds("flow-data").is_none());
-            let data = test.debug_bounds("lower-data").unwrap().center();
+            let data = test.debug_bounds("data-tab").unwrap().center();
             assert!(
-                test.debug_bounds("right-panel-tabs")
+                test.debug_bounds("properties-head")
                     .unwrap()
                     .contains(&data)
             );
