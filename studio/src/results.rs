@@ -115,6 +115,8 @@ pub(super) struct Results {
     pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
     item: Option<Item>,
+    show_items: bool,
+    show_export_options: bool,
     rows: Option<RowsView>,
     /// The chosen value as it is read, when it is no table.
     text: String,
@@ -136,6 +138,8 @@ struct ResultsFocus {
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
     save: FocusHandle,
+    items: FocusHandle,
+    export_options: FocusHandle,
     /// What stands between two values in a saved table.
     separators: [FocusHandle; Separator::ALL.len()],
     copy: FocusHandle,
@@ -298,6 +302,11 @@ impl Results {
         let item = item.or_else(|| tables().max_by_key(step));
         let item = item.or_else(|| items.iter().rev().find(output));
         let item = item.or(items.first()).copied();
+        if let Some(item @ Item::Output(_)) = item
+            && let Some(at) = items.iter().position(|other| *other == item)
+        {
+            items[..=at].rotate_right(1);
+        }
         let stop = || cx.focus_handle().tab_stop(true);
         let caught = report.caught.iter().map(|_| stop()).collect();
         Self {
@@ -315,6 +324,8 @@ impl Results {
             page: Page::Results,
             items: items.into_iter().map(|item| (item, stop())).collect(),
             item,
+            show_items: false,
+            show_export_options: false,
             rows: None,
             text: String::new(),
             too_large_to_copy: false,
@@ -327,6 +338,8 @@ impl Results {
                 show: stop(),
                 caught,
                 save: stop(),
+                items: stop(),
+                export_options: stop(),
                 separators: std::array::from_fn(|_| stop()),
                 copy: stop(),
             },
@@ -407,16 +420,16 @@ impl Results {
         items.find(|(item, _)| *item == wanted).map(|(_, f)| f)
     }
 
-    /// Where the keyboard starts: at the chosen item, or at what the sheet
-    /// shows where it has no list.
+    /// Focus the answer itself while the other results are folded.
     fn first_focus(&self, sheet: &results_sheet::Sheet, cx: &App) -> FocusHandle {
-        let full = sheet.full || sheet.low;
-        match self.item.and_then(|item| self.item_focus(item)) {
-            Some(item) if full || self.items.len() > 1 => item.clone(),
-            Some(_) => match &self.rows {
-                Some(rows) => rows.focus_handle(cx),
-                None => self.focus.reading.clone(),
-            },
+        if self.show_items
+            && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
+        {
+            return focus.clone();
+        }
+        match &self.rows {
+            Some(rows) => rows.focus_handle(cx),
+            None if self.item.is_some() => self.focus.reading.clone(),
             None => sheet.tabs[1].clone(),
         }
     }
@@ -534,6 +547,7 @@ impl Results {
             return true;
         }
         self.item = Some(item);
+        self.show_export_options = false;
         self.open_rows(locale, window, cx);
         self.scroll[1].set_offset(point(px(0.), px(0.)));
         self.show_item();
@@ -840,6 +854,7 @@ impl Studio {
             return;
         };
         results.page = page;
+        results.show_export_options = false;
         if page == Page::Steps && results.peek.is_none() {
             let failed = results.failed_step().cloned();
             let first = || results.report.tables.last().map(|table| table.node.clone());
@@ -863,11 +878,7 @@ impl Studio {
             return;
         };
         self.sheet.follow[lower_panel::Tab::Results as usize] = false;
-        if results.item != Some(item) {
-            results.item = Some(item);
-            results.open_rows(locale, window, cx);
-            results.scroll[1].set_offset(point(px(0.), px(0.)));
-        }
+        results.show(item, locale, window, cx);
         results.show_item();
         window.focus(&focus, cx);
         cx.notify();

@@ -9,14 +9,10 @@ use run_rows::disc;
 
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
 
-const LIST: f32 = 248.;
 /// What an earlier run gave, while the next one is on.
 const DIMMED: f32 = 0.55;
-const LIST_NARROW: f32 = 168.;
 pub(in crate::studio) const ITEM: f32 = 44.;
 const COMPACT_ITEM: f32 = 28.;
-/// The side list gets its wider size from here on.
-const WIDE: f32 = 900.;
 const GRID_INSET: f32 = metrics::SPACE_16;
 const GRID_BORDER: f32 = 1.;
 
@@ -249,7 +245,7 @@ impl Results {
 }
 
 impl Studio {
-    /// The outcome of the run, beside the tabs.
+    /// The outcome of the run above its pages.
     pub(in crate::studio) fn run_outcome(
         &self,
         results: &Results,
@@ -440,14 +436,12 @@ impl Studio {
                     .child(words),
             );
         };
-        let wide = width >= WIDE;
-        let list = if wide { LIST } else { LIST_NARROW };
         let body = match results.page {
             Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
             // One result needs no list. The flowchart is there to look at the rest.
             Page::Results => self
-                .results_and_viewer(results, (width, list), theme, cx)
+                .results_and_viewer(results, width, theme, cx)
                 .into_any_element(),
         };
         page.child(
@@ -517,23 +511,14 @@ impl Studio {
     fn results_and_viewer(
         &self,
         results: &Results,
-        (width, list_width): (f32, f32),
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let list = (self.lower_is_full() || results.items.len() > 1) && !results.items.is_empty();
-        let beside = width - list_width;
-        let stacked = list
-            && (width < 420.
-                || results.rows.as_ref().is_some_and(|rows| {
-                    // The grid loses its margins and two border edges inside the viewer.
-                    !rows.fits_width(beside - 2. * (GRID_INSET + GRID_BORDER), cx)
-                }));
-        let room = if list && !stacked { beside } else { width };
         let viewer = match results.item {
-            Some(item) => self.result_viewer(results, item, room, theme, cx),
+            Some(item) => self.result_viewer(results, item, width, theme, cx),
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -553,38 +538,49 @@ impl Studio {
         };
         div()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(stacked, |body| body.flex_col())
-            .when(list, |body| {
-                let width = if stacked { width } else { list_width };
-                let previous = results.scroll[0].bounds().size.width;
-                if (previous - px(width)).abs() > px(1.) {
-                    results.show_item();
-                }
-                body.child(self.results_list(results, width, stacked, theme, cx))
+            .child(viewer.flex_1().min_w_0().min_h_0().w_full())
+            .when(results.items.len() > 1, |body| {
+                let parts = Parts::new(theme, Density::Compact);
+                let expanded = results.show_items;
+                let label = format!(
+                    "{} ({})",
+                    say("All run results", "Mọi kết quả lượt chạy"),
+                    locale.quantity(results.items.len()),
+                );
+                let toggle = parts
+                    .disclosure("results-toggle-list", label, expanded)
+                    .debug_selector(|| "results-toggle-list".into())
+                    .track_focus(&results.focus.items);
+                let toggle = in_memory_run::pressed(toggle, cx, |s, w, c| {
+                    if let Some(results) = &mut s.results {
+                        results.show_items = !results.show_items;
+                        w.focus(&results.focus.items, c);
+                        results.show_item();
+                        c.notify();
+                    }
+                });
+                body.child(parts.divider())
+                    .child(div().px_2().py_1().flex_none().child(toggle))
+                    .when(expanded, |body| {
+                        body.child(self.results_list(results, width, theme, cx))
+                    })
             })
-            .child(
-                viewer
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .when(stacked, |viewer| viewer.w_full()),
-            )
     }
 
     fn results_list(
         &self,
         results: &Results,
         width: f32,
-        stacked: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let compact = stacked
-            && (width < COMPACT_RESULTS_WIDTH || self.last_height < crate::workbench::m::SHORT_H);
+        let compact =
+            width < COMPACT_RESULTS_WIDTH || self.last_height < crate::workbench::m::SHORT_H;
         let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
         let step = |(item, _): &(Item, FocusHandle)| matches!(item, Item::Rows(_));
         let first_step = results.items.iter().position(step);
@@ -754,18 +750,9 @@ impl Studio {
             .flex()
             .flex_col()
             .flex_none()
-            .when_else(
-                stacked,
-                |list| {
-                    list.w_full().min_h_0().border_b_1().when_else(
-                        compact,
-                        // Leave room for the viewer while keeping one full row scrollable.
-                        |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
-                        |list| list.max_h(relative(0.42)),
-                    )
-                },
-                |list| list.w(px(width)).h_full().border_r_1(),
-            )
+            .w_full()
+            .min_h_0()
+            .max_h(relative(0.32))
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
             .bg(rgb(theme.panel))
@@ -795,6 +782,19 @@ impl Studio {
                 )
             }
             _ => caption,
+        };
+        let caption = if results
+            .rows
+            .as_ref()
+            .is_some_and(|rows| !rows.fits_width(room - 2. * (GRID_INSET + GRID_BORDER), cx))
+        {
+            let hint = locale.label(Msg::Source(
+                "Scroll for more columns",
+                "Cuộn để xem thêm cột",
+            ));
+            format!("{caption} · {hint}")
+        } else {
+            caption
         };
         let body = match item {
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
@@ -871,7 +871,7 @@ impl Studio {
         let locale = self.locale;
         // Without a list, the name of the only result stands here.
         let selector = match item {
-            Item::Output(at) if !self.lower_is_full() && results.items.len() == 1 => {
+            Item::Output(at) if !results.show_items => {
                 format!(
                     "run-results-output-{}",
                     results.report.outputs[at].0.as_str()
@@ -916,7 +916,12 @@ impl Studio {
                 }
             };
             parts
-                .button(id, action, words, compact.then_some(if saving { Icon::Close } else { Icon::Save }))
+                .button(
+                    id,
+                    if saving { Button::Secondary } else { Button::Primary },
+                    words,
+                    Some(if saving { Icon::Close } else { Icon::Save }),
+                )
                 .debug_selector(move || id.into())
                 .flex_none()
                 .key_context("ActivateChoice")
@@ -933,50 +938,76 @@ impl Studio {
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
                 .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
         });
-        let separators = table.filter(|_| !saving).map(|_| {
-            let group = say(
-                "Between values in the CSV file",
-                "Giữa các giá trị trong tệp CSV",
-            );
-            let choices = Separator::ALL.into_iter().zip(&results.focus.separators);
-            let choices = choices.map(|(one, focus)| {
-                let id = format!("run-export-{}", one.code());
-                let (short, name) = one.words();
-                let choice = parts
-                    .segment(
-                        id.clone(),
-                        locale.label(short),
-                        self.choices.separator == one,
-                    )
-                    .aria_label(locale.label(name))
-                    .debug_selector(move || id)
-                    .flex_none()
-                    .min_w(px(28.))
-                    .track_focus(focus)
-                    // Waiting for a run, the part itself says why it is quiet.
-                    .when(!running, |choice| {
-                        choice.tooltip(rail::status_tip(theme, locale.label(name)))
-                    });
-                in_memory_run::pressed(choice, cx, move |s, _, c| {
-                    s.choose(|choices| choices.separator = one);
-                    c.notify();
-                })
-            });
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .when(!compact, |group| {
-                    group.child(parts.caption(say("Separator", "Dấu phân cách")))
-                })
-                .child(
-                    parts
-                        .segments("run-export-separators", group)
-                        .flex_none()
-                        .children(choices),
+        let options = table.filter(|_| !saving).map(|_| {
+            let name = say("CSV options", "Tùy chọn CSV");
+            let button = parts
+                .button(
+                    "run-export-options",
+                    Button::Icon,
+                    name,
+                    Some(Icon::Expanded),
                 )
+                .debug_selector(|| "run-export-options".into())
+                .track_focus(&results.focus.export_options)
+                .aria_expanded(results.show_export_options)
+                .when(!running, |button| {
+                    button.tooltip(commands::tip(theme, name))
+                });
+            in_memory_run::pressed(button, cx, |s, w, c| {
+                if s.in_memory.is_none()
+                    && let Some(results) = &mut s.results
+                {
+                    results.show_export_options = !results.show_export_options;
+                    w.focus(&results.focus.export_options, c);
+                    c.notify();
+                }
+            })
         });
+        let separators = table
+            .filter(|_| !saving && results.show_export_options)
+            .map(|_| {
+                let group = say(
+                    "Between values in the CSV file",
+                    "Giữa các giá trị trong tệp CSV",
+                );
+                let choices = Separator::ALL.into_iter().zip(&results.focus.separators);
+                let choices = choices.map(|(one, focus)| {
+                    let id = format!("run-export-{}", one.code());
+                    let (short, name) = one.words();
+                    let choice = parts
+                        .segment(
+                            id.clone(),
+                            locale.label(short),
+                            self.choices.separator == one,
+                        )
+                        .aria_label(locale.label(name))
+                        .debug_selector(move || id)
+                        .flex_none()
+                        .min_w(px(28.))
+                        .track_focus(focus)
+                        // Waiting for a run, the part itself says why it is quiet.
+                        .when(!running, |choice| {
+                            choice.tooltip(rail::status_tip(theme, locale.label(name)))
+                        });
+                    in_memory_run::pressed(choice, cx, move |s, _, c| {
+                        s.choose(|choices| choices.separator = one);
+                        c.notify();
+                    })
+                });
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(parts.caption(say("CSV separator", "Dấu phân cách CSV")))
+                    .child(
+                        parts
+                            .segments("run-export-separators", group)
+                            .flex_none()
+                            .children(choices),
+                    )
+            });
         // Only the first rows are there, and a copy would look like all of them.
         // What a run before gave is there to look at, not to take for new.
         let too_large = results.too_large_to_copy.then(|| {
@@ -1065,8 +1096,8 @@ impl Studio {
                             .flex_none()
                             .max_w_full()
                             .gap_2()
-                            .children(separators)
                             .children(save)
+                            .children(options)
                             .when(!few, |bar| {
                                 bar.child(
                                     match too_large {
@@ -1100,6 +1131,7 @@ impl Studio {
                             }),
                     ),
             )
+            .when_some(separators, |bar, options| bar.child(options.mt_2()))
             .when_some(note, |bar, (text, error)| {
                 bar.child(
                     div()

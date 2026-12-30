@@ -602,27 +602,22 @@ impl Studio {
             div()
                 .flex()
                 .flex_none()
-                .items_center()
+                .flex_col()
+                .items_start()
+                .py_2()
                 .px_4()
                 .gap_2()
                 .min_w_0()
                 .min_h(px(results_sheet::HEAD))
                 .border_b_1()
                 .border_color(rgb(theme.border))
-                .when(width < 520., |head| head.flex_col().items_start().py_2())
                 .when(compact, |head| head.px_2().py_1().gap_1())
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .min_w_0()
-                        .map(|line| {
-                            if width < 520. {
-                                line.w_full()
-                            } else {
-                                line.flex_1()
-                            }
-                        })
+                        .w_full()
                         .child(self.run_outcome(results, compact, theme))
                         .when(results.page == results::Page::Results, |line| {
                             line.children(self.selection_pin(theme, cx))
