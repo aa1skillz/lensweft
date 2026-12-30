@@ -29,7 +29,7 @@ use lensweft_script::{Kind as Made, Problem as Fault};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use view::{Choices, Named, Pick, item_card, problem_line};
 
-const PYTHON_STATUS: Msg = Msg::Source(
+pub(super) const PYTHON_STATUS: Msg = Msg::Source(
     "Python runs from the workflow’s Run command.",
     "Để chạy Python, hãy dùng lệnh Chạy của quy trình.",
 );

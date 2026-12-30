@@ -1,0 +1,490 @@
+//! Mounted Studio coverage with a synthetic, in-process Python host.
+use super::*;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use in_memory_run::{ExecutionStatus, Reach};
+use lensweft_editor::{
+    Bindings, EditorSession, Input, Scalar, Scope, Variable, WorkflowDocument,
+    script::{Given, PYTHON_STEP, Returned, ScriptSetting},
+    workflow::WorkflowDraft,
+};
+use lensweft_runtime::runtime_v1::{
+    PYTHON_NOTICE_EN, PYTHON_NOTICE_VI, PythonDispatch, PythonFailure, PythonHost,
+    PythonInterpreter, Terminal, Value,
+};
+use lensweft_script::{Data, Problem, Report};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const PYTHON: &str = "/example/Python313/python.exe";
+const CODE: &str = "print(input['item'])\noutput = {'count': len(input['item'])}\n";
+
+fn id(value: &str) -> Id {
+    Id::new(value).unwrap()
+}
+
+fn script_action(code: &str) -> Action {
+    let script = ScriptSetting {
+        code: code.into(),
+        inputs: vec![Given {
+            name: "item".into(),
+            variable: id("item_name"),
+            ty: Scalar::Text,
+        }],
+        results: vec![Returned {
+            name: "count".into(),
+            ty: Scalar::Integer,
+            columns: vec![],
+        }],
+        seconds: 10,
+    };
+    Action::catalog(
+        PYTHON_STEP.0,
+        PYTHON_STEP.1,
+        Bindings {
+            inputs: [("script".into(), Input::Json(script.setting().unwrap()))].into(),
+            outputs: [("count".into(), id("character_count"))].into(),
+        },
+    )
+    .unwrap()
+}
+
+fn fixture() -> Draft {
+    let workflow = WorkflowDocument::with_variables(
+        id("workshop_labels"),
+        0,
+        vec![
+            Node::Action {
+                id: id("trim"),
+                action: Action::catalog(
+                    "text.trim",
+                    1,
+                    Bindings {
+                        inputs: [("text".into(), Input::Text("  Paper  ".into()))].into(),
+                        outputs: [("text".into(), id("item_name"))].into(),
+                    },
+                )
+                .unwrap(),
+            },
+            Node::Action {
+                id: id("count"),
+                action: script_action(CODE),
+            },
+        ],
+        vec![
+            Variable {
+                id: id("item_name"),
+                name: "Item name".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            },
+            Variable {
+                id: id("character_count"),
+                name: "Character count".into(),
+                ty: Scalar::Integer,
+                scope: Scope::Output,
+            },
+        ],
+    )
+    .unwrap();
+    let mut draft = Draft::new(WorkflowDraft::new(
+        "Workshop labels",
+        EditorSession::new(workflow),
+    ));
+    draft.view = View::Steps;
+    draft.selected = Some(id("count"));
+    draft
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Success,
+    Stop,
+    LineError,
+    Uncertain,
+}
+
+struct Started {
+    interpreter: PythonInterpreter,
+    code: String,
+    inputs: Vec<(String, Data)>,
+    seconds: u64,
+    generation: u64,
+}
+
+struct Fake {
+    interpreter: PythonInterpreter,
+    answer: Answer,
+    started: Mutex<Vec<Started>>,
+}
+
+impl Fake {
+    fn new(answer: Answer) -> Arc<Self> {
+        Arc::new(Self {
+            interpreter: PythonInterpreter {
+                path: PYTHON.into(),
+                version: [3, 13, 7],
+                file_id: [7; 24],
+            },
+            answer,
+            started: Mutex::default(),
+        })
+    }
+}
+
+impl PythonHost for Fake {
+    fn interpreter(&self) -> &PythonInterpreter {
+        &self.interpreter
+    }
+
+    fn execute(
+        &self,
+        request: PythonDispatch<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Report, PythonFailure> {
+        assert_eq!(request.node, &id("count"));
+        assert!(request.calls.is_empty());
+        self.started.lock().unwrap().push(Started {
+            interpreter: request.interpreter.clone(),
+            code: request.script.code.clone(),
+            inputs: request.script.inputs.clone(),
+            seconds: request.script.time.as_secs(),
+            generation: request.run.generation,
+        });
+        let outcome = match self.answer {
+            Answer::Success => Ok(vec![Data::Whole(5)]),
+            Answer::Stop => {
+                let limit = Instant::now() + Duration::from_secs(5);
+                while !stopped() {
+                    if Instant::now() >= limit {
+                        return Err(PythonFailure::Uncertain);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(Problem::Stopped)
+            }
+            Answer::LineError => Err(Problem::Threw {
+                message: "ValueError: sample label".into(),
+                line: Some(2),
+            }),
+            Answer::Uncertain => return Err(PythonFailure::Uncertain),
+        };
+        Ok(Report {
+            logs: vec!["Paper".into()],
+            logs_cut: false,
+            outcome,
+        })
+    }
+}
+
+fn init(cx: &mut App) {
+    crate::ui::init_studio_kit(cx);
+    crate::ui::prompt::install(cx);
+    bind_keys(cx);
+    crate::input::bind_keys(cx);
+}
+
+fn configure(
+    studio: &mut Studio,
+    host: &Arc<Fake>,
+    locale: Locale,
+    dark: bool,
+    w: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    studio.locale = locale;
+    studio.apply_theme(dark, cx);
+    studio.replace_document(Document::Editable(Box::new(fixture())), "", w, cx);
+    studio.fake_python = Some(host.clone());
+    studio.python_choice.selected = Some(host.interpreter.clone());
+    w.activate_window();
+    w.focus(&studio.focus, cx);
+    cx.notify();
+}
+
+fn mounted(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(init);
+    let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    test.simulate_resize(size(px(1440.), px(900.)));
+    test.simulate_accessibility_activation();
+    (studio, test)
+}
+
+fn draw(test: &mut VisualTestContext) {
+    test.run_until_parked();
+    test.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+}
+
+fn wait_for(test: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        test.executor().advance_clock(Duration::from_millis(20));
+        draw(test);
+        if done(test) {
+            return;
+        }
+        assert!(
+            Instant::now() < limit,
+            "Python run did not reach its expected state"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn prompt(test: &mut VisualTestContext) {
+    test.simulate_keystrokes("ctrl-f5");
+    draw(test);
+    assert!(test.debug_bounds("prompt-card").is_some());
+}
+
+fn result(test: &mut VisualTestContext) {
+    wait_for(test, |test| {
+        test.debug_bounds("run-results-status").is_some()
+    });
+}
+
+#[gpui::test]
+fn python_studio_consent_matches_dispatch_and_is_never_saved(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    for (locale, dark, warning) in [
+        (Locale::En, false, PYTHON_NOTICE_EN),
+        (Locale::Vi, true, PYTHON_NOTICE_VI),
+    ] {
+        let host = Fake::new(Answer::Success);
+        studio.update_in(test, |s, w, cx| {
+            configure(s, &host, locale, dark, w, cx);
+            s.refresh_check(w, cx);
+        });
+        draw(test);
+        let before = studio.read_with(test, |s, _| s.document.editable().unwrap().workflow_bytes());
+        assert!(host.started.lock().unwrap().is_empty());
+
+        prompt(test);
+        test.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            for text in [PYTHON, "CPython 3.13.7", "item ← Item name", warning] {
+                assert!(tree.contains(text), "missing consent text {text}");
+            }
+        });
+        assert!(host.started.lock().unwrap().is_empty());
+        test.simulate_keystrokes("enter");
+        draw(test);
+        assert!(test.debug_bounds("prompt-card").is_none());
+        assert!(host.started.lock().unwrap().is_empty());
+        studio.read_with(test, |s, _| assert!(s.last_report().is_none()));
+
+        prompt(test);
+        test.simulate_keystrokes("tab enter");
+        result(test);
+        {
+            let calls = host.started.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            let call = &calls[0];
+            assert!(call.interpreter == host.interpreter);
+            assert_eq!(call.code, CODE);
+            assert_eq!(call.inputs, [("item".into(), Data::Text("Paper".into()))]);
+            assert_eq!(call.seconds, 10);
+            assert!(call.generation > 0);
+        }
+        studio.read_with(test, |s, _| {
+            let report = s.last_report().unwrap();
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            assert_eq!(report.log.entries.len(), 1);
+            assert_eq!(report.log.entries[0].text, "Paper");
+            assert!(matches!(
+                report.outputs.as_slice(),
+                [(name, Value::Integer(5))] if name == &id("character_count")
+            ));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+            assert!(!String::from_utf8_lossy(&before).contains(PYTHON));
+        });
+
+        test.simulate_keystrokes("escape");
+        studio.update_in(test, |s, w, cx| {
+            let reopened = predicate_test::fresh_document(&before);
+            s.replace_document(reopened, "", w, cx);
+        });
+        draw(test);
+        prompt(test);
+        assert_eq!(host.started.lock().unwrap().len(), 1);
+        test.simulate_keystrokes("enter");
+        draw(test);
+    }
+}
+
+#[gpui::test]
+fn python_studio_rejects_stale_workflow_and_interpreter(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Success);
+    for edit_workflow in [true, false] {
+        studio.update_in(test, |s, w, cx| {
+            configure(s, &host, Locale::En, false, w, cx)
+        });
+        draw(test);
+        prompt(test);
+        studio.update_in(test, |s, _, _| {
+            if edit_workflow {
+                let draft = s.document.editable_mut().unwrap();
+                let target = draft.binding_target().unwrap();
+                let Action::Catalog(action) = script_action("output = {'count': 1}") else {
+                    unreachable!();
+                };
+                assert!(
+                    draft
+                        .set_saved_step(&target, lensweft_editor::Binding::Catalog(action))
+                        .unwrap()
+                );
+            } else {
+                s.python_choice.selected.as_mut().unwrap().file_id = [8; 24];
+            }
+        });
+        test.simulate_keystrokes("tab enter");
+        draw(test);
+        assert!(host.started.lock().unwrap().is_empty());
+        studio.read_with(test, |s, _| assert!(s.last_report().is_none()));
+    }
+
+    studio.update_in(test, |s, w, cx| {
+        configure(s, &host, Locale::En, false, w, cx);
+        s.run_as(Reach::UpTo(id("count")), None, w, cx);
+    });
+    draw(test);
+    assert!(test.debug_bounds("prompt-card").is_none());
+    assert!(host.started.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn python_studio_stop_line_error_and_uncertain_have_distinct_results(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    for answer in [Answer::Stop, Answer::LineError, Answer::Uncertain] {
+        let host = Fake::new(answer);
+        studio.update_in(test, |s, w, cx| {
+            configure(s, &host, Locale::En, false, w, cx)
+        });
+        draw(test);
+        prompt(test);
+        test.simulate_keystrokes("tab enter");
+        if matches!(answer, Answer::Stop) {
+            wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+            let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
+            test.simulate_click(stop.center(), Modifiers::default());
+        }
+        result(test);
+        test.update(|w, cx| {
+            let s = studio.read(cx);
+            let report = s.last_report().unwrap();
+            assert!(report.outputs.is_empty());
+            match answer {
+                Answer::Stop => assert_eq!(report.terminal, Terminal::Stopped),
+                Answer::LineError => {
+                    assert!(matches!(report.terminal, Terminal::Rejected(_)));
+                    assert_eq!(report.log.entries[0].text, "Paper");
+                    let tree = w.debug_a11y_tree_json().unwrap();
+                    assert!(tree.contains("Line 2") && tree.contains("sample label"));
+                }
+                Answer::Uncertain => {
+                    assert!(s.results.as_ref().unwrap().status() == ExecutionStatus::Uncertain);
+                    assert!(
+                        w.debug_a11y_tree_json()
+                            .unwrap()
+                            .contains(Locale::En.label(python_run::UNCERTAIN))
+                    );
+                }
+                Answer::Success => unreachable!(),
+            }
+        });
+        assert_eq!(host.started.lock().unwrap().len(), 1);
+        test.simulate_keystrokes("escape");
+        draw(test);
+    }
+}
+
+#[test]
+#[ignore = "renders native GPUI frames with the local GPU lane"]
+fn python_studio_capture_native() {
+    let output = std::path::PathBuf::from(
+        std::env::var_os("LENSWEFT_CAPTURE_DIR").expect("set evidence directory"),
+    );
+    std::fs::create_dir_all(&output).unwrap();
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        platform.text_system(),
+        Arc::new(crate::style::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(init);
+
+    fn frame(
+        cx: &mut gpui::HeadlessAppContext,
+        window: gpui::WindowHandle<Studio>,
+        output: &Path,
+        name: &str,
+        dimensions: (u32, u32),
+    ) {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.simulate_next_frame(cx);
+        })
+        .unwrap();
+        let png = cx
+            .capture_screenshot(window.into())
+            .expect("native GPUI screenshot");
+        assert_eq!(png.dimensions(), dimensions);
+        let first = *png.get_pixel(0, 0);
+        assert!(png.pixels().any(|pixel| *pixel != first));
+        png.save(output.join(format!("{name}.png"))).unwrap();
+    }
+
+    let entry = crate::catalog::registered_entry(PYTHON_STEP.0, PYTHON_STEP.1).unwrap();
+    let host = Fake::new(Answer::Success);
+    for (width, height) in [(1440, 900), (1280, 720)] {
+        for (locale, dark, theme) in [
+            (Locale::En, false, "en-light"),
+            (Locale::Vi, true, "vi-dark"),
+        ] {
+            let name = format!("{theme}-{width}x{height}");
+            let window = cx
+                .open_window(size(px(width as f32), px(height as f32)), |w, cx| {
+                    cx.new(|cx| Studio::with_preferences(w, cx, Err(())))
+                })
+                .unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 1.0);
+            window
+                .update(&mut cx, |s, w, cx| configure(s, &host, locale, dark, w, cx))
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(&mut cx, |s, w, cx| {
+                    s.edit_every_field(entry, s.focus.clone(), w, cx);
+                })
+                .unwrap();
+            frame(
+                &mut cx,
+                window,
+                &output,
+                &format!("{name}-form"),
+                (width, height),
+            );
+            window
+                .update(&mut cx, |s, w, cx| {
+                    s.close_picker(w, cx);
+                    s.run_as(Reach::All, None, w, cx);
+                })
+                .unwrap();
+            frame(
+                &mut cx,
+                window,
+                &output,
+                &format!("{name}-consent"),
+                (width, height),
+            );
+        }
+    }
+    assert!(host.started.lock().unwrap().is_empty());
+}

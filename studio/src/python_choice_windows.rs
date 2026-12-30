@@ -22,7 +22,7 @@ use windows_sys::{
     core::w,
 };
 
-pub(super) fn pin(path: PathBuf) -> Result<PinnedPython, PythonFailure> {
+pub(in crate::studio) fn pin(path: PathBuf) -> Result<PinnedPython, PythonFailure> {
     check_base(&path).map_err(|error| match error {
         StartupError::VirtualEnvironment => PythonFailure::VirtualEnvironment,
         StartupError::Unverified => PythonFailure::Refused,
@@ -98,7 +98,8 @@ fn version(path: &Path) -> Option<[u8; 3]> {
     // buffer remains live for the whole Win32 call and is sized in bytes.
     let info = unsafe {
         let flags = FILE_VER_GET_NEUTRAL;
-        let size = GetFileVersionInfoSizeExW(flags, path.as_ptr(), null_mut());
+        let mut ignored = 0;
+        let size = GetFileVersionInfoSizeExW(flags, path.as_ptr(), &mut ignored);
         if !(1..=64 * 1024).contains(&size) {
             return None;
         }

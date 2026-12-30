@@ -76,6 +76,9 @@ mod paste_places;
 #[path = "place_menu.rs"]
 mod place_menu;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "python_run_test.rs"]
+mod python_run_test;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "status_clarity_test.rs"]
 mod status_clarity_test;
 #[path = "step_box.rs"]

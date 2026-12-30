@@ -1148,6 +1148,12 @@ impl Studio {
         self.keep_answers(&panel, c);
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
+        // A whole run has a ceiling in addition to the runner's per-step limit.
+        let seconds = if python.is_some() {
+            seconds + u64::from(lensweft_editor::script::MAX_SECONDS)
+        } else {
+            seconds
+        };
         let entry = entry::Entry::begin(&self.document, &panel.files);
         let (grants, chosen) = match panel.files.grant(key) {
             Ok(granted) => granted,
@@ -1257,7 +1263,7 @@ impl Studio {
         let held = false;
         // A person can look at a stop for an hour. That must not take one of
         // the threads that everything else in the background shares.
-        let threaded = held || walker.is_some();
+        let threaded = held || walker.is_some() || python.is_some();
         let worker = move || {
             let request = Request {
                 workflow: &wire,
@@ -1392,11 +1398,7 @@ impl Studio {
         }
         #[cfg(test)]
         let fake = self.fake_python.clone();
-        #[cfg(test)]
-        let available = cfg!(windows) || fake.is_some();
-        #[cfg(not(test))]
-        let available = cfg!(windows);
-        if !available {
+        if !self.python_available() {
             self.reject_python_setup(panel, python_choice::WINDOWS_ONLY, w, c);
             return;
         }

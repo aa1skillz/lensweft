@@ -41,7 +41,7 @@ fn python(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut Vis
     assert!(cx.debug_bounds("script-try").is_none());
     form(&studio, cx, |form, c| {
         let script = form.script().unwrap();
-        assert_eq!(RunSupport::of(script.entry), RunSupport::EditOnly);
+        assert_eq!(RunSupport::of(script.entry), RunSupport::WindowsOnly);
         let Source::Code(Language::Python, text) = script.code().apply(c).unwrap() else {
             panic!("expected the Python editor")
         };
@@ -165,7 +165,7 @@ fn python_with_outputs_never_enters_javascript_preview(app: &mut TestAppContext)
             setting.is_valid(),
             "the JS shape check alone would accept this"
         );
-        assert!(matches!(s.script_wire(form, c), Err(words) if words.contains("cannot run")));
+        assert!(matches!(s.script_wire(form, c), Err(words) if words == Locale::En.label(script::PYTHON_STATUS)));
         s.try_script(w, c);
         s.preview_asked(w, c);
     });
@@ -216,7 +216,7 @@ fn python_typed_bindings_round_trip_and_edit_once(app: &mut TestAppContext) {
         let node = draft.selected_node().unwrap();
         assert_eq!(
             RunSupport::of_node(draft.document(), node),
-            RunSupport::EditOnly
+            RunSupport::WindowsOnly
         );
         snapshot(s)
     });

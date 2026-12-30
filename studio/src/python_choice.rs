@@ -56,6 +56,14 @@ impl Choice {
 }
 
 impl Studio {
+    pub(super) fn python_available(&self) -> bool {
+        #[cfg(test)]
+        if self.fake_python.is_some() {
+            return true;
+        }
+        cfg!(windows)
+    }
+
     pub(super) fn python_interpreter_field(
         &self,
         focus: Option<&FocusHandle>,
@@ -76,7 +84,7 @@ impl Studio {
             None => locale.label(WINDOWS_ONLY).into(),
         };
         let can_choose = cfg!(windows) && !choice.busy && self.in_memory.is_none();
-        let mut button = parts
+        let button = parts
             .button(
                 "python-interpreter-choose",
                 Button::Secondary,
@@ -85,11 +93,6 @@ impl Studio {
             )
             .debug_selector(|| "python-interpreter-choose".into())
             .track_focus(focus.unwrap_or(&choice.focus));
-        if can_choose {
-            button = button.on_click(cx.listener(|studio, _, window, cx| {
-                studio.choose_python_interpreter(window, cx);
-            }));
-        }
         div()
             .id("python-interpreter")
             .debug_selector(|| "python-interpreter".into())
@@ -113,7 +116,13 @@ impl Studio {
                     .whitespace_normal()
                     .child(words)
             }))
-            .when(can_choose, |group| group.child(button))
+            .when(can_choose, |group| {
+                group.child(in_memory_run::pressed(
+                    button,
+                    cx,
+                    Self::choose_python_interpreter,
+                ))
+            })
             .when(choice.busy, |group| {
                 group.child(parts.note(say("Looking for Python…", "Đang tìm Python…")))
             })
