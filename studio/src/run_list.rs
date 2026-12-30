@@ -159,7 +159,14 @@ fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     use in_memory_run::ExecutionStatus as Status;
     let status = match run.end {
         End::Finished | End::FinishedAfterErrors => Status::Succeeded,
-        End::Failed if run.error == Some(Error::PythonUncertain) => Status::Uncertain,
+        End::Failed
+            if matches!(
+                run.error,
+                Some(Error::PythonUncertain | Error::WebUncertain)
+            ) =>
+        {
+            Status::Uncertain
+        }
         End::Failed => Status::Failed,
         End::WorkflowStopped => Status::WorkflowStopped,
         End::Stopped => Status::Stopped,
@@ -208,6 +215,7 @@ fn reason(error: Error, locale: Locale) -> &'static str {
             "Đã hết thời gian cho một lượt chạy.",
         ),
         Error::PythonUncertain => python_run::UNCERTAIN,
+        Error::WebUncertain => web_run::UNCERTAIN,
         Error::Lost => Msg::Source(
             "The run ended without saying how.",
             "Lượt chạy kết thúc mà không báo kết quả.",

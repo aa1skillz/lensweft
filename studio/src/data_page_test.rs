@@ -1673,6 +1673,7 @@ fn data_page_remove_defaults_to_cancel_refuses_reads_and_keeps_a_producer(
             .any(|entry| entry == "Footer Text Output")
     );
     click(cx, "data-delete-port");
+    crate::ui::prompt::arm_for_test(cx);
     click(cx, "prompt-answer-1");
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -1955,6 +1956,7 @@ fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAp
     click(cx, "data-item-note");
     assert!(cx.debug_bounds("data-back").is_some());
     click(cx, "data-delete-port");
+    crate::ui::prompt::arm_for_test(cx);
     click(cx, "prompt-answer-1");
     assert!(cx.debug_bounds("data-back").is_none());
     assert!(cx.debug_bounds("data-find").is_some());
@@ -1992,6 +1994,7 @@ fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext
         c.notify();
     });
     settle(cx);
+    crate::ui::prompt::arm_for_test(cx);
     click(cx, "prompt-answer-1");
     assert!(says(cx, "The draft changed while the dialog was open."));
     assert!(
@@ -2001,6 +2004,7 @@ fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext
     );
     click(cx, "data-delete-port");
     assert!(says(cx, "Delete input “Review note”?"));
+    crate::ui::prompt::arm_for_test(cx);
     click(cx, "prompt-answer-1");
     assert!(
         !named(&studio, cx)

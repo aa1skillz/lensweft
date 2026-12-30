@@ -267,6 +267,10 @@ mod typed_json_binding;
 mod typed_json_editor;
 #[path = "variables.rs"]
 mod variables;
+#[path = "web_connections.rs"]
+mod web_connections;
+#[path = "web_run.rs"]
+mod web_run;
 #[path = "window_frame.rs"]
 pub(crate) mod window_frame;
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -595,6 +599,8 @@ pub struct Studio {
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
+    web_manager: Option<Entity<web_connections::Manager>>,
+    web_catalog: web_connections::Snapshot,
     result_export: result_export::Job,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
@@ -651,12 +657,15 @@ pub struct Studio {
     python_choice: python_choice::Choice,
     #[cfg(test)]
     fake_python: Option<python_run::LocalHost>,
+    #[cfg(test)]
+    fake_web: Option<web_run::FakeWeb>,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
     results: Option<results::Results>,
     /// The view Results shows in place of the flowchart or the steps.
     in_memory_generation: u64,
+    python_trial: bool,
     run_list: Option<run_list::RunList>,
     /// What the user answered before the last run, by the id of the question.
     last_answers: HashMap<Id, (lensweft_editor::Scalar, String)>,
@@ -1010,6 +1019,7 @@ impl Studio {
             if window.is_window_active() {
                 if returning.replace(false) {
                     this.check_disk(window, cx);
+                    this.refresh_document_connections(cx);
                 }
             } else {
                 returning.set(true);
@@ -1056,6 +1066,8 @@ impl Studio {
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
+            web_manager: None,
+            web_catalog: Default::default(),
             result_export: result_export::Job::default(),
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -1107,8 +1119,11 @@ impl Studio {
             python_choice: python_choice::Choice::new(cx),
             #[cfg(test)]
             fake_python: None,
+            #[cfg(test)]
+            fake_web: None,
             results: None,
             in_memory_generation: 0,
+            python_trial: false,
             run_list: None,
             last_answers: HashMap::new(),
             read_file_choices: HashMap::new(),
@@ -1641,6 +1656,8 @@ impl Studio {
         self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
+        self.web_catalog = Default::default();
+        self.refresh_document_connections(cx);
         self.copied_steps = None;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {
@@ -5858,7 +5875,12 @@ impl Render for Studio {
                 .into_any_element(),
             None => screen,
         };
-        self.framed(screen, window, cx)
+        let frame = self.framed(screen, window, cx);
+        div().relative().size_full().child(frame).children(
+            self.web_manager
+                .clone()
+                .map(|manager| deferred(manager).with_priority(3)),
+        )
     }
 }
 

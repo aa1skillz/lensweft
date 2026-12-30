@@ -97,10 +97,11 @@ pub(crate) enum Error {
     /// The run ended without saying how.
     Lost,
     PythonUncertain,
+    WebUncertain,
 }
 
 impl Error {
-    const ALL: [(Self, &str); 10] = [
+    const ALL: [(Self, &str); 11] = [
         (Self::Step, "step"),
         (Self::File, "file"),
         (Self::FileTooLarge, "file_too_large"),
@@ -111,6 +112,7 @@ impl Error {
         (Self::Time, "time"),
         (Self::Lost, "lost"),
         (Self::PythonUncertain, "python_uncertain"),
+        (Self::WebUncertain, "web_uncertain"),
     ];
 
     fn key(self) -> &'static str {
@@ -240,7 +242,7 @@ impl Receipt {
 }
 
 impl RunLog {
-    pub(crate) fn begin_python(&self, mut run: Run) -> (Receipt, mpsc::Receiver<bool>) {
+    pub(crate) fn begin_provisional(&self, mut run: Run) -> (Receipt, mpsc::Receiver<bool>) {
         use std::hash::{BuildHasher, RandomState};
         let id = RandomState::new().hash_one(run.started);
         run.pending = Some(id);
@@ -490,7 +492,7 @@ impl Run {
             "rows_read": self.rows_read,
             "rows_made": self.rows_made,
         });
-        // Older readers recognize an extra field as a newer file.
+        // Keep the original provisional field name so earlier rows still load.
         if let Some(id) = self.pending {
             value["pending_python"] = json!(id);
         }
@@ -504,7 +506,9 @@ impl Run {
         let authored = value["end"] == End::WorkflowStopped.key();
         let pending = value.get("pending_python").map(number).transpose()?;
         if pending.is_some()
-            && (value["end"] != End::Failed.key() || value["error"] != Error::PythonUncertain.key())
+            && (value["end"] != End::Failed.key()
+                || (value["error"] != Error::PythonUncertain.key()
+                    && value["error"] != Error::WebUncertain.key()))
         {
             return Err(Problem::Damaged);
         }
@@ -699,7 +703,7 @@ impl Pending {
             log.runs.extend(
                 self.runs
                     .iter()
-                    .filter(|(queued, run)| *queued >= switched && run.ended() >= cleared)
+                    .filter(|(queued, run)| *queued > switched && run.ended() >= cleared)
                     .map(|(_, run)| run.clone()),
             );
         }
@@ -742,6 +746,14 @@ impl Writer {
             let mut acknowledge = None;
             match next {
                 Ok(Command::Record(run, queued, done)) => {
+                    // Another window may have enabled recording since this window
+                    // last read the file. Never override a pending local switch.
+                    if self.pending.recording.is_none()
+                        && self.saved.as_ref().is_some_and(|log| !log.recording)
+                        && let Ok((fresh, _)) = read(&self.dir)
+                    {
+                        self.saved = Some(fresh);
+                    }
                     let on = self
                         .pending
                         .recording
@@ -973,6 +985,12 @@ mod tests {
         millis(SystemTime::now())
     }
 
+    // An entry in the same millisecond as a switch is deliberately ambiguous.
+    fn after_switch(log: &RunLog) {
+        settle(log);
+        thread::sleep(Duration::from_millis(2));
+    }
+
     fn at(started: u64, workflow: &str) -> Run {
         Run {
             pending: None,
@@ -1000,8 +1018,8 @@ mod tests {
         let mut initial = at(now(), "same");
         initial.end = End::Failed;
         initial.error = Some(Error::PythonUncertain);
-        let (first, _) = log.begin_python(initial.clone());
-        let (second, _) = log.begin_python(initial.clone());
+        let (first, _) = log.begin_provisional(initial.clone());
+        let (second, _) = log.begin_provisional(initial.clone());
         settle(&log);
         let mut done = initial.clone();
         done.end = End::Finished;
@@ -1019,7 +1037,7 @@ mod tests {
         assert!(log.snapshot().runs.is_empty());
         log.set_recording(false);
         settle(&log);
-        let (off, _) = log.begin_python(initial.clone());
+        let (off, _) = log.begin_provisional(initial.clone());
         settle(&log);
         log.set_recording(true);
         settle(&log);
@@ -1247,9 +1265,28 @@ mod tests {
         assert!(names(&b).is_empty());
         assert_eq!(b.snapshot().recording, Some(false), "Clear is not On");
         b.set_recording(true);
+        after_switch(&b);
         b.record(at(now(), "on again"));
         settle(&b);
         assert_eq!(names(&open(dir.path())), ["on again"]);
+        a.record(at(now(), "other window"));
+        settle(&a);
+        assert_eq!(names(&open(dir.path())).len(), 2);
+    }
+
+    #[test]
+    fn a_run_queued_in_the_switch_millisecond_is_not_recorded() {
+        let time = now();
+        let mut log = Log {
+            switched: time,
+            ..Log::default()
+        };
+        Pending {
+            runs: vec![(time, at(time, "ambiguous"))],
+            ..Pending::default()
+        }
+        .apply(&mut log, time);
+        assert!(log.runs.is_empty());
     }
 
     #[test]
@@ -1286,7 +1323,7 @@ mod tests {
         log.set_recording(false);
         settle(&log);
         let held = lock(dir.path()).unwrap();
-        let (receipt, saved) = log.begin_python(at(now(), "off"));
+        let (receipt, saved) = log.begin_provisional(at(now(), "off"));
         log.record(at(now(), "also off"));
         log.set_recording(true);
         assert!(saved.recv_timeout(LAST_WAIT).unwrap());
@@ -1558,6 +1595,7 @@ mod tests {
             let after = log.snapshot();
             assert_eq!((after.problem, after.recording), (None, Some(false)));
             log.set_recording(true);
+            after_switch(&log);
             log.record(at(now(), "new list"));
             settle(&log);
             assert_eq!(names(&open(dir.path())), ["new list"]);

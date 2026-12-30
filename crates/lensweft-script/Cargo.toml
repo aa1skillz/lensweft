@@ -16,5 +16,5 @@ name = "lensweft-script-worker"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-object = { version = "=0.40.0", default-features = false, features = ["read_core", "pe", "unaligned"] }
+object = { version = "=0.41.1", default-features = false, features = ["read_core", "pe", "unaligned"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_SystemServices"] }

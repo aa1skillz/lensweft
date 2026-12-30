@@ -2,6 +2,17 @@
 use crate::{Id, Node, WorkflowDocument};
 
 impl WorkflowDocument {
+    /// One staged action, without its surrounding control flow or producers.
+    /// Only for an explicit trial with sample inputs. Never save this projection.
+    pub fn action_only(&self, target: &Id) -> Option<Self> {
+        let action = crate::all_nodes(&self.body)
+            .find(|node| node.id() == target && matches!(node, Node::Action { .. }))?;
+        Some(Self {
+            body: vec![action.clone()],
+            ..self.clone()
+        })
+    }
+
     /// This document with only what can run before `target`, and `target` itself
     /// with everything inside it. An If or a loop around the target keeps only
     /// the way to it: the other arm of the If is empty. The target or its

@@ -1,4 +1,4 @@
-use crate::{Connection, ConnectionId};
+use crate::{Connection, ConnectionId, SavedConnection};
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -47,7 +47,75 @@ pub trait SecretStore {
     fn remove(&self, id: &ConnectionId) -> Result<(), StoreError>;
 }
 
-type Kept = HashMap<ConnectionId, (String, Zeroizing<String>)>;
+/// A list contains metadata only. A save without a new key is a checked rename.
+pub trait ConnectionStore: SecretStore + Send + Sync {
+    fn list(&self) -> Result<Vec<SavedConnection>, StoreError>;
+    fn save(&self, saved: &SavedConnection, secret: Option<&Secret>) -> Result<(), StoreError>;
+    fn remove_saved(&self, saved: &SavedConnection) -> Result<(), StoreError>;
+}
+
+pub(super) struct Entry {
+    pub connection: Connection,
+    pub name: Option<String>,
+    pub secret: Secret,
+}
+
+impl Entry {
+    pub fn new(connection: &Connection, secret: &Secret) -> Self {
+        Self {
+            connection: connection.renewed(),
+            name: None,
+            secret: Secret(secret.0.clone()),
+        }
+    }
+
+    pub fn checked(&self, expected: &Connection) -> Result<(), StoreError> {
+        // Unnamed entries are for the low-level SecretStore API only.
+        let same = self.connection.versioned()
+            && self.connection.id() == expected.id()
+            && self.connection.binding() == expected.binding()
+            && (self.connection.version == expected.version
+                || (self.name.is_none() && !expected.versioned()));
+        same.then_some(()).ok_or(StoreError::OtherConnection)
+    }
+
+    pub fn matches(&self, saved: &SavedConnection) -> Result<(), StoreError> {
+        (self.connection == *saved.connection() && self.name.is_some())
+            .then_some(())
+            .ok_or(StoreError::OtherConnection)
+    }
+
+    // Called with the writer lock held. Reuse only the exact blob just read and
+    // checked. A blind preserve-on-write could attach a different host's key.
+    pub fn save(
+        current: Option<&Self>,
+        saved: &SavedConnection,
+        secret: Option<&Secret>,
+    ) -> Result<Self, StoreError> {
+        let connection = saved.connection();
+        if let Some(entry) = current {
+            entry.matches(saved)?;
+        } else if connection.versioned() {
+            return Err(StoreError::OtherConnection);
+        }
+        let mut entry = match secret {
+            Some(secret) => Self::new(connection, secret),
+            None => {
+                let old = current.ok_or(StoreError::OtherConnection)?;
+                old.checked(connection)?;
+                Self {
+                    connection: old.connection.clone(),
+                    name: None,
+                    secret: Secret(old.secret.0.clone()),
+                }
+            }
+        };
+        entry.name = Some(saved.name().into());
+        Ok(entry)
+    }
+}
+
+type Kept = HashMap<ConnectionId, Entry>;
 
 /// For tests. It forgets everything with the program.
 #[derive(Default)]
@@ -59,24 +127,87 @@ impl MemoryStore {
     }
 }
 
+impl ConnectionStore for MemoryStore {
+    fn list(&self) -> Result<Vec<SavedConnection>, StoreError> {
+        Ok(self
+            .kept()
+            .values()
+            .filter_map(|entry| SavedConnection::new(entry.connection.clone(), entry.name.clone()?))
+            .collect())
+    }
+
+    fn save(&self, saved: &SavedConnection, secret: Option<&Secret>) -> Result<(), StoreError> {
+        let mut kept = self.kept();
+        let id = saved.connection().id();
+        let entry = Entry::save(kept.get(id), saved, secret)?;
+        kept.insert(id.clone(), entry);
+        Ok(())
+    }
+
+    fn remove_saved(&self, saved: &SavedConnection) -> Result<(), StoreError> {
+        let mut kept = self.kept();
+        let id = saved.connection().id();
+        kept.get(id).ok_or(StoreError::Missing)?.matches(saved)?;
+        kept.remove(id);
+        Ok(())
+    }
+}
+
 impl SecretStore for MemoryStore {
     fn read(&self, connection: &Connection) -> Result<Secret, StoreError> {
         let kept = self.kept();
-        let (binding, secret) = kept.get(connection.id()).ok_or(StoreError::Missing)?;
-        if *binding != connection.binding() {
-            return Err(StoreError::OtherConnection);
-        }
-        Ok(Secret(secret.clone()))
+        let entry = kept.get(connection.id()).ok_or(StoreError::Missing)?;
+        entry.checked(connection)?;
+        Ok(Secret(entry.secret.0.clone()))
     }
 
     fn write(&self, connection: &Connection, secret: &Secret) -> Result<(), StoreError> {
-        let entry = (connection.binding(), secret.0.clone());
-        self.kept().insert(connection.id().clone(), entry);
+        self.kept()
+            .insert(connection.id().clone(), Entry::new(connection, secret));
         Ok(())
     }
 
     fn remove(&self, id: &ConnectionId) -> Result<(), StoreError> {
         self.kept().remove(id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_entries_require_reentry_and_new_bindings_round_trip() {
+        let store = MemoryStore::default();
+        let id = ConnectionId::new("fixture").unwrap();
+        let connection =
+            Connection::from_binding(id.clone(), "orders.example.invalid bearer").unwrap();
+        assert!(!connection.versioned());
+        store.kept().insert(
+            id.clone(),
+            Entry {
+                connection,
+                name: Some("Orders".into()),
+                secret: Secret::new("fixture".to_string().into()).unwrap(),
+            },
+        );
+        let old = store.list().unwrap().pop().unwrap();
+        assert!(store.read(old.connection()).is_err());
+        assert_eq!(store.save(&old, None), Err(StoreError::OtherConnection));
+        store
+            .save(
+                &old,
+                Some(&Secret::new("replacement".to_string().into()).unwrap()),
+            )
+            .unwrap();
+        let new = store.list().unwrap().pop().unwrap();
+        assert!(new.connection().versioned());
+        let binding = new.connection().stored_binding();
+        assert_eq!(
+            Connection::from_binding(id, &binding).as_ref(),
+            Some(new.connection())
+        );
+        assert!(store.read(new.connection()).is_ok());
+        assert!(store.read(old.connection()).is_err());
     }
 }

@@ -819,6 +819,47 @@ mod invoices {
     }
 
     #[test]
+    fn a_replacement_refuses_both_preflight_and_the_next_get() {
+        use lensweft_connections::{ConnectionStore, SavedConnection};
+        let (wire, needs, connection) = workflow();
+        let store = Arc::new(MemoryStore::default());
+        let saved = SavedConnection::new(connection, "Orders".into()).unwrap();
+        let key = Secret::new(KEY.to_owned().into()).unwrap();
+        store.save(&saved, Some(&key)).unwrap();
+        let reviewed = store.list().unwrap().pop().unwrap();
+        let web = ConfirmedWeb {
+            run: &run_key(&wire),
+            confirmed: &needs,
+            connections: std::slice::from_ref(reviewed.connection()),
+            store: store.clone(),
+            preflight_stopped: &|| false,
+            send: invoices,
+        };
+        let need = &needs[0];
+        let address = Address::read(&format!("https://api.example.com{PATH}")).unwrap();
+        let get = || {
+            web.get(
+                WebRead {
+                    calls: &need.calls,
+                    node: &need.node,
+                    address: &address,
+                    connection: need.connection.as_ref(),
+                },
+                Limits {
+                    bytes: MAX_ANSWER_BYTES,
+                    time: Duration::from_secs(5),
+                },
+                &|| false,
+            )
+        };
+        assert!(get().is_ok());
+        store.save(&reviewed, Some(&key)).unwrap();
+        let changed = WebProblem::Refused(WebRefusal::ConnectionChanged);
+        assert_eq!(get(), Err(changed));
+        rejected(&execute(&wire, &web), Failure::Web(changed));
+    }
+
+    #[test]
     fn mixed_credential_echoes_are_hidden_through_the_runtime() {
         for (path, key) in [("/slash", "ab/cd+ef=="), ("/ampersand", "p&q r")] {
             let wire = wire(

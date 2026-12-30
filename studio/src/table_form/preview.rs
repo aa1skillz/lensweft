@@ -171,7 +171,7 @@ pub(super) struct Preview {
     kept: Option<StepPreview>,
     visit: Rc<()>,
     /// The same as long as this form is open.
-    own: Rc<()>,
+    pub(super) own: Rc<()>,
     window: AnyWindowHandle,
     stop: StopSignal,
     cancel_match: Arc<AtomicBool>,
@@ -449,6 +449,27 @@ impl Preview {
             .filter(|_| matches!(self.state, State::Working))?;
         let now = cx.background_executor().now();
         Some(Stage::after(now.duration_since(since)))
+    }
+
+    pub(super) fn trial_stop(&mut self) -> StopSignal {
+        self.stop = StopSignal::default();
+        self.script = true;
+        self.stop.clone()
+    }
+
+    // A Python process may still have made changes. Only its report can
+    // distinguish a verified stop from an uncertain outcome.
+    pub(super) fn request_trial_stop(&mut self, locale: Locale) {
+        self.stop.stop();
+        self.since = None;
+        self.state = State::None(
+            locale
+                .label(Msg::Source(
+                    "Waiting for Python to stop.",
+                    "Đang chờ Python dừng.",
+                ))
+                .into(),
+        );
     }
 
     /// The user does not want to wait.
@@ -1176,7 +1197,7 @@ impl Studio {
         // when the file is there, and a try that runs is not disturbed.
         if let Kind::Script(script) = &form.kind {
             let waits = matches!(form.preview.state, State::Files | State::Working);
-            if !script.can_try() || !script.asked || !waits || form.preview.kept.is_none() {
+            if !script.is_javascript() || !script.asked || !waits || form.preview.kept.is_none() {
                 return;
             }
         }
@@ -1207,7 +1228,7 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
-        if form.script().is_some_and(|script| !script.can_try()) {
+        if form.script().is_some_and(|script| !script.is_javascript()) {
             return;
         }
         let visit = Rc::new(());
