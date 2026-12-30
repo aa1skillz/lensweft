@@ -188,6 +188,130 @@ fn exact_values_across_formats_and_composite_keys() {
     );
 }
 
+/// Only cells of rows with a partner are compared, so only those are told. The
+/// table of the step stays as it was without the counts.
+#[test]
+fn unread_compared_cells_are_counted_with_one_example() {
+    let long = "ả".repeat(101);
+    let values = [
+        value("n", [number(".", ","), number(",", ".")]),
+        value("t", exact()),
+        value("d", [date("yyyy-MM-dd"), date("dd/MM/yyyy")]),
+    ];
+    let a =
+        format!("k,n,t,d\n1,5,?,2026-01-02\n2,,,\n3,n/a,x,\n4,{long},x,2026-01-02\n9,??,x,??\n");
+    let b = "k,n,t,d\n1,5,?,02/01/2026\n2,,,\n3,n/a,x,\n4,1.5,x,2026-01-02\n8,??,x,??\n";
+    for (rows, shown) in [("all", 6), ("different", 3)] {
+        let report = run(&a, b, vec![compare(&[pair("k", exact())], &values, rows)]);
+        assert_eq!(output(&report, "out").len(), 1 + shown);
+        let info = report.cells[0].compare.as_ref().unwrap();
+        assert_eq!((info.same, info.different), (3, 1));
+        let unread: Vec<_> = info
+            .unread
+            .iter()
+            .map(|one| {
+                (
+                    one.side,
+                    one.column.as_str(),
+                    one.count,
+                    one.example.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            unread,
+            [
+                // "5" fits, the empty cell of row 2 is no unread one.
+                (0, "n", 2, "n/a"),
+                (1, "n", 2, "n/a"),
+                (1, "d", 1, "2026-01-02"),
+            ]
+        );
+        // The match cells are counted apart from these, as before.
+        assert_eq!(report.cells[0].keys.len(), 2);
+    }
+    let report = run(
+        &format!("k,n\n4,{long}\n"),
+        "k,n\n4,1\n",
+        vec![compare(&[pair("k", exact())], &values[..1], "all")],
+    );
+    let info = report.cells[0].compare.as_ref().unwrap();
+    assert_eq!(info.unread[0].example, format!("{}…", "ả".repeat(100)));
+}
+
+#[test]
+fn unread_columns_are_counted_once_per_format_without_changing_the_rows() {
+    let dot = number(".", ",");
+    let comma = number(",", ".");
+    let mut values = [
+        value("a", [dot.clone(), dot.clone()]),
+        value("b", [dot.clone(), dot]),
+        value("c", [comma.clone(), comma]),
+    ];
+    for value in &mut values {
+        value["left"]["column_id"] = json!(token("n"));
+    }
+    let report = run(
+        "id,n\n1,?\n2,unpaired",
+        "id,a,b,c\n1,1,2,3\n3,1,2,3",
+        vec![compare(&[pair("id", exact())], &values, "all")],
+    );
+    let summary = report.cells[0].compare.as_ref().unwrap();
+    assert_eq!(
+        (
+            summary.same,
+            summary.different,
+            summary.only_left,
+            summary.only_right
+        ),
+        (0, 1, 1, 1)
+    );
+    assert_eq!(summary.changed, [7, 0, 0]);
+    assert_eq!(summary.unread.len(), 2);
+    for warning in &summary.unread {
+        assert_eq!(
+            (
+                warning.side,
+                warning.column.as_str(),
+                warning.count,
+                warning.example.as_str()
+            ),
+            (0, "n", 1, "?")
+        );
+    }
+    assert_ne!(summary.unread[0].compare, summary.unread[1].compare);
+}
+
+#[test]
+fn compare_reports_when_a_present_column_cannot_be_read_in_its_format() {
+    let mut node = compare(&[pair("id", exact())], &[value("amount", exact())], "all");
+    node["inputs"]["left"] = from("counted");
+    for group in ["pairs", "values"] {
+        node["inputs"]["options"]["value"]["value"][group][0]["left"]["table_id"] =
+            json!("counted");
+    }
+    let report = run(
+        "id\n1",
+        "id,amount\n1,1",
+        vec![
+            tables::group("group", "orders", &[&token("id")], "amount", "counted"),
+            node,
+        ],
+    );
+    assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+    assert_eq!(report.rejected_node, Some(id("compare")));
+    assert_eq!(report.refused_column.as_deref(), Some("amount"));
+    let (table, shared, problem) = report.first_rows.compare_column_problem().unwrap();
+    assert_eq!(table.id.as_str(), "counted");
+    assert!(!shared);
+    assert!(matches!(
+        problem,
+        CompareColumnProblem::Format(lensweft_editor::workflow::typed_table::CellCompare::Text {
+            ignore_case: false
+        })
+    ));
+}
+
 #[test]
 fn key_only_and_missing_value_columns() {
     let key = pair("k", exact());

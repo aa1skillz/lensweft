@@ -368,7 +368,10 @@ fn cold_saved_steps_use_the_bound_input_even_when_its_namesake_was_defined_first
         properties(cx);
         if filter {
             // The form names the old column and offers those of this table.
-            assert_eq!(presses::columns(&studio, cx), ["Unresolved column"]);
+            assert_eq!(
+                presses::columns(&studio, cx),
+                ["Unknown column, not in this table"]
+            );
             assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));
             presses::first_rule(&studio, cx, (0, 0), FIRST_TEXT);
             assert_eq!(presses::apply(&studio, cx), None);

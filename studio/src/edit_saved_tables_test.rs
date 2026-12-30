@@ -502,13 +502,13 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
     use crate::studio::tabular_authoring::saved::MISSING;
     let folder = folder();
     let file = folder.path().join("flow.lwflow");
-    let unclear = Msg::Source("Name fits more than one column", "Tên khớp nhiều cột");
+    let unclear = Msg::Source("fits more than one column", "khớp nhiều cột");
     for (locale, dark, bounds) in SIZES {
         for (saved, told) in [
             (&[(3, "")][..], locale.label(MISSING).to_owned()),
             (
                 &[(3, "Region"), (4, "Region")][..],
-                format!("{}: Region", locale.label(unclear)),
+                format!("Region, {}", locale.label(unclear)),
             ),
         ] {
             let mut wire = saved_flow("data.sort");
@@ -546,7 +546,7 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
         keys(cx, "escape");
         open_form(&studio, cx, true);
         assert!(cx.debug_bounds("columns-from-workflow").is_none());
-        assert!(says(cx, &format!("{}: Region", locale.label(MISSING))));
+        assert!(says(cx, &format!("Region, {}", locale.label(MISSING))));
         keys(cx, "escape");
         assert_eq!(bytes(&studio, cx), before, "columns are no workflow edit");
     }

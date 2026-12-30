@@ -1,6 +1,7 @@
 //! Settings for reconciling two tables, using Join's source and pair controls.
 use super::*;
 use crate::ui::parts::Button;
+use lensweft_editor::workflow::column_identity::authoring_provider::SavedColumn;
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareStatus, CompareTables, CompareValue, MAX_COMPARE_VALUES, saved_compare,
 };
@@ -199,9 +200,34 @@ fn table_name(side: &Side) -> &str {
     file_form::field_anatomy::bare(&side.name)
 }
 
+fn compare_sources(node: &CatalogAction) -> Option<[&Id; 2]> {
+    let source = |key: &str| match node.bindings().inputs.get(key)? {
+        Input::Variable(id) => Some(id),
+        _ => None,
+    };
+    Some([source("left")?, source("right")?])
+}
+
 fn column_name<'a>(pair: &PairRow, sides: &'a [Side; 2], side: usize) -> &'a str {
     let columns = &sides[side].columns;
     Column::find(columns, pair.columns[side].as_ref()).map_or("", |at| &columns[at].caption)
+}
+
+/// What a pair compares: "Amount", or "Amount = Total" where the names differ.
+fn pair_words(pair: &PairRow, sides: &[Side; 2], ordinal: usize, locale: Locale) -> String {
+    let [first, second] = [0, 1].map(|side| match &pair.missing[side] {
+        Some(words) => words.as_str(),
+        None => column_name(pair, sides, side),
+    });
+    match (first, second) {
+        ("", "") => match locale {
+            Locale::En => format!("Comparison pair {ordinal}"),
+            Locale::Vi => format!("Cặp so sánh {ordinal}"),
+        },
+        (one, "") | ("", one) => run_results::readable(one),
+        (first, second) if first == second => run_results::readable(first),
+        (first, second) => run_results::readable(&format!("{first} = {second}")),
+    }
 }
 
 fn value_names(
@@ -630,6 +656,12 @@ impl Join {
         )
     }
 
+    /// Whether this pair names a column that its table does not have now.
+    pub(in crate::studio::table_form) fn is_lost(&self, key: usize, side: usize) -> bool {
+        self.all_pairs()
+            .any(|pair| pair.key == key && pair.missing[side].is_some())
+    }
+
     fn comparison_pair(
         &mut self,
         value: bool,
@@ -816,6 +848,51 @@ impl Join {
 }
 
 impl Studio {
+    /// Missing names in files that supplied the live schemas, using the same
+    /// saved-column resolution as the form.
+    pub(in crate::studio) fn missing_compare_columns(
+        &self,
+        node: &CatalogAction,
+    ) -> Vec<(String, String)> {
+        let Some((saved, sources)) = saved_compare(node).zip(compare_sources(node)) else {
+            return Vec::new();
+        };
+        let Some((draft, attached)) = self.document.editable().zip(
+            self.tabular_metadata
+                .as_ref()
+                .filter(|attached| attached.pin.matches(self)),
+        ) else {
+            return Vec::new();
+        };
+        let known = &attached.attachment;
+        let mut missing = Vec::new();
+        for (table, keys) in sources.into_iter().zip(saved.references()) {
+            if known.told_by_steps(table)
+                || known
+                    .describe_schema(draft.document(), &self.document_session, table)
+                    .is_err()
+            {
+                continue;
+            }
+            let Some(file) = self.checked_file_name(draft, table) else {
+                continue;
+            };
+            let (matches, values) = keys.split_at(saved.pairs.len());
+            for group in [matches, values] {
+                let columns: Vec<_> = group.iter().map(|column| (*column).clone()).collect();
+                let resolved = known.find_saved_columns(&columns);
+                for (column, resolution) in columns.iter().zip(resolved) {
+                    if matches!(resolution, SavedColumn::Missing)
+                        && let Some(name) = column.saved_name()
+                    {
+                        missing.push((file.clone(), name.to_owned()));
+                    }
+                }
+            }
+        }
+        missing
+    }
+
     pub(in crate::studio) fn open_compare_form(
         &mut self,
         offer: &Rc<Offer>,
@@ -846,21 +923,16 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = saved_compare(node) else {
-            return;
-        };
-        let source = |key: &str| match node.bindings().inputs.get(key)? {
-            Input::Variable(id) => Some(id.clone()),
-            _ => None,
-        };
-        let (Some(left), Some(right), Some(picker), Some(pin)) = (
-            source("left"),
-            source("right"),
+        let (Some(saved), Some(sources), Some(picker), Some(pin)) = (
+            saved_compare(node),
+            compare_sources(node),
             self.picker.as_ref(),
             DraftPin::current(self),
         ) else {
             return;
         };
+        let sources = sources.map(Clone::clone);
+        let left = &sources[0];
         let tables = self.comparison_tables(picker);
         let locale = picker.filter.locale;
         let slot = picker.target.slot.clone();
@@ -874,7 +946,6 @@ impl Studio {
             locale,
             known: lease.map(|lease| (left.clone(), lease)),
         };
-        let sources = [left, right];
         let live = self.visit_two_tables(&sources);
         let (sides, authority, unavailable) = if let Some(live) = live {
             (live.sides, Some(live.authority), [None; 2])
@@ -1206,7 +1277,22 @@ impl Studio {
             let labels = (0..compare.values.len())
                 .flat_map(|_| VALUE_NAMES)
                 .chain(STATUS_NAMES);
+            let compact = Parts::new(theme, Density::Compact);
             for (at, (field, label)) in compare.names().zip(labels).enumerate() {
+                // The heading is in the block of the first field, so that the
+                // keyboard brings both into view.
+                let heading = (at % VALUE_NAMES.len() == 0)
+                    .then(|| at / VALUE_NAMES.len())
+                    .filter(|&value| value <= compare.values.len())
+                    .map(|value| {
+                        let words = compare.values.get(value).map_or_else(
+                            || say("Status of each row", "Trạng thái của mỗi hàng").to_owned(),
+                            |one| pair_words(&one.pair, &join.sides, value + 1, locale),
+                        );
+                        compact
+                            .section(("compare-name-heading", value), words)
+                            .debug_selector(move || format!("compare-name-heading-{value}"))
+                    });
                 let problem = form
                     .problem
                     .as_ref()
@@ -1221,6 +1307,7 @@ impl Studio {
                 blocks.push(
                     div()
                         .flex_none()
+                        .children(heading)
                         .child(group)
                         .children(problem.map(|problem| {
                             problem_line("compare-name-problem", problem.words, theme)

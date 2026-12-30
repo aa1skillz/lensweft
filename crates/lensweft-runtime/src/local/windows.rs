@@ -31,6 +31,44 @@ fn identity(file: &File) -> Result<[u8; 24], ReadError> {
     Ok(id)
 }
 
+/// Only reuse a choice without its open handle when the local volume supplies
+/// a full file ID and both creation and change times.
+pub(crate) fn verify_rememberable(
+    file: &File,
+    stamp: &Stamp,
+    check: &crate::Check<'_>,
+) -> Result<(), ReadError> {
+    check()?;
+    if stamp.identity[..8] == [0; 8] || stamp.change.0 <= 0 || stamp.change.1 <= 0 {
+        return Err(DENY);
+    }
+    let mut name = [0; 32];
+    // SAFETY: the file owns the handle and the only requested output is the
+    // filesystem name, written into the WCHAR buffer of the supplied length.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    check()?;
+    let name = name.into_iter().take_while(|&unit| unit != 0);
+    if ok == 0
+        || !["NTFS", "ReFS"]
+            .into_iter()
+            .any(|kind| kind.encode_utf16().eq(name.clone()))
+    {
+        return Err(DENY);
+    }
+    Ok(())
+}
+
 fn final_name(file: &File, flags: u32) -> Result<Vec<u16>, ReadError> {
     let mut buf = vec![0; 32768];
     // SAFETY: the handle remains live and the buffer has the given WCHAR capacity.
@@ -401,6 +439,47 @@ pub(crate) fn verify(
 
 pub(crate) fn read(file: &File, buf: &mut [u8], offset: u64) -> Result<usize, ReadError> {
     file.seek_read(buf, offset).map_err(|_| ReadError::Changed)
+}
+
+#[test]
+fn a_remembered_file_allows_replacement_and_refuses_the_new_identity() {
+    use crate::SelectedFile;
+    use lensweft_wait::{Deadline, StopSignal};
+    use std::{fs, path::Path, sync::Arc, time::Duration};
+
+    const ORIGINAL: &[u8] = b"id\n007\n";
+    const REPLACEMENT: &[u8] = b"id\n028\n";
+    let overwrite = |path: &Path| fs::write(path, REPLACEMENT).unwrap();
+    let rename_over = |path: &Path| {
+        let replacement = path.with_extension("tmp");
+        fs::write(&replacement, REPLACEMENT).unwrap();
+        fs::rename(replacement, path).unwrap();
+    };
+    let recreate = |path: &Path| {
+        fs::remove_file(path).unwrap();
+        fs::write(path, REPLACEMENT).unwrap();
+    };
+    let remove = |path: &Path| fs::remove_file(path).unwrap();
+    let changes: [fn(&Path); 4] = [overwrite, rename_over, recreate, remove];
+    let control = Arc::new(StopSignal::default().control());
+    let deadline = || Deadline::after(Duration::from_secs(5)).unwrap();
+    for change in changes {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("chosen.csv");
+        fs::write(&path, ORIGINAL).unwrap();
+        let path = path.canonicalize().unwrap();
+        let scope = path.to_str().unwrap().trim_start_matches(r"\\?\");
+        let remembered = SelectedFile::hold(scope.to_owned(), Arc::clone(&control), deadline())
+            .unwrap()
+            .remember()
+            .expect("a local Windows test volume with full file identity");
+        assert!(remembered.reopen(Arc::clone(&control), deadline()).is_ok());
+
+        // Wait for a distinct write time even on a coarse system clock.
+        std::thread::sleep(Duration::from_millis(25));
+        change(&path);
+        assert!(remembered.reopen(Arc::clone(&control), deadline()).is_err());
+    }
 }
 
 #[test]

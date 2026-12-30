@@ -1,6 +1,6 @@
 //! The words for a run that ended and what the user gave it. `results` shows
 //! them.
-use super::run_rows;
+use super::{file_form, run_rows, table_form};
 use crate::{
     catalog::{Locale, Msg},
     style::{Theme, metrics},
@@ -12,7 +12,7 @@ use gpui::{
 use lensweft_runtime::{
     ReadError,
     limits::{Excess, Quantity},
-    runtime_v1::{Failure, RunReport, Terminal as NativeTerminal, Value},
+    runtime_v1::{CompareColumnProblem, Failure, RunReport, Terminal as NativeTerminal, Value},
 };
 
 /// Repeated rounds of a single writer do not make a shared output.
@@ -300,6 +300,15 @@ pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str
 
 /// What to do about it, where that is known.
 pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
+    if matches!(
+        report.terminal,
+        NativeTerminal::Failed(Failure::MissingColumn)
+    ) && let Some(column) = &report.refused_column
+        && let Some((table, duplicate, problem)) = report.first_rows.compare_column_problem()
+    {
+        let table = file_form::variable_label_with_duplicate(table, duplicate);
+        return Some(compare_column_words(&table, column, problem, locale));
+    }
     advice(report.terminal, locale)
 }
 
@@ -630,6 +639,47 @@ pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> Stri
     }
 }
 
+pub(super) fn compare_column_words(
+    table: &str,
+    column: &str,
+    problem: CompareColumnProblem,
+    locale: Locale,
+) -> String {
+    let table = excerpt(table, false);
+    let column = excerpt(column, false);
+    let reason = match (problem, locale) {
+        (CompareColumnProblem::Missing, Locale::En) => {
+            format!("“{table}” has no column named “{column}”.")
+        }
+        (CompareColumnProblem::Missing, Locale::Vi) => {
+            format!("Bảng “{table}” không có cột “{column}”.")
+        }
+        (CompareColumnProblem::Ambiguous, Locale::En) => {
+            format!("“{table}” has more than one column named “{column}”.")
+        }
+        (CompareColumnProblem::Ambiguous, Locale::Vi) => {
+            format!("Bảng “{table}” có nhiều cột tên “{column}”.")
+        }
+        (CompareColumnProblem::Format(format), _) => {
+            let how = table_form::reading_words(format, locale);
+            return match locale {
+                Locale::En => format!(
+                    "Column “{column}” in “{table}” cannot be read {how}. Choose a different format for this column in the step, or correct the data that feeds the table."
+                ),
+                Locale::Vi => format!(
+                    "Không đọc được cột “{column}” trong bảng “{table}” {how}. Hãy chọn định dạng khác cho cột trong bước này hoặc sửa dữ liệu đưa vào bảng."
+                ),
+            };
+        }
+    };
+    let fix = label(
+        locale,
+        "Correct the file header or choose another column in the step.",
+        "Sửa dòng tiêu đề của tệp hoặc chọn cột khác trong bước này.",
+    );
+    format!("{reason} {fix}")
+}
+
 /// What to change after a file or table step refused its data.
 pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
@@ -647,8 +697,8 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::MissingColumn => label(
             locale,
-            "The table has no text column with exactly the name this step uses. Choose the right file, correct its header, or change the column in the step.",
-            "Bảng không có cột văn bản mang đúng tên mà bước này dùng. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
+            "The table has no matching column. Choose the right file, correct its header, or change the column in the step.",
+            "Bảng không có cột phù hợp. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
         ),
         Failure::UnfitCell => label(
             locale,
@@ -755,6 +805,22 @@ pub(super) fn caught_outcome(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unreadable_compare_format_names_the_column_table_and_fix_in_both_languages() {
+        use super::{CompareColumnProblem, Locale, compare_column_words};
+        use lensweft_editor::workflow::typed_table::CellCompare;
+
+        let problem = CompareColumnProblem::Format(CellCompare::Text { ignore_case: false });
+        assert_eq!(
+            compare_column_words("Counted", "amount", problem, Locale::En),
+            "Column “amount” in “Counted” cannot be read as text. Choose a different format for this column in the step, or correct the data that feeds the table."
+        );
+        assert_eq!(
+            compare_column_words("Counted", "amount", problem, Locale::Vi),
+            "Không đọc được cột “amount” trong bảng “Counted” dạng văn bản. Hãy chọn định dạng khác cho cột trong bước này hoặc sửa dữ liệu đưa vào bảng."
+        );
+    }
+
     #[test]
     fn shared_table_requires_distinct_steps_and_the_same_output() {
         use lensweft_editor::Id;

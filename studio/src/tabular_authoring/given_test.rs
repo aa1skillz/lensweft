@@ -94,7 +94,7 @@ fn undo(studio: &mut Studio) {
 fn answer(studio: &mut Studio, table: &str, names: &[&str], cx: &mut Context<Studio>) {
     let source = Source::of(studio.document.editable().unwrap(), &id(table));
     let names = names.iter().map(|name| (*name).to_owned()).collect();
-    studio.take_file_columns(id(table), source, names, cx);
+    studio.take_file_columns(id(table), source, Ok(names), cx);
 }
 
 fn given(studio: &Studio, table: &str) -> Vec<String> {
@@ -177,6 +177,28 @@ fn columns_belong_to_one_file_and_one_way_to_read_it(app: &mut TestAppContext) {
             assert_eq!(given(s, "raw"), Vec::<String>::new());
             assert_eq!(live(s, "raw"), Vec::<String>::new());
         }
+    });
+}
+
+#[gpui::test]
+fn column_name_issue_points_to_the_header_of_the_chosen_range(app: &mut TestAppContext) {
+    let mut node = read("read", "/sales.xlsx", "raw");
+    node["action"] = json!("excel.read_file");
+    for (key, value) in [("sheet", "Data"), ("range", "B5:C6")] {
+        node["inputs"][key] = json!({"kind":"literal","value":{"type":"Text","value":value}});
+    }
+    let (studio, cx) = mount(app, json!([node]));
+    studio.update(cx, |s, c| {
+        let issue = |s: &Studio, locale| {
+            s.file_columns_issue(s.document.editable().unwrap(), &id("raw"), locale)
+                .unwrap()
+        };
+        answer(s, "raw", &["Order", &"W".repeat(513)], c);
+        assert!(issue(s, Locale::En).contains("header row (row 5)"));
+        assert!(issue(s, Locale::Vi).contains("dòng tiêu đề (dòng 5)"));
+        answer(s, "raw", &["Order", "line\nbreak"], c);
+        assert!(issue(s, Locale::En).contains("header row (row 5)"));
+        assert!(issue(s, Locale::Vi).contains("dòng tiêu đề (dòng 5)"));
     });
 }
 

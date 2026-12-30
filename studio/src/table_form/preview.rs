@@ -4,6 +4,7 @@
 //! the workflow changes, and nothing here is saved or written to a log.
 use super::compare_preview::CompareRowsView;
 use super::*;
+use crate::studio::tabular_authoring::given::{long_column, long_column_words};
 use crate::ui::rows::RowsView;
 use gpui::AnyWindowHandle;
 use in_memory_run::files::Files;
@@ -20,14 +21,14 @@ use lensweft_runtime::{
     csv::DataTable,
     file_grants::FileGrants,
     runtime_v1::{
-        ColumnSummary, Failure, Host, Request, RunKey, StepCells, StepPreview, Terminal, Value,
-        column_summary, preview_step,
+        ColumnSummary, CompareColumnProblem, Failure, Host, Request, RunKey, StepCells,
+        StepPreview, Terminal, UnreadCells, Value, column_summary, preview_step,
     },
 };
 use lensweft_wait::{Deadline, StopSignal, WaitError};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -242,6 +243,7 @@ enum Ending {
     NotReached,
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
+    CompareColumn(String, String, CompareColumnProblem),
     Duplicate(bool, Vec<String>),
     Stopped,
 }
@@ -320,6 +322,13 @@ impl Job {
                         && let Some((right, key)) = run.report.first_rows.duplicate_key(&self.step)
                     {
                         return Ending::Duplicate(right, key.to_vec());
+                    }
+                    if let Some((table, shared, problem)) =
+                        run.report.first_rows.compare_column_problem()
+                        && let Some(column) = run.report.refused_column
+                    {
+                        let table = file_form::variable_label_with_duplicate(table, shared);
+                        return Ending::CompareColumn(table, column, problem);
                     }
                     return Ending::Failed(failure, here);
                 }
@@ -850,12 +859,13 @@ fn comparison_rows(
         .sides
         .each_ref()
         .map(|side| run_results::readable(&side.name));
-    let notes = compare_key_notes(&made.cells, [&left, &right], locale);
+    let mut notes = compare_key_notes(&made.cells, [&left, &right], locale);
     let summary = made
         .cells
         .into_iter()
         .find_map(|cells| cells.compare)
         .unwrap_or_default();
+    notes.extend(unread_notes(&summary.unread, [&left, &right], locale));
     let count = |number| locale.quantity(number);
     let (same, different, only_left, only_right) = (
         count(summary.same),
@@ -929,6 +939,90 @@ fn compare_key_notes(cells: &[StepCells], tables: [&str; 2], locale: Locale) -> 
             format!("{table} · {}. {next}", counts.join(" · ")).into()
         })
         .collect()
+}
+
+/// The compared numbers and dates that could not be read, by table and column.
+fn unread_notes(cells: &[UnreadCells], tables: [&str; 2], locale: Locale) -> Vec<SharedString> {
+    // The rows below have to stay in view.
+    const SHOWN: usize = 3;
+    let mut notes: Vec<_> = cells
+        .iter()
+        .take(SHOWN)
+        .map(|one| {
+            let count = locale.quantity(one.count as usize);
+            let column = run_results::readable(&one.column);
+            let table = tables[one.side];
+            let how = rules::reading_words(one.compare, locale);
+            let example = run_results::readable(&one.example).replace('\n', " ");
+            match locale {
+                Locale::En => format!(
+                    "{count} {} of {column} in {table} cannot be read {how}. Example: “{example}”.",
+                    if one.count == 1 { "cell" } else { "cells" }
+                ),
+                Locale::Vi => format!(
+                    "{count} ô của {column} trong {table} không đọc được {how}. Ví dụ: “{example}”."
+                ),
+            }
+        })
+        .collect();
+    let more = cells.len().saturating_sub(SHOWN);
+    if more > 0 {
+        let mut columns = HashSet::new();
+        let distinct = cells
+            .iter()
+            .all(|one| columns.insert((one.side, &one.column)));
+        notes.push(match (distinct, locale) {
+            (true, Locale::En) if more == 1 => {
+                "1 more column has cells that cannot be read.".into()
+            }
+            (true, Locale::En) => format!("{more} more columns have cells that cannot be read."),
+            (true, Locale::Vi) => format!("Còn {more} cột khác có ô không đọc được."),
+            (false, Locale::En) if more == 1 => {
+                "1 more warning about cells that cannot be read.".into()
+            }
+            (false, Locale::En) => format!("{more} more warnings about cells that cannot be read."),
+            (false, Locale::Vi) => format!("Còn {more} cảnh báo về ô không đọc được."),
+        });
+    }
+    if !notes.is_empty() {
+        notes.push(
+            locale
+                .label(Msg::Source(
+                    "Such a cell never equals a number or date. Change how the column is read, or correct the file.",
+                    "Ô như vậy không bao giờ bằng một số hay ngày. Hãy đổi cách đọc cột hoặc sửa tệp.",
+                ))
+                .into(),
+        );
+    }
+    notes.into_iter().map(SharedString::from).collect()
+}
+
+#[test]
+fn extra_reading_formats_are_described_as_warnings() {
+    use lensweft_editor::workflow::typed_table::{NumberFormat, Separator};
+    let formats = [
+        NumberFormat::PLAIN,
+        NumberFormat::new(Separator::Dot, Some(Separator::Comma)).unwrap(),
+        NumberFormat::new(Separator::Comma, None).unwrap(),
+        NumberFormat::new(Separator::Comma, Some(Separator::Dot)).unwrap(),
+    ];
+    let warnings = formats.map(|format| UnreadCells {
+        side: 0,
+        column: "amount".into(),
+        compare: CellCompare::Number(format),
+        count: 1,
+        example: "?".into(),
+    });
+    for (locale, text) in [
+        (
+            Locale::En,
+            "1 more warning about cells that cannot be read.",
+        ),
+        (Locale::Vi, "Còn 1 cảnh báo về ô không đọc được."),
+    ] {
+        let notes = unread_notes(&warnings, ["One", "Two"], locale);
+        assert_eq!(notes[3].as_ref(), text);
+    }
 }
 
 fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
@@ -1440,9 +1534,19 @@ impl Studio {
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
                 (state, None)
             }
+            Ending::CompareColumn(table, column, problem) => {
+                let words = run_results::compare_column_words(&table, &column, problem, locale);
+                (State::None(words.into()), None)
+            }
             Ending::Made(made) => {
                 let set = form.kind.config(locale, cx).is_ok();
                 let origins = form.kind.origins();
+                let long_name = match &form.kind {
+                    Kind::Read(_) => {
+                        long_column(made.tables[0][0].columns().map(|column| column.name))
+                    }
+                    _ => None,
+                };
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
                     let rows = RowsView::new(table.clone(), rows, locale, window, cx);
                     match &origins {
@@ -1457,6 +1561,11 @@ impl Studio {
                     }
                     _ => form.kind.shown(made, set, locale, &mut view),
                 };
+                if let Some(column) = long_name {
+                    shown
+                        .notes
+                        .push(long_column_words(column, None, locale).into());
+                }
                 if asked_later {
                     shown.notes.push(locale.label(ASKED_LATER).into());
                 }

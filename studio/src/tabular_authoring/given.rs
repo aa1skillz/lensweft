@@ -18,16 +18,21 @@ use lensweft_editor::{
         browser::{EXTRACT_TABLE_ID, NAVIGATE_ID},
         column_identity::{
             authoring_provider::{
-                ColumnChange, ColumnSpec, SchemaChange, validate_schema_definition,
+                ColumnChange, ColumnSpec, MAX_CAPTION_BYTES, SchemaChange,
+                validate_schema_definition,
             },
             definable_table,
         },
     },
 };
-use lensweft_runtime::runtime_v1::{TableHeader, table_header, table_path};
+use lensweft_runtime::{
+    ReadError,
+    runtime_v1::{TableHeader, table_header, table_path},
+};
 use lensweft_wait::{Deadline, StopSignal};
 
 use super::{AttachedTabularMetadata, DraftPin, Studio};
+use crate::studio::{Locale, flowchart_node_output, run_results};
 use crate::{model::Draft, studio::Picker};
 
 /// Undo can bring an earlier source back, so its columns stay in the list. The
@@ -117,9 +122,76 @@ impl Source {
 struct Given {
     table: Id,
     source: Source,
-    columns: Vec<ColumnSpec>,
+    columns: Result<Vec<ColumnSpec>, FileColumnsIssue>,
     /// The user has said it. Else the file itself has.
     by_user: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FileColumnsIssue {
+    Read(ReadError),
+    LongName(usize),
+    InvalidNames,
+}
+
+impl FileColumnsIssue {
+    fn words(self, row: Option<u32>, locale: Locale) -> String {
+        match self {
+            Self::Read(ReadError::InvalidHeader) if row.is_some() => {
+                let header = header_row_words(row, locale);
+                match locale {
+                    Locale::En => format!("Give every column a different name in the {header}."),
+                    Locale::Vi => format!("Đặt tên riêng cho mỗi cột ở {header}."),
+                }
+            }
+            Self::Read(error) => run_results::file_message(error, locale),
+            Self::LongName(column) => long_column_words(column, row, locale),
+            Self::InvalidNames => {
+                let header = header_row_words(row, locale);
+                match locale {
+                    Locale::En => {
+                        format!("Give every column a short name on one line in the {header}.")
+                    }
+                    Locale::Vi => format!("Đặt tên ngắn trên một dòng cho mỗi cột ở {header}."),
+                }
+            }
+        }
+    }
+}
+
+fn header_row_words(row: Option<u32>, locale: Locale) -> String {
+    match (row, locale) {
+        (Some(row), Locale::En) => format!("header row (row {row})"),
+        (Some(row), Locale::Vi) => format!("dòng tiêu đề (dòng {row})"),
+        (None, Locale::En) => "header row".into(),
+        (None, Locale::Vi) => "dòng tiêu đề".into(),
+    }
+}
+
+pub(in crate::studio) fn long_column<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<usize> {
+    names
+        .into_iter()
+        .position(|name| name.len() > MAX_CAPTION_BYTES)
+        .map(|at| at + 1)
+}
+
+pub(in crate::studio) fn long_column_words(
+    column: usize,
+    row: Option<u32>,
+    locale: Locale,
+) -> String {
+    let column = locale.quantity(column);
+    let header = header_row_words(row, locale);
+    match locale {
+        Locale::En => {
+            format!("The name of column {column} is too long. Shorten it in the {header}.")
+        }
+        Locale::Vi => {
+            format!("Tên cột {column} quá dài. Hãy rút ngắn tên ở {header}.")
+        }
+    }
 }
 
 /// Dropped with the workflow, or when the table is to be read again.
@@ -154,7 +226,7 @@ impl GivenColumns {
         let given = all.find(|given| {
             given.by_user == by_user && &given.table == table && &given.source == source
         });
-        given.map(|given| given.columns.as_slice())
+        given?.columns.as_deref().ok()
     }
 
     /// The word of the user goes first.
@@ -179,6 +251,24 @@ impl GivenColumns {
 }
 
 impl Studio {
+    /// The file behind the live columns, when they came from a successful read.
+    pub(in crate::studio) fn checked_file_name(&self, draft: &Draft, table: &Id) -> Option<String> {
+        let given = &self.given_columns;
+        if !given
+            .all
+            .iter()
+            .any(|entry| &entry.table == table && !entry.by_user && entry.columns.is_ok())
+        {
+            return None;
+        }
+        let source = Source::of(draft, table);
+        given.find(table, &source, false)?;
+        if given.find(table, &source, true).is_some() {
+            return None;
+        }
+        flowchart_node_output::file_name(source.path.as_deref()?).map(str::to_owned)
+    }
+
     /// The columns that count for this table in the present draft.
     fn given_now(&self, table: &Id) -> Option<&[ColumnSpec]> {
         if !self.given_columns.all.iter().any(|g| &g.table == table) {
@@ -222,7 +312,7 @@ impl Studio {
             Some(columns) => given.put(Given {
                 table: table.clone(),
                 source,
-                columns,
+                columns: Ok(columns),
                 by_user: true,
             }),
             None => given.remove(table, &source, true),
@@ -235,7 +325,33 @@ impl Studio {
     }
 
     pub(super) fn nothing_was_given(&self) -> bool {
-        self.given_columns.all.is_empty()
+        self.given_columns
+            .all
+            .iter()
+            .all(|given| given.columns.is_err())
+    }
+
+    pub(in crate::studio) fn file_columns_issue(
+        &self,
+        draft: &Draft,
+        table: &Id,
+        locale: Locale,
+    ) -> Option<String> {
+        let failed =
+            |given: &&Given| !given.by_user && &given.table == table && given.columns.is_err();
+        let mut candidates = self.given_columns.all.iter().filter(failed).peekable();
+        candidates.peek()?;
+        let source = Source::of(draft, table);
+        let given = candidates.find(|given| given.source == source)?;
+        let issue = given.columns.as_ref().err()?;
+        let path = source.path.as_deref()?;
+        let file = flowchart_node_output::file_name(path)?;
+        let file = run_results::excerpt(file, false);
+        let row = source
+            .header
+            .as_ref()
+            .and_then(TableHeader::range_header_row);
+        Some(format!("{file} · {}", issue.words(row, locale)))
     }
 
     fn columns_are_live(&self) -> bool {
@@ -406,9 +522,7 @@ impl Studio {
                 let own = |now: &Reading| Rc::ptr_eq(&now.token, &token);
                 if reading.get(&table).is_some_and(own) {
                     reading.remove(&table);
-                    // A file that cannot be read says so in its form and in a
-                    // run.
-                    studio.take_file_columns(table, source, names.unwrap_or_default(), cx);
+                    studio.take_file_columns(table, source, names, cx);
                 }
             });
         })
@@ -419,7 +533,7 @@ impl Studio {
         &mut self,
         table: Id,
         source: Source,
-        names: Vec<String>,
+        names: Result<Vec<String>, ReadError>,
         cx: &mut Context<Self>,
     ) {
         let text = |caption| ColumnSpec {
@@ -428,17 +542,20 @@ impl Studio {
             nullable: false,
             available: true,
         };
-        let columns: Vec<_> = names.into_iter().map(text).collect();
-        if validate_schema_definition(&columns).is_ok() {
-            self.given_columns.put(Given {
-                table: table.clone(),
-                source,
-                columns,
-                by_user: false,
-            });
-        } else {
-            self.given_columns.remove(&table, &source, false);
-        }
+        let columns = names.map_err(FileColumnsIssue::Read).and_then(|names| {
+            if let Some(column) = long_column(names.iter().map(String::as_str)) {
+                return Err(FileColumnsIssue::LongName(column));
+            }
+            let columns: Vec<_> = names.into_iter().map(text).collect();
+            validate_schema_definition(&columns).map_err(|_| FileColumnsIssue::InvalidNames)?;
+            Ok(columns)
+        });
+        self.given_columns.put(Given {
+            table: table.clone(),
+            source,
+            columns,
+            by_user: false,
+        });
         self.given_columns.late.push(table);
         // An open form keeps the columns that it was opened with.
         if self.variables.is_none() && self.picker.as_ref().is_none_or(Picker::searching) {
