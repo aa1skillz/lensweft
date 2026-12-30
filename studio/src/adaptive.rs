@@ -1219,6 +1219,7 @@ mod tests {
             ("data.parse_json", 1),
             ("data.lookup", 1),
             ("data.map_columns", 1),
+            ("data.join", lensweft_catalog::COMPARE_VERSION),
             lensweft_editor::script::PYTHON_STEP,
             (
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
@@ -1544,6 +1545,13 @@ mod tests {
         check(cx, "data.lookup", "library-data.lookup");
         cx.simulate_keystrokes("up");
         check(cx, "data.map_columns", "library-data.map_columns");
+        cx.simulate_keystrokes("up");
+        check_versioned(
+            cx,
+            "data.join",
+            lensweft_catalog::COMPARE_VERSION,
+            "library-data.join",
+        );
         cx.simulate_keystrokes("up");
         check_versioned(
             cx,

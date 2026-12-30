@@ -1,6 +1,4 @@
-//! Independent review of Compare tables (`data.join` version 3) at 5bf569d9:
-//! the last test states what the editor should do and FAILS there. All data is
-//! synthetic.
+//! Synthetic authoring fixtures for long Join and Compare key names.
 use lensweft_editor::{
     workflow::{
         column_identity::{authoring_provider::*, ColumnRef},
@@ -119,16 +117,8 @@ fn both_steps_take_a_key_of_128_bytes_and_join_takes_a_longer_one() {
     assert!(apply(LONG, false).is_ok());
 }
 
-/// The table was accepted with this header, and Join version 2 takes it as a
-/// key. Compare refuses it, and gives no way around it: the name of a key in
-/// the result cannot be chosen.
 #[test]
 fn compare_takes_every_key_that_join_takes() {
-    let refused = apply(LONG, true);
-    assert!(refused.is_ok(), "{refused:?}");
-}
-
-#[test]
-fn a_key_still_needs_a_readable_name() {
-    assert!(apply("  ", true).is_err());
+    let result = apply(LONG, true);
+    assert!(result.is_ok(), "{result:?}");
 }

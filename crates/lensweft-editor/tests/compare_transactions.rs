@@ -4,6 +4,7 @@ use lensweft_editor::{
         column_identity::{
             authoring_provider::*,
             saved::{decode_for_run, keeps_names},
+            MAX_SAVED_NAME_BYTES,
         },
         typed_join::*,
         OpenedWorkflow, WorkflowDraft,
@@ -26,6 +27,10 @@ struct Form {
 
 impl Form {
     fn new() -> Self {
+        Self::with_key("invoice")
+    }
+
+    fn with_key(key: &str) -> Self {
         let variables = ["a", "b", "out"].map(|name| Variable {
             id: id(name),
             name: name.into(),
@@ -41,7 +46,7 @@ impl Form {
         let mut draft = Box::new(WorkflowDraft::new("Compare", EditorSession::new(doc)));
         let session = Rc::new(());
         let specs = || {
-            ["invoice", "amount"]
+            [key, "amount"]
                 .map(|name| ColumnSpec {
                     caption: name.into(),
                     kind: Scalar::Text,
@@ -366,17 +371,23 @@ fn options_are_closed_and_names_unique() {
 
 #[test]
 fn a_key_without_a_saved_name_lends_its_limits_to_no_other_name() {
-    let compare = Form::new().stage(["a", "b"]).2.compare;
+    let key = "k".repeat(MAX_SAVED_NAME_BYTES + 1);
+    let compare = Form::with_key(&key).stage(["a", "b"]).2.compare;
     assert_eq!(compare.pairs[0].left.saved_name(), None);
     assert!(compare.check().is_ok());
+    let invalid_name = Err(TypedJoinError {
+        issue: TypedJoinIssue::Shape,
+        at: Some(0),
+    });
     let long = "n".repeat(129);
     let mut value = compare.clone();
     value.values[0].left_name = long.clone();
-    assert!(value.check().is_err());
+    assert_eq!(value.check(), invalid_name);
     let mut status = compare;
     status.values.clear();
+    assert!(status.check().is_ok());
     status.status.name = long;
-    assert!(status.check().is_err());
+    assert_eq!(status.check(), invalid_name);
 }
 
 #[test]
