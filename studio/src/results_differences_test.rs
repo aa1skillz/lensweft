@@ -92,3 +92,15 @@ fn thousands_stand_apart_only_in_numbers() {
         assert_eq!(gaps(text.to_owned()), shown, "{text}");
     }
 }
+
+#[test]
+fn review_probe_a_long_value_discloses_its_hidden_difference() {
+    let prefix = "ế".repeat(LOOKED_AT);
+    let left = format!("{prefix}A");
+    let right = format!("{prefix}B");
+    let shown = [clean(&left), clean(&right)];
+    assert!(
+        shown[0] != shown[1] || shown.iter().all(|text| text.ends_with('…')),
+        "the two values become identical without a truncation marker"
+    );
+}

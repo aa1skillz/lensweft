@@ -310,3 +310,105 @@ fn fifty_thousand_rows_keep_only_small_row_facts_and_constant_time_accessors() {
         std::mem::size_of::<CompareRow>(),
     );
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn review_comparison_window(
+    app: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<super::super::Studio>,
+    &mut gpui::VisualTestContext,
+) {
+    use super::super::{Document, DraftPin, Studio, results::Ended};
+    use gpui::{px, size};
+    use lensweft_runtime::run_control::RunIdentity;
+    use std::{num::NonZeroU64, time::Duration};
+
+    let (draft, report) = fixture(
+        "key,value\n1,a\n2,b\n",
+        "key,value\n2,B\n1,A\n",
+        vec![comparison("all")],
+    );
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let facts = capture(&draft, &report);
+    assert_eq!(facts[&0].strands.get(0).unwrap().rows, [Some(0), Some(1)]);
+    assert_eq!(facts[&0].strands.get(1).unwrap().rows, [Some(1), Some(0)]);
+    app.update(crate::ui::init_studio_kit);
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        s.show_ended_run(
+            Ended {
+                pin: DraftPin::current(s).unwrap(),
+                identity: RunIdentity {
+                    run: NonZeroU64::MIN,
+                    attempt: NonZeroU64::MIN,
+                    revision: [0; 32],
+                },
+                report,
+                python: None,
+                unsaved: false,
+                stopped: false,
+                sent_inputs: Vec::new(),
+                took: Duration::ZERO,
+                until: None,
+            },
+            None,
+            w,
+            c,
+        );
+    });
+    (studio, cx)
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn draw_review_frame(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn review_probe_crossed_threads_open_the_row_at_the_pointer(app: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    let (_, cx) = review_comparison_window(app);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw_review_frame(cx);
+    let cloth = cx.debug_bounds("difference-cloth").unwrap();
+    assert!(cloth.size.width >= px(88.));
+    let at = point(cloth.left() + px(66.), cloth.top() + px(9.));
+    cx.simulate_click(at, Default::default());
+    draw_review_frame(cx);
+    let ax = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let actual = ax.lines().find(|line| line.contains("Difference 1 of 2"));
+    assert!(ax.contains("Difference 2 of 2, key 2"), "{actual:?}");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn review_probe_language_switch_on_step_log_preserves_weave(app: &mut gpui::TestAppContext) {
+    use super::super::{Locale, results::Page};
+
+    let (studio, cx) = review_comparison_window(app);
+    draw_review_frame(cx);
+    assert!(cx.debug_bounds("difference-cloth").is_some());
+    studio.update_in(cx, |s, w, c| {
+        s.choose_results_page(Page::Steps, w, c);
+        s.locale = Locale::Vi;
+        s.results_change_language(w, c);
+        s.choose_results_page(Page::Results, w, c);
+    });
+    draw_review_frame(cx);
+    assert!(
+        cx.debug_bounds("difference-cloth").is_some(),
+        "the same comparison has lost its Differences and weave view"
+    );
+}

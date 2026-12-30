@@ -861,3 +861,38 @@ fn a_run_that_went_on_after_an_error_is_a_problem_in_the_list(app: &mut TestAppC
     assert!(cx.debug_bounds("run-list-row-0").is_some());
     assert!(cx.debug_bounds("run-list-row-1").is_none());
 }
+
+#[gpui::test]
+fn review_probe_saved_workflows_with_the_same_name_have_separate_history(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![]);
+    studio.update_in(cx, |s, w, c| {
+        let log = s.run_log.clone().unwrap();
+        let mut other = run(FLOW, HOUR, End::Finished);
+        other.files = Files::of(vec!["only-in-first-workflow.csv".into()], false);
+        log.record(other);
+        assert!(log.flush(Duration::from_secs(10)));
+
+        let other_dir = kept.path().join("other-folder");
+        std::fs::create_dir(&other_dir).unwrap();
+        let doc = WorkflowDocument::with_variables(
+            Id::new("distinct-workflow").unwrap(),
+            0,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc));
+        s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+        s.document
+            .editable_mut()
+            .unwrap()
+            .save_as(&other_dir.join(format!("{FLOW}.lwflow")))
+            .unwrap();
+    });
+    open(&studio, cx);
+    let other_file = says(cx, "only-in-first-workflow.csv");
+    assert!(
+        cx.debug_bounds("run-list-row-0").is_none(),
+        "the second workflow shows the first one's row, including its filename: {other_file}"
+    );
+}
