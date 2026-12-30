@@ -265,6 +265,11 @@ fn a_secret_that_comes_back_is_hidden() {
     ] {
         assert_eq!(hide(bearer(), key, answer), expected, "{answer}");
     }
+    assert_eq!(
+        hide(bearer(), "a b+/é", "a+b%2b%2F%C3%a9 a%20b%2B%2f%c3%A9"),
+        "*** ***"
+    );
+    assert_eq!(hide(Method::BasicKey, "x", "eDo%3d %65Do%3D"), "*** ***");
     // As Go and Python write them.
     let basic = || Method::Basic { user: "a".into() };
     let answer = r#"["a\u0026b\u003cé1","a&b<\u00e91\ud83d\ude00"]"#;

@@ -70,18 +70,13 @@ fn read_secret(
     }
 }
 
-/// Trusted GET implementation with the contract of lensweft_web::get. It must
-/// check the header against the final address, never redirect and hide echoes
-/// of the secret before returning. Byte masking alone misses UTF-16 and
-/// can corrupt multibyte text. Before enabling a live transport, move masking
-/// to a single strict decode boundary shared with that transport. Never log
-/// raw bodies, headers or addresses. Tests supply a local function instead.
-pub type WebGet = fn(
+/// A transport must bind the same credentials to the answer and never log wire data.
+pub type WebGet = for<'a> fn(
     &Address,
-    Option<(&Connection, &Secret)>,
+    Option<(&'a Connection, &'a Secret)>,
     Limits,
     &dyn Fn() -> bool,
-) -> Result<Answer, WebError>;
+) -> Result<lensweft_web::WireAnswer<'a>, WebError>;
 
 /// Construct only after showing the selected needs and connections to the user.
 /// Keep the same snapshot through preflight and execution. Never construct for
@@ -96,7 +91,25 @@ pub struct ConfirmedWeb<'a> {
     pub send: WebGet,
 }
 
-impl ConfirmedWeb<'_> {
+impl<'a> ConfirmedWeb<'a> {
+    /// For one explicit confirmation only. Drop this host when the run ends.
+    #[cfg(windows)]
+    pub fn windows(
+        run: &'a RunKey,
+        confirmed: &'a [WebNeed],
+        connections: &'a [Connection],
+        preflight_stopped: &'a dyn Fn() -> bool,
+    ) -> Self {
+        Self {
+            run,
+            confirmed,
+            connections,
+            store: Arc::new(lensweft_connections::WindowsStore),
+            preflight_stopped,
+            send: lensweft_web::get,
+        }
+    }
+
     fn need(&self, calls: &[Id], node: &Id) -> Result<&WebNeed, WebRefusal> {
         let mut found = self
             .confirmed
@@ -176,28 +189,22 @@ impl WebHost for ConfirmedWeb<'_> {
         let pair = credentials
             .as_ref()
             .map(|(connection, secret)| (*connection, secret));
-        let mut answer = (self.send)(read.address, pair, Limits { time, ..limits }, stopped)?;
-        remaining(end, stopped)?;
-        if let Some((connection, secret)) = pair {
-            // Never expose response headers or error bodies to the workflow.
-            answer.redirect = None;
-            if (200..300).contains(&answer.status) {
+        let wire = (self.send)(read.address, pair, Limits { time, ..limits }, stopped)?;
+        let check = || remaining(end, stopped).map(drop);
+        check()?;
+        let answer = wire.finish(
+            |answer| {
                 if answer.bytes.len() > limits.bytes {
                     return Err(WebError::TooLarge.into());
                 }
-                let text = decode(&answer).ok_or(WebProblem::NotText)?;
-                answer.bytes = connection.hide_checked(secret, text.into_bytes(), || {
-                    remaining(end, stopped).map(drop)
-                })?;
-                if answer.bytes.len() > limits.bytes {
-                    return Err(WebError::TooLarge.into());
-                }
-            } else {
-                answer.bytes.clear();
-            }
-            answer.content_type = None;
+                decode(answer).ok_or(WebProblem::NotText)
+            },
+            check,
+        )?;
+        check()?;
+        if answer.bytes.len() > limits.bytes {
+            return Err(WebError::TooLarge.into());
         }
-        remaining(end, stopped)?;
         Ok(answer)
     }
 }

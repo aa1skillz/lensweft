@@ -158,8 +158,7 @@ impl Connection {
 
     /// Replace every credential length, even when this masks ordinary words.
     /// Pass decoded UTF-8 before exposing text to a workflow. Matches literal
-    /// and JSON-escaped text, standard Base64 of the secret and Basic payload.
-    /// Other transformations by a server (such as URL encoding) can survive.
+    /// and JSON- or URL-escaped text, standard Base64 of the secret and Basic payload.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
         self.hide_checked(secret, answer, || Ok::<_, std::convert::Infallible>(()))
             .unwrap()
@@ -195,6 +194,7 @@ impl Connection {
             forms.iter().find_map(|form| {
                 // In plain text a literal backslash can look like a JSON escape.
                 length_at(rest, form)
+                    .or_else(|| url_length(rest, form))
                     .or_else(|| rest.starts_with(form.as_bytes()).then_some(form.len()))
             })
         };
@@ -246,6 +246,26 @@ fn length_at(rest: &[u8], text: &str) -> Option<usize> {
             };
             // A `\` that nothing escapes is only one outside of JSON.
             short.or_else(long).or_else(|| left.strip_prefix(plain))?
+        };
+    }
+    Some(rest.len() - left.len())
+}
+
+/// Percent escapes name UTF-8 bytes. In form data a space can also be '+'.
+/// Keep this scan separate so a literal JSON backslash is unambiguous.
+fn url_length(rest: &[u8], text: &str) -> Option<usize> {
+    let mut left = rest;
+    for byte in text.bytes() {
+        left = match left {
+            [b'%', a, b, tail @ ..]
+                if char::from(*a).to_digit(16) == Some(u32::from(byte >> 4))
+                    && char::from(*b).to_digit(16) == Some(u32::from(byte & 15)) =>
+            {
+                tail
+            }
+            [b'+', tail @ ..] if byte == b' ' => tail,
+            [first, tail @ ..] if *first == byte => tail,
+            _ => return None,
         };
     }
     Some(rest.len() - left.len())

@@ -511,12 +511,12 @@ mod invoices {
         }
     }
 
-    fn invoices(
+    fn invoices<'a>(
         address: &Address,
-        pair: Option<(&Connection, &Secret)>,
+        pair: Option<(&'a Connection, &'a Secret)>,
         limits: Limits,
         stopped: &dyn Fn() -> bool,
-    ) -> Result<Answer, WebError> {
+    ) -> Result<lensweft_web::WireAnswer<'a>, WebError> {
         assert!(!stopped());
         assert_eq!(limits.bytes, MAX_ANSWER_BYTES);
         assert_eq!(address.as_str(), format!("https://api.example.com{PATH}"));
@@ -530,16 +530,19 @@ mod invoices {
             {"ref":"INV-01","paye":"0","total_ttc":"10.00","note":header.value()},
             {"ref":"INV-02","paye":"0","total_ttc":"19.00"}
         ]);
-        Ok(Answer {
-            status: 200,
-            content_type: Some("application/json".into()),
-            redirect: None,
-            // Deliberately return an unmasked UTF-16 echo from the fake.
-            bytes: [0xff, 0xfe]
-                .into_iter()
-                .chain(body.to_string().encode_utf16().flat_map(u16::to_le_bytes))
-                .collect(),
-        })
+        Ok(lensweft_web::WireAnswer::new(
+            Answer {
+                status: 200,
+                content_type: Some("application/json".into()),
+                redirect: None,
+                // Deliberately return an unmasked UTF-16 echo from the fake.
+                bytes: [0xff, 0xfe]
+                    .into_iter()
+                    .chain(body.to_string().encode_utf16().flat_map(u16::to_le_bytes))
+                    .collect(),
+            },
+            pair,
+        ))
     }
 
     fn workflow() -> (Vec<u8>, Vec<WebNeed>, Connection) {
@@ -797,5 +800,77 @@ mod invoices {
         check(&key, &needs, WebRefusal::NotConfirmed);
         needs[0].path = Some("/api/index.php/invoices".into());
         check(&run_key(&wire), &needs, WebRefusal::NotConfirmed);
+    }
+
+    #[test]
+    fn basic_echoes_are_hidden_before_outputs_and_logs_and_errors_have_no_body() {
+        let (.., mut needs, _) = workflow();
+        let connection = Connection::new(
+            needs[0].connection.clone().unwrap(),
+            needs[0].server.clone(),
+            Method::BasicKey,
+        )
+        .unwrap();
+        let store = Arc::new(MemoryStore::default());
+        store
+            .write(&connection, &Secret::new("x".to_owned().into()).unwrap())
+            .unwrap();
+        for status in [200, 500] {
+            let path = format!("/{status}");
+            needs[0].path = Some(path.clone());
+            let wire = wire(
+                &VARIABLES,
+                vec![
+                    get(
+                        "get",
+                        text(&path),
+                        json!({"connection":text("invoices")}),
+                        "got",
+                    ),
+                    step(
+                        "log",
+                        "system.log",
+                        json!({"message":from("got")}),
+                        json!({}),
+                    ),
+                ],
+            );
+
+            let web = ConfirmedWeb {
+                run: &run_key(&wire),
+                confirmed: &needs,
+                connections: std::slice::from_ref(&connection),
+                store: store.clone(),
+                preflight_stopped: &|| false,
+                send: |address, pair, _, _| {
+                    let status = address.target()[1..].parse().unwrap();
+                    let bytes = br"x %78 \u0078 Basic eDo= eDo%3D eDo\u003d"
+                        .iter()
+                        .flat_map(|b| [*b, 0])
+                        .collect();
+                    Ok(lensweft_web::WireAnswer::new(
+                        Answer {
+                            status,
+                            bytes,
+                            content_type: Some("text/plain; charset=utf-16le".into()),
+                            redirect: None,
+                        },
+                        pair,
+                    ))
+                },
+            };
+            let report = execute(&wire, &web);
+            if status == 200 {
+                let expected = "*** *** *** Basic *** *** ***";
+                assert_eq!(gave(&report, "got"), expected);
+                assert_eq!(report.log.entries[0].text, expected);
+            } else {
+                assert_eq!(
+                    report.terminal,
+                    Terminal::Failed(Failure::Web(WebProblem::Status(500)))
+                );
+                assert!(report.log.entries.is_empty() && report.outputs.is_empty());
+            }
+        }
     }
 }
