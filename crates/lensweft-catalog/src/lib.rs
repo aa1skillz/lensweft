@@ -282,6 +282,31 @@ static DATA_LOOKUP_V2: LazyLock<Entry> = LazyLock::new(|| {
         &TYPED_LOOKUP_FIELDS
     })
 });
+pub const COMPARE_VERSION: u32 = 3;
+pub static COMPARE_FIELDS: [Field; 4] = [
+    typed_field("left", Role::Input, FieldType::DataTable),
+    typed_field("right", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+];
+
+static DATA_JOIN_V3: LazyLock<Entry> = LazyLock::new(|| Entry {
+    title: Titles {
+        en: "Compare tables",
+        vi: "So sánh bảng",
+    },
+    aliases: &[
+        "compare",
+        "reconcile",
+        "differences",
+        "match",
+        "đối soát",
+        "so sánh",
+        "chênh lệch",
+    ],
+    ..typed_profile(DATA_JOIN_ID, COMPARE_VERSION, |_| &COMPARE_FIELDS)
+});
+
 static DATA_JOIN_V2: LazyLock<Entry> =
     LazyLock::new(|| typed_profile(DATA_JOIN_ID, TYPED_JOIN_VERSION, |_| &TYPED_JOIN_FIELDS));
 
@@ -862,6 +887,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == DATA_LOOKUP_ID && version == Some(TYPED_TABLE_VERSION) {
         return Ok(&DATA_LOOKUP_V2);
+    }
+    if id == DATA_JOIN_ID && version == Some(COMPARE_VERSION) {
+        return Ok(&DATA_JOIN_V3);
     }
     if id == DATA_JOIN_ID && version == Some(TYPED_JOIN_VERSION) {
         return Ok(&DATA_JOIN_V2);

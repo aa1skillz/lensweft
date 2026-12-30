@@ -336,6 +336,7 @@ pub(super) fn rename_copy(
                 let typed = |action: &CatalogAction| {
                     workflow::typed_table::saved_typed_table(action).is_some()
                         || workflow::typed_join::saved_typed_join(action).is_some()
+                        || workflow::typed_join::saved_compare(action).is_some()
                 };
                 let was_typed = typed(action);
                 // Before the tables: their longer names can end the reading.

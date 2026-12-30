@@ -91,9 +91,15 @@ pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
     if node.id == join::ID {
         let left = variable("left")?;
         let right = variable("right")?;
-        if typed_join::is_typed_join(node.id, node.version) {
-            let join = typed_join::saved_typed_join(node)?;
-            let [from_left, from_right] = join.references();
+        if typed_join::is_typed_join(node.id, node.version)
+            || typed_join::is_compare(node.id, node.version)
+        {
+            let join = typed_join::saved_typed_join(node);
+            let compare = typed_join::saved_compare(node);
+            let [from_left, from_right] = match &compare {
+                Some(step) => step.references(),
+                None => join.as_ref()?.references(),
+            };
             if left == right
                 || from_left.iter().any(|c| &c.table_id != left)
                 || from_right.iter().any(|c| &c.table_id != right)
@@ -228,6 +234,9 @@ pub(in crate::workflow) fn project(
         ),
         group::ID => (group::ID, group::group_v1_fields()?.to_vec()),
         dedup::ID => (dedup::ID, dedup::deduplicate_v1_fields()?.to_vec()),
+        join::ID if typed_join::is_compare(id, version) => {
+            (join::ID, lensweft_catalog::COMPARE_FIELDS.iter().collect())
+        }
         join::ID if typed_join::is_typed_join(id, version) => (
             join::ID,
             lensweft_catalog::TYPED_JOIN_FIELDS.iter().collect(),
@@ -238,6 +247,7 @@ pub(in crate::workflow) fn project(
     if version != 1
         && !typed_table::is_typed_table(id, version)
         && !typed_join::is_typed_join(id, version)
+        && !typed_join::is_compare(id, version)
     {
         return None;
     }
