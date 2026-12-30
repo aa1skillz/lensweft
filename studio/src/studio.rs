@@ -657,6 +657,7 @@ pub struct Studio {
     results: Option<results::Results>,
     /// The view Results shows in place of the flowchart or the steps.
     in_memory_generation: u64,
+    python_trial: bool,
     run_list: Option<run_list::RunList>,
     /// What the user answered before the last run, by the id of the question.
     last_answers: HashMap<Id, (lensweft_editor::Scalar, String)>,
@@ -1108,6 +1109,7 @@ impl Studio {
             fake_web: None,
             results: None,
             in_memory_generation: 0,
+            python_trial: false,
             run_list: None,
             last_answers: HashMap::new(),
             read_file_choices: HashMap::new(),

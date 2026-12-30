@@ -1,4 +1,4 @@
-//! Typed script inputs, source and outputs. Only pure JavaScript has Try.
+//! Typed script inputs, source and outputs. Try requires an explicit request.
 //! Python is saved as data and must never enter the JavaScript preview.
 use super::*;
 use crate::{
@@ -29,9 +29,13 @@ use lensweft_script::{Kind as Made, Problem as Fault};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use view::{Choices, Named, Pick, item_card, problem_line};
 
+#[path = "python_trial.rs"]
+mod python_trial;
+use python_trial::ScriptStage;
+
 pub(super) const PYTHON_STATUS: Msg = Msg::Source(
-    "Python runs from the workflow’s Run command.",
-    "Để chạy Python, hãy dùng lệnh Chạy của quy trình.",
+    "Python requires confirmation before each run.",
+    "Bạn cần xác nhận trước mỗi lần chạy Python.",
 );
 /// The name in the code of the first result of a new step.
 const FIRST_RESULT: &str = "result";
@@ -151,6 +155,7 @@ pub(super) struct Script {
     /// One more input, one more result, the time, Try, the fix.
     focus: [FocusHandle; 5],
     interpreter_focus: Option<FocusHandle>,
+    can_try: bool,
     /// The user pressed Try, and there is no answer yet.
     pub(super) asked: bool,
     /// The settings that the columns of the results belong to.
@@ -277,7 +282,7 @@ impl Script {
         (self.entry.id, self.entry.version)
     }
 
-    pub(super) fn can_try(&self) -> bool {
+    pub(super) fn is_javascript(&self) -> bool {
         self.step() == SCRIPT_STEP
     }
 
@@ -312,6 +317,7 @@ impl Script {
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             interpreter_focus: (language == Language::Python)
                 .then(|| cx.focus_handle().tab_stop(true)),
+            can_try: language == Language::JavaScript,
             asked: false,
             known: None,
             running: None,
@@ -412,7 +418,7 @@ impl Script {
     pub(super) fn side_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let [.., again, fix] = &self.focus;
         let mut stops = vec![self.editor.focus_handle(cx)];
-        if !self.can_try() {
+        if !self.can_try {
             return stops;
         }
         stops.extend([again.clone(), fix.clone()]);
@@ -610,6 +616,7 @@ impl Script {
         let Some((setting, selection, ids)) = self.running.take() else {
             return;
         };
+        let uses_real_data = self.is_javascript();
         let same = self.knows_columns(&setting);
         // A result that got another name during the try keeps its old columns.
         let mut found_all = true;
@@ -621,19 +628,22 @@ impl Script {
             };
             let seen = match value {
                 Value::Table(table) => {
-                    let columns = table.columns().map(|column| column.name.to_string());
-                    let columns: Vec<_> = columns.collect();
-                    let mut rows = self.results.iter_mut();
-                    let row = rows.find(|row| typed(&row.name, cx) == one.name && row.ty == one.ty);
-                    found_all &= row.is_some();
-                    // No rows say nothing about the columns, so what an earlier
-                    // try of the same code found stays.
-                    if let Some(row) = row.filter(|_| !(same && columns.is_empty())) {
-                        // Without them the step takes whatever comes.
-                        row.columns = match columns.len() <= MAX_RESULT_COLUMNS {
-                            true => columns,
-                            false => Vec::new(),
-                        };
+                    if uses_real_data {
+                        let columns = table.columns().map(|column| column.name.to_string());
+                        let columns: Vec<_> = columns.collect();
+                        let mut rows = self.results.iter_mut();
+                        let row =
+                            rows.find(|row| typed(&row.name, cx) == one.name && row.ty == one.ty);
+                        found_all &= row.is_some();
+                        // No rows say nothing about the columns, so what an earlier
+                        // try of the same code found stays.
+                        if let Some(row) = row.filter(|_| !(same && columns.is_empty())) {
+                            // Without them the step takes whatever comes.
+                            row.columns = match columns.len() <= MAX_RESULT_COLUMNS {
+                                true => columns,
+                                false => Vec::new(),
+                            };
+                        }
                     }
                     let count = table.rows().len();
                     let rows = RowsView::new(Arc::new(table), None, locale, window, cx);
@@ -652,7 +662,7 @@ impl Script {
             Some(Fault::Syntax { line, .. } | Fault::Threw { line, .. }) => *line,
             _ => None,
         };
-        if tried.problem.is_none() && found_all {
+        if uses_real_data && tried.problem.is_none() && found_all {
             self.known = Some(setting.clone());
         }
         let problem = tried.problem.map(|problem| {
@@ -666,7 +676,14 @@ impl Script {
                 }
                 _ => None,
             };
-            (crate::script::words(&problem, locale), fix)
+            let words = if self.is_javascript() {
+                crate::script::words(&problem, locale)
+            } else {
+                python_run::Outcome::ScriptError
+                    .detail(Some(&problem), locale)
+                    .expect("script error")
+            };
+            (words, fix)
         });
         // The user may have gone on typing: only the code that ran has this line.
         if let Some(line) = line
@@ -739,6 +756,7 @@ impl Studio {
         let Some(mut script) = Script::new(entry, setting.as_ref(), locale, window, cx) else {
             return;
         };
+        script.can_try |= self.python_available();
         match (setting, saved) {
             (Some(setting), Some(node)) => {
                 for one in setting.inputs {
@@ -951,9 +969,24 @@ impl Studio {
         let script = form.script().expect("the form is for a script");
         // Python with declared outputs can also be valid JavaScript form data.
         // Check the action before building any copy for the pure runner.
-        if !script.can_try() {
+        if !script.is_javascript() {
             return Err(locale.label(PYTHON_STATUS));
         }
+        let stage = self.script_stage(form, cx)?;
+        let (copy, step, outputs, _) = stage.build().ok_or_else(|| locale.label(STALE))?;
+        Ok((
+            StagedWire {
+                revision: copy.editor().document().revision(),
+                bytes: copy.to_bytes().map_err(|_| locale.label(STALE))?,
+            },
+            step,
+            outputs,
+        ))
+    }
+
+    fn script_stage(&self, form: &TableForm, cx: &App) -> Result<ScriptStage, &'static str> {
+        let locale = form.place.locale;
+        let script = form.script().expect("script form");
         let setting = script.config(locale, cx).map_err(|one| one.words)?;
         if let Some(problem) = self.script_input_gone(form) {
             return Err(problem.words);
@@ -980,37 +1013,20 @@ impl Studio {
                 Some(step) => step.node_id.clone(),
                 None => draft.fresh_authored_id("read", revision),
             };
-            let bytes = draft.workflow_draft().to_bytes().ok()?;
-            let Ok(OpenedWorkflow::Editable(mut copy)) = decode_for_run(&bytes) else {
-                return None;
-            };
-            let document = copy.editor().document();
-            let (workflow, revision) = (document.id().clone(), document.revision());
-            let slot = saved.is_none().then(|| {
-                let mut slot = form.place.slot.clone();
-                slot.revision = revision;
-                slot
-            });
-            copy.dispatch(lensweft_editor::Command::WriteStep {
+            Some(ScriptStage {
+                snapshot: draft.workflow_draft().wire_snapshot(),
                 step: script.step(),
-                workflow,
-                revision,
-                slot,
-                node_id: node_id.clone(),
+                slot: saved.is_none().then(|| form.place.slot.clone()),
+                node_id,
                 bindings,
                 variables,
+                ids,
             })
-            .ok()?;
-            let wire = StagedWire {
-                revision: copy.editor().document().revision(),
-                bytes: copy.to_bytes().ok()?,
-            };
-            Some((wire, node_id, ids))
         };
         make().ok_or_else(|| locale.label(STALE))
     }
 
-    /// Run the steps before this one and then the code, once.
+    /// JavaScript previews its producers. Python tries only this step.
     pub(super) fn try_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.table_form_current(window, cx) {
             return;
@@ -1019,13 +1035,20 @@ impl Studio {
             return;
         };
         let Some(script) = form.script() else { return };
-        if !script.can_try() || matches!(form.preview.state, preview::State::Working) {
+        if !script.can_try
+            || self.python_trial
+            || matches!(form.preview.state, preview::State::Working)
+        {
             return;
         }
         let ready = script.config(form.place.locale, cx);
         let ready = ready.and_then(|_| self.script_input_gone(form).map_or(Ok(()), Err));
         if let Err(problem) = ready {
             self.show_form_problem(problem, window, cx);
+            return;
+        }
+        if !script.is_javascript() {
+            self.try_python(window, cx);
             return;
         }
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
@@ -1048,7 +1071,7 @@ impl Studio {
                 if let Some(picker) = &self.picker
                     && let Some(script) = picker.table_form.as_ref().and_then(TableForm::script)
                 {
-                    let next = if script.can_try() {
+                    let next = if script.can_try {
                         &script.focus[3]
                     } else {
                         &picker.cancel
@@ -1505,7 +1528,7 @@ impl Studio {
                 .track_focus(&script.focus[3])
                 .on_click(cx.listener(|studio, _, window, cx| studio.try_script(window, cx)))
         };
-        let (language, rights) = if script.can_try() {
+        let (language, rights) = if script.is_javascript() {
             (
                 "JavaScript",
                 say(
@@ -1566,7 +1589,7 @@ impl Studio {
                     .child(editor),
             )
             .children(wrong.map(|one| problem_line("script-problem", one.words, theme)))
-            .when(script.can_try(), |side| {
+            .when(script.can_try, |side| {
                 side.child(
                     div()
                         .flex()
@@ -1824,6 +1847,9 @@ impl Studio {
                     say("Results", "Kết quả")
                 },
             ))
+            .when(!script.is_javascript(), |answer| {
+                answer.child(line(say("From sample data", "Từ dữ liệu mẫu")))
+            })
             .children(old)
             .children(round)
             .children(problem)

@@ -520,7 +520,7 @@ impl Render for Manager {
         div()
             .absolute()
             .inset_0()
-            .bg(gpui::rgba(0x00000072))
+            .bg(gpui::rgba(crate::style::MODAL_BACKDROP))
             .flex()
             .items_center()
             .justify_center()

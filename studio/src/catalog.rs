@@ -2384,7 +2384,7 @@ impl Entry {
         if self.group == Group::Browser {
             return self.browser_insert();
         }
-        if self.has_script_form() || self.calculates_value() {
+        if self.has_script_form() || self.calculates_value() || self.http_get() {
             return true;
         }
         if self.typed_pure_form() {

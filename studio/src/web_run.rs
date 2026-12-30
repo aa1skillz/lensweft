@@ -1,6 +1,8 @@
 //! The requests disclosed to the user and the host created from that same list.
 use super::*;
-use lensweft_connections::{Connection, SavedConnection};
+use lensweft_connections::Connection;
+#[cfg(test)]
+use lensweft_connections::SavedConnection;
 use lensweft_runtime::runtime_v1::{self, ConfirmedWeb, RunKey, WebNeed, WebProblem, WebRefusal};
 use lensweft_web::WebError;
 

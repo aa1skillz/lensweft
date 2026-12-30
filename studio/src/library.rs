@@ -115,7 +115,7 @@ fn semantic_icon(name: &str) -> Option<Icon> {
         "folder-move" => Icon::MoveFile,
         "folder-new" => Icon::CreateFolder,
         "form" => Icon::RequestInputForm,
-        "globe" => Icon::Globe,
+        "globe" | "network" => Icon::Globe,
         "hash" => Icon::Hash,
         "hourglass" => Icon::Hourglass,
         "info" => Icon::Info,
@@ -1170,6 +1170,8 @@ mod tests {
                 if row.id == crate::catalog::BROWSER_LAUNCH_ID {
                     // The catalog's browser icon uses the bundled web glyph.
                     assert_eq!((entry.icon, path), ("browser", "globe.svg"));
+                } else if row.http_get() {
+                    assert_eq!((entry.icon, path), ("network", "globe.svg"));
                 } else {
                     assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
                 }
@@ -1183,7 +1185,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 105); // 101 insertable and 4 view-only.
+        assert_eq!(checked, 106); // 102 insertable and 4 view-only.
     }
 
     #[test]
@@ -1307,15 +1309,20 @@ mod tests {
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 25),
-                    (Group::Data, 30),
+                    (Group::Data, 31),
                     (Group::Flow, 6),
                     (Group::Clipboard, 2),
                 ]
             );
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.group == Group::Data && entry.http_get())
+            );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                105
+                106
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);

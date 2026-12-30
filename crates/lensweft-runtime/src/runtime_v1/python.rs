@@ -64,6 +64,7 @@ impl PythonLimits {
 /// Local disclosure only. Contains source. Do not persist or log this list.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PythonNeed {
+    pub may_run: bool,
     pub calls: Vec<Id>,
     pub node: Id,
     pub interpreter: PythonInterpreter,
@@ -75,6 +76,61 @@ impl PythonNeed {
     pub fn sends_data(&self) -> bool {
         !self.setting.inputs.is_empty()
     }
+}
+
+/// The mode and target are part of the grant even if two cuts have identical needs.
+#[derive(Clone, Eq, PartialEq)]
+pub enum PythonMode {
+    Whole,
+    UpTo(Id),
+    Try(Id),
+}
+
+impl PythonMode {
+    fn project(&self, whole: &WorkflowDocument) -> Result<Option<WorkflowDocument>, Failure> {
+        match self {
+            Self::Whole => Ok(None),
+            Self::UpTo(id) => whole.up_to(id).map(Some).ok_or(Failure::StaleRevision),
+            Self::Try(id) => whole
+                .action_only(id)
+                .map(Some)
+                .ok_or(Failure::StaleRevision),
+        }
+    }
+
+    pub fn needs(
+        &self,
+        whole: &WorkflowDocument,
+        interpreter: &PythonInterpreter,
+    ) -> Result<Vec<PythonNeed>, Failure> {
+        let projection = self.project(whole)?;
+        python_needs(projection.as_ref().unwrap_or(whole), interpreter)
+    }
+}
+
+/// Fixed examples for a single staged action. Both disclosure and dispatch use these values.
+pub fn python_examples(setting: &ScriptSetting) -> Result<Vec<(String, Data)>, Failure> {
+    use lensweft_editor::Scalar;
+    setting
+        .inputs
+        .iter()
+        .map(|input| {
+            let data = match input.ty {
+                Scalar::Text => Data::Text("Sample".into()),
+                Scalar::Integer => Data::Whole(1),
+                Scalar::Boolean => Data::YesNo(true),
+                Scalar::Date => Data::Date("2027-01-01".into()),
+                Scalar::List => Data::List(vec!["Sample".into()]),
+                Scalar::Json => Data::Json("{}".into()),
+                Scalar::DataTable => Data::Table(script::Table {
+                    columns: vec!["value".into()],
+                    rows: vec![vec![script::Cell::Text("Sample".into())]],
+                }),
+                _ => return Err(Failure::InvalidBinding),
+            };
+            Ok((input.name.clone(), data))
+        })
+        .collect()
 }
 
 /// Walk both arms and expand each call separately. No probing or process start.
@@ -92,7 +148,7 @@ pub fn python_needs(
         count: 0,
         found: vec![],
     };
-    needs.nodes(document.body())?;
+    needs.nodes(document.body(), false)?;
     Ok(needs.found)
 }
 
@@ -105,7 +161,7 @@ struct Needs<'a> {
 }
 
 impl Needs<'_> {
-    fn nodes(&mut self, nodes: &[Node]) -> Result<(), Failure> {
+    fn nodes(&mut self, nodes: &[Node], may_run: bool) -> Result<(), Failure> {
         for node in nodes {
             self.count += 1;
             if self.count > MAX_NODES {
@@ -117,6 +173,7 @@ impl Needs<'_> {
                     action: action @ Action::Catalog(step),
                 } if super::needs_python(action.id(), action.version()) => {
                     self.found.push(PythonNeed {
+                        may_run,
                         node: id.clone(),
                         calls: self.calls.clone(),
                         interpreter: self.interpreter.clone(),
@@ -131,12 +188,12 @@ impl Needs<'_> {
                         .subflow(subflow)
                         .ok_or(Failure::InvalidWorkflow)?;
                     self.calls.push(id.clone());
-                    self.nodes(called.document.body())?;
+                    self.nodes(called.document.body(), may_run)?;
                     self.calls.pop();
                 }
                 node => {
                     for (_, arm) in node.arms() {
-                        self.nodes(arm)?;
+                        self.nodes(arm, true)?;
                     }
                 }
             }
@@ -148,13 +205,18 @@ impl Needs<'_> {
 /// Construct only on explicit agreement to the displayed run, needs and warning.
 /// Consumed by one run. It cannot be cloned, saved, or supplied to a preview.
 pub struct ConfirmedPython {
+    mode: PythonMode,
     run: RunKey,
     needs: Vec<PythonNeed>,
 }
 
 impl ConfirmedPython {
     pub fn after_consent(run: RunKey, needs: Vec<PythonNeed>) -> Self {
-        Self { run, needs }
+        Self::for_mode(run, PythonMode::Whole, needs)
+    }
+
+    pub fn for_mode(run: RunKey, mode: PythonMode, needs: Vec<PythonNeed>) -> Self {
+        Self { run, mode, needs }
     }
 }
 
@@ -205,7 +267,14 @@ pub trait PythonHost {
     ) -> Result<Report, PythonFailure>;
 }
 
+pub struct PythonPart {
+    pub reached: bool,
+    pub rounds: Vec<(Id, usize)>,
+}
+
 pub struct PythonRun {
+    /// Present only for Run up to, just as in PartialRun.
+    pub part: Option<PythonPart>,
     pub report: RunReport,
     /// A refusal or uncertain end is terminal, even inside a Try. Ordinary
     /// script errors use the same report and Results as JavaScript.
@@ -221,31 +290,73 @@ pub fn run_with_python(
     python: &dyn PythonHost,
     deliver: &dyn Fn(StepUpdate),
 ) -> PythonRun {
+    run_python(request, host, PythonMode::Whole, consent, python, deliver)
+}
+
+pub fn run_python(
+    request: Request<'_>,
+    host: Host<'_>,
+    mode: PythonMode,
+    consent: ConfirmedPython,
+    python: &dyn PythonHost,
+    deliver: &dyn Fn(StepUpdate),
+) -> PythonRun {
     let session = Session {
+        mode,
         consent,
         python,
         failure: Cell::new(None),
     };
-    let report = super::run_session(
-        request,
-        host,
-        Some(deliver),
-        &mut super::Extent::Whole { waits: true },
-        Some(&session),
-    );
+    let mut around = Vec::new();
+    let mut extent = match &session.mode {
+        PythonMode::Whole => super::Extent::Whole { waits: true },
+        PythonMode::UpTo(id) | PythonMode::Try(id) => super::Extent::UpTo(id, &mut around),
+    };
+    let report = super::run_session(request, host, Some(deliver), &mut extent, Some(&session));
+    let (report, part) = if let PythonMode::UpTo(id) = &session.mode {
+        let partial = super::PartialRun::new(report, id, &around);
+        (
+            partial.report,
+            Some(PythonPart {
+                reached: partial.reached,
+                rounds: partial.rounds,
+            }),
+        )
+    } else {
+        (report, None)
+    };
     PythonRun {
+        part,
         report,
         failure: session.failure.get(),
     }
 }
 
 pub(super) struct Session<'a> {
+    mode: PythonMode,
     consent: ConfirmedPython,
     python: &'a dyn PythonHost,
     failure: Cell<Option<PythonFailure>>,
 }
 
 impl Session<'_> {
+    pub(super) fn trial(&self) -> bool {
+        matches!(self.mode, PythonMode::Try(_))
+    }
+
+    pub(super) fn projection(
+        &self,
+        whole: &WorkflowDocument,
+    ) -> Result<Option<WorkflowDocument>, Failure> {
+        if self.mode != self.consent.mode {
+            self.failure.set(Some(PythonFailure::Refused));
+            return Err(Failure::NoScripts);
+        }
+        self.mode
+            .project(whole)
+            .inspect_err(|_| self.failure.set(Some(PythonFailure::Refused)))
+    }
+
     pub(super) fn check(
         &self,
         run: &RunKey,

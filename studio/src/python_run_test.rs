@@ -24,8 +24,8 @@ fn id(value: &str) -> Id {
     Id::new(value).unwrap()
 }
 
-fn script_action(code: &str) -> Action {
-    let script = ScriptSetting {
+fn script_setting(code: &str) -> ScriptSetting {
+    ScriptSetting {
         code: code.into(),
         inputs: vec![Given {
             name: "item".into(),
@@ -38,7 +38,10 @@ fn script_action(code: &str) -> Action {
             columns: vec![],
         }],
         seconds: 10,
-    };
+    }
+}
+
+fn script_action(script: ScriptSetting) -> Action {
     Action::catalog(
         PYTHON_STEP.0,
         PYTHON_STEP.1,
@@ -51,6 +54,10 @@ fn script_action(code: &str) -> Action {
 }
 
 fn fixture() -> Draft {
+    fixture_with_script(script_setting(CODE), Scalar::Integer)
+}
+
+fn fixture_with_script(script: ScriptSetting, output: Scalar) -> Draft {
     let workflow = WorkflowDocument::with_variables(
         id("workshop_labels"),
         0,
@@ -69,7 +76,7 @@ fn fixture() -> Draft {
             },
             Node::Action {
                 id: id("count"),
-                action: script_action(CODE),
+                action: script_action(script),
             },
         ],
         vec![
@@ -82,7 +89,7 @@ fn fixture() -> Draft {
             Variable {
                 id: id("character_count"),
                 name: "Character count".into(),
-                ty: Scalar::Integer,
+                ty: output,
                 scope: Scope::Output,
             },
         ],
@@ -100,6 +107,7 @@ fn fixture() -> Draft {
 #[derive(Clone, Copy)]
 enum Answer {
     Success,
+    Table,
     Stop,
     LineError,
     Shortcut,
@@ -159,6 +167,18 @@ impl PythonHost for Fake {
         let _release = self.release.lock().unwrap();
         let outcome = match self.answer {
             Answer::Success => Ok(vec![Data::Whole(5)]),
+            Answer::Table => {
+                let column = match request.script.inputs.as_slice() {
+                    [(_, Data::Text(text))] if text == "Sample" => "example",
+                    [(_, Data::Text(text))] if text == "Paper" => "sku",
+                    _ => panic!("unexpected input to the table fixture"),
+                };
+                Ok(vec![Data::Table(lensweft_script::Table {
+                    columns: vec![column.into()],
+                    rows: vec![vec![lensweft_script::Cell::Text("P-24".into())]],
+                })])
+            }
+
             Answer::Stop => {
                 let limit = Instant::now() + Duration::from_secs(5);
                 while !stopped() {
@@ -293,6 +313,7 @@ fn python_studio_consent_matches_dispatch_and_is_never_saved(app: &mut TestAppCo
         studio.read_with(test, |s, _| assert!(s.last_report().is_none()));
 
         prompt(test);
+        crate::ui::prompt::arm_for_test(test);
         test.simulate_keystrokes("tab enter");
         result(test);
         {
@@ -345,7 +366,9 @@ fn python_studio_rejects_stale_workflow_and_interpreter(app: &mut TestAppContext
             if edit_workflow {
                 let draft = s.document.editable_mut().unwrap();
                 let target = draft.binding_target().unwrap();
-                let Action::Catalog(action) = script_action("output = {'count': 1}") else {
+                let Action::Catalog(action) =
+                    script_action(script_setting("output = {'count': 1}"))
+                else {
                     unreachable!();
                 };
                 assert!(
@@ -357,6 +380,7 @@ fn python_studio_rejects_stale_workflow_and_interpreter(app: &mut TestAppContext
                 s.python_choice.selected.as_mut().unwrap().file_id = [8; 24];
             }
         });
+        crate::ui::prompt::arm_for_test(test);
         test.simulate_keystrokes("tab enter");
         draw(test);
         assert!(host.started.lock().unwrap().is_empty());
@@ -368,8 +392,19 @@ fn python_studio_rejects_stale_workflow_and_interpreter(app: &mut TestAppContext
         s.run_as(Reach::UpTo(id("count")), None, w, cx);
     });
     draw(test);
-    assert!(test.debug_bounds("prompt-card").is_none());
+    assert!(test.debug_bounds("prompt-card").is_some());
+    test.update(|w, _| {
+        assert!(
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains("Run up to this step")
+        )
+    });
     assert!(host.started.lock().unwrap().is_empty());
+    crate::ui::prompt::arm_for_test(test);
+    test.simulate_keystrokes("tab enter");
+    result(test);
+    assert_eq!(host.started.lock().unwrap().len(), 1);
 }
 
 #[gpui::test]
@@ -382,6 +417,7 @@ fn python_studio_stop_line_error_and_uncertain_have_distinct_results(app: &mut T
         });
         draw(test);
         prompt(test);
+        crate::ui::prompt::arm_for_test(test);
         test.simulate_keystrokes("tab enter");
         if matches!(answer, Answer::Stop) {
             wait_for(test, |_| !host.started.lock().unwrap().is_empty());
@@ -409,7 +445,9 @@ fn python_studio_stop_line_error_and_uncertain_have_distinct_results(app: &mut T
                             .contains(Locale::En.label(python_run::UNCERTAIN))
                     );
                 }
-                Answer::Success | Answer::Shortcut | Answer::Crash => unreachable!(),
+                Answer::Success | Answer::Table | Answer::Shortcut | Answer::Crash => {
+                    unreachable!()
+                }
             }
         });
         assert_eq!(host.started.lock().unwrap().len(), 1);
@@ -427,6 +465,7 @@ fn python_studio_logs_one_localized_launch_refusal(app: &mut TestAppContext) {
         studio.update_in(test, |s, w, cx| configure(s, &host, locale, false, w, cx));
         draw(test);
         prompt(test);
+        crate::ui::prompt::arm_for_test(test);
         test.simulate_keystrokes("tab enter");
         result(test);
         test.update(|w, cx| {
@@ -556,6 +595,7 @@ fn leave_before_report(app: &mut TestAppContext, answer: Answer) {
     });
     draw(test);
     prompt(test);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     wait_for(test, |_| !host.started.lock().unwrap().is_empty());
     test.simulate_keystrokes("shift-f5");
@@ -603,6 +643,7 @@ fn python_history_is_on_disk_before_window_close(app: &mut TestAppContext) {
     });
     draw(test);
     prompt(test);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     wait_for(test, |_| !host.started.lock().unwrap().is_empty());
     let before = Instant::now();
@@ -643,6 +684,7 @@ fn held_report(app: &mut TestAppContext, answer: Answer) {
         s.run_and_hold(w, c);
     });
     draw(test);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     wait_for(test, |_| !host.started.lock().unwrap().is_empty());
     wait_for(test, |test| {
@@ -667,6 +709,153 @@ fn held_report(app: &mut TestAppContext, answer: Answer) {
     });
 }
 
+fn press(test: &mut VisualTestContext, name: &'static str) {
+    let button = test
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    test.simulate_click(button.center(), Modifiers::default());
+    for _ in 0..3 {
+        draw(test);
+        test.update(|w, c| w.simulate_next_frame(c));
+    }
+}
+
+fn open_trial(studio: &Entity<Studio>, test: &mut VisualTestContext, host: &Arc<Fake>) {
+    studio.update_in(test, |s, w, c| configure(s, host, Locale::En, false, w, c));
+    draw(test);
+    press(test, "saved-script-edit");
+    assert!(host.started.lock().unwrap().is_empty());
+    press(test, "script-try");
+    assert!(test.debug_bounds("prompt-card").is_some());
+}
+
+#[gpui::test]
+fn python_try_discloses_samples_and_needs_fresh_consent(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Success);
+    open_trial(&studio, test, &host);
+    let before = studio.read_with(test, |s, _| s.document.editable().unwrap().workflow_bytes());
+    test.update(|w, _| {
+        let tree = w.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Try only this step"));
+        assert!(tree.contains("item ← \\\"Sample\\\""));
+        assert!(tree.contains(PYTHON_NOTICE_EN));
+    });
+    press(test, "prompt-answer-0");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    assert!(host.started.lock().unwrap().is_empty());
+    for generation in 1..=2 {
+        press(test, "script-try");
+        crate::ui::prompt::arm_for_test(test);
+        press(test, "prompt-answer-1");
+        assert!(test.debug_bounds("prompt-card").is_none());
+        studio.read_with(test, |s, _| {
+            assert_eq!(
+                s.in_memory_generation, generation as u64,
+                "a confirmed trial starts"
+            )
+        });
+        wait_for(test, |test| {
+            test.debug_bounds("script-answer").is_some()
+                && host.started.lock().unwrap().len() == generation
+        });
+        let calls = host.started.lock().unwrap();
+        let call = &calls[generation - 1];
+        assert_eq!(call.generation, generation as u64);
+        assert_eq!(call.code, CODE);
+        assert_eq!(call.inputs, [("item".into(), Data::Text("Sample".into()))]);
+    }
+    studio.read_with(test, |s, _| {
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), before)
+    });
+}
+
+#[gpui::test]
+fn python_try_apply_preserves_the_real_table_schema(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    for (locale, sample_label) in [
+        (Locale::En, "From sample data"),
+        (Locale::Vi, "Từ dữ liệu mẫu"),
+    ] {
+        let host = Fake::new(Answer::Table);
+        studio.update_in(test, |s, w, c| {
+            configure(s, &host, locale, false, w, c);
+            let mut script = script_setting(
+                "column = 'example' if input['item'] == 'Sample' else 'sku'\noutput = {'count': {'columns': [column], 'rows': [['P-24']]}}",
+            );
+            script.results[0].ty = Scalar::DataTable;
+            script.results[0].columns = vec!["sku".into()];
+            let draft = fixture_with_script(script, Scalar::DataTable);
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            w.focus(&s.focus, c);
+        });
+        draw(test);
+        press(test, "saved-script-edit");
+        press(test, "script-try");
+        crate::ui::prompt::arm_for_test(test);
+        press(test, "prompt-answer-1");
+        wait_for(test, |test| test.debug_bounds("script-answer").is_some());
+        test.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains(sample_label));
+            assert!(tree.contains("example"));
+        });
+        press(test, "table-form-apply");
+        studio.read_with(test, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = &draft.document().body()[1]
+            else {
+                panic!("saved Python step");
+            };
+            let saved =
+                lensweft_editor::script::script_step_for(PYTHON_STEP, node.bindings()).unwrap();
+            assert_eq!(saved.results[0].columns, ["sku"]);
+        });
+        studio.update_in(test, |s, w, c| s.run_as(Reach::All, None, w, c));
+        wait_for(test, |test| test.debug_bounds("prompt-card").is_some());
+        crate::ui::prompt::arm_for_test(test);
+        test.simulate_keystrokes("tab enter");
+        result(test);
+        studio.read_with(test, |s, _| {
+            let report = s.last_report().unwrap();
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            let Some((_, Value::Table(table))) = report.outputs.first() else {
+                panic!("real Python table output");
+            };
+            assert_eq!(table.columns().next().unwrap().name, "sku");
+        });
+    }
+}
+
+#[gpui::test]
+fn python_try_stop_keeps_late_uncertain(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Uncertain);
+    let hold = host.release.lock().unwrap();
+    open_trial(&studio, test, &host);
+    crate::ui::prompt::arm_for_test(test);
+    press(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    studio.read_with(test, |s, _| {
+        assert!(s.in_memory_generation > 0, "a confirmed trial starts")
+    });
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    press(test, "table-form-rows-stop");
+    drop(hold);
+    wait_for(test, |test| {
+        test.update(|w, _| {
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains(Locale::En.label(python_run::UNCERTAIN))
+        })
+    });
+    assert_eq!(host.started.lock().unwrap().len(), 1);
+}
+
 #[gpui::test]
 fn python_history_stop_after_success_keeps_results_and_list_in_sync(app: &mut TestAppContext) {
     use crate::run_log::{End, Keeper};
@@ -681,9 +870,18 @@ fn python_history_stop_after_success_keeps_results_and_list_in_sync(app: &mut Te
     draw(test);
     studio.update_in(test, |s, w, c| s.run_and_hold(w, c));
     draw(test);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     wait_for(test, |test| {
         studio.read_with(test, |s, _| s.terminal_sent())
+    });
+    studio.update(test, |s, _| {
+        s.hold_answer(run_results::SentInput::capture(
+            id("answer"),
+            "Answer",
+            "Text",
+            "Paper",
+        ))
     });
     test.simulate_keystrokes("shift-f5");
     draw(test);
@@ -692,6 +890,7 @@ fn python_history_stop_after_success_keeps_results_and_list_in_sync(app: &mut Te
     studio.read_with(test, |s, _| {
         assert!(s.results.as_ref().unwrap().status() == ExecutionStatus::Succeeded);
         assert_eq!(s.last_report().unwrap().outputs.len(), 1);
+        assert_eq!(s.last_answer(&id("answer")), Some("Paper"));
     });
     assert!(log.flush(Duration::from_secs(3)));
     assert!(matches!(log.snapshot().runs.as_slice(), [run] if run.end == End::Finished));
@@ -710,6 +909,7 @@ fn python_history_write_failure_warns_without_blocking_dispatch(app: &mut TestAp
     });
     draw(test);
     prompt(test);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     result(test);
     assert_eq!(host.started.lock().unwrap().len(), 1);
@@ -720,4 +920,45 @@ fn python_history_write_failure_warns_without_blocking_dispatch(app: &mut TestAp
                 .contains(Locale::Vi.label(python_run::UNSAVED))
         )
     });
+}
+
+#[gpui::test]
+fn python_try_refuses_a_changed_interpreter_before_dispatch(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Success);
+    open_trial(&studio, test, &host);
+    studio.update(test, |s, _| {
+        s.python_choice.selected.as_mut().unwrap().file_id = [9; 24]
+    });
+    crate::ui::prompt::arm_for_test(test);
+    press(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    draw(test);
+    assert!(host.started.lock().unwrap().is_empty());
+    test.update(|w, _| {
+        assert!(
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains(Locale::En.label(python_run::CHANGED))
+        )
+    });
+}
+
+#[gpui::test]
+fn python_try_stop_reaches_the_bound_host(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Stop);
+    open_trial(&studio, test, &host);
+    crate::ui::prompt::arm_for_test(test);
+    press(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    studio.read_with(test, |s, _| {
+        assert!(s.in_memory_generation > 0, "a confirmed trial starts")
+    });
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    press(test, "table-form-rows-stop");
+    wait_for(test, |test| {
+        test.debug_bounds("table-form-stopped").is_some()
+    });
+    assert_eq!(host.started.lock().unwrap().len(), 1);
 }

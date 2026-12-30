@@ -330,6 +330,7 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
         test.simulate_keystrokes("ctrl-f5");
         web_draw(test);
         assert!(test.debug_bounds("prompt-card").is_some());
+        crate::ui::prompt::arm_for_test(test);
         test.simulate_keystrokes("tab enter");
         web_wait(test, |test| {
             test.debug_bounds("run-results-status").is_some()
@@ -399,6 +400,7 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
                 .unwrap()
         );
     });
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     web_draw(test);
     assert!(requests().is_empty());
@@ -416,6 +418,7 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
     });
     web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
     assert!(requests().is_empty());
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     web_wait(test, |test| {
         test.debug_bounds("run-results-status").is_some()
@@ -438,6 +441,7 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
     web_draw(test);
     test.simulate_keystrokes("ctrl-f5");
     web_draw(test);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     web_wait(test, |_| !requests().is_empty());
     assert!(test.debug_bounds("web-stop-notice").is_some());
@@ -566,8 +570,11 @@ fn web_studio_discloses_request_bound_through_a_loop_call(app: &mut TestAppConte
 #[gpui::test]
 fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
     use lensweft_editor::script::PYTHON_STEP;
+    use lensweft_script::Data;
     use runtime_v1::{PythonDispatch, PythonFailure, PythonHost, PythonInterpreter};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static GETS: AtomicUsize = AtomicUsize::new(0);
 
     struct Python(PythonInterpreter, AtomicUsize);
     impl PythonHost for Python {
@@ -577,12 +584,16 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
 
         fn execute(
             &self,
-            _: PythonDispatch<'_>,
+            dispatch: PythonDispatch<'_>,
             _: &dyn Fn() -> bool,
         ) -> Result<lensweft_script::Report, PythonFailure> {
             self.1.fetch_add(1, Ordering::Relaxed);
+            let [(name, Data::Text(body))] = dispatch.script.inputs.as_slice() else {
+                panic!("Python should receive a response");
+            };
+            assert_eq!(name, "body");
             Ok(lensweft_script::Report {
-                outcome: Ok(vec![]),
+                outcome: Ok(vec![Data::Text(body.clone())]),
                 logs: vec![],
                 logs_cut: false,
             })
@@ -595,6 +606,7 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
         _: Limits,
         _: &dyn Fn() -> bool,
     ) -> Result<WireAnswer<'a>, WebError> {
+        GETS.fetch_add(1, Ordering::Relaxed);
         Ok(WireAnswer::new(
             Answer {
                 status: 200,
@@ -615,9 +627,17 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
         AtomicUsize::new(0),
     ));
     let script = ScriptSetting {
-        code: "output = {}".into(),
-        inputs: vec![],
-        results: vec![],
+        code: "output = {'echo': input['body']}".into(),
+        inputs: vec![Given {
+            name: "body".into(),
+            variable: web_id("response"),
+            ty: Scalar::Text,
+        }],
+        results: vec![Returned {
+            name: "echo".into(),
+            ty: Scalar::Text,
+            columns: vec![],
+        }],
         seconds: 10,
     };
     let workflow = WorkflowDocument::with_variables(
@@ -640,24 +660,34 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
                     PYTHON_STEP.1,
                     Bindings {
                         inputs: [("script".into(), Input::Json(script.setting().unwrap()))].into(),
-                        ..Bindings::default()
+                        outputs: [("echo".into(), web_id("reply"))].into(),
                     },
                 )
                 .unwrap(),
             },
         ],
-        vec![Variable {
-            id: web_id("response"),
-            name: "Response".into(),
-            scope: Scope::Output,
-            ty: Scalar::Text,
-        }],
+        vec![
+            Variable {
+                id: web_id("response"),
+                name: "Response".into(),
+                scope: Scope::Local,
+                ty: Scalar::Text,
+            },
+            Variable {
+                id: web_id("reply"),
+                name: "Reply".into(),
+                scope: Scope::Output,
+                ty: Scalar::Text,
+            },
+        ],
     )
     .unwrap();
-    let draft = Draft::new(WorkflowDraft::new(
+    let mut draft = Draft::new(WorkflowDraft::new(
         "Read and process",
         EditorSession::new(workflow),
     ));
+    draft.view = View::Steps;
+    draft.selected = Some(web_id("python"));
     app.update(|cx| {
         crate::ui::init_studio_kit(cx);
         crate::ui::prompt::install(cx);
@@ -678,20 +708,49 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
         w.focus(&s.focus, cx);
     });
     web_draw(test);
-    test.simulate_keystrokes("ctrl-f5");
+    let click = |test: &mut VisualTestContext, selector| {
+        let bounds = test
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        test.simulate_click(bounds.center(), Modifiers::default());
+        web_draw(test);
+    };
+    click(test, "saved-script-edit");
+    click(test, "script-try");
+    web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
+    test.update(|w, _| {
+        let tree = w.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Try only this step"));
+        assert!(!tree.contains(WEB_SERVER));
+    });
+    crate::ui::prompt::arm_for_test(test);
+    test.simulate_keystrokes("tab enter");
+    web_wait(test, |test| test.debug_bounds("script-answer").is_some());
+    assert_eq!(GETS.load(Ordering::Relaxed), 0);
+    assert_eq!(python.1.load(Ordering::Relaxed), 1);
+
+    studio.update_in(test, |s, w, c| {
+        s.close_picker(w, c);
+        s.run_as(Reach::UpTo(web_id("python")), None, w, c);
+    });
     web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
     test.update(|w, _| {
         let tree = w.debug_a11y_tree_json().unwrap();
         assert!(tree.contains("Allow Python and web requests?"));
         assert!(tree.contains(WEB_SERVER));
         assert!(tree.contains("python.exe"));
+        assert!(tree.contains("Run up to this step"));
     });
-    assert_eq!(python.1.load(Ordering::Relaxed), 0);
+    assert_eq!(GETS.load(Ordering::Relaxed), 0);
+    assert_eq!(python.1.load(Ordering::Relaxed), 1);
+    crate::ui::prompt::arm_for_test(test);
     test.simulate_keystrokes("tab enter");
     web_wait(test, |test| {
         test.debug_bounds("run-results-status").is_some()
     });
-    assert_eq!(python.1.load(Ordering::Relaxed), 1);
+    assert_eq!(GETS.load(Ordering::Relaxed), 1);
+    assert_eq!(python.1.load(Ordering::Relaxed), 2);
+    assert!(test.debug_bounds("prompt-card").is_none());
     studio.read_with(test, |s, _| {
         let report = s.last_report().unwrap();
         assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
@@ -699,7 +758,7 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
             report
                 .outputs
                 .iter()
-                .any(|(id, value)| id.as_str() == "response"
+                .any(|(id, value)| id.as_str() == "reply"
                     && matches!(value, Value::Text(text) if text == WEB_OUTPUT))
         );
     });
