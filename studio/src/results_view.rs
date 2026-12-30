@@ -15,6 +15,7 @@ pub(in crate::studio) const ITEM: f32 = 44.;
 const COMPACT_ITEM: f32 = 28.;
 const GRID_INSET: f32 = metrics::SPACE_16;
 const GRID_BORDER: f32 = 1.;
+const WIDE_STEPS: f32 = 900.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
     let word = match (locale, total) {
@@ -1568,7 +1569,7 @@ impl Studio {
                     .when(side_by_side, |list| {
                         list.flex_none()
                             .h_full()
-                            .w(px(if width >= WIDE { 420. } else { 260. }))
+                            .w(px(if width >= WIDE_STEPS { 420. } else { 260. }))
                             .border_r_1()
                     })
                     .child(list),
