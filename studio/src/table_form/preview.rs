@@ -29,7 +29,10 @@ use lensweft_wait::{Deadline, StopSignal, WaitError};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use waiting::Stage;
@@ -171,6 +174,7 @@ pub(super) struct Preview {
     own: Rc<()>,
     window: AnyWindowHandle,
     stop: StopSignal,
+    cancel_match: Arc<AtomicBool>,
     /// When the work on the rows began, as long as it goes on.
     pub(super) since: Option<Instant>,
     /// The files are read, and not only this step run again.
@@ -192,6 +196,7 @@ pub(super) struct Preview {
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        self.cancel_match.store(true, Ordering::Relaxed);
         self.stop.stop();
     }
 }
@@ -239,6 +244,7 @@ struct Made {
 enum Ending {
     Made(Made),
     Guessed(Option<pairs::Found>),
+    Incomplete(&'static str),
     Tried(script::Tried),
     NotReached,
     /// Why, and whether it was this step that stopped.
@@ -399,6 +405,7 @@ impl Preview {
             own: Rc::new(()),
             window: window.window_handle(),
             stop: StopSignal::default(),
+            cancel_match: Arc::default(),
             since: None,
             reads: true,
             script: false,
@@ -420,6 +427,7 @@ impl Preview {
 
     /// The user does not want to wait.
     pub(super) fn halt(&mut self) {
+        self.cancel_match.store(true, Ordering::Relaxed);
         self.stop.stop();
         self.left = self.files.iter().flat_map(Files::opening).collect();
         let words = if self.script {
@@ -525,10 +533,13 @@ impl Kind {
                 let every = rows.table.every_row().ok_or_else(|| say(NO_ROWS))?;
                 Ok(vec![Config::Table(every)])
             }
-            Self::Join(join) if join.comparison.is_some() => self
-                .config(locale, cx)
-                .map(|config| vec![config])
-                .map_err(|problem| problem.words),
+            Self::Join(join) if join.comparison.is_some() => match self.config(locale, cx) {
+                Ok(config) => Ok(vec![config]),
+                Err(problem) => join
+                    .compare_probe()
+                    .map(|p| vec![Config::Compare(p)])
+                    .ok_or(problem.words),
+            },
             Self::Join(join) if join.guesses() => join
                 .probe()
                 .map(|probe| vec![Config::Join(probe)])
@@ -1143,6 +1154,7 @@ impl Studio {
                 return;
             }
         }
+        form.reset_match();
         let preview = &mut form.preview;
         preview.duplicate = None;
         // What is there belongs to the settings before.
@@ -1173,6 +1185,7 @@ impl Studio {
             return;
         }
         let visit = Rc::new(());
+        form.reset_match();
         form.preview.visit = visit.clone();
         form.preview.stop.stop();
         self.preview_begins(false, cx);
@@ -1197,6 +1210,7 @@ impl Studio {
             return;
         }
         let locale = form.place.locale;
+        self.match_from_run(cx);
         self.name_read_table(window, cx);
         let form = self.table_form().expect("the same form");
         let script = form.script().is_some();
@@ -1278,6 +1292,11 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
+        let comparison = form.compare_sources();
+        let incomplete = comparison
+            .as_ref()
+            .and_then(|_| form.kind.config(locale, cx).err().map(|p| p.words));
+        let cancel = form.preview.cancel_match.clone();
         let rules = form.filter().map(Filter::readings).unwrap_or_default();
         let guess = form.join().filter(|join| join.guesses());
         let guess = guess.map(|join| join.sources().map(Id::clone));
@@ -1368,13 +1387,31 @@ impl Studio {
             #[cfg(test)]
             hold.await;
             let ending = job.run(&mut kept);
-            (ending, kept)
+            let advice = comparison.and_then(|ids| {
+                if !matches!(
+                    ending,
+                    Ending::Made(_)
+                        | Ending::Duplicate(..)
+                        | Ending::CompareColumn(..)
+                        | Ending::Failed(_, true)
+                ) {
+                    return None;
+                }
+                let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.table(id)) else {
+                    return None;
+                };
+                matching::suggest([left, right], locale, &cancel)
+            });
+            // A probe exists only to read the two inputs, never to show a
+            // result or a duplicate-key error from invented settings.
+            let ending = incomplete.map_or(ending, Ending::Incomplete);
+            (ending, kept, advice)
         });
         let (visit, own) = (visit.clone(), preview.own.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let (ending, kept) = work.await;
+            let (ending, kept, advice) = work.await;
             let _ = this.update_in(cx, |studio, window, cx| {
-                studio.show_preview((&own, &visit), ending, kept, window, cx);
+                studio.show_preview((&own, &visit), (ending, advice), kept, window, cx);
             });
         })
         .detach();
@@ -1446,7 +1483,7 @@ impl Studio {
     fn show_preview(
         &mut self,
         (own, visit): (&Rc<()>, &Rc<()>),
-        ending: Ending,
+        (ending, advice): (Ending, Option<matching::Advice>),
         kept: StepPreview,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1471,6 +1508,12 @@ impl Studio {
             let newest = preview.visit.clone();
             self.make_preview(&newest, window, cx);
             return;
+        }
+        if let Kind::Join(join) = &mut form.kind
+            && let Some(compare) = &mut join.comparison
+        {
+            preview.cancel_match.store(true, Ordering::Relaxed);
+            compare.advice = advice.map(Rc::new);
         }
         if let Ending::Guessed(found) = ending {
             if let Some(join) = form.join_mut() {
@@ -1513,6 +1556,7 @@ impl Studio {
                 (State::Stopped(TOO_LONG), None)
             }
             Ending::NotReached => (none(NOT_REACHED), None),
+            Ending::Incomplete(words) => (State::None(words.into()), None),
             Ending::Duplicate(right, key) => {
                 let side = usize::from(right);
                 let key = run_results::quoted_key(&key);
@@ -1581,5 +1625,70 @@ impl Studio {
             window.focus(&focus, cx);
         }
         cx.notify();
+    }
+}
+
+impl TableForm {
+    fn compare_sources(&self) -> Option<[Id; 2]> {
+        let join = self.join()?;
+        join.comparison.as_ref()?;
+        Some(join.sources().map(Id::clone))
+    }
+
+    fn reset_match(&mut self) {
+        if let Some(compare) = self.join_mut().and_then(|join| join.comparison.as_mut()) {
+            compare.advice = None;
+            self.preview.cancel_match.store(true, Ordering::Relaxed);
+            self.preview.cancel_match = Arc::default();
+        }
+    }
+}
+
+impl Studio {
+    // A current run can supply evidence even while the preview is waiting
+    // for a file. Once the user picks a file, only that preview may answer.
+    fn match_from_run(&self, cx: &mut Context<Self>) {
+        let Some(form) = self.table_form() else {
+            return;
+        };
+        let Some(ids) = form.compare_sources() else {
+            return;
+        };
+        if form.preview.selection != 0 || self.last_run_is_old() {
+            return;
+        }
+        let Some((report, identity)) = self.last_run() else {
+            return;
+        };
+        let locale = form.place.locale;
+        let token = form.preview.cancel_match.clone();
+        let cancel = token.clone();
+        let work = cx.background_spawn(async move {
+            matching::finished(&report, ids.each_ref(), locale, &cancel)
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(advice) = work.await else { return };
+            let _ = this.update(cx, |studio, cx| {
+                if token.load(Ordering::Relaxed)
+                    || studio.last_run_is_old()
+                    || studio
+                        .last_run()
+                        .is_none_or(|(_, current)| current != identity)
+                {
+                    return;
+                }
+                let Some(form) = studio.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
+                    return;
+                };
+                if !Arc::ptr_eq(&token, &form.preview.cancel_match) || form.preview.selection != 0 {
+                    return;
+                }
+                if let Some(compare) = form.join_mut().and_then(|join| join.comparison.as_mut()) {
+                    compare.advice = Some(Rc::new(advice));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

@@ -1080,3 +1080,114 @@ fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
         assert_eq!(draft.editor().undo_depth(), depth + 1);
     });
 }
+
+#[gpui::test]
+fn match_suggest_key_rule_values_and_undo(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::typed_join::{JoinCompare, saved_compare};
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1280., 720.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        [
+            "Order,Cost\nA,10\nB,12\nC,10\n",
+            "Reference,Amount\nA,10\nb,13\nC,10\n",
+        ],
+    );
+    let before = bytes(&studio, cx);
+    wait_for_comparison(cx, "Match by Order = Reference");
+    assert!(says(cx, "2 of 3 rows match"));
+    assert!(says(cx, "Ignore case"));
+    assert!(cx.debug_bounds("match-use-key").is_some());
+    assert_eq!(bytes(&studio, cx), before);
+    // Focus starts on the first source. The second, key and rule follow.
+    keys(cx, "tab tab tab");
+    let key = gpui::Keystroke::parse("space").unwrap();
+    keys(cx, "space");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: key });
+    settle(cx);
+    wait_for_comparison(cx, "3 same");
+    assert_eq!(bytes(&studio, cx), before);
+    assert!(says(cx, "Compare 1 column"));
+    presses::press(cx, "match-use-values");
+    wait_for_comparison(cx, "2 same · 1 different");
+    assert_eq!(bytes(&studio, cx), before);
+    click(cx, "table-form-apply");
+    studio.read_with(cx, |s, _| {
+        let Node::Action {
+            action: Action::Catalog(step),
+            ..
+        } = &s.document.editable().unwrap().document().body()[2]
+        else {
+            panic!()
+        };
+        let compare = saved_compare(step).unwrap();
+        assert!(matches!(
+            compare.pairs[0].compare,
+            JoinCompare::Text {
+                ignore_case: true,
+                ignore_spaces: false
+            }
+        ));
+        assert!(matches!(
+            compare.values[0].compare,
+            JoinCompare::Number { .. }
+        ));
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .document()
+            .body()
+            .len()),
+        2
+    );
+}
+
+#[gpui::test]
+fn match_suggest_number_cancel_and_late_preview(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        ["Order\n001\n002\n", "Code\n1\n2\n"],
+    );
+    let before = bytes(&studio, cx);
+    wait_for_comparison(cx, "Compare as numbers");
+    assert!(says(cx, "001 = 1"));
+    assert!(cx.debug_bounds("match-use-key").is_none());
+    presses::press(cx, "match-use-rule");
+    keys(cx, "escape");
+    for _ in 0..3 {
+        comparison_pause(cx);
+    }
+    assert!(cx.debug_bounds("match-use-rule").is_none());
+    assert_eq!(bytes(&studio, cx), before);
+}
+
+#[gpui::test]
+fn match_suggest_keeps_new_sources_when_an_old_preview_returns(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        ["Order\nX\nY\n", "Code\nX\nY\n"],
+    );
+    wait_for_comparison(cx, "Match by Order = Code");
+    presses::choose(&studio, cx, table_form::Open::Source(0), 1);
+    wait_for_comparison(cx, "Match by Code = Order");
+    assert!(!says(cx, "Match by Order = Code"));
+    presses::press(cx, "match-use-key");
+    wait_for_comparison(cx, "2 same");
+}

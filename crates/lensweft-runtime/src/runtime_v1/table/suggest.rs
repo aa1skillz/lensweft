@@ -593,3 +593,30 @@ pub fn suggest(
         values,
     })
 }
+
+/// Reuse only complete text from a finished run's retained prefix. A clipped
+/// cell or heading could turn two distinct keys into the same text.
+pub fn retained_sample(rows: &crate::runtime_v1::StepRows) -> Option<DataTable> {
+    let width = rows.columns.len();
+    if rows.columns.iter().any(|c| c.cut)
+        || rows
+            .rows
+            .iter()
+            .any(|r| r.len() != width || r.iter().any(|c| c.cut))
+    {
+        return None;
+    }
+    Some(DataTable {
+        columns: rows.columns.iter().map(|c| c.text.clone()).collect(),
+        kinds: vec![Scalar::Text; width],
+        rows: rows
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| crate::csv::Row {
+                line: i + 1,
+                cells: row.iter().map(|c| c.text.clone()).collect(),
+            })
+            .collect(),
+    })
+}
