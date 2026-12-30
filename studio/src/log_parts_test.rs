@@ -304,7 +304,6 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
         cx,
         "properties-scroll",
         &[
-            "log-edit-heading",
             "log-chip-0",
             "log-chip-1",
             "log-chip-2",
@@ -313,6 +312,9 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
             "apply-message",
         ],
     );
+    // The head says which step it is, and does not scroll away.
+    let head = cx.debug_bounds("properties-head").unwrap();
+    assert!(head.bottom() <= cx.debug_bounds("properties-scroll").unwrap().top());
     assert!(cx.debug_bounds("log-choice-2").is_some());
     click(cx, "log-choice-2");
     cx.simulate_keystrokes("enter");

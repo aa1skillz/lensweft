@@ -312,7 +312,7 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
     cx.simulate_resize(size(px(640.), px(430.)));
     let before = snapshot(&studio, cx);
     open_live_insert_for_footer_witness(cx, "a e x c e l . r e a d");
-    cx.simulate_keystrokes("shift-tab shift-tab enter");
+    cx.simulate_keystrokes("shift-tab enter");
     let assert_row = |cx: &mut VisualTestContext, index: usize, control: usize, expected: &str| {
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();

@@ -820,8 +820,9 @@ mod r4_closed_panel_tests {
             .toggle_panel(Side::Left, 1288, 712)
             .toggle_panel(Side::Right, 1288, 712);
         let solved = closed.solve_r4(1288, 712);
-        assert_eq!(solved.canvas.x, solved.rail + m::GUTTER);
-        assert_eq!(solved.canvas.w, 1288 - solved.rail - 2 * m::GUTTER);
+        // Up to the edges of the window, without a strip beside it.
+        assert_eq!(solved.canvas.x, solved.rail);
+        assert_eq!(solved.canvas.w, 1288 - solved.rail);
         assert_eq!(
             solved.canvas.w - opened.canvas.w,
             opened.panel(Side::Left).size + opened.panel(Side::Right).size + 2 * m::GUTTER
@@ -829,7 +830,7 @@ mod r4_closed_panel_tests {
         let focused = closed.toggle_focus().solve_r4(1288, 712);
         assert_eq!(focused.canvas.w, 1288);
         let compact = state.solve_r4(352, 320);
-        assert_eq!(compact.canvas.w, 352 - compact.rail - 2 * m::GUTTER);
+        assert_eq!(compact.canvas.w, 352 - compact.rail);
     }
 
     #[test]

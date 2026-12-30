@@ -100,8 +100,7 @@ fn opening_bottom_overview_keeps_a_previously_visible_step_in_view(cx: &mut Test
             studio.update_in(test, |s, w, c| {
                 let shell = s.measure_shell(w, c.text_scale_factor());
                 let (width, height) = shell.graph_viewport();
-                assert!(shell.controls_stand());
-                assert!(width <= BESIDE_COLUMN_MAX && height > BOTTOM_STRIP_HEIGHT);
+                assert!(width <= BOTTOM_MAX_CANVAS && height > BOTTOM_STRIP_HEIGHT);
                 let viewport = s.flow_bounds().unwrap();
                 let bounds = s.canvas_controls.borrow()[&card].bounds.get();
                 let offset = s.scroll.offset();

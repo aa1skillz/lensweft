@@ -7,6 +7,8 @@ pub(super) const LEAST: f32 = 168.;
 pub(super) struct Sheet {
     /// Results are open below the workflow. Closed, their line stays.
     pub(super) results: bool,
+    /// While a run goes on, the list of its steps is open there.
+    pub(super) run_steps: bool,
     /// Escape already closed the full table on this key press.
     pub(super) table_escape_down: bool,
     /// Counts what that key sent since, so that a late end is not taken for one.
@@ -36,6 +38,7 @@ impl Sheet {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             results: false,
+            run_steps: false,
             table_escape_down: false,
             table_escape_sent: 0,
             table_escape_was_up: false,

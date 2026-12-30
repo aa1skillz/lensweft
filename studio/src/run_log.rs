@@ -315,6 +315,19 @@ impl RunLog {
         snapshot
     }
 
+    /// Whether one of the runs is like this, without a copy of them all.
+    pub(crate) fn has(&self, like: impl Fn(&Run) -> bool) -> bool {
+        let now = millis(SystemTime::now());
+        let shared = hold(&self.shared);
+        shared.runs.iter().any(|run| run.kept(now) && like(run))
+    }
+
+    /// The file was read, or it is known why it cannot be.
+    pub(crate) fn was_read(&self) -> bool {
+        let shared = hold(&self.shared);
+        shared.recording.is_some() || shared.problem.is_some()
+    }
+
     /// For the end of the application, which ends the writing thread too: waits,
     /// no longer than `limit`, until everything handed over is on disk, and
     /// tries again while another reader or window is in the way.

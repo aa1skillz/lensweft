@@ -849,6 +849,10 @@ fn data_and_results_have_their_own_places_beside_the_workflow(app: &mut TestAppC
         assert!(cx.debug_bounds("flowchart-title-trim").is_some());
         assert!(studio.read_with(cx, snapshot) == before);
     }
+    // F6 goes on from the last panel to the line with the answer.
+    cx.simulate_keystrokes("escape f6 f6");
+    settle(cx);
+    cx.update(|w, c| assert!(studio.read(c).sheet.panel.contains_focused(w, c)));
     let answer = studio.read_with(cx, |s, _| s.sheet.bar.clone());
     cx.update(|w, c| w.focus(&answer, c));
     assert!(cx.debug_bounds("results-sheet").is_some());
@@ -864,9 +868,12 @@ fn data_and_results_have_their_own_places_beside_the_workflow(app: &mut TestAppC
     settle(cx);
     studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
     assert!(studio.read_with(cx, snapshot) == before);
+    // Results opened by themselves after the run, so Escape closes them from
+    // here too, and nothing else.
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("results-sheet").is_none());
+    assert!(studio.read_with(cx, snapshot) == before);
 }
 
 #[gpui::test]
@@ -1032,9 +1039,17 @@ fn a_failed_run_with_table_results_has_a_visible_keyboard_and_pointer_log(
     settle(cx);
     assert_eq!(item(&studio, cx), Some(Item::Problem));
     assert!(says(cx, "Check the invoice"));
-    let shortcut = cx.debug_bounds("results-open-log").unwrap();
-    let pane = cx.debug_bounds("result-viewer").unwrap();
-    assert!(shortcut.top() >= pane.bottom() && shortcut.size.height > px(0.));
+    // Beside what went wrong, or below it where there is no room beside it.
+    for (width, beside) in [(420., false), (1440., true)] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        settle(cx);
+        let sheet = cx.debug_bounds("results-sheet").unwrap();
+        let shortcut = cx.debug_bounds("results-open-log").unwrap();
+        let pane = cx.debug_bounds("result-viewer").unwrap();
+        assert_eq!(sheet.intersect(&shortcut), shortcut, "{width}");
+        assert!(shortcut.size.height > px(0.) && !shortcut.intersects(&pane));
+        assert_eq!(shortcut.left() >= pane.right(), beside, "{width}");
+    }
     assert!(says(cx, "1 log entry"));
 
     let focus = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.log.clone());

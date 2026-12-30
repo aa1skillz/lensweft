@@ -103,7 +103,7 @@ fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) {
-    let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![run(FLOW, HOUR, End::Finished)]);
     settle(cx);
     for (locale, data, results) in [
         (Locale::En, "Data", "Results"),
@@ -614,7 +614,7 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let canvas = cx.debug_bounds("designer-scroll").unwrap();
-        assert!(canvas.right() <= panel.left());
+        assert!(canvas.bottom() <= panel.top());
         let inside = |cx: &mut VisualTestContext, name: &'static str| {
             let at = cx
                 .debug_bounds(name)
@@ -627,14 +627,22 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
             );
             at
         };
-        for name in [
-            "run-list",
-            "run-list-foot",
-            "run-list-keep",
-            "run-list-clear",
-            "run-list-all",
-        ] {
+        for name in ["run-list", "run-list-all"] {
             inside(cx, name);
+        }
+        // A low sheet keeps what the list stores behind a button.
+        let low = cx.debug_bounds("run-list-foot").is_none();
+        assert_eq!(low, panel.size.height < px(LOW), "{extent:?}");
+        let storage = |cx: &mut VisualTestContext| {
+            if low {
+                press(cx, "run-list-settings");
+            }
+        };
+        storage(cx);
+        inside(cx, "run-list-keep");
+        inside(cx, "run-list-clear");
+        if low {
+            press(cx, "run-list-settings-back");
         }
         let row = inside(cx, "run-list-row-0");
         assert_eq!(row.size.height, px(ROW));
@@ -718,12 +726,16 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         inside(cx, "run-list-row-0");
         // Only what is in sight is drawn.
         assert!(cx.debug_bounds("run-list-row-59").is_none());
+        storage(cx);
         press(cx, "run-list-clear");
         inside(cx, "run-list-question");
         inside(cx, "run-list-remove");
         inside(cx, "run-list-remain");
         press(cx, "run-list-remain");
         assert!(cx.debug_bounds("run-list-question").is_none());
+        if low {
+            press(cx, "run-list-settings-back");
+        }
         inside(cx, "run-list-row-0");
     }
 }
@@ -758,8 +770,20 @@ fn the_run_files_can_be_read_with_the_keyboard_in_a_tiny_dock(app: &mut TestAppC
     assert!(says(cx, "orders.csv") && says(cx, "customers.csv"));
     cx.simulate_keystrokes("end");
     settle(cx);
-    let last_file = cx.debug_bounds("run-details-file-7").unwrap();
-    assert!(details.contains(&last_file.center()));
+    settle(cx);
+    // What the run made stands below its files.
+    let sees = |cx: &mut VisualTestContext| {
+        let file = cx.debug_bounds("run-details-file-7");
+        file.is_some_and(|file| details.contains(&file.center()))
+    };
+    for _ in 0..6 {
+        if sees(cx) {
+            break;
+        }
+        cx.simulate_keystrokes("pageup");
+        settle(cx);
+    }
+    assert!(sees(cx));
     cx.simulate_keystrokes("shift-tab enter");
     settle(cx);
     assert!(cx.debug_bounds("run-list-details").is_some());

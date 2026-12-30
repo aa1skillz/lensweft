@@ -988,15 +988,7 @@ impl Studio {
         } else {
             // Keep each trigger's existing side, then clamp the popover to the
             // actual viewport instead of covering/clipping its last choices.
-            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom)
-                && shell.controls_stand()
-                && self.document.editable().is_some()
-            {
-                (
-                    div().right(gpui::relative(1.)).mr_2().bottom_0(),
-                    gpui::Anchor::BottomRight,
-                )
-            } else if matches!(menu, Menu::Layout | Menu::Zoom) {
+            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom) {
                 (
                     div().bottom(px(height + 6.)).right_0(),
                     gpui::Anchor::BottomRight,
@@ -1908,7 +1900,7 @@ mod tests {
                 let (_, viewport_height) = large.graph_viewport();
                 assert_eq!(
                     viewport_height,
-                    (large.layout.canvas.h as f32 - large.control_edges().1).max(0.)
+                    (large.layout.canvas.h as f32 - large.canvas_bar()).max(0.)
                 );
             });
             assert!(

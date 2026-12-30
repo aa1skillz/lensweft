@@ -316,7 +316,14 @@ impl Studio {
             active.disconnected
                 || active.requested_stop
                 || active.shows_stop() && !self.stepping_beside()
+                || self.sheet.run_steps && !self.stepping_shows()
         })
+    }
+
+    /// The line of a run that goes on opens the list of its steps.
+    fn toggle_run_steps(&mut self, cx: &mut Context<Self>) {
+        self.sheet.run_steps = !self.sheet.run_steps;
+        cx.notify();
     }
 
     /// The workbench during a run: it can be seen and not edited.
@@ -375,7 +382,11 @@ impl Studio {
         );
         match active.stepping.as_ref().filter(|_| self.stepping_shows()) {
             Some(stepping) => stops.extend(stepping.stops()),
-            None => stops.extend([active.progress.list.clone(), panel.back.clone()]),
+            None => stops.extend([
+                self.sheet.bar.clone(),
+                active.progress.list.clone(),
+                panel.back.clone(),
+            ]),
         }
         let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
             w.prevent_default();
@@ -590,7 +601,12 @@ impl Studio {
                     )
                 },
             )
-            .children(line.then(|| close.take()).flatten());
+            .children(line.then(|| close.take()).flatten())
+            .children(
+                (line || room == Room::Below)
+                    .then(|| self.run_steps_button(active, parts, theme, c))
+                    .flatten(),
+            );
         div()
             .id("run-progress")
             .debug_selector(|| "run-progress".into())
@@ -618,6 +634,41 @@ impl Studio {
                 view.child(self.progress_lines(panel, active, theme, c))
                     .children(close.map(|close| div().flex().flex_none().p_3().child(close)))
             })
+    }
+
+    /// Opens the list, and closes it when nothing but the user keeps it open.
+    fn run_steps_button(
+        &self,
+        active: &Active,
+        parts: Parts,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if active.disconnected || active.requested_stop {
+            return None;
+        }
+        let open = self.sheet.run_steps;
+        let name = self.locale.label(match open {
+            true => Msg::Source("Hide the steps", "Ẩn các bước"),
+            false => Msg::Source("Show the steps", "Hiện các bước"),
+        });
+        let icon = if open {
+            Icon::Expanded
+        } else {
+            Icon::Collapsed
+        };
+        let glyph = icon.glyph(theme.muted).when(!open, |glyph| {
+            glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.75)))
+        });
+        let button = parts
+            .action("run-progress-toggle", Button::Icon, name)
+            .debug_selector(|| "run-progress-toggle".into())
+            .aria_expanded(open)
+            .tooltip(commands::tip(theme, name))
+            .track_focus(&self.sheet.bar)
+            .flex_none()
+            .child(glyph);
+        Some(super::pressed(button, c, |s, _, c| s.toggle_run_steps(c)))
     }
 
     fn progress_lines(

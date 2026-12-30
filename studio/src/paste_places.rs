@@ -534,7 +534,7 @@ impl Studio {
                 .left(px(canvas.x as f32 + inset))
                 .w(px(room))
                 .bottom(px(shell.layout.below_canvas() as f32
-                    + shell.control_edges().1
+                    + shell.canvas_bar()
                     + inset))
                 .flex()
                 .justify_center()

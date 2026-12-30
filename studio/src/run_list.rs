@@ -13,6 +13,15 @@ use std::{
 };
 
 const ROW: f32 = 40.;
+/// Below this the list has one line above its rows.
+const LOW: f32 = 240.;
+/// And below this none under them.
+const LOWEST: f32 = 150.;
+/// The room of the Details button in the head, which the rows leave free too:
+/// their numbers stand below their names.
+const DETAILS: f32 = 72.;
+/// In a low sheet the settings of the list stand beside it.
+const DETAILS_LOW: f32 = 112.;
 const WITH_FILES: f32 = 930.;
 const WITH_TIME: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
@@ -462,7 +471,7 @@ impl Studio {
 
     fn read_run_list(&mut self, cx: &mut Context<Self>) {
         let name = self.workflow_name();
-        let Some((log, list)) = self.run_log.as_ref().zip(self.run_list.as_mut()) else {
+        let Some(log) = self.run_log.as_ref().filter(|_| self.run_list.is_some()) else {
             return;
         };
         // What the user just asked for shows already. The list from before that
@@ -472,10 +481,10 @@ impl Studio {
         }
         let snapshot = log.snapshot();
         let mut runs = snapshot.runs;
-        // Every new workflow has the same name until it is saved, so the runs of
-        // others that never were are not taken for its own.
-        let (saved, own) = (self.document.path().is_some(), &self.own_runs);
-        runs.retain(|run| own.has(run) || (saved && run.workflow == name));
+        runs.retain(|run| self.is_own(run, &name));
+        let Some(list) = self.run_list.as_mut() else {
+            return;
+        };
         let today = Some(Clock::now().today);
         if *list.runs == *runs
             && list.today == today
@@ -646,7 +655,49 @@ impl Studio {
 
     /// Without a run in this window the earlier ones are the whole view.
     pub(in crate::studio) fn has_run_list(&self) -> bool {
-        self.run_log.is_some() && self.run_list.is_some()
+        self.run_log.is_some()
+    }
+
+    /// The list has a run of this workflow.
+    pub(in crate::studio) fn ran_before(&self) -> bool {
+        let name = self.workflow_name();
+        self.run_log
+            .as_ref()
+            .is_some_and(|log| log.has(|run| self.is_own(run, &name)))
+    }
+
+    /// Reads the list for a workflow that opens. Its line comes when the
+    /// writing thread has answered.
+    pub(super) fn look_for_earlier_runs(&self, cx: &mut Context<Self>) {
+        let Some(log) = self.run_log.clone() else {
+            return;
+        };
+        log.refresh();
+        cx.spawn(async move |this, cx| {
+            // A disk that is slower than this shows it with the next change.
+            for _ in 0..20 {
+                cx.background_executor().timer(FIRST_LOOK).await;
+                if log.was_read() {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The list of earlier runs, also when this workflow has none.
+    pub(super) fn open_earlier_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_results(window, cx);
+        if self.results_sheet().is_some() {
+            self.choose_results_page(Page::Earlier, window, cx);
+        }
+    }
+
+    /// Every new workflow has the same name until it is saved, so the runs of
+    /// others that never were are not taken for its own.
+    fn is_own(&self, run: &Run, name: &str) -> bool {
+        self.own_runs.has(run) || (self.document.path().is_some() && run.workflow == name)
     }
 
     pub(in crate::studio) fn run_list_view(
@@ -684,9 +735,10 @@ impl Studio {
                 )))
                 .into_any_element();
         };
-        // Reserve the shortest dock for the list. Its storage controls and
-        // retention notice remain reachable from the header.
-        let tight = width < lower_panel::COMPACT_RESULTS_WIDTH && self.last_height < 380;
+        // A low sheet is for the list. Its storage controls and retention notice
+        // remain reachable from the header.
+        let room = self.sheet.height.get() as f32 - results_sheet::HEAD;
+        let tight = room < LOW;
         let shown = list.shown();
         let chosen = shown.get(list.chosen).copied();
         let retention = say(
@@ -750,7 +802,7 @@ impl Studio {
                 let only = at == 1;
                 let count = locale.quantity(count);
                 let selected = list.only_problems == only;
-                let choice = if tight {
+                let choice = if tight && width < WITH_ROWS {
                     let (label, full_name, count_id) = if only {
                         (
                             say("Issues", "Vấn đề"),
@@ -791,6 +843,13 @@ impl Studio {
                     }))
                     .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
             });
+        let mut filters = (!list.runs.is_empty()).then(|| {
+            parts
+                .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
+                .flex_none()
+                .when(tight, |filters| filters.gap(px(2.)).p(px(2.)))
+                .children(which)
+        });
         let narrow = width < WITH_ROWS;
         let head = div()
             .flex()
@@ -821,21 +880,11 @@ impl Studio {
                         .when(!narrow, |column| column.child(small(retention.into()))),
                 )
             })
-            .when(!list.runs.is_empty(), |head| {
-                head.child(
-                    parts
-                        .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
-                        .when_else(
-                            tight,
-                            |filters| filters.flex_1().gap(px(2.)).p(px(2.)),
-                            |filters| filters.flex_none(),
-                        )
-                        .children(which),
-                )
-            })
+            .children(filters.take_if(|_| !tight || shown.is_empty()))
             .when(tight && shown.is_empty(), |head| {
                 head.child(self.run_list_settings_button(list, theme, cx))
             });
+        let head = (!tight || shown.is_empty()).then_some(head);
         let why = chosen.and_then(|at| where_and_why(&list.runs[at], locale));
         // With the side panels docked, even a large window can have a
         // narrow results column. Keep comparisons available below the list.
@@ -875,7 +924,16 @@ impl Studio {
             .flex_1()
             .into_any_element()
         } else {
-            self.run_rows(list, shown, width, tight, theme, cx)
+            let rows = self.run_rows(list, shown, width, tight, theme, cx);
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                // Before the rows for the keyboard, and in the line above them.
+                .children(filters.map(|which| which.absolute().top_0().left(px(6.))))
+                .child(rows)
                 .into_any_element()
         };
         let main = div()
@@ -884,7 +942,7 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(head)
+            .children(head)
             .when(narrow && !tight, |main| {
                 let brief = say(
                     "Kept by name on this device for 90 days. No row data.",
@@ -893,7 +951,7 @@ impl Studio {
                 main.child(small(brief.into()).px_2().flex_none())
             })
             .child(body)
-            .children(why.filter(|_| !tight).map(|why| {
+            .children(why.filter(|_| room >= LOWEST).map(|why| {
                 small(why.clone().into())
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
@@ -928,15 +986,19 @@ impl Studio {
         list: &RunList,
         shown: Vec<usize>,
         width: f32,
-        tight: bool,
+        // The line above the rows says which runs these are, not what the
+        // columns are.
+        low: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let tight = low && width < WITH_ROWS;
         let files = width >= WITH_FILES;
         let with_time = width >= WITH_TIME;
         let counts = width >= WITH_ROWS;
+        let end = if low { DETAILS_LOW } else { DETAILS };
         let compact = width < WITH_SEPARATE_TIMESTAMP;
         let cell = |width: f32| div().flex_none().w(px(width)).truncate();
         let number = move |width: f32| cell(width).text_right();
@@ -959,11 +1021,10 @@ impl Studio {
             .px_4()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
+            .when(!low, |row| row.bg(rgb(theme.panel)))
             .text_size(px(metrics::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .when(compact, |row| row.px_2().gap_2())
-            .when(tight, |row| row.justify_end())
             .when(compact && !tight, |row| {
                 row.child(
                     div()
@@ -973,11 +1034,12 @@ impl Studio {
                         .child(say("When", "Thời điểm")),
                 )
             })
-            .when(!compact, |row| {
+            .when(!compact && !low, |row| {
                 row.child(cell(84.).child(say("Day", "Ngày")))
                     .child(cell(76.).child(say("Time", "Giờ")))
             })
-            .when(!tight, |row| {
+            .when(low, |row| row.child(div().flex_1()))
+            .when(!low, |row| {
                 row.child(
                     div()
                         .flex_1()
@@ -994,14 +1056,23 @@ impl Studio {
             .when(with_time, |row| {
                 row.child(number(84.).child(say("Took", "Chạy trong")))
             })
-            .child(in_memory_run::pressed(
-                details.flex_none(),
-                cx,
-                Self::open_run_details,
-            ))
-            .when(tight, |row| {
-                row.child(self.run_list_settings_button(list, theme, cx))
-            });
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .when(with_time, |cell| cell.w(px(end)))
+                    .child(in_memory_run::pressed(
+                        details.flex_none(),
+                        cx,
+                        Self::open_run_details,
+                    ))
+                    .when(low, |cell| {
+                        cell.child(self.run_list_settings_button(list, theme, cx))
+                    }),
+            );
         let (runs, chosen) = (list.runs.clone(), list.chosen);
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
@@ -1104,6 +1175,7 @@ impl Studio {
                         })
                         .when(with_time, |row| {
                             row.child(number(84.).text_color(rgb(theme.muted)).child(took))
+                                .child(cell(end))
                         })
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(move |s, _, w, c| s.choose_run(at, w, c)))

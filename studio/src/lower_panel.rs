@@ -197,7 +197,8 @@ impl Studio {
         cx.notify();
     }
 
-    /// There is something to open: a run, or the list of earlier ones.
+    /// There is something to open: a run, or the list of earlier ones. That
+    /// list also says so when it is empty, and has its own settings.
     pub(super) fn results_can_open(&self) -> bool {
         self.results.is_some() || self.has_run_list()
     }
@@ -211,8 +212,13 @@ impl Studio {
         if self.sheet.results {
             return Some(self.results_height());
         }
+        // A run that goes on has its line, the first one too.
+        if self.progress_beside() && !self.stepping_beside() {
+            return Some(m::RESULTS_BAR);
+        }
         // Before the first run there is nothing to say, so nothing stands here.
-        (!self.workbench.focus && self.results_can_open()).then_some(m::RESULTS_BAR)
+        let says = self.results.is_some() || self.ran_before();
+        (!self.workbench.focus && says).then_some(m::RESULTS_BAR)
     }
 
     /// Actions and Data, in the head of the open panel.
@@ -560,6 +566,12 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .child(words),
                 );
+            // From the list of runs back to what the last one gave.
+            use results::results_menu::SheetMenu;
+            let line = line.children(
+                { self.results.as_ref().filter(|_| open) }
+                    .and_then(|results| self.sheet_menu(results, SheetMenu::View, theme, cx)),
+            );
             return if can {
                 self.results_press(line, open, name.into(), theme, cx)
             } else {

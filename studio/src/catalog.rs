@@ -1871,10 +1871,24 @@ pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry>
 }
 
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
-    registered_entry(action.id(), action.version())
-        .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
-        // Its Properties open a form of its own.
-        .filter(|entry| !entry.has_own_form())
+    thread_local! {
+        /// Every card asks for this in every frame, and the catalog of actions
+        /// never changes.
+        static KNOWN: std::cell::RefCell<std::collections::HashMap<(&'static str, u32), bool>> =
+            Default::default();
+    }
+    registered_entry(action.id(), action.version()).filter(|entry| {
+        let key = (entry.id, entry.version);
+        if let Some(known) = KNOWN.with_borrow(|all| all.get(&key).copied()) {
+            return known;
+        }
+        let binds = entry.uses_binding_form()
+            && !entry.factory_insert_only()
+            // Its Properties open a form of its own.
+            && !entry.has_own_form();
+        KNOWN.with_borrow_mut(|all| all.insert(key, binds));
+        binds
+    })
 }
 
 impl Entry {

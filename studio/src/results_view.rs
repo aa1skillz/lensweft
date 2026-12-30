@@ -698,11 +698,10 @@ impl Studio {
             }
         });
         // What went wrong is a sentence at the left: the log stands beside it.
-        let beside = results.item == Some(Item::Problem) && !list_open;
+        let beside = results.item == Some(Item::Problem) && !list_open && width >= 480.;
         div()
-            .relative()
             .flex()
-            .flex_col()
+            .when(!beside, |body| body.flex_col())
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -713,7 +712,7 @@ impl Studio {
                     .flex_none()
                     .px_2()
                     .py_1()
-                    .when(beside, |log| log.absolute().right_0().bottom_1())
+                    .when(beside, |log| log.items_end())
                     .child(button),
             )
     }

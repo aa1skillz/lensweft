@@ -93,30 +93,9 @@ impl Camera {
 }
 
 impl Shell {
-    /// The size of one canvas control while they stand in a column.
-    fn control_column(&self) -> Option<(f32, f32)> {
-        if self.corner > 0. {
-            return None;
-        }
-        let canvas = self.layout.canvas;
-        footer::column((canvas.w as f32, canvas.h as f32), self.line)
-    }
-
-    pub(super) fn controls_stand(&self) -> bool {
-        self.control_column().is_some()
-    }
-
-    /// What the canvas controls take at its right edge, and at the lower one.
-    pub(super) fn control_edges(&self) -> (f32, f32) {
-        match self.control_column() {
-            Some((width, _)) => (width + 2. * footer::EDGE, 0.),
-            // Outside of what the workflow has for itself.
-            None if self.corner > 0. => (0., 0.),
-            None => (0., self.canvas_bar()),
-        }
-    }
-
-    /// The controls in a row, with the room under them.
+    /// The row of the controls, with the room under it. The workflow keeps
+    /// clear of it, also when it lies below Properties: so no panel that opens
+    /// or closes makes the steps larger or smaller.
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
@@ -133,10 +112,9 @@ impl Shell {
 
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
-        let (right, under) = self.control_edges();
         (
-            (rect.w as f32 - right).max(0.),
-            (rect.h as f32 - under).max(0.),
+            rect.w.max(0) as f32,
+            (rect.h as f32 - self.canvas_bar()).max(0.),
         )
     }
 }
@@ -2275,53 +2253,34 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         // Leave a small gap for the focus ring.
-        // A workflow that can only be read has no canvas to stand beside.
-        let column = shell.control_column().filter(|_| scale.is_some());
-        let stands = column.is_some();
-        let height = px(column.map_or(
-            shell.canvas_bar() - footer::VERTICAL_SPACE - 2.,
-            |(_, height)| height,
-        ));
-        // Below Properties the row has the width of Properties.
-        let below = shell.corner > 0.;
-        let room = match below {
-            true => shell.corner,
-            false => shell.layout.canvas.w as f32,
-        };
+        let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE - 2.);
+        // The row goes on into the canvas, also below Properties.
+        let room = shell.layout.canvas.w as f32 + shell.corner;
         let fit_feedback = self.current_fit_feedback(scale, shell, cx);
         let partial = fit_feedback.filter(|(_, partial)| *partial);
         let fit_return = self.presented_fit_return(scale.is_some() && room >= 224., cx);
         let return_label = self
             .locale
             .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
-        let footer = match column {
-            Some((cell, _)) => footer::Footer::column(cell, shell.percent),
-            None => footer::Footer::measure(room, shell.percent),
-        };
+        let footer = footer::Footer::measure(room, shell.percent);
         let overview = self.overview_hud(
             scale.is_some(),
             shell.graph_viewport(),
-            (stands, height, footer.cell),
+            (shell.corner, height, footer.cell),
             theme,
             cx,
         );
-        self.navigation.fit_button.set(stands);
+        let (toggle, map) = overview.unzip();
         let extra = usize::from(partial.is_some())
             + usize::from(fit_return.is_some())
-            + usize::from(overview.is_some());
-        let has_room = match (stands, below) {
-            (true, _) => true,
-            // The way to the If around the step, and back.
-            (false, true) => footer.width(extra + 2) <= room,
-            (false, false) => parent_reveal::has_room(room, footer.width(extra)),
-        };
-        let parent = self.flow_parent_button(
-            scale.is_some() && has_room,
-            (stands || below).then_some(footer.cell),
-            height,
-            theme,
-            cx,
-        );
+            + usize::from(toggle.is_some());
+        // The way to the If around the step, and back.
+        let has_room = footer.width(extra + 2) <= room;
+        let parent =
+            self.flow_parent_button(scale.is_some() && has_room, footer.cell, height, theme, cx);
+        // The zoom menu has it where the row has no room for a button.
+        let fits = footer.width(extra + 1 + 2 * usize::from(parent.is_some())) <= room;
+        self.navigation.fit_button.set(fits);
         let layout = self.locale.label(Msg::Layout);
         div()
             .id("camera-footer")
@@ -2333,20 +2292,18 @@ impl Studio {
             .flex()
             .flex_nowrap()
             .items_center()
-            .when_else(
-                stands,
-                |bar| {
-                    bar.flex_col()
-                        .gap(px(footer::EDGE))
-                        .text_color(rgb(theme.ink))
-                },
-                |bar| bar.gap(shell.camera_footer_gap()),
-            )
+            .gap(shell.camera_footer_gap())
             .text_size(px(shell.font))
             .line_height(px(shell.line))
+            // Under an open menu the map lies under its backdrop, so that a press
+            // on it closes the menu.
+            .children(map.flatten().map(|map| match self.menu.is_some() {
+                true => map.into_any_element(),
+                false => gpui::deferred(map).into_any_element(),
+            }))
             .when_some(scale, |bar, z| {
                 bar.child(
-                    footer::group(stands)
+                    footer::group()
                         .children(parent)
                         .when_some(partial, |bar, (message, _)| {
                             bar.child(
@@ -2386,18 +2343,7 @@ impl Studio {
                                     })),
                             )
                         })
-                        .when_some(overview, |bar, (button, inset)| {
-                            bar.child(button)
-                                // Under an open menu the map lies under its
-                                // backdrop, so that a press on it closes the menu.
-                                .when_some(inset, |bar, inset| {
-                                    bar.child(if self.menu.is_some() {
-                                        inset.into_any_element()
-                                    } else {
-                                        gpui::deferred(inset).into_any_element()
-                                    })
-                                })
-                        })
+                        .children(toggle)
                         .child(
                             button(theme, "canvas-layout")
                                 .debug_selector(|| "canvas-layout".into())
@@ -2416,7 +2362,7 @@ impl Studio {
                                     cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c)),
                                 ),
                         )
-                        .when(stands, |group| {
+                        .when(fits, |group| {
                             let fit = self
                                 .locale
                                 .label(Msg::Source("Fit workflow", "Vừa quy trình"));
@@ -2446,10 +2392,8 @@ impl Studio {
                 .child(
                     div()
                         .flex_none()
-                        .map(|line| match stands {
-                            true => line.w(px(metrics::GLYPH)).h(px(1.)),
-                            false => line.w(px(1.)).h(px(metrics::GLYPH)),
-                        })
+                        .w(px(1.))
+                        .h(px(metrics::GLYPH))
                         .bg(rgb(theme.border)),
                 )
                 .child(self.zoom_group(
@@ -2588,11 +2532,9 @@ impl Studio {
         }
         let label = self.locale.label(ZOOM);
         let open = self.menu == Some(Menu::Zoom);
-        // In a column plus stands above minus, as on every map.
-        let stands = shell.controls_stand();
         let step = |inward| self.zoom_step(inward, z, height, footer.cell, theme, cx);
-        footer::group(stands)
-            .child(step(stands))
+        footer::group()
+            .child(step(false))
             .child(
                 button(theme, "zoom-reset")
                     .debug_selector(|| "zoom-reset".into())
@@ -2632,7 +2574,7 @@ impl Studio {
                         button.child(Icon::Expanded.glyph(theme.muted))
                     }),
             )
-            .child(step(!stands))
+            .child(step(true))
             .when(open, |pill| {
                 pill.child(self.choice_menu(Menu::Zoom, shell, theme, cx))
             })
@@ -3694,14 +3636,11 @@ mod selection_fit_tests {
             ] {
                 cx.simulate_resize(size(px(width), px(height)));
                 draw(cx);
-                let (stands, below) = cx.update(|w, c| {
+                // One row, in the canvas or in the free corner below Properties.
+                let below = cx.update(|w, c| {
                     let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
-                    (shell.controls_stand(), shell.corner)
+                    shell.corner
                 });
-                // A low canvas and a narrow one have them in a row, and so has
-                // the free corner below Properties.
-                let row = height <= 400. || width <= 352. || below > 0.;
-                assert_eq!(stands, !row, "{width}");
                 let (pane, canvas) =
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();
@@ -3720,8 +3659,8 @@ mod selection_fit_tests {
                     "zoom-reset",
                     "zoom-in",
                 ];
-                if stands {
-                    order[2..].reverse();
+                let fit = cx.debug_bounds("canvas-fit").is_some();
+                if fit {
                     order.insert(2, "canvas-fit");
                 }
                 let mut last = bar.origin;
@@ -3735,18 +3674,12 @@ mod selection_fit_tests {
                         "{selector} at {width}: {target:?}"
                     );
                     assert!(target.right() <= bar.right() && target.bottom() <= bar.bottom());
-                    if stands {
-                        assert!(target.top() >= last.y, "{selector} at {width}");
-                    } else {
-                        assert!(target.left() >= last.x, "{selector} at {width}");
-                    }
+                    assert!(target.left() >= last.x, "{selector} at {width}");
                     last = target.bottom_right();
                 }
                 // The small band has room for a strip of its own only when a
                 // usable canvas remains.
-                let available = if stands || below > 0. {
-                    true
-                } else if pane.size.width <= px(460.) {
+                let available = if pane.size.width <= px(460.) {
                     pane.size.width >= px(224.) && pane.size.height >= px(192.)
                 } else {
                     pane.size.height >= px(230.)
@@ -3758,8 +3691,8 @@ mod selection_fit_tests {
                 );
                 // Fit stands in one place: its button, or the menu where a
                 // row has no room for that.
-                assert_eq!(cx.debug_bounds("canvas-fit").is_some(), stands);
-                assert_eq!(zoom_choice(cx, "view.fit").is_none(), stands);
+                assert!(fit || width < 640., "{width}");
+                assert_eq!(zoom_choice(cx, "view.fit").is_none(), fit);
                 // Every choice of the menu is in the window and works.
                 for id in [
                     "view.fit-selection",
@@ -3795,7 +3728,7 @@ mod selection_fit_tests {
                         nodes
                             .values()
                             .any(|n| n["aria"]["role"] == "MenuItem" && n["aria"]["label"] == name)
-                            != stands
+                            != fit
                     );
                     let zoom = locale.label(ZOOM);
                     assert!(
@@ -5259,17 +5192,7 @@ mod r3_aperture_producer_witness {
                 w.focus(&readout, c);
             });
             draw(test);
-            // In a column plus stands above the percentage, in a row after it.
-            let stands = test.update(|w, c| {
-                let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
-                shell.controls_stand()
-            });
-            let (to_minus, to_plus) = if stands {
-                ("tab", "shift-tab")
-            } else {
-                ("shift-tab", "tab")
-            };
-            test.simulate_keystrokes(to_minus);
+            test.simulate_keystrokes("shift-tab");
             draw(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -5288,7 +5211,7 @@ mod r3_aperture_producer_witness {
                 w.focus(&readout, c);
             });
             draw(test);
-            test.simulate_keystrokes(to_plus);
+            test.simulate_keystrokes("tab");
             draw(test);
             test.update(|w, _| {
                 let tree: serde_json::Value =
@@ -5422,13 +5345,13 @@ mod r3_aperture_producer_witness {
             bind_keys(c);
             crate::input::bind_keys(c);
         });
-        let (studio, cx, _) = open_real_fit_floor(cx, Locale::En, true);
+        let (studio, cx, _) = open_real_fit_floor(cx, Locale::En, false);
         cx.simulate_resize(size(px(380.), px(620.)));
         cx.simulate_keystrokes("alt-1 ctrl-0");
         draw(cx);
         let bar = cx.debug_bounds("camera-footer").unwrap();
-        let plus = cx.debug_bounds("zoom-in").unwrap();
-        let gap = point(bar.center().x, plus.top() - px(3.));
+        let minus = cx.debug_bounds("zoom-out").unwrap();
+        let gap = point(minus.left() - px(3.), bar.center().y);
         // Bring what has this key behind the point.
         let behind = |cx: &mut VisualTestContext, key: &str, at: Point<Pixels>| {
             studio.update_in(cx, |s, w, _| {
@@ -5452,7 +5375,7 @@ mod r3_aperture_producer_witness {
                 )
             })
         };
-        behind(cx, "node-wheel-floor-20", gap);
+        behind(cx, "node-wheel-floor-28", gap);
         let before = state(cx);
         assert!(before.4);
         cx.simulate_click(gap, Default::default());
@@ -5475,11 +5398,11 @@ mod r3_aperture_producer_witness {
         assert_eq!(state(cx), before, "press, pan and wheel");
 
         // The same step can be moved, only not to a place behind the buttons.
-        let key = "insert/wheel-floor-if/else/wheel-floor-23";
+        let key = "insert/wheel-floor-if/else/wheel-floor-31";
         behind(cx, key, gap);
         let before = state(cx);
         let card = studio.read_with(cx, |s, _| {
-            s.canvas_controls.borrow()["node-wheel-floor-20"]
+            s.canvas_controls.borrow()["node-wheel-floor-28"]
                 .bounds
                 .get()
                 .center()
@@ -5497,7 +5420,7 @@ mod r3_aperture_producer_witness {
         let after = state(cx);
         assert_eq!((&after.0, &after.1), (&before.0, &before.1), "drop");
         let open = studio.read_with(cx, |s, _| {
-            s.canvas_controls.borrow()["insert/wheel-floor-if/else/wheel-floor-22"]
+            s.canvas_controls.borrow()["insert/wheel-floor-if/else/wheel-floor-30"]
                 .bounds
                 .get()
                 .center()
@@ -5725,8 +5648,13 @@ mod r3_aperture_producer_witness {
             assert!(pane.contains(&add.center()), "{width}: {add:?} {pane:?}");
             assert!(!map.intersects(&add), "{width}: {map:?} over {add:?}");
             assert_eq!(before, after, "{width}");
+            // The strip has the buttons at its foot, below the map, where they
+            // do not lie below Properties.
             let buttons = test.debug_bounds("designer-camera-strip").unwrap();
-            assert!(!map.intersects(&buttons), "{width}: {map:?} {buttons:?}");
+            match strip.filter(|strip| strip.intersects(&buttons)) {
+                Some(strip) => assert_eq!(strip.intersect(&buttons), buttons, "{width}"),
+                None => assert!(!map.intersects(&buttons), "{width}: {map:?} {buttons:?}"),
+            }
             test.simulate_click(after[0].center(), Default::default());
             settle(test);
         }
@@ -6150,8 +6078,7 @@ mod r3_aperture_producer_witness {
                 assert_eq!(s.scroll.offset(), Point::default());
                 let shell = s.measure_shell(w, c.text_scale_factor());
                 let width = shell.layout.canvas.w as f32;
-                let (camera_width, camera_height) = shell.control_edges();
-                let width = width - camera_width;
+                let camera_height = shell.canvas_bar();
                 let height = shell.layout.canvas.h as f32 - camera_height;
                 let canvas = s.flow_bounds().unwrap();
                 let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);

@@ -2615,18 +2615,30 @@ mod tests {
                     });
                 }
                 if chip {
-                    // The list takes the place of Properties, or lies below the
-                    // flowchart. The smallest window keeps one line, and Stop.
-                    for (width, height, list) in [
-                        (1440., 900., true),
-                        (800., 600., true),
-                        (640., 430., true),
-                        (640., 400., false),
-                        (352., 260., false),
-                    ] {
+                    // One line below the flowchart, and the list of the steps
+                    // when it is asked for. Stop stays on the bar.
+                    let toggle = |test: &mut VisualTestContext| {
+                        let at = test.debug_bounds("run-progress-toggle").unwrap();
+                        test.simulate_click(at.center(), Default::default());
+                        draw(test);
+                    };
+                    let sizes = [
+                        (1440., 900.),
+                        (800., 600.),
+                        (640., 430.),
+                        (640., 400.),
+                        (352., 260.),
+                    ];
+                    for ((width, height), list) in sizes
+                        .into_iter()
+                        .flat_map(|size| [(size, false), (size, true)])
+                    {
                         test.simulate_resize(size(px(width), px(height)));
                         test.executor().advance_clock(Duration::from_millis(300));
                         draw(test);
+                        if list {
+                            toggle(test);
+                        }
                         let at = format!("{width}x{height}");
                         let view = test.debug_bounds("run-progress").expect("the run");
                         let bar = test.debug_bounds("studio-document-titlebar").unwrap();
@@ -2654,8 +2666,10 @@ mod tests {
                         if list {
                             let row = test.debug_bounds("run-progress-step-trim_order");
                             assert!(view.contains(&row.unwrap().center()), "{at}");
+                            toggle(test);
                         } else {
-                            assert_eq!(view.size.height, px(44.), "{at}");
+                            let line = px(crate::workbench::m::RESULTS_BAR as f32);
+                            assert_eq!(view.size.height, line, "{at}");
                         }
                     }
                     test.simulate_resize(size(px(1024.), px(768.)));

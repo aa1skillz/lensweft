@@ -2,16 +2,6 @@
 //! Keep the current graph/editor as the only workflow source.
 use super::*;
 
-pub(super) const CONTROL_WIDTH: f32 = 104.;
-
-pub(super) fn has_room(canvas: f32, controls: f32) -> bool {
-    // Keep the existing right-anchored controls, margin, and translated
-    // labels. Compact Designer keeps its incumbent Left navigation.
-    canvas.is_finite()
-        && controls.is_finite()
-        && canvas >= (controls + CONTROL_WIDTH + 16.).max(480.)
-}
-
 #[derive(Default)]
 pub(super) struct Slot {
     live: RefCell<Option<Rc<Paint>>>,
@@ -97,8 +87,7 @@ impl Studio {
     pub(super) fn flow_parent_button(
         &self,
         enabled: bool,
-        // One control of a column has room for an icon only.
-        cell: Option<f32>,
+        cell: f32,
         height: Pixels,
         theme: Theme,
         cx: &Context<Self>,
@@ -178,45 +167,31 @@ impl Studio {
         if parent.is_none() && back.is_none() {
             return None;
         }
-        // The pair takes exactly the existing wide slot and leaves every
-        // other camera control and compact fallback in its existing place.
-        let width = px(match cell {
-            Some(cell) => cell,
-            None if split => CONTROL_WIDTH / 2.,
-            None => CONTROL_WIDTH,
-        });
+        let width = px(cell);
         let in_loop = parent.as_ref().is_some_and(|paint| {
             self.document
                 .editable()
                 .is_some_and(|draft| draft.is_loop(&paint.parent))
         });
-        let [label, short, expanded] = if in_loop {
+        let [label, expanded] = if in_loop {
             [
                 Msg::Source("Go to loop", "Về vòng lặp"),
-                Msg::Source("Loop", "Lặp"),
                 Msg::Source("Go to enclosing loop", "Về vòng lặp chứa bước này"),
             ]
         } else {
             [
                 Msg::Source("Go to If", "Về bước Nếu"),
-                Msg::Source("If", "Nếu"),
                 Msg::Source("Go to controlling If", "Về bước Nếu điều khiển"),
             ]
         }
         .map(|text| self.locale.label(text));
         let command = crate::studio::palette::Command::ReturnBranchCaller;
         let back_label = command.label(self.locale);
-        let back_caption = self.locale.label(Msg::Source("Return", "Quay lại"));
         let tip = format!("{back_label} · {}", command.shortcut());
         Some(
             div()
                 .flex()
                 .flex_none()
-                .when_else(
-                    cell.is_some(),
-                    |controls| controls.when(self.navigation.fit_button.get(), Styled::flex_col),
-                    |controls| controls.w(px(CONTROL_WIDTH)),
-                )
                 .when_some(parent, |row, receipt| {
                     row.child(
                         branch_footer_button(theme, height, width, &receipt.focus)
@@ -224,16 +199,11 @@ impl Studio {
                             .aria_label(label)
                             .aria_description(expanded)
                             .tooltip(commands::tip(theme, expanded))
-                            .map(|button| match cell {
-                                Some(_) if in_loop => button.child(
-                                    library::library_icon(&crate::catalog::LOOP).glyph(theme.ink),
-                                ),
-                                Some(_) => button.child(Icon::Branch.glyph(theme.ink)),
-                                None => button.child(div().min_w_0().truncate().child(if split {
-                                    short
-                                } else {
-                                    label
-                                })),
+                            .child(match in_loop {
+                                true => {
+                                    library::library_icon(&crate::catalog::LOOP).glyph(theme.ink)
+                                }
+                                false => Icon::Branch.glyph(theme.ink),
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_flow_parent(&receipt, window, cx);
@@ -247,12 +217,7 @@ impl Studio {
                             .aria_label(back_label)
                             .aria_keyshortcuts("Alt+ArrowRight")
                             .tooltip(commands::tip(theme, &tip))
-                            .map(|button| match cell {
-                                Some(_) => button.child(Icon::Back.glyph(theme.ink)),
-                                None => {
-                                    button.child(div().min_w_0().truncate().child(back_caption))
-                                }
-                            })
+                            .child(Icon::Back.glyph(theme.ink))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_flow_return(&receipt, window, cx);
                             })),
@@ -478,11 +443,13 @@ mod tests {
                     == TAIL
             }));
         }
-        // At narrow sizes retain the existing camera controls and Left
-        // navigation instead of clipping another HUD control.
+        // The smallest window has the button too, with every other one.
         cx.simulate_resize(size(px(352.), px(320.)));
         draw(cx);
-        assert!(cx.debug_bounds("view.flow-parent-if").is_none());
+        let bar = cx.debug_bounds("camera-footer").unwrap();
+        let button = cx.debug_bounds("view.flow-parent-if").unwrap();
+        assert_eq!(bar.intersect(&button), button);
+        assert!(bar.left() >= px(0.) && bar.right() <= px(352.));
         cx.update(|w, c| {
             assert!(
                 studio

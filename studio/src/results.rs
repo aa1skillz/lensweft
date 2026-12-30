@@ -1309,7 +1309,12 @@ impl Studio {
         window.focus(&focus, cx);
     }
 
-    fn choose_results_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_results_page(
+        &mut self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let locale = self.locale;
         let Some(results) = &mut self.results else {
             return;

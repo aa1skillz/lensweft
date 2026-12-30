@@ -14,6 +14,9 @@ pub(crate) const PANEL_HEAD: f32 = 44.;
 pub(crate) const TOGGLE: f32 = 32.;
 pub(crate) const TOGGLE_INSET: f32 = 6.;
 
+/// Properties need this height to leave the controls of the canvas their row.
+const PROPERTIES_LEAST: i32 = 260;
+
 /// Its button stands in the corner of the work area. Focus has none.
 pub(super) fn panel_is_closed(layout: &Layout, side: Side) -> bool {
     let docked = layout.panel(side).mode == Mode::Docked;
@@ -803,7 +806,10 @@ impl Studio {
     /// Properties, and below beside the closed line of Results.
     pub(super) fn canvas_behind(&self, shell: &Shell) -> (f32, f32) {
         let layout = &shell.layout;
-        let right = match self.properties_hug(layout) {
+        // Whatever Properties show and however high they are now: a field that
+        // opens there never moves the steps.
+        let flows = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
+        let right = match flows && layout.panel(Side::Right).mode == Mode::Docked {
             true => layout.panel(Side::Right).size + layout.gutter,
             false => 0,
         };
@@ -818,15 +824,22 @@ impl Studio {
     pub(super) fn panel_view(
         &self,
         panel: Panel,
-        layout: &Layout,
+        shell: &Shell,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let layout = &shell.layout;
         let side = panel.side();
         let solved = layout.panel(side);
         let progress = panel == Panel::Properties && self.stepping_beside();
         let hug = panel == Panel::Properties && self.properties_hug(layout);
-        let most = px((layout.canvas.h - layout.gutter).max(0) as f32);
+        // The controls of the canvas have their row under Properties.
+        let foot = match panel == Panel::Properties && shell.corner > 0. {
+            true => shell.canvas_bar() + camera::CONTROLS_ROOM,
+            false => 0.,
+        };
+        let room = (layout.canvas.h - layout.gutter).max(0) as f32;
+        let most = px((room - foot).max(0.));
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
                 .left_panel(self.document.editable(), solved.size as f32, theme, cx)
@@ -872,38 +885,16 @@ impl Studio {
                         Panel::Actions => d.ml(edge),
                         Panel::Properties => d.mr(edge),
                     })
-                    .when(panel == Panel::Properties && layout.results.h > 0, |d| {
-                        d.mb(edge)
+                    .when(panel == Panel::Properties, |d| {
+                        let below = match layout.results.h > 0 {
+                            true => layout.gutter as f32,
+                            false => 0.,
+                        };
+                        d.mb(px(below + foot))
                     })
                     // The canvas goes on behind it.
                     .occlude()
-                    .when(hug, |d| {
-                        let studio = cx.weak_entity();
-                        let known = self.hug_height.get();
-                        d.self_start().max_h(most).child(
-                            canvas(
-                                move |bounds, window, _| {
-                                    let now = f32::from(bounds.size.height);
-                                    if (now - known).abs() < 0.5 {
-                                        return;
-                                    }
-                                    // The controls of the canvas go below it.
-                                    window.on_next_frame({
-                                        let studio = studio.clone();
-                                        move |_, cx| {
-                                            let _ = studio.update(cx, |s, cx| {
-                                                s.hug_height.set(now);
-                                                cx.notify();
-                                            });
-                                        }
-                                    });
-                                },
-                                |_, (), _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                    })
+                    .when(hug, |d| d.self_start().max_h(most))
             })
             // A docked panel stretches with its row. A percentage height cannot
             // resolve above the run view and would end at the panel's content.
@@ -1100,9 +1091,11 @@ impl Studio {
         let beside = form.map_or(0, |start| (end - start).max(0));
         layout.canvas.w -= beside;
         self.bar_height.set(chrome.tabs as f32);
-        let below = layout.canvas.h as f32 - self.hug_height.get();
-        let row = metrics::BUTTON.max(line + 4.) + 3. * camera::CONTROLS_ROOM;
-        let corner = match self.properties_hug(&layout) && below >= row {
+        // Below Properties, whatever they show: a second press finds the
+        // controls where the first did.
+        let flows = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
+        let docked = layout.panel(Side::Right).mode == Mode::Docked;
+        let corner = match flows && docked && layout.canvas.h >= PROPERTIES_LEAST {
             true => (layout.panel(Side::Right).size + layout.gutter) as f32,
             false => 0.,
         };

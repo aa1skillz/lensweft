@@ -331,7 +331,15 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
             cx.run_until_parked();
             let canvas = cx.debug_bounds("designer-scroll").unwrap();
             let tabs = cx.debug_bounds("properties-head").unwrap();
-            assert!(canvas.right() <= tabs.left());
+            // It goes on under the panel. What it has for the flow does not.
+            assert_eq!(canvas.right(), px(width));
+            let free = cx.update(|w, c| {
+                s.read(c)
+                    .measure_shell(w, c.text_scale_factor())
+                    .layout
+                    .canvas
+            });
+            assert!(px((free.x + free.w) as f32) <= tabs.left());
             cx.update(|w, c| {
                 s.update(c, |s, _| {
                     for locale in [Locale::En, Locale::Vi] {

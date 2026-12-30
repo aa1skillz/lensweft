@@ -118,6 +118,9 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
         }
         limit.set(0);
         tick(test, 12);
+        // The flowchart shows the step. The list of all is one press away.
+        assert!(test.debug_bounds("run-progress-steps").is_none());
+        click_on(test, "run-progress-toggle");
         let list = test.debug_bounds("run-progress-steps").unwrap();
         let now = test.debug_bounds("run-progress-step-trim_2").unwrap();
         assert!(list.contains(&now.center()));

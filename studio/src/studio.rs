@@ -614,8 +614,6 @@ pub struct Studio {
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
     recheck_height: std::cell::Cell<f32>,
-    /// How high Properties were drawn, while they are as high as what they say.
-    hug_height: std::cell::Cell<f32>,
     focus: FocusHandle,
     search_trigger: FocusHandle,
     /// We draw the window buttons ourselves. Tests can ask for either form.
@@ -1076,7 +1074,6 @@ impl Studio {
             disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
-            hug_height: std::cell::Cell::default(),
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             own_frame: window_frame::PAINTED,
@@ -1614,6 +1611,7 @@ impl Studio {
         self.run_list = None;
         self.last_answers.clear();
         self.own_runs = Default::default();
+        self.look_for_earlier_runs(cx);
         self.typed_condition_editor = None;
         self.binding_lens = None;
         self.debugger = None;
@@ -2687,7 +2685,7 @@ impl Studio {
                     .overflow_hidden()
                     .pb(px(layout.chrome.status as f32))
                     .when(layout.panel(Side::Left).mode == Mode::Docked, |body| {
-                        body.child(self.panel_view(Panel::Actions, layout, theme, cx))
+                        body.child(self.panel_view(Panel::Actions, shell, theme, cx))
                     })
                     .pl(px(layout.side_strip_width(Side::Left) as f32))
                     .pr(px(
@@ -2729,7 +2727,7 @@ impl Studio {
                                     .when(right, |body| {
                                         body.child(TabPlace::Beside.wrap(self.panel_view(
                                             Panel::Properties,
-                                            layout,
+                                            shell,
                                             theme,
                                             cx,
                                         )))
@@ -2767,7 +2765,7 @@ impl Studio {
                             } else {
                                 Panel::Properties
                             },
-                            layout,
+                            shell,
                             theme,
                             cx,
                         ))
@@ -5148,18 +5146,17 @@ impl Studio {
         // The controls stand in the lower right corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
-        let row_in_strip = strip > 0. && !shell.controls_stand();
-        let (right, under) = if draft.view == View::Flowchart && !row_in_strip {
-            shell.control_edges()
-        } else {
-            (0., 0.)
+        // The map in its own strip has the controls in it.
+        let under = match draft.view == View::Flowchart && strip <= 0. {
+            true => shell.canvas_bar(),
+            false => 0.,
         };
         // Where a panel leaves some of the canvas free, it goes on behind it.
         let (behind, below) = match draft.view {
             View::Flowchart if strip <= 0. => self.canvas_behind(shell),
             _ => (0., 0.),
         };
-        let (right, under) = (right + behind, under + below);
+        let (right, under) = (behind, under + below);
         self.navigation.edges.set((right, under));
         self.navigation.buttons.set(None);
         let mut zoom = None;
@@ -5322,7 +5319,7 @@ impl Studio {
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
-                let (_, bar) = shell.control_edges();
+                let bar = shell.canvas_bar();
                 designer.child(
                     self.overview_bottom_strip(shell, theme, cx)
                         .unwrap_or_else(|| {
@@ -5341,16 +5338,9 @@ impl Studio {
                         .id("designer-camera-strip")
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
-                        .when_else(
-                            shell.controls_stand(),
-                            |corner| corner.bottom(px(8.)).right(px(6.)),
-                            |corner| {
-                                corner
-                                    .bottom_0()
-                                    .right(shell.camera_footer_gap() - px(shell.corner))
-                                    .h(px(shell.canvas_bar()))
-                            },
-                        )
+                        .bottom_0()
+                        .right(shell.camera_footer_gap() - px(shell.corner))
+                        .h(px(shell.canvas_bar()))
                         .flex()
                         .items_center()
                         // Nothing between the two groups reaches the canvas.

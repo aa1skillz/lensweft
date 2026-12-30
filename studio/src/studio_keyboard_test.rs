@@ -43,24 +43,25 @@ fn the_parts_of_the_window_are_reached_by_key(cx: &mut gpui::TestAppContext) {
         let [tabs, actions, data] =
             ["left-panel-tabs", "actions-tab", "data-tab"].map(|n| at(cx, n));
         let canvas = at(cx, "designer-scroll");
-        let [head, bar] = ["properties-head", "results-bar"].map(|name| at(cx, name));
-        // Left, middle, right, and the line below the last two.
+        let head = at(cx, "properties-head");
+        // Left, middle and right. Before a run nothing stands below them.
+        assert!(cx.debug_bounds("results-dock").is_none());
         assert!(tabs.contains(&actions.center()) && tabs.contains(&data.center()));
         assert!(actions.right() <= data.left() && data.right() <= canvas.left());
         assert_eq!(
             (actions.top(), actions.size.height),
             (data.top(), data.size.height)
         );
-        assert!(canvas.right() <= head.left() && canvas.bottom() <= bar.top());
-        assert!(bar.left() >= tabs.right() && bar.right() >= head.right() - px(1.));
-        assert!(bar.bottom() <= px(height));
+        // The canvas goes on under the open panel, and what it shows of the
+        // flow stands beside that panel.
+        let free = studio.update_in(cx, |s, w, c| {
+            s.measure_shell(w, c.text_scale_factor()).layout.canvas
+        });
+        assert_eq!((canvas.right(), canvas.bottom()), (px(width), px(height)));
+        assert!(px((free.x + free.w) as f32) <= head.left());
         cx.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
-            for name in [
-                Msg::Actions,
-                data_page::TITLE,
-                Msg::Source("Results", "Kết quả"),
-            ] {
+            for name in [Msg::Actions, data_page::TITLE] {
                 let name = locale.label(name);
                 assert!(tree.contains(name), "missing {name}");
             }
@@ -73,9 +74,18 @@ fn the_parts_of_the_window_are_reached_by_key(cx: &mut gpui::TestAppContext) {
         assert!(cx.debug_bounds("data-page").is_some());
         assert_eq!(at(cx, "left-panel-tabs"), tabs);
         assert_eq!(at(cx, "designer-scroll"), canvas);
-        // The line stands under the open one.
-        let line = at(cx, "open-tab-line");
-        assert!(line.left() >= data.left() && line.right() <= data.right());
+        // The open one says so.
+        cx.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let open: Vec<_> = { tree["nodes"].as_object().unwrap().values() }
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Tab" && aria["selected"] == true)
+                .map(|aria| aria["label"].as_str().unwrap())
+                .collect();
+            assert!(open.contains(&locale.label(data_page::TITLE)));
+            assert!(!open.contains(&locale.label(Msg::Actions)));
+        });
 
         let place = |s: &Studio, w: &Window, c: &App| {
             let inside = |panel| s.panel_focus[panel as usize].contains_focused(w, c);
@@ -101,10 +111,11 @@ fn the_parts_of_the_window_are_reached_by_key(cx: &mut gpui::TestAppContext) {
         // Escape gives the keyboard to the workflow and leaves the panel.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.update_in(cx, |s, w, _| {
+        studio.update_in(cx, |s, w, c| {
             assert!(s.data_open());
             assert!(s.focus.is_focused(w));
             s.close_data();
+            c.notify();
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("data-page").is_none());
