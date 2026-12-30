@@ -5,7 +5,7 @@ fn accepts_one_or_two_files_in_order_and_rejects_the_whole_invalid_drop() {
     let csv = PathBuf::from(r"C:\Dữ liệu\đơn hàng.CSV");
     let xlsx = PathBuf::from(r"C:\Dữ liệu\hóa đơn.xlsx");
     let check = |paths: &[PathBuf]| kinds(paths, false);
-    assert_eq!(check(&[csv.clone()]), Ok(vec![Kind::Csv]));
+    assert_eq!(check(std::slice::from_ref(&csv)), Ok(vec![Kind::Csv]));
     assert_eq!(
         check(&[xlsx.clone(), csv.clone()]),
         Ok(vec![Kind::Excel, Kind::Csv])
