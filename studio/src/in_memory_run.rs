@@ -2940,7 +2940,9 @@ mod tests {
                 } else {
                     "Đơn-2026-08"
                 };
-                assert!(test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text)));
+                assert!(
+                    test.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
+                );
             }
             test.update(|w, c| {
                 let ax = w.debug_a11y_tree_json().unwrap();
@@ -3077,9 +3079,9 @@ mod tests {
                         });
                     }
                 }
-                assert!(
-                    test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
-                );
+                assert!(test.update(|w, _| {
+                    crate::ui::spoken(w.debug_a11y_tree_json()).contains("Đơn-2026-08")
+                }));
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")
                         .is_some()
@@ -3387,9 +3389,9 @@ mod tests {
                 }
             }
             assert!(test.debug_bounds("result-value").is_some());
-            assert!(
-                test.update(|w, _| { w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08") })
-            );
+            assert!(test.update(|w, _| {
+                crate::ui::spoken(w.debug_a11y_tree_json()).contains("Đơn-2026-08")
+            }));
             // What was entered has its own place, in the order of the fields,
             // and names nothing that the run did not ask for.
             assert!(test.debug_bounds("run-results-sent-inputs").is_none());
@@ -3413,7 +3415,7 @@ mod tests {
             assert!(source.bottom() <= replacement.top());
             assert!(test.debug_bounds("run-results-input-unused_flag").is_none());
             test.update(|w, c| {
-                assert!(w.debug_a11y_tree_json().unwrap().contains("Đơn/2026/08"));
+                assert!(crate::ui::spoken(w.debug_a11y_tree_json()).contains("Đơn/2026/08"));
                 let report = studio.read(c).last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
             });

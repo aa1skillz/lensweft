@@ -497,3 +497,25 @@ mod tests {
         });
     }
 }
+
+/// What a screen reader is told, for a test that looks for words in it. The
+/// numbers that the platform gives the nodes and the time of the frame are not
+/// words: 20 digits hold "0001" now and then.
+#[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn spoken(tree: Option<String>) -> String {
+    let tree = tree.expect("the tree of the last frame");
+    let words = tree.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.starts_with("\"accesskit_id\"") && !line.starts_with("\"rendered_at\"")
+    });
+    words.collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+#[test]
+fn a_test_does_not_hear_the_numbers_of_the_nodes() {
+    let tree = "{\n  \"accesskit_id\": \"17000152\",\n  \"label\": \"Row 0002\"\n}";
+    let words = spoken(Some(tree.into()));
+    assert!(words.contains("0002") && !words.contains("0001"));
+}

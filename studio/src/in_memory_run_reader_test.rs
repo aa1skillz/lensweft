@@ -93,7 +93,7 @@ fn long_outputs_are_there_in_full_and_scroll_with_the_keyboard(app: &mut TestApp
         let (studio, test) = run_draft(app, draft, (locale, dark), bounds);
         wait_for(test, "run-results-status");
         let contains = |test: &mut VisualTestContext, text: &str| {
-            test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+            test.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
         };
         for (output, first, last) in [
             ("story", "đầu tiên", "cuối cùng"),

@@ -82,7 +82,7 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
             assert!(report.events.is_empty());
             // The user can do something about it: take the step out.
             assert_eq!(
-                w.debug_a11y_tree_json().unwrap().contains(locale.label(Msg::Source(
+                crate::ui::spoken(w.debug_a11y_tree_json()).contains(locale.label(Msg::Source(
                     "Remove it to run the rest of the workflow.",
                     "Hãy bỏ bước này để chạy phần còn lại của quy trình.",
                 ))),

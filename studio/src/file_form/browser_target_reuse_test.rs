@@ -338,7 +338,7 @@ fn browser_target_keeps_invoice_name_readable_before_apply(app: &mut TestAppCont
             field.left() + px(12.) <= ink.left() && ink.right() <= field.right() - px(9.),
             "{step}: full name {ink:?} must fit inside {field:?}"
         );
-        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(&value)));
+        assert!(cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(&value)));
 
         focus(&studio, cx, &role_focus);
         keys(cx, "tab end");

@@ -89,7 +89,7 @@ fn open_result_list(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 }
 
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
 }
 
 /// A workflow of one step that ran to its end.

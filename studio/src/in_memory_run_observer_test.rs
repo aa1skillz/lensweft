@@ -560,7 +560,7 @@ fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppCont
             // Two steps completed and the third never got a further event.
             assert_eq!(report.events.len(), 6);
             assert!(report.outputs.is_empty());
-            assert!(!w.debug_a11y_tree_json().unwrap().contains("unpublished"));
+            assert!(!crate::ui::spoken(w.debug_a11y_tree_json()).contains("unpublished"));
         });
         test.simulate_keystrokes("escape");
         test.run_until_parked();

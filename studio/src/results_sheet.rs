@@ -553,7 +553,7 @@ mod tests {
             w.refresh();
             w.draw(c).clear(c);
         });
-        test.update(|w, _| assert!(w.debug_a11y_tree_json().unwrap().contains("1 hàng")));
+        test.update(|w, _| assert!(crate::ui::spoken(w.debug_a11y_tree_json()).contains("1 hàng")));
         let keystroke = gpui::Keystroke::parse("escape").unwrap();
         for is_held in [false, true] {
             test.simulate_event(KeyDownEvent {

@@ -29278,7 +29278,7 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
         for (output, text) in [("trimmed", "Đơn/2026/08"), ("result", "Đơn-2026-08")] {
             studio.update_in(cx, |s, w, c| s.open_result_named(output, w, c));
             frame(cx);
-            assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text)));
+            assert!(cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text)));
         }
         assert_eq!(snapshot(&studio, cx), authored);
         cx.simulate_keystrokes("escape");

@@ -158,7 +158,7 @@ fn search(cx: &mut VisualTestContext, query: &str) {
 }
 
 fn says(cx: &mut VisualTestContext, words: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(words))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(words))
 }
 
 fn keys(cx: &mut VisualTestContext, keystrokes: &str) {

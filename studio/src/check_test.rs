@@ -127,7 +127,7 @@ fn work(s: &Studio, _: &App) -> (Vec<u8>, lensweft_editor::HistoryStateId) {
 }
 
 fn sees(cx: &mut VisualTestContext, words: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(words))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(words))
 }
 
 #[test]
