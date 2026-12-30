@@ -398,7 +398,16 @@ fn refused_at(draft: &Draft, finding: &runtime_v1::Finding) -> Finding {
 /// Everything there is to say about the workflow. The runner is asked itself,
 /// so the two never differ: it goes over every step, opens no file, waits for
 /// nothing and leaves nothing behind.
-fn look(draft: &Draft, columns: &[(ColumnRef, String)], web_available: bool) -> Vec<Finding> {
+#[cfg(test)]
+fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
+    look_with_web(draft, columns, cfg!(windows))
+}
+
+fn look_with_web(
+    draft: &Draft,
+    columns: &[(ColumnRef, String)],
+    web_available: bool,
+) -> Vec<Finding> {
     let mut found = Vec::new();
     known(draft, &mut found);
     not_asked(draft, &mut found);
@@ -531,7 +540,7 @@ impl Studio {
         if same && same_schema && self.check.columns == self.known_column_count() {
             return;
         }
-        let mut found = look(draft, &self.run_columns(), self.web_available());
+        let mut found = look_with_web(draft, &self.run_columns(), self.web_available());
         if schema.is_some() {
             for node in subflow_steps::reached(draft) {
                 let Node::Action {

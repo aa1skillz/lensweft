@@ -7,6 +7,7 @@ use lensweft_connections::{
 };
 #[cfg(windows)]
 use lensweft_connections::{SecretStore, WindowsStore};
+use std::ops::Range;
 use zeroize::{Zeroize, Zeroizing};
 
 const TITLE: Msg = Msg::Source("Saved connections", "Kết nối đã lưu");
@@ -606,7 +607,10 @@ impl SecretField {
     }
     fn enter(&mut self, text: &str) {
         let retained = if self.replace { 0 } else { self.value.len() };
-        if text.chars().any(char::is_control) || text.len() > MAX_SECRET_BYTES - retained {
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || text.len() > MAX_SECRET_BYTES - retained
+        {
             return;
         }
         if self.replace {
@@ -629,13 +633,15 @@ impl Render for SecretField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let focus = self.focus.clone();
+        let native_focus = focus.clone();
+        let input = cx.entity();
         let placeholder = self.locale.label(Msg::Source(
             "Enter sign-in value",
             "Nhập thông tin đăng nhập",
         ));
         div()
             .id("web-sign-in-value")
-            .role(Role::TextInput)
+            .role(Role::PasswordInput)
             .aria_label(self.locale.label(SIGN_IN))
             .track_focus(&focus)
             .cursor_text()
@@ -652,8 +658,22 @@ impl Render for SecretField {
             } else {
                 "••••••••"
             })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), w, cx| {
+                        w.handle_input(
+                            &native_focus,
+                            gpui::ElementInputHandler::new(bounds, input),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .on_click(move |_, w, cx| w.focus(&focus, cx))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let stroke = &event.keystroke;
                 if stroke.modifiers.control || stroke.modifiers.platform {
                     match stroke.key.as_str() {
@@ -670,13 +690,83 @@ impl Render for SecretField {
                     }
                 } else if matches!(stroke.key.as_str(), "backspace" | "delete") {
                     this.erase();
-                } else if let Some(text) = &stroke.key_char {
-                    this.enter(text);
                 } else {
                     return;
                 }
+                w.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
             }))
+    }
+}
+
+impl gpui::EntityInputHandler for SecretField {
+    // Keep the platform's insertion path, without giving it a readable value.
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        Some(gpui::UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter(text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }
