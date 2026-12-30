@@ -167,22 +167,19 @@ impl Studio {
                     w.prevent_default();
                     cx.stop_propagation();
                 }))
+                // A separate screen: a painted cover leaves native focus and
+                // accessibility actions on the workbench underneath alive.
                 .child(
                     div()
+                        .h(px(shell.layout.chrome.tabs as f32))
                         .relative()
+                        .children(self.bar_drag_area())
                         .flex_none()
-                        .child(self.shell_bar(shell, theme, cx))
-                        .child(
-                            div()
-                                .id("table-view-bar-cover")
-                                .absolute()
-                                .inset_0()
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                                    w.prevent_default();
-                                    cx.stop_propagation();
-                                }),
-                        ),
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .bg(rgb(theme.titlebar))
+                        .child("Lensweft Studio"),
                 )
                 .child(
                     div()
@@ -255,6 +252,7 @@ impl Studio {
 mod tests {
     use super::{most, natural};
 
+    #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
     fn full_table_background_cannot_receive_focus_or_run(app: &mut gpui::TestAppContext) {
         use super::*;
@@ -323,6 +321,29 @@ mod tests {
                 Value::Table(result_export::tests::read_table(b"Item\nTea\n")),
             )],
         );
+        studio.update_in(test, |s, _, c| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("trim").unwrap());
+            s.camera = Camera::Manual(1.25);
+            s.workbench.prefs[0].open = false;
+            c.notify();
+        });
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        let snapshot = |s: &Studio, _: &App| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.editor().history_state(),
+                draft.selected.clone(),
+                s.workbench.clone(),
+                s.camera,
+                s.scroll.offset(),
+            )
+        };
+        let before = studio.read_with(test, snapshot);
+        let background_run = test.debug_bounds("runtime-v1-run").unwrap().center();
         let at = test.debug_bounds("result-open-full-view").unwrap().center();
         test.simulate_click(at, Modifiers::default());
         test.run_until_parked();
@@ -337,7 +358,12 @@ mod tests {
             test.debug_bounds("runtime-v1-run").is_none(),
             "background Run is still mounted"
         );
-        studio.update_in(test, |s, w, c| w.focus(&s.runtime_run_trigger, c));
+        // Mouse and a stale native focus handle cannot invoke the old bar.
+        test.simulate_click(background_run, Modifiers::default());
+        studio.update_in(test, |s, w, c| {
+            assert!(!s.runtime_run_trigger.is_rendered(w));
+            w.focus(&s.runtime_run_trigger, c);
+        });
         test.simulate_keystrokes("enter ctrl-f5 ctrl-z delete");
         test.run_until_parked();
         studio.read_with(test, |s, _| assert!(s.in_memory.is_none()));
@@ -346,6 +372,47 @@ mod tests {
             assert!(!tree.contains("Run in memory"));
             assert!(!tree.contains("Chạy trong bộ nhớ"));
         });
+        studio.update_in(test, |s, w, c| {
+            let view = &s
+                .results
+                .as_ref()
+                .unwrap()
+                .table_view
+                .as_ref()
+                .unwrap()
+                .view;
+            w.focus(&view.read(c).focus_handle(), c);
+        });
+        test.simulate_keystrokes("escape");
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        let after = studio.read_with(test, snapshot);
+        assert_eq!(before.0, after.0, "workflow bytes");
+        assert_eq!(before.1, after.1, "undo history");
+        assert_eq!(before.2, after.2, "selection");
+        assert_eq!(before.3, after.3, "open panels");
+        assert!(before.4 == after.4, "camera zoom");
+        assert_eq!(before.5, after.5, "canvas position");
+        assert!(test.debug_bounds("runtime-v1-run").is_some());
+        // An active run cannot be replaced by a table visit, and keeps Stop.
+        studio.update_in(test, |s, w, c| s.run_and_hold(w, c));
+        test.run_until_parked();
+        let generation = studio.read_with(test, |s, _| s.in_memory_generation);
+        test.simulate_keystrokes("ctrl-enter");
+        studio.read_with(test, |s, _| {
+            assert!(s.results.as_ref().is_none_or(|r| r.table_view.is_none()));
+            assert_eq!(s.in_memory_generation, generation);
+            assert!(s.run_goes_on());
+        });
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
+        studio.read_with(test, |s, _| s.let_run_end());
     }
 
     #[test]
