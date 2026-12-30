@@ -177,7 +177,7 @@ pub(in crate::studio) fn holds_script(action: &Action) -> bool {
         if script_step_for((action.id(), action.version()), node.bindings()).is_some())
 }
 
-fn kind_words(ty: Scalar, locale: Locale) -> &'static str {
+pub(in crate::studio) fn kind_words(ty: Scalar, locale: Locale) -> &'static str {
     let kind = TYPES.iter().find(|(known, _)| *known == ty);
     kind.map_or("", |(_, kind)| crate::script::kind(*kind, locale))
 }

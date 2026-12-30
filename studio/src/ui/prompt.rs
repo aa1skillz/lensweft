@@ -5,8 +5,8 @@ use crate::style::{Theme, metrics};
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, PromptButton,
-    PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, Role, SharedString, Window,
-    div, prelude::*, px, rgb, rgba,
+    PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, Role, ScrollHandle,
+    SharedString, Window, div, point, prelude::*, px, rgb, rgba,
 };
 
 const WIDTH: f32 = 440.;
@@ -38,6 +38,7 @@ fn build(
         question: question.to_owned().into(),
         detail: detail.map(|detail| detail.to_owned().into()),
         answers,
+        detail_scroll: ScrollHandle::new(),
         focus: cx.focus_handle(),
     };
     let first = prompt.first().focus.clone();
@@ -58,6 +59,7 @@ struct Prompt {
     question: SharedString,
     detail: Option<SharedString>,
     answers: Vec<Answer>,
+    detail_scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -101,6 +103,23 @@ impl Prompt {
                 if let Some(cancel) = self.answers.iter().find(|answer| answer.cancels) {
                     cx.emit(PromptResponse(cancel.index));
                 }
+                return;
+            }
+            "pageup" | "pagedown" | "home" | "end" if self.detail.is_some() => {
+                let scroll = &self.detail_scroll;
+                let current = scroll.offset().y;
+                let limit = -scroll.max_offset().y;
+                let page = scroll.bounds().size.height;
+                let next = match event.keystroke.key.as_str() {
+                    "pageup" => current + page,
+                    "pagedown" => current - page,
+                    "home" => px(0.),
+                    _ => limit,
+                };
+                scroll.set_offset(point(px(0.), next.clamp(limit, px(0.))));
+                cx.stop_propagation();
+                window.prevent_default();
+                cx.notify();
                 return;
             }
             "tab" if event.keystroke.modifiers.shift => -1,
@@ -183,7 +202,6 @@ impl Render for Prompt {
                     .w_full()
                     .max_w(px(WIDTH))
                     .max_h_full()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(metrics::SPACE_16))
@@ -195,24 +213,29 @@ impl Render for Prompt {
                     .shadow_lg()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(metrics::TITLE))
-                                    .line_height(px(metrics::TITLE_LINE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.question.clone()),
-                            )
-                            .when_some(self.detail.clone(), |words, detail| {
-                                words.child(div().text_color(rgb(theme.muted)).child(detail))
-                            }),
+                            .flex_none()
+                            .text_size(px(metrics::TITLE))
+                            .line_height(px(metrics::TITLE_LINE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.question.clone()),
                     )
+                    .when_some(self.detail.clone(), |card, detail| {
+                        card.child(
+                            div()
+                                .id("prompt-detail")
+                                .debug_selector(|| "prompt-detail".into())
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.detail_scroll)
+                                .text_color(rgb(theme.muted))
+                                .child(detail),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
+                            .flex_none()
                             .items_center()
                             .gap_2()
                             .children(left.into_iter().map(button))
