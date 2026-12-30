@@ -392,7 +392,14 @@ impl Studio {
                     .border_t_1()
                     .border_color(rgb(theme.border))
                     .child(div().flex_1().when(panel.loading_connections, |status| {
-                        status.child(parts.caption(locale.label(web_connections::LOADING)))
+                        let label = locale.label(web_connections::LOADING);
+                        status.child(
+                            parts
+                                .caption(label)
+                                .id("connection-check")
+                                .role(Role::Status)
+                                .aria_label(label),
+                        )
                     }))
                     .child(cancel)
                     .when(!panel.unsupported_inputs, |foot| foot.child(run)),

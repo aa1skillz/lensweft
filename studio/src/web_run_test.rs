@@ -925,22 +925,24 @@ fn web_studio_cancels_pending_catalog_with_escape(app: &mut TestAppContext) {
     });
     web_draw(test);
     // Do not pump the executor until after Escape. The list is still pending.
+    studio.update_in(test, |s, w, cx| {
+        let restore = s.focus.clone();
+        s.manage_web_connections(&restore, w, cx);
+        assert!(s.web_manager.is_some());
+    });
     test.update(|w, cx| {
-        studio.update(cx, |s, cx| {
-            let restore = s.focus.clone();
-            s.manage_web_connections(&restore, w, cx);
-        });
         w.refresh();
         w.draw(cx).clear(cx);
-        assert!(
-            w.debug_a11y_tree_json()
-                .unwrap()
-                .contains("Checking saved connections")
-        );
+    });
+    assert!(test.debug_bounds("connection-wait").is_some());
+    let announced = test.update(|w, cx| {
+        let tree = w.debug_a11y_tree_json().unwrap();
         w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
         assert!(studio.read(cx).web_manager.is_none());
         assert!(!studio.read(cx).file_busy);
+        tree.contains("Checking saved connections")
     });
+    assert!(announced, "the loading status has an accessible name");
     web_draw(test);
     studio.read_with(test, |s, _| {
         assert!(s.web_manager.is_none());

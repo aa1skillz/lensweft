@@ -517,13 +517,15 @@ impl Render for Manager {
         let footer;
         if self.pending.is_some() {
             let writing = self.edit.is_some();
+            let status = locale.label(if writing { SAVING } else { LOADING });
             body = body.child(
                 div()
                     .id("connection-wait")
                     .role(Role::Status)
+                    .aria_label(status)
                     .debug_selector(|| "connection-wait".into())
                     .text_color(rgb(theme.muted))
-                    .child(locale.label(if writing { SAVING } else { LOADING })),
+                    .child(status),
             );
             footer = ui::dialog::footer().child(self.button(
                 "connections-close",
