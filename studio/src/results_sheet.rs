@@ -255,6 +255,50 @@ impl Studio {
 mod tests {
     use super::{most, natural};
 
+    #[gpui::test]
+    fn full_table_background_cannot_receive_focus_or_run(app: &mut gpui::TestAppContext) {
+        use super::*;
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test) = app.add_window_view(Studio::new);
+        test.simulate_resize(size(px(1440.), px(900.)));
+        test.simulate_accessibility_activation();
+        results::tests::give(
+            &studio,
+            test,
+            vec![(
+                "first",
+                Value::Table(result_export::tests::read_table(b"Item\nTea\n")),
+            )],
+        );
+        let at = test.debug_bounds("result-open-full-view").unwrap().center();
+        test.simulate_click(at, Modifiers::default());
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        studio.read_with(test, |s, _| {
+            assert!(s.results.as_ref().unwrap().table_view.is_some());
+        });
+        assert!(
+            test.debug_bounds("runtime-v1-run").is_none(),
+            "background Run is still mounted"
+        );
+        studio.update_in(test, |s, w, c| w.focus(&s.runtime_run_trigger, c));
+        test.simulate_keystrokes("enter ctrl-f5 ctrl-z delete");
+        test.run_until_parked();
+        studio.read_with(test, |s, _| assert!(s.in_memory.is_none()));
+        test.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("Run in memory"));
+            assert!(!tree.contains("Chạy trong bộ nhớ"));
+        });
+    }
+
     #[test]
     fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
         assert_eq!(natural(1, 0, 1000.), 208.);
