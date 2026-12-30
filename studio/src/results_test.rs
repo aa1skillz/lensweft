@@ -264,6 +264,58 @@ fn a_wide_result_still_scrolls_to_its_last_column_with_the_canvas_open(app: &mut
 }
 
 #[gpui::test]
+fn keyboard_reaches_the_last_column_of_a_wide_result_and_returns(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(3, 40)),
+            ("second", Value::Text("done".into())),
+        ],
+    );
+    let rows = studio.read_with(cx, |s, c| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .rows
+            .as_ref()
+            .unwrap()
+            .focus_handle(c)
+    });
+    for _ in 0..12 {
+        if cx.update(|w, _| rows.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| rows.is_focused(w)), "Tab reaches the grid");
+
+    let visible = |cx: &mut VisualTestContext, selector| {
+        let grid = cx.debug_bounds("result-rows").unwrap();
+        cx.debug_bounds(selector)
+            .is_some_and(|part| part.size.width > px(0.) && grid.intersect(&part) == part)
+    };
+    let last_cell = "result-row-cell-0-40";
+    assert!(!visible(cx, last_cell));
+    cx.simulate_keystrokes("right end");
+    settle(cx);
+    assert!(
+        visible(cx, last_cell),
+        "Right then End reveals the last cell"
+    );
+    assert!(visible(cx, "result-row-header-40") && says(cx, "r0c39"));
+    assert!(cx.update(|w, _| rows.is_focused(w)));
+
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    assert!(visible(cx, "result-row-cell-0-1") && says(cx, "r0c0"));
+    assert!(!visible(cx, last_cell));
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+}
+
+#[gpui::test]
 fn medium_results_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
     give(
