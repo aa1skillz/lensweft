@@ -1042,3 +1042,22 @@ fn press_step_for_switch(studio: &Entity<Studio>, cx: &mut VisualTestContext, id
     cx.simulate_click(point, Modifiers::default());
     settle(cx);
 }
+
+#[gpui::test]
+fn form_switch_filter_closes_after_restoring_incomplete_defaults(app: &mut TestAppContext) {
+    let (studio, cx) = fixture(app, Locale::En);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    settle(cx);
+    open(cx);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    click(cx, "filter-add-rule");
+    click(cx, "rule-1-remove");
+    let blank = studio.read_with(cx, |s, _| {
+        let b = s.clear_view();
+        point(b.left() + px(18.), b.center().y)
+    });
+    cx.simulate_click(blank, Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}

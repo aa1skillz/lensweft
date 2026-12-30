@@ -1,6 +1,9 @@
 //! Leaving a docked form keeps its draft until the user has decided what to do.
 use super::*;
-use lensweft_editor::workflow::{typed_join::JoinCompare, typed_table::RuleValue};
+use lensweft_editor::workflow::{
+    typed_join::JoinCompare,
+    typed_table::{CellCompare, MatchingRows, RuleMatch, RuleOperator, RuleValue},
+};
 
 #[derive(Clone, Eq, PartialEq)]
 pub(super) enum Destination {
@@ -21,11 +24,20 @@ enum DraftInput {
     Script(script::DraftInputs),
     Formula(RuleValue),
     Read(RuleValue),
+    Filter(RuleMatch, MatchingRows, Vec<FilterRule>),
     Compare(
         join::compare::DraftInputs,
         Vec<([Option<ColumnRef>; 2], JoinCompare)>,
     ),
     Other(Option<Config>),
+}
+
+#[derive(PartialEq)]
+struct FilterRule {
+    column: Option<ColumnRef>,
+    compare: CellCompare,
+    operator: RuleOperator,
+    values: Vec<RuleValue>,
 }
 
 impl Settings {
@@ -42,6 +54,20 @@ impl Settings {
                 Some(path) => RuleValue::Literal(path),
                 None => read.path.value(cx),
             }),
+            Kind::Filter(filter) => DraftInput::Filter(
+                filter.rule_match,
+                filter.rows,
+                filter
+                    .rules
+                    .iter()
+                    .map(|rule| FilterRule {
+                        column: rule.chosen.column.clone(),
+                        compare: rule.compare,
+                        operator: rule.operator,
+                        values: rule.values.iter().map(|field| field.value(cx)).collect(),
+                    })
+                    .collect(),
+            ),
             Kind::Join(join) if join.comparison.is_some() => {
                 let compare = join.comparison.as_ref().expect("the form compares tables");
                 let keys = join
@@ -63,7 +89,7 @@ type PointerPress = std::cell::Cell<Option<(Point<Pixels>, bool)>>;
 pub(super) struct Leaving {
     initial: Option<Settings>,
     results: Vec<RuleValue>,
-    read_options: [Option<(usize, usize)>; 2],
+    read_options: [Option<usize>; 2],
     pub(super) edited: bool,
     pub(super) pending: Option<Destination>,
     pub(super) blocked_press: bool,
@@ -87,11 +113,8 @@ impl Leaving {
 
     pub(super) fn choose_read_option(&mut self, at: usize, before: usize, now: usize) {
         let selection = &mut self.read_options[at];
-        let (initial, current) = selection.get_or_insert((before, now));
-        *current = now;
-        if *initial == now {
-            *selection = None;
-        }
+        let initial = selection.unwrap_or(before);
+        *selection = (now != initial).then_some(initial);
     }
 
     fn changed(&self, form: &TableForm, cx: &App) -> bool {
@@ -144,9 +167,17 @@ impl Studio {
         {
             return;
         }
+        let before = self.scroll.offset();
+        if !steps {
+            self.wheel_sideways(event, window, cx);
+            if self.scroll.offset() != before {
+                self.retire_focus_camera_return();
+                return;
+            }
+        }
         let delta = event.delta.pixel_delta(px(metrics::ROW_COMFORTABLE));
         let max = self.scroll.max_offset();
-        let next = self.scroll.offset() + delta;
+        let next = before + delta;
         self.scroll.set_offset(point(
             next.x.clamp(-max.x, px(0.)),
             next.y.clamp(-max.y, px(0.)),
