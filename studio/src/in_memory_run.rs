@@ -1555,7 +1555,7 @@ impl Studio {
         changed |= active.progress.tick(took, active.requested_stop);
         changed |= self.step_arrived(active, stop, w, c);
         if let Some(Completed {
-            report: finished,
+            report: mut finished,
             part,
             python_failure,
         }) = completed
@@ -1577,6 +1577,16 @@ impl Studio {
                 .python
                 .then(|| python_run::outcome(self.document.editable(), &finished, python_failure))
                 .flatten();
+            if let Some(reason) =
+                python_failure.filter(|reason| *reason != runtime_v1::PythonFailure::Uncertain)
+                && let Some(node) = finished
+                    .rejected_node
+                    .as_ref()
+                    .or_else(|| finished.events.last().map(|event| &event.node))
+            {
+                let text = self.locale.label(python_choice::selection_problem(reason));
+                finished.log.record(node, None, text);
+            }
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,

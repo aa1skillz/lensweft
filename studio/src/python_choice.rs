@@ -24,9 +24,13 @@ pub(super) fn selection_problem(failure: PythonFailure) -> Msg {
             lensweft_script::python::VIRTUAL_ENV_EN,
             lensweft_script::python::VIRTUAL_ENV_VI,
         ),
+        PythonFailure::Shortcut => Msg::Source(
+            lensweft_script::python::SHORTCUT_EN,
+            lensweft_script::python::SHORTCUT_VI,
+        ),
         _ => Msg::Source(
-            "This Python could not be verified. Choose a base python.exe from a 64-bit CPython 3.11 or later installation. Store aliases and launchers are refused.",
-            "Không xác minh được Python này. Hãy chọn python.exe gốc từ bản cài đặt CPython 64 bit từ 3.11 trở lên. Bí danh Store và trình khởi chạy bị từ chối.",
+            "This Python could not be verified. Choose a base python.exe from a 64-bit CPython 3.11 or later installation.",
+            "Không xác minh được Python này. Hãy chọn python.exe gốc từ bản cài đặt CPython 64 bit từ 3.11 trở lên.",
         ),
     }
 }

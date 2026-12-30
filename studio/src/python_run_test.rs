@@ -102,6 +102,7 @@ enum Answer {
     Success,
     Stop,
     LineError,
+    Shortcut,
     Uncertain,
 }
 
@@ -168,6 +169,7 @@ impl PythonHost for Fake {
                 message: "ValueError: sample label".into(),
                 line: Some(2),
             }),
+            Answer::Shortcut => return Err(PythonFailure::Shortcut),
             Answer::Uncertain => return Err(PythonFailure::Uncertain),
         };
         Ok(Report {
@@ -394,8 +396,32 @@ fn python_studio_stop_line_error_and_uncertain_have_distinct_results(app: &mut T
                             .contains(Locale::En.label(python_run::UNCERTAIN))
                     );
                 }
-                Answer::Success => unreachable!(),
+                Answer::Success | Answer::Shortcut => unreachable!(),
             }
+        });
+        assert_eq!(host.started.lock().unwrap().len(), 1);
+        test.simulate_keystrokes("escape");
+        draw(test);
+    }
+}
+
+#[gpui::test]
+fn python_studio_logs_one_localized_launch_refusal(app: &mut TestAppContext) {
+    use lensweft_script::python::{SHORTCUT_EN, SHORTCUT_VI};
+    let (studio, test) = mounted(app);
+    for (locale, expected) in [(Locale::En, SHORTCUT_EN), (Locale::Vi, SHORTCUT_VI)] {
+        let host = Fake::new(Answer::Shortcut);
+        studio.update_in(test, |s, w, cx| configure(s, &host, locale, false, w, cx));
+        draw(test);
+        prompt(test);
+        test.simulate_keystrokes("tab enter");
+        result(test);
+        test.update(|w, cx| {
+            let report = studio.read(cx).last_report().unwrap();
+            assert_eq!(report.terminal, Terminal::Failed(Failure::NoScripts));
+            assert_eq!(report.log.entries.len(), 1);
+            assert_eq!(report.log.entries[0].text, expected);
+            assert!(w.debug_a11y_tree_json().unwrap().contains(expected));
         });
         assert_eq!(host.started.lock().unwrap().len(), 1);
         test.simulate_keystrokes("escape");

@@ -161,11 +161,24 @@ impl ConfirmedPython {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum PythonFailure {
     Refused,
-    /// Selection found pyvenv.cfg. Show VIRTUAL_ENV_EN or VIRTUAL_ENV_VI.
+    /// Selection or launch found pyvenv.cfg.
     VirtualEnvironment,
+    /// The chosen item redirects to a Python installation.
+    Shortcut,
     /// The process tree could not be verified or no valid reply was received.
     /// Reconcile the effects independently before deciding what to do next.
     Uncertain,
+}
+
+impl From<script::python::StartupError> for PythonFailure {
+    fn from(error: script::python::StartupError) -> Self {
+        use script::python::StartupError;
+        match error {
+            StartupError::VirtualEnvironment => Self::VirtualEnvironment,
+            StartupError::Shortcut => Self::Shortcut,
+            StartupError::Unverified => Self::Refused,
+        }
+    }
 }
 
 /// Only constructed after rechecking the grant at dispatch.
@@ -286,9 +299,7 @@ impl Session<'_> {
         });
         match result {
             Ok(report) if report.outcome == Err(Problem::CannotStart) => {
-                // Preserve the fixed launcher diagnostic for Results.
-                self.failure.set(Some(PythonFailure::Refused));
-                Ok(report)
+                self.fail(PythonFailure::Refused)
             }
             // TimeLimit is reserved for expiry before resume. After resume
             // a missing or late reply is Broken, including pipe overflow.
@@ -321,7 +332,9 @@ impl Session<'_> {
     fn fail(&self, reason: PythonFailure) -> Result<Report, Failure> {
         self.failure.set(Some(reason));
         Err(match reason {
-            PythonFailure::Refused | PythonFailure::VirtualEnvironment => Failure::NoScripts,
+            PythonFailure::Refused
+            | PythonFailure::VirtualEnvironment
+            | PythonFailure::Shortcut => Failure::NoScripts,
             PythonFailure::Uncertain => Failure::Script,
         })
     }
@@ -355,9 +368,10 @@ fn complete(script: &Script, values: &[Data]) -> bool {
 #[cfg(windows)]
 pub struct PinnedPython {
     interpreter: PythonInterpreter,
-    // Deny rename/delete of any parent and writes/deletes of the image.
+    // Deny rename/delete of any parent and writes/deletes of both images.
     _folder: crate::local::Folder,
     _image: std::fs::File,
+    _library: std::fs::File,
 }
 
 #[cfg(windows)]
@@ -377,36 +391,39 @@ impl PinnedPython {
                 Ok(())
             }
         };
+        let hold = |scope: &str| {
+            let file = local::acquire(scope, &check).map_err(|_| denied)?;
+            let image = local::open_content(&file).map_err(|_| denied)?;
+            let len = image.metadata().map_err(|_| denied)?.len();
+            let len = usize::try_from(len).map_err(|_| denied)?;
+            let stamp = local::verify(&image, scope, len, &check).map_err(|_| denied)?;
+            Ok::<_, PythonFailure>((image, stamp.identity))
+        };
+        check().map_err(|_| denied)?;
+        // Diagnose virtual environments and shortcuts before acquiring a plain file.
+        script::python::check_base(&path)?;
         let scope = path.to_str().ok_or(denied)?;
-        if !path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("python.exe"))
-        {
-            return Err(denied);
-        }
         let parent = path.parent().and_then(|p| p.to_str()).ok_or(denied)?;
         let folder = local::acquire_folder(parent, &check).map_err(|_| denied)?;
-        let file = local::acquire(scope, &check).map_err(|_| denied)?;
-        let image = local::open_content(&file).map_err(|_| denied)?;
-        let len = image.metadata().map_err(|_| denied)?.len();
-        let stamp = local::verify(&image, scope, len as usize, &check).map_err(|_| denied)?;
+        let (image, file_id) = hold(scope)?;
+        // Read the immutable import table again while the executable is held.
+        let name = script::python::check_base(&path)?;
+        let library_path = path.with_file_name(name);
+        let (library, _) = hold(library_path.to_str().ok_or(denied)?)?;
         let interpreter = PythonInterpreter {
             path,
             version,
-            file_id: stamp.identity,
+            file_id,
         };
         if !interpreter.valid() || stopped() {
             return Err(denied);
         }
-        script::python::check_base(&interpreter.path).map_err(|error| match error {
-            script::python::StartupError::VirtualEnvironment => PythonFailure::VirtualEnvironment,
-            script::python::StartupError::Unverified => denied,
-        })?;
         check().map_err(|_| denied)?;
         Ok(Self {
             interpreter,
             _folder: folder,
             _image: image,
+            _library: library,
         })
     }
 }
@@ -429,6 +446,9 @@ impl PythonHost for PinnedPython {
         lensweft_script::python::Runner::for_version(expected.path.clone(), expected.version)
             .with_file_id(expected.file_id)
             .run(request.script, stopped)
-            .map_err(|_| PythonFailure::Uncertain)
+            .map_err(|error| match error {
+                script::python::RunError::Refused(reason) => reason.into(),
+                script::python::RunError::Uncertain => PythonFailure::Uncertain,
+            })
     }
 }

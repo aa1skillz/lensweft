@@ -1,6 +1,6 @@
 //! Read Windows installation metadata without invoking a launcher or interpreter.
 use lensweft_runtime::runtime_v1::{PinnedPython, PythonFailure, PythonHost, PythonInterpreter};
-use lensweft_script::python::{StartupError, check_base};
+use lensweft_script::python::check_base;
 use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -23,10 +23,7 @@ use windows_sys::{
 };
 
 pub(in crate::studio) fn pin(path: PathBuf) -> Result<PinnedPython, PythonFailure> {
-    check_base(&path).map_err(|error| match error {
-        StartupError::VirtualEnvironment => PythonFailure::VirtualEnvironment,
-        StartupError::Unverified => PythonFailure::Refused,
-    })?;
+    check_base(&path)?;
     let release = version(&path).ok_or(PythonFailure::Refused)?;
     let pinned = PinnedPython::select(path, release, &|| false)?;
     // Read the version again while the runtime holds the image and its parents.
