@@ -1,0 +1,321 @@
+//! Live two-source authoring, saved references and the result schema.
+use lensweft_editor::{
+    workflow::{
+        column_identity::{
+            authoring_provider::*,
+            saved::{decode_for_run, keeps_names},
+        },
+        typed_join::*,
+        OpenedWorkflow, WorkflowDraft,
+    },
+    Action, Command, EditorSession, Id, InsertionSlot, Node, Scalar, Scope, Variable,
+    WorkflowDocument,
+};
+use serde_json::{json, Value};
+use std::rc::Rc;
+
+fn id(name: &str) -> Id {
+    Id::new(name).unwrap()
+}
+
+struct Form {
+    draft: Box<WorkflowDraft>,
+    session: Rc<()>,
+    columns: NativeSortSchemaAttachment,
+}
+
+impl Form {
+    fn new() -> Self {
+        let variables = ["a", "b", "out"].map(|name| Variable {
+            id: id(name),
+            name: name.into(),
+            ty: Scalar::DataTable,
+            scope: if name == "out" {
+                Scope::Local
+            } else {
+                Scope::Input
+            },
+        });
+        let doc =
+            WorkflowDocument::with_variables(id("flow"), 0, vec![], variables.into()).unwrap();
+        let mut draft = Box::new(WorkflowDraft::new("Compare", EditorSession::new(doc)));
+        let session = Rc::new(());
+        let specs = || {
+            ["invoice", "amount"]
+                .map(|name| ColumnSpec {
+                    caption: name.into(),
+                    kind: Scalar::Text,
+                    nullable: false,
+                    available: true,
+                })
+                .to_vec()
+        };
+        let request = draft
+            .stage_native_sort_define(&session, &id("a"), specs())
+            .unwrap();
+        let mut columns = draft.apply_native_sort_define(&session, request).unwrap().0;
+        columns
+            .change_described_schema(
+                draft.editor().document(),
+                &session,
+                &id("b"),
+                SchemaChange::Define(specs()),
+            )
+            .unwrap();
+        Self {
+            draft,
+            session,
+            columns,
+        }
+    }
+
+    fn slot(&self) -> InsertionSlot {
+        let doc = self.draft.editor().document();
+        InsertionSlot {
+            workflow: id("flow"),
+            revision: doc.revision(),
+            scope: vec![],
+            left: doc.body().last().map(|node| node.id().clone()),
+            right: None,
+        }
+    }
+
+    fn stage(&mut self, tables: [&str; 2]) -> (JoinConsumerVisit, JoinSourceLease, CompareStage) {
+        let slot = self.slot();
+        let target = if slot.left.is_none() {
+            TypedTableTarget::Insert {
+                slot,
+                node_id: id("check"),
+            }
+        } else {
+            TypedTableTarget::Saved(SavedTableTarget {
+                workflow: id("flow"),
+                revision: slot.revision,
+                node_id: id("check"),
+            })
+        };
+        let visit = self
+            .columns
+            .begin_join_visit(&self.draft, &self.session, tables.map(id).each_ref())
+            .unwrap();
+        let lease = self
+            .columns
+            .join_source_lease(&self.draft, &self.session, &visit)
+            .unwrap();
+        let [a, b] = self
+            .columns
+            .join_schemas(&self.draft, &self.session, &visit, &lease)
+            .unwrap()
+            .map(|schema| {
+                schema
+                    .listed_column_choices()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.reference().clone())
+                    .collect::<Vec<_>>()
+            });
+        let compare = JoinCompare::Text {
+            ignore_case: false,
+            ignore_spaces: false,
+        };
+        let config = CompareTables {
+            pairs: vec![JoinPair {
+                left: a[0].clone(),
+                right: b[0].clone(),
+                compare,
+            }],
+            values: vec![CompareValue {
+                left: a[1].clone(),
+                right: b[1].clone(),
+                compare,
+                label: "amount".into(),
+                left_name: "first".into(),
+                right_name: "second".into(),
+            }],
+            status: CompareStatus {
+                name: "difference".into(),
+                only_left: "A".into(),
+                only_right: "B".into(),
+                same: "same".into(),
+            },
+            rows: CompareRows::Different,
+        };
+        (
+            visit,
+            lease,
+            CompareStage {
+                target,
+                destination: id("out"),
+                declare: vec![],
+                compare: config,
+            },
+        )
+    }
+
+    fn put(&mut self, tables: [&str; 2]) {
+        let (visit, lease, request) = self.stage(tables);
+        let target = request.target.clone();
+        let before = self.draft.to_bytes().unwrap();
+        let staged = self
+            .columns
+            .stage_compare(&self.draft, &self.session, &visit, &lease, request)
+            .unwrap();
+        let wire = self
+            .columns
+            .compare_wire(&self.draft, &self.session, &visit, &lease, &staged)
+            .unwrap();
+        assert_eq!(self.draft.to_bytes().unwrap(), before);
+        self.columns
+            .apply_compare(
+                &mut self.draft,
+                &self.session,
+                &visit,
+                &lease,
+                &target,
+                staged,
+            )
+            .unwrap();
+        assert_eq!(self.draft.to_bytes().unwrap(), wire.bytes);
+    }
+
+    fn graph(&self) -> Value {
+        let wire: Value = serde_json::from_slice(&self.draft.to_bytes().unwrap()).unwrap();
+        wire["body"].clone()
+    }
+
+    fn result(&self) -> Vec<String> {
+        let schema = self
+            .columns
+            .describe_schema(self.draft.editor().document(), &self.session, &id("out"))
+            .unwrap();
+        schema
+            .columns()
+            .iter()
+            .map(|c| c.spec().caption.clone())
+            .collect()
+    }
+}
+
+#[test]
+fn preview_apply_recall_and_replace_both_sources() {
+    let mut form = Form::new();
+    form.put(["a", "b"]);
+    let first = form.graph();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    assert_eq!(form.result(), ["invoice", "first", "second", "difference"]);
+    let editor = form.draft.editor();
+    assert!(editor
+        .prior_tables(&form.slot())
+        .unwrap()
+        .contains(&&id("out")));
+    for source in ["a", "b"] {
+        assert_eq!(
+            editor.document().input_used_by(&id(source)).unwrap(),
+            [&id("check")]
+        );
+    }
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = &editor.document().body()[0]
+    else {
+        panic!()
+    };
+    assert_eq!(keeps_names(node), Some(true));
+    assert_eq!(saved_compare(node).unwrap().values[0].label, "amount");
+    let bytes = form.draft.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(open) = decode_for_run(&bytes).unwrap() else {
+        panic!()
+    };
+    let mut draft = Box::new(open);
+    let session = Rc::new(());
+    let columns = draft.recall_saved_columns(&session).unwrap();
+    let reopened = Form {
+        draft,
+        session,
+        columns,
+    };
+    assert_eq!(reopened.result(), form.result());
+    assert_eq!(reopened.draft.to_bytes().unwrap(), bytes);
+    form.put(["b", "a"]);
+    let second = form.graph();
+    assert_eq!(second[0]["inputs"]["left"]["id"], "b");
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(form.graph(), first);
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(form.graph(), json!([]));
+    form.draft.dispatch(Command::Redo).unwrap();
+    form.draft.dispatch(Command::Redo).unwrap();
+    assert_eq!(form.graph(), second);
+    form.draft
+        .dispatch(Command::RenameVariable {
+            workflow: id("flow"),
+            revision: form.slot().revision,
+            variable: id("a"),
+            name: "Invoices".into(),
+        })
+        .unwrap();
+    assert_eq!(form.graph(), second);
+}
+
+#[test]
+fn stale_lease_never_applies() {
+    let mut form = Form::new();
+    let (visit, lease, request) = form.stage(["a", "b"]);
+    let target = request.target.clone();
+    let staged = form
+        .columns
+        .stage_compare(&form.draft, &form.session, &visit, &lease, request)
+        .unwrap();
+    let doc = form.draft.editor().document();
+    let old = form
+        .columns
+        .describe_schema(doc, &form.session, &id("a"))
+        .unwrap();
+    let change = SchemaChange::Replace {
+        expected: old.revision().clone(),
+        columns: vec![ColumnChange::New(old.columns()[0].spec().clone())],
+    };
+    form.columns
+        .change_described_schema(doc, &form.session, &id("a"), change)
+        .unwrap();
+    assert!(form
+        .columns
+        .apply_compare(
+            &mut form.draft,
+            &form.session,
+            &visit,
+            &lease,
+            &target,
+            staged
+        )
+        .is_err());
+    assert_eq!(form.draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn options_are_closed_and_names_unique() {
+    let mut form = Form::new();
+    form.put(["a", "b"]);
+    let wire: Value = serde_json::from_slice(&form.draft.to_bytes().unwrap()).unwrap();
+    let reject = |change: &dyn Fn(&mut Value)| {
+        let mut copy = wire.clone();
+        change(&mut copy["body"][0]["inputs"]["options"]["value"]["value"]);
+        assert!(!matches!(
+            decode_for_run(&serde_json::to_vec(&copy).unwrap()),
+            Ok(OpenedWorkflow::Editable(_))
+        ));
+    };
+    reject(&|o| o["extra"] = json!(true));
+    reject(&|o| o["status"]["extra"] = json!(true));
+    reject(&|o| o["values"][0]["extra"] = json!(true));
+    reject(&|o| o["pairs"][0]["compare"]["extra"] = json!(true));
+    reject(&|o| o["rows"] = json!("matching"));
+    reject(&|o| o["status"]["same"] = json!("A"));
+    reject(&|o| o["status"]["name"] = json!("invoice"));
+    reject(&|o| o["values"][0]["left_name"] = json!("second"));
+    reject(&|o| o["values"][0]["label"] = json!(" "));
+    reject(&|o| o["values"][0]["right"]["table_id"] = json!("a"));
+    reject(&|o| o["pairs"] = json!([]));
+    reject(&|o| o["values"] = json!(vec![o["values"][0].clone(); 17]));
+}

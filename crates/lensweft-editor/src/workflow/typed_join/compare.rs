@@ -234,14 +234,14 @@ impl CompareTables {
         if sources.contains(&table) || !writes_table(document, declare, table) {
             return Err(E::Destination.into());
         }
+        let rules: Vec<_> = self
+            .pairs
+            .iter()
+            .map(|p| p.compare)
+            .chain(self.values.iter().map(|v| v.compare))
+            .collect();
         let mut named = Vec::new();
         for (side, refs) in self.references().into_iter().enumerate() {
-            let rules: Vec<_> = self
-                .pairs
-                .iter()
-                .map(|p| p.compare)
-                .chain(self.values.iter().map(|v| v.compare))
-                .collect();
             verify_typed_columns(
                 document,
                 sources[side],

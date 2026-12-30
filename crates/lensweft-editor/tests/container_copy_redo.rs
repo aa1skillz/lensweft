@@ -560,3 +560,37 @@ fn redo_replays_plain_loop_and_if_edits_in_the_order_they_were_undone() {
     .unwrap();
     assert!(!d.can_redo());
 }
+
+#[test]
+fn copied_compare_rebinds_keys_and_values_without_changing_labels() {
+    let col = |table: &str, name: &str| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":name});
+    let rule = json!({"kind":"text","ignore_case":false});
+    let pair = |name: &str| json!({"left":col("temp",name),"right":col("other",name),"compare":{"left":rule,"right":rule,"ignore_spaces":false}});
+    let mut amount = pair("amount");
+    amount["label"] = json!("temp");
+    amount["left_name"] = json!("first");
+    amount["right_name"] = json!("second");
+    let options = json!({"pairs":[pair("invoice")],"values":[amount],"rows":"different",
+        "status":{"name":"reason","only_left":"A","only_right":"B","same":"same"}});
+    let compare = json!({"kind":"action","id":"compare","action":"data.join","version":3,
+        "inputs":{"left":table("temp"),"right":table("other"),"options":literal("JSON",options)},
+        "outputs":{"table":"joined"}});
+    let mut d = open(
+        json!([gate(json!([filter("keep", "rows", "temp"), compare]))]),
+        false,
+    );
+    copy_gate(&mut d, &["gate", "keep", "compare"], None);
+    let after = wire(&d);
+    let copy = &after["body"][1]["then"][1];
+    assert_eq!(copy["outputs"]["table"], "joined_2");
+    assert_eq!(copy["inputs"]["left"]["id"], "temp_2");
+    let options = &copy["inputs"]["options"]["value"]["value"];
+    for list in ["pairs", "values"] {
+        assert_eq!(options[list][0]["left"]["table_id"], "temp_2");
+        assert_eq!(options[list][0]["right"]["table_id"], "other");
+    }
+    assert_eq!(options["values"][0]["label"], "temp");
+    d.dispatch(Command::Undo).unwrap();
+    d.dispatch(Command::Redo).unwrap();
+    assert_eq!(wire(&d), after);
+}
