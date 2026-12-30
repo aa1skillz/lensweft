@@ -90,14 +90,13 @@ impl Studio {
         }
         let (w, h) = viewport(window);
         let mut next = self.workbench.clone();
-        if panel == Panel::Properties && next.focus {
-            if next.right_dock_in_focus && next.drawer.is_none() {
-                self.cancel_resize();
-                self.workbench.right_dock_in_focus = false;
-                window.focus(&self.focus, cx);
-                cx.notify();
-                return;
-            }
+        let shown_in_focus = next.right_dock_in_focus && next.drawer.is_none();
+        if panel == Panel::Properties && next.focus && shown_in_focus {
+            self.cancel_resize();
+            self.workbench.right_dock_in_focus = false;
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
         }
         let compact_properties_dock = w >= 352;
         if panel == Panel::Properties
@@ -2141,27 +2140,25 @@ mod tests {
                 test.simulate_keystrokes("ctrl-alt-b");
                 draw_condition_designer(test);
             }
-            for tab in ["data-tab"] {
-                let bounds = test.debug_bounds(tab).unwrap();
-                test.simulate_click(bounds.center(), Default::default());
-                draw_condition_designer(test);
-                let canvas = test.debug_bounds("designer-scroll").unwrap();
-                studio.read_with(test, |s, _| {
-                    let card = s.canvas_controls.borrow()["node-ready_for_review"]
-                        .bounds
-                        .get();
-                    assert!(
-                        card.left() - px(1.) >= canvas.left()
-                            && card.right() + px(1.) <= canvas.right(),
-                        "{width} {tab}: {card:?} in {canvas:?}"
-                    );
-                    assert!(matches!(s.camera, Camera::Actual));
-                    if width == 1440. {
-                        // CanvasControl measures inside the one-pixel border.
-                        assert_eq!(card.size.width + px(2.), px(272.));
-                    }
-                });
-            }
+            let bounds = test.debug_bounds("data-tab").unwrap();
+            test.simulate_click(bounds.center(), Default::default());
+            draw_condition_designer(test);
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            studio.read_with(test, |s, _| {
+                let card = s.canvas_controls.borrow()["node-ready_for_review"]
+                    .bounds
+                    .get();
+                assert!(
+                    card.left() - px(1.) >= canvas.left()
+                        && card.right() + px(1.) <= canvas.right(),
+                    "{width}: {card:?} in {canvas:?}"
+                );
+                assert!(matches!(s.camera, Camera::Actual));
+                if width == 1440. {
+                    // CanvasControl measures inside the one-pixel border.
+                    assert_eq!(card.size.width + px(2.), px(272.));
+                }
+            });
         }
     }
 
@@ -2186,18 +2183,16 @@ mod tests {
         assert!(test.debug_bounds("empty-workflow-add").is_some());
         test.simulate_keystrokes("ctrl-alt-b");
         draw_condition_designer(test);
-        for tab in ["data-tab"] {
-            let bounds = test.debug_bounds(tab).unwrap();
-            test.simulate_click(bounds.center(), Default::default());
-            draw_condition_designer(test);
-            assert!(test.debug_bounds("designer-scroll").is_some());
-            assert!(test.debug_bounds("empty-workflow-add").is_some());
-            studio.read_with(test, |s, _| {
-                let draft = s.document.editable().unwrap();
-                assert!(draft.selected.is_none());
-                assert_eq!(draft.editor().undo_depth(), 0);
-            });
-        }
+        let bounds = test.debug_bounds("data-tab").unwrap();
+        test.simulate_click(bounds.center(), Default::default());
+        draw_condition_designer(test);
+        assert!(test.debug_bounds("designer-scroll").is_some());
+        assert!(test.debug_bounds("empty-workflow-add").is_some());
+        studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.selected.is_none());
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
     }
 
     #[cfg(all(target_os = "linux", debug_assertions))]

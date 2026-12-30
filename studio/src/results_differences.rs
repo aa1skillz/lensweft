@@ -605,7 +605,7 @@ impl TableDelegate for Grid {
         let quiet = cx.theme().muted_foreground;
         let warning = cx.theme().warning;
         let number = self.is_number(column);
-        let line = || div().w_full().min_w_0().truncate();
+        let line = || div().flex_none().w_full().min_w_0().truncate();
         let empty = |marked: bool| {
             line()
                 .italic()
@@ -659,6 +659,7 @@ impl TableDelegate for Grid {
                             // The ground of the letters is drawn where the line
                             // begins, so a number is moved and not aligned.
                             div()
+                                .flex_none()
                                 .w_full()
                                 .min_w_0()
                                 .flex()

@@ -1348,13 +1348,17 @@ fn compare_tables_cloth_threads_and_open_cards_go_together(app: &mut TestAppCont
     assert_eq!(studio.read_with(cx, ink), None);
 
     // Closed, they glide down before they are gone.
-    studio.update(cx, |s, _| s.sheet.glides = true);
+    studio.update(cx, |s, c| {
+        s.sheet.glides = true;
+        c.set_reduce_motion(false);
+    });
     choose(cx, 2);
     studio.update_in(cx, |s, w, c| s.close_results(w, c));
     settle(cx);
     assert!(cx.debug_bounds("results-sheet").is_some());
     assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), None);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.update(|_, c| c.set_reduce_motion(true));
     settle(cx);
     assert!(cx.debug_bounds("results-sheet").is_none());
 

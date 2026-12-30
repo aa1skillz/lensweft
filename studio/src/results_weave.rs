@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::style::Yarn;
-use gpui::{Hsla, PathBuilder, Pixels, Point, Rgba, Window};
+use gpui::{Hsla, PathBuilder, Pixels, Point, Window};
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 /// The band with the names on its edges.
@@ -205,7 +205,7 @@ pub(super) struct Shown {
 }
 
 fn ink(color: u32, part: f32) -> Hsla {
-    Hsla::from(Rgba::from(rgb(color))).opacity(part)
+    Hsla::from(rgb(color)).opacity(part)
 }
 
 struct Brush<'a> {

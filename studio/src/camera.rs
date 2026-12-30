@@ -5515,7 +5515,7 @@ mod r3_aperture_producer_witness {
         });
         for locale in [Locale::En, Locale::Vi] {
             let (studio, test, scene) = open_real_fit_floor(cx, locale, true);
-            test.simulate_resize(size(px(640.), px(480.)));
+            test.simulate_resize(size(px(700.), px(480.)));
             draw(test);
             draw(test);
             let aperture = studio.read_with(test, |s, _| s.flow_bounds().unwrap());

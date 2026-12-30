@@ -6,8 +6,6 @@ use lensweft_editor::{
     workflow::WorkflowDraft,
 };
 
-/// A button of the results, for tests that go there with Tab.
-
 /// What saves and copies the result.
 pub(in crate::studio) fn export_menu(studio: &Studio) -> &FocusHandle {
     &studio.sheet.menus[results_menu::SheetMenu::Export as usize]

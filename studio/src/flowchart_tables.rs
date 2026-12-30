@@ -333,11 +333,13 @@ impl Studio {
             };
             let selector = format!("flowchart-table-{}-{}", node.id().as_str(), id.as_str());
             let summary = extra.as_ref().filter(|_| at == 1);
-            // Where the canvas ends soon after the line, what was found is worth
-            // more than the name of the table that says it.
+            // Without room for both, as in a loop, what was found is worth more
+            // than the name of its table, and a name more than its rows.
             let room = f32::from(if at < split { left } else { right });
             let letters = name.chars().count() + rows.as_ref().map_or(0, |r| r.chars().count());
-            let short = facts.is_some() && room < (letters as f32 * 6.5 + 30.) * zoom;
+            let tight = room < (letters as f32 * 6.5 + 30.) * zoom;
+            let short = tight && facts.is_some();
+            let shown = !multiple && (!tight || facts.is_some());
             let spoken = summary.cloned().unwrap_or_else(|| match (&rows, facts) {
                 (Some(words), Some((found, tables))) => {
                     let facts = {
@@ -399,7 +401,7 @@ impl Studio {
                         .text_color(rgb(theme.ink))
                         .child(label)
                 }))
-                .when(!multiple, |item| {
+                .when(shown, |item| {
                     item.children(rows.map(|rows| {
                         div()
                             .flex_none()
