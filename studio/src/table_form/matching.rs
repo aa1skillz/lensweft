@@ -6,37 +6,123 @@ use lensweft_runtime::{
     csv::DataTable,
     runtime_v1::{
         RunReport, Terminal, Value,
-        suggest::{self, Reason},
+        suggest::{self, Pair, Reason, RuleEffect},
     },
 };
 use std::sync::atomic::AtomicBool;
 
 pub(in crate::studio) type Choice = ([String; 2], JoinCompare);
 
-pub(in crate::studio) fn value_rule_words(
-    rule: JoinCompare,
-    locale: Locale,
-) -> Option<&'static str> {
-    let words = match rule {
-        JoinCompare::Number { .. } => Msg::Source("as numbers", "dạng số"),
-        JoinCompare::Date { .. } => Msg::Source("as dates", "dạng ngày"),
+pub(in crate::studio) const EXACT: JoinCompare = JoinCompare::Text {
+    ignore_case: false,
+    ignore_spaces: false,
+    normalize_nfc: false,
+    ignore_leading_zeros: false,
+};
+
+pub(in crate::studio) fn rule_words(rule: JoinCompare, locale: Locale) -> String {
+    let label = |en, vi| locale.label(Msg::Source(en, vi));
+    match rule {
+        JoinCompare::Number { .. } => label("Number", "Số").into(),
+        JoinCompare::Date { .. } => label("Date", "Ngày").into(),
         JoinCompare::Text {
-            ignore_case: true,
-            ignore_spaces: true,
-        } => Msg::Source(
-            "ignoring case and extra spaces",
-            "bỏ qua hoa thường và khoảng trắng thừa",
-        ),
-        JoinCompare::Text {
-            ignore_case: true, ..
-        } => Msg::Source("ignoring case", "không phân biệt hoa thường"),
-        JoinCompare::Text {
-            ignore_spaces: true,
-            ..
-        } => Msg::Source("ignoring extra spaces", "bỏ qua khoảng trắng thừa"),
-        JoinCompare::Text { .. } => return None,
+            ignore_case,
+            ignore_spaces,
+            normalize_nfc,
+            ignore_leading_zeros,
+        } => {
+            let words = [
+                (ignore_case, label("Fold case", "Gộp hoa thường")),
+                (ignore_spaces, label("Trim", "Gọn khoảng trắng")),
+                (normalize_nfc, "NFC"),
+                (
+                    ignore_leading_zeros,
+                    label("Ignore leading zeros", "Bỏ số 0 đầu"),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(enabled, label)| enabled.then_some(label))
+            .collect::<Vec<_>>();
+            if words.is_empty() {
+                label("Exact text", "Văn bản chính xác").into()
+            } else {
+                words.join(" · ")
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::studio) struct ColumnCoverage {
+    pub key: Vec<usize>,
+    pub compared: Vec<usize>,
+    pub omitted: Vec<usize>,
+}
+
+/// Partition the source columns using the resolved endpoints of the spec.
+pub(in crate::studio) fn coverage(
+    widths: [usize; 2],
+    keys: &[Pair],
+    values: &[Pair],
+) -> [ColumnCoverage; 2] {
+    [0, 1].map(|side| {
+        let mut out = ColumnCoverage::default();
+        for at in 0..widths[side] {
+            if keys.iter().any(|pair| pair[side] == at) {
+                out.key.push(at);
+            } else if values.iter().any(|pair| pair[side] == at) {
+                out.compared.push(at);
+            } else {
+                out.omitted.push(at);
+            }
+        }
+        out
+    })
+}
+
+pub(in crate::studio) fn resolve_names(columns: [&[&str]; 2], names: &[String; 2]) -> Option<Pair> {
+    let find = |side: usize| {
+        let mut matches = columns[side]
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| **name == names[side]);
+        let (at, _) = matches.next()?;
+        matches.next().is_none().then_some(at)
     };
-    Some(locale.label(words))
+    Some([find(0)?, find(1)?])
+}
+
+pub(in crate::studio) fn omitted_words(
+    columns: [&[&str]; 2],
+    coverage: &[ColumnCoverage; 2],
+    locale: Locale,
+) -> [String; 2] {
+    [0, 1].map(|side| {
+        let omitted = &coverage[side].omitted;
+        let names = omitted
+            .iter()
+            .map(|&at| run_results::readable(columns[side][at]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let label = match (locale, side) {
+            (Locale::En, 0) => "Left out of the first table",
+            (Locale::En, _) => "Left out of the second table",
+            (Locale::Vi, 0) => "Bỏ qua trong bảng đầu",
+            (Locale::Vi, _) => "Bỏ qua trong bảng thứ hai",
+        };
+        let number = locale.quantity(omitted.len());
+        if names.is_empty() {
+            format!("{label} ({number})")
+        } else {
+            format!("{label} ({number}) · {names}")
+        }
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Current {
+    pub keys: Vec<Choice>,
+    pub values: Vec<Choice>,
 }
 
 /// Keep raw column names for resolving against the live authoring lease.
@@ -57,97 +143,31 @@ pub(in crate::studio) fn suggest(
     locale: Locale,
     cancel: &AtomicBool,
 ) -> Option<Advice> {
-    describe(tables, tables.map(|t| t.rows().len()), locale, cancel)
+    with_current_rules(tables, &Current::default(), locale, cancel)
 }
 
 pub(super) fn with_current_rules(
     tables: [&DataTable; 2],
-    current: &[Choice],
+    current: &Current,
     locale: Locale,
     cancel: &AtomicBool,
 ) -> Option<Advice> {
-    let mut advice = suggest(tables, locale, cancel)?;
-    let modes = current
-        .iter()
-        .map(|(names, rule)| {
-            let index = |s: usize| {
-                let mut matches = tables[s]
-                    .columns()
-                    .enumerate()
-                    .filter(|(_, c)| c.name == names[s]);
-                let (at, _) = matches.next()?;
-                matches.next().is_none().then_some(at)
-            };
-            Some(([index(0)?, index(1)?], *rule))
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some(modes) = modes else {
-        return Some(advice);
-    };
-    if modes.is_empty()
-        || modes
-            .iter()
-            .any(|(_, rule)| !matches!(rule, JoinCompare::Text { .. }))
-        || !modes.iter().any(|(_, rule)| {
-            matches!(
-                rule,
-                JoinCompare::Text {
-                    ignore_case: true,
-                    ..
-                } | JoinCompare::Text {
-                    ignore_spaces: true,
-                    ..
-                }
-            )
-        })
-    {
-        return Some(advice);
-    }
-    let mut best: Option<(usize, usize, JoinCompare, bool)> = None;
-    for (at, (_, rule)) in modes.iter().enumerate() {
-        let JoinCompare::Text {
-            ignore_case,
-            ignore_spaces,
-        } = *rule
-        else {
-            continue;
-        };
-        for (add_case, enabled) in [(true, ignore_case), (false, ignore_spaces)] {
-            if enabled {
-                continue;
-            }
-            let rule = JoinCompare::Text {
-                ignore_case: ignore_case || add_case,
-                ignore_spaces: ignore_spaces || !add_case,
-            };
-            if let Some((before, after)) = suggest::text_rule_gain(tables, &modes, at, rule, cancel)
-                && best
-                    .as_ref()
-                    .is_none_or(|&(gain, ..)| after - before > gain)
-            {
-                best = Some((after - before, at, rule, add_case));
-            }
-        }
-    }
-    if let Some((gain, at, rule, add_case)) = best {
-        let action = match (locale, add_case) {
-            (Locale::En, true) => "Ignore case",
-            (Locale::En, false) => "Ignore spaces",
-            (Locale::Vi, true) => "Không phân biệt hoa thường",
-            (Locale::Vi, false) => "Bỏ qua khoảng trắng",
-        };
-        let n = locale.quantity(gain);
-        let label = match locale {
-            Locale::En => format!("{action} · {n} more"),
-            Locale::Vi => format!("{action} · thêm {n} hàng"),
-        };
-        let mut choices = current.to_vec();
-        choices[at].1 = rule;
-        advice.rule_base = current.to_vec();
-        advice.rule = Some((label, choices));
-        advice.after = None;
-    }
-    Some(advice)
+    describe(
+        tables,
+        tables.map(|t| t.rows().len()),
+        current,
+        locale,
+        cancel,
+    )
+}
+
+fn text_rule_words(reason: Reason, locale: Locale) -> &'static str {
+    locale.label(match reason {
+        Reason::Case => Msg::Source("Ignore case", "Không phân biệt hoa thường"),
+        Reason::Spaces => Msg::Source("Ignore spaces", "Bỏ qua khoảng trắng"),
+        Reason::Unicode => Msg::Source("Normalize Unicode (NFC)", "Chuẩn hóa Unicode (NFC)"),
+        Reason::LeadingZeros => Msg::Source("Ignore leading zeros", "Bỏ số 0 ở đầu"),
+    })
 }
 
 /// For a finished run, prefer full outputs. Intermediate tables may only
@@ -155,6 +175,7 @@ pub(super) fn with_current_rules(
 pub(in crate::studio) fn finished(
     report: &RunReport,
     sources: [&Id; 2],
+    current: &Current,
     locale: Locale,
     cancel: &AtomicBool,
 ) -> Option<Advice> {
@@ -185,17 +206,32 @@ pub(in crate::studio) fn finished(
     }) else {
         return None;
     };
-    describe([left, right], total, locale, cancel)
+    describe([left, right], total, current, locale, cancel)
 }
 
 fn describe(
     tables: [&DataTable; 2],
     total: [usize; 2],
+    current: &Current,
     locale: Locale,
     cancel: &AtomicBool,
 ) -> Option<Advice> {
-    let [left, right] = tables;
-    let result = suggest::suggest(left, right, cancel).ok()?;
+    let columns = tables.map(|t| t.columns().map(|c| c.name).collect::<Vec<_>>());
+    let columns = columns.each_ref().map(Vec::as_slice);
+    let resolved = |choices: &[Choice]| {
+        choices
+            .iter()
+            .map(|(names, rule)| Some((resolve_names(columns, names)?, *rule)))
+            .collect::<Option<Vec<_>>>()
+    };
+    let current_keys = resolved(&current.keys).filter(|pairs| !pairs.is_empty());
+    let used = current_keys.as_ref().map(|keys| {
+        keys.iter()
+            .chain(&resolved(&current.values).unwrap_or_default())
+            .map(|(pair, _)| *pair)
+            .collect::<Vec<_>>()
+    });
+    let result = suggest::suggest_with(tables, used.as_deref(), cancel).ok()?;
     let complete = tables.map(|table| table.rows().len()) == total;
     let en = locale == Locale::En;
     let count = |n| locale.quantity(n);
@@ -235,11 +271,13 @@ fn describe(
         info: None,
         values: vec![],
     };
-    let Some(best) = result.keys.first() else {
-        return Some(advice);
-    };
-    let names =
-        |p: [usize; 2]| [0, 1].map(|s| tables[s].columns().nth(p[s]).unwrap().name.to_owned());
+    let names = |p: Pair| [0, 1].map(|s| columns[s][p[s]].to_owned());
+    advice.values = result
+        .values
+        .into_iter()
+        .map(|(p, how)| (names(p), if complete { how } else { EXACT }))
+        .collect();
+    let best = result.keys.first();
     let display = |s: &str| {
         let mut text: String = s.chars().take(40).collect();
         if text.len() != s.len() {
@@ -247,8 +285,8 @@ fn describe(
         }
         run_results::readable(&text)
     };
-    let title = best
-        .columns
+    let best_columns = best.map_or(&[][..], |best| best.columns.as_slice());
+    let title = best_columns
         .iter()
         .map(|&p| {
             let [l, r] = names(p);
@@ -260,108 +298,95 @@ fn describe(
         })
         .collect::<Vec<_>>()
         .join(" + ");
-    let exact = JoinCompare::Text {
-        ignore_case: false,
-        ignore_spaces: false,
+    let keys = best_columns.iter().map(|&p| (p, EXACT)).collect::<Vec<_>>();
+    if best.is_some_and(|best| best.duplicates == [0, 0] && best.matched > 0) {
+        advice.keys = keys.iter().map(|&(p, rule)| (names(p), rule)).collect();
+    }
+    if complete {
+        let base = current_keys.as_deref().unwrap_or(&keys);
+        let mut verified = None;
+        for (at, &(columns, rule)) in base.iter().enumerate() {
+            for reason in Reason::TEXT_RULES {
+                let Some(changed) = reason.add_to(rule) else {
+                    continue;
+                };
+                if base == keys
+                    && reason != Reason::LeadingZeros
+                    && !result.hints.iter().any(|h| {
+                        h.columns == columns
+                            && h.reason == reason
+                            && h.lost == 0
+                            && h.duplicates == [0, 0]
+                    })
+                {
+                    continue;
+                }
+                match suggest::rule_effect(tables, base, at, reason, cancel) {
+                    Some(RuleEffect::Gain { before, after }) => {
+                        if verified
+                            .as_ref()
+                            .is_none_or(|&(gain, ..)| after - before > gain)
+                        {
+                            verified = Some((after - before, after, at, reason, changed));
+                        }
+                    }
+                    Some(RuleEffect::Collision(collision)) if advice.info.is_none() => {
+                        let side = collision.side;
+                        let [left, right] = collision
+                            .rows
+                            .map(|row| display(&tables[side].rows()[row].cells()[columns[side]]));
+                        let action = text_rule_words(reason, locale);
+                        let table = match (locale, side) {
+                            (Locale::En, 0) => "the first table",
+                            (Locale::En, _) => "the second table",
+                            (Locale::Vi, 0) => "bảng đầu",
+                            (Locale::Vi, _) => "bảng thứ hai",
+                        };
+                        advice.info = Some(if en {
+                            format!(
+                                "{action} would give “{left}” and “{right}” the same key in {table}."
+                            )
+                        } else {
+                            format!(
+                                "{action} sẽ làm “{left}” và “{right}” trùng khóa trong {table}."
+                            )
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some((gain, after, at, reason, changed)) = verified {
+            let more = count(gain);
+            let action = text_rule_words(reason, locale);
+            advice.rule_base = base.iter().map(|&(p, rule)| (names(p), rule)).collect();
+            let mut choices = advice.rule_base.clone();
+            choices[at].1 = changed;
+            advice.rule = Some((
+                if en {
+                    format!("{action} · {more} more")
+                } else {
+                    format!("{action} · thêm {more} hàng")
+                },
+                choices,
+            ));
+            if base == keys {
+                let n = count(after);
+                let checked = count(total[0]);
+                advice.after = Some(if en {
+                    format!("Match by {title}: {n} of {checked} rows match")
+                } else {
+                    format!("Ghép theo {title}: {n}/{checked} hàng khớp")
+                });
+            }
+        }
+    }
+    let Some(best) = best else {
+        return Some(advice);
     };
-    let keys = best
-        .columns
-        .iter()
-        .map(|&p| (names(p), exact))
-        .collect::<Vec<_>>();
-    let safe = |h: &&suggest::Hint| h.lost == 0 && h.duplicates == [0, 0] && h.added > 0;
-    let hint = result
-        .hints
-        .iter()
-        .filter(safe)
-        .filter(|h| h.compare.is_some())
-        .max_by_key(|h| h.added);
-    let verified = hint.filter(|_| complete).and_then(|h| {
-        let at = best.columns.iter().position(|p| *p == h.columns)?;
-        let modes = best.columns.iter().map(|&p| (p, exact)).collect::<Vec<_>>();
-        let (before, after) = suggest::rule_gain(tables, &modes, at, h.compare?, cancel)?;
-        Some((h, at, after - before, after))
-    });
     advice.percentage = (best.matched * 100).checked_div(a);
     let matched = count(best.matched);
     let checked = count(a);
-    if best.duplicates == [0, 0] && best.matched > 0 {
-        advice.keys = keys.clone();
-    }
-    if let Some((h, at, gain, after)) = verified {
-        let more = count(gain);
-        let n = count(after);
-        let checked = count(total[0]);
-        advice.after = Some(if en {
-            format!("Match by {title}: {n} of {checked} rows match")
-        } else {
-            format!("Ghép theo {title}: {n}/{checked} hàng khớp")
-        });
-        let action = match h.reason {
-            Reason::Case => if en {
-                "Ignore case"
-            } else {
-                "Không phân biệt hoa thường"
-            }
-            .to_owned(),
-            Reason::Spaces => if en {
-                "Ignore spaces"
-            } else {
-                "Bỏ qua khoảng trắng"
-            }
-            .to_owned(),
-            Reason::Number => {
-                let [i, j] = *h.examples.first()?;
-                let first = &left.rows()[i].cells()[h.columns[0]];
-                let second = &right.rows()[j].cells()[h.columns[1]];
-                let example = if first.len() + second.len() <= 24 {
-                    format!(": {first} = {second}")
-                } else {
-                    String::new()
-                };
-                if en {
-                    format!("Compare as numbers{example}")
-                } else {
-                    format!("So sánh dạng số{example}")
-                }
-            }
-            Reason::Date => if en {
-                "Compare as dates"
-            } else {
-                "So sánh dạng ngày"
-            }
-            .to_owned(),
-            Reason::LeadingZeros | Reason::Unicode => return None,
-        };
-        advice.rule_base = keys.clone();
-        let mut changed = keys;
-        changed[at].1 = h.compare?;
-        advice.rule = Some((
-            if en {
-                format!("{action} · {more} more")
-            } else {
-                format!("{action} · thêm {more} hàng")
-            },
-            changed,
-        ));
-    } else if let Some(h) = result
-        .hints
-        .iter()
-        .filter(safe)
-        .find(|h| h.compare.is_none())
-    {
-        let more = count(h.added);
-        let what = match (en, h.reason) {
-            (_, Reason::Unicode) => "Unicode NFC",
-            (true, _) => "Removing leading zeros",
-            _ => "Bỏ số 0 ở đầu",
-        };
-        advice.info = Some(if en {
-            format!("{what} would match {more} more (unavailable).")
-        } else {
-            format!("{what} sẽ khớp thêm {more} hàng (chưa hỗ trợ).")
-        });
-    }
     if advice.keys.is_empty() && advice.rule.is_none() {
         advice.line = if en {
             format!("No useful key found — best try: {title} ({matched} of {checked}){scope}.")
@@ -375,11 +400,6 @@ fn describe(
             format!("Ghép theo {title}: {matched}/{checked} hàng khớp{scope}")
         };
     }
-    advice.values = result
-        .values
-        .into_iter()
-        .map(|(p, how)| (names(p), if complete { how } else { exact }))
-        .collect();
     Some(advice)
 }
 #[cfg(test)]
@@ -403,11 +423,7 @@ mod tests {
         let found = advice(&left, &right, Locale::En);
         assert_eq!(found.values.len(), 3);
         assert!(
-            found.values.iter().all(|(_, rule)| *rule
-                == JoinCompare::Text {
-                    ignore_case: false,
-                    ignore_spaces: false,
-                }),
+            found.values.iter().all(|(_, rule)| *rule == EXACT),
             "{:?}",
             found.values
         );
@@ -440,11 +456,7 @@ mod tests {
         );
         assert_eq!(found.values.len(), 3);
         assert!(
-            found.values.iter().all(|(_, rule)| *rule
-                == JoinCompare::Text {
-                    ignore_case: false,
-                    ignore_spaces: false,
-                }),
+            found.values.iter().all(|(_, rule)| *rule == EXACT),
             "{:?}",
             found.values
         );
@@ -453,7 +465,14 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let full = suggest([&left, &right], Locale::En, &cancel).unwrap();
         assert!(matches!(full.values[0].1, JoinCompare::Date { .. }));
-        let partial = describe([&left, &right], [3, 2], Locale::En, &cancel).unwrap();
+        let partial = describe(
+            [&left, &right],
+            [3, 2],
+            &Current::default(),
+            Locale::En,
+            &cancel,
+        )
+        .unwrap();
         assert!(matches!(partial.values[0].1, JoinCompare::Text { .. }));
     }
 
@@ -465,11 +484,11 @@ mod tests {
         assert!(unrelated.keys.is_empty());
         let collision = advice("id\n001\n1\n002\n", "id\n1\n2\n", Locale::En);
         assert!(collision.rule.is_none());
-        let loss = advice("id\nA\n001\n", "id\nA\n1\n", Locale::En);
-        assert!(loss.rule.is_none());
+        assert!(collision.info.unwrap().contains("“001” and “1”"));
+        let loss = advice("id\nA\n0001\n2.0\n", "id\nA\n1\n2\n", Locale::En);
+        assert_eq!(loss.rule.unwrap().0, "Ignore leading zeros · 1 more");
         let unicode = advice("id\nế\n", "id\ne\u{302}\u{301}\n", Locale::Vi);
-        assert!(unicode.info.as_deref().unwrap().contains("Unicode"));
-        assert!(unicode.rule.is_none());
+        assert!(unicode.rule.unwrap().0.contains("Chuẩn hóa Unicode (NFC)"));
         let space = advice("id\nA  B\nX\n", "id\nA B\nX\n", Locale::Vi);
         assert!(space.rule.unwrap().0.contains("khoảng trắng"));
     }
@@ -481,8 +500,13 @@ mod tests {
         let spaces = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: true,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
-        let current = [(["id".into(), "id".into()], spaces)];
+        let current = Current {
+            keys: vec![(["id".into(), "id".into()], spaces)],
+            values: vec![],
+        };
         let adjust = |right| {
             with_current_rules(
                 [&left, right],
@@ -493,23 +517,62 @@ mod tests {
             .unwrap()
         };
         let advice = adjust(&right);
-        assert_eq!(advice.rule_base, current);
+        assert_eq!(advice.rule_base, current.keys);
         let (label, choices) = advice.rule.unwrap();
         assert_eq!(label, "Ignore case · 1 more");
         assert_eq!(
             choices[0].1,
             JoinCompare::Text {
                 ignore_case: true,
-                ignore_spaces: true
+                ignore_spaces: true,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             }
         );
 
         let collision = read_table(b"id\nA B\na b\nc\nX\n");
         let advice = adjust(&collision);
         assert_ne!(
-            advice.rule_base, current,
+            advice.rule_base, current.keys,
             "adding case would merge two rows"
         );
+    }
+
+    #[test]
+    fn match_suggest_finished_run_uses_current_spaces_rule() {
+        use crate::studio::result_export::tests::read_report;
+
+        let left = b"id\n 0001 \n";
+        let right = b"id\n1\n";
+        let mut report = read_report(left, vec![]);
+        let mut second = read_report(right, vec![]);
+        let first = Id::new("table").unwrap();
+        let other = Id::new("other").unwrap();
+        second.tables[0].output = other.clone();
+        second.outputs[0].0 = other.clone();
+        report.tables.append(&mut second.tables);
+        report.outputs.append(&mut second.outputs);
+        let current = Current {
+            keys: vec![(
+                ["id".into(), "id".into()],
+                Reason::Spaces.add_to(EXACT).unwrap(),
+            )],
+            values: vec![],
+        };
+        let cancel = AtomicBool::new(false);
+        let preview = with_current_rules(
+            [&read_table(left), &read_table(right)],
+            &current,
+            Locale::En,
+            &cancel,
+        )
+        .unwrap();
+        let earlier = finished(&report, [&first, &other], &current, Locale::En, &cancel).unwrap();
+        assert_eq!(
+            preview.rule.as_ref().unwrap().0,
+            "Ignore leading zeros · 1 more"
+        );
+        assert_eq!(earlier.rule, preview.rule);
     }
 
     #[test]
@@ -522,7 +585,9 @@ mod tests {
             (1..=60).map(|i| format!("{i}\n")).collect::<String>()
         );
         let mut report = read_report(csv.as_bytes(), vec![]);
-        let line = |r: &RunReport| finished(r, [&id, &id], Locale::En, &cancel).map(|a| a.line);
+        let line = |r: &RunReport| {
+            finished(r, [&id, &id], &Current::default(), Locale::En, &cancel).map(|a| a.line)
+        };
         assert!(line(&report).unwrap().contains("60 of 60"));
         report.outputs.clear();
         assert!(line(&report).unwrap().contains("first 50 rows"));
@@ -542,10 +607,60 @@ mod tests {
                 .rule
                 .is_some()
         );
-        let partial = describe([&left, &right], [3, 4], Locale::En, &cancel).unwrap();
+        let partial = describe(
+            [&left, &right],
+            [3, 4],
+            &Current::default(),
+            Locale::En,
+            &cancel,
+        )
+        .unwrap();
         assert!(partial.line.contains("first 3 rows"));
         assert!(partial.rule.is_none());
         assert!(partial.after.is_none());
+    }
+
+    #[test]
+    fn match_suggest_coverage_and_disclosure_partition_generated_schemas() {
+        use std::collections::HashSet;
+
+        let mut seed = 419u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as usize
+        };
+        for _ in 0..256 {
+            let widths = [1 + next() % 64, 1 + next() % 64];
+            let columns =
+                widths.map(|n| (0..n).map(|at| format!("[col-{at}]")).collect::<Vec<_>>());
+            let captions = columns
+                .each_ref()
+                .map(|names| names.iter().map(String::as_str).collect::<Vec<_>>());
+            let mut pairs = || {
+                (0..next() % 16)
+                    .map(|_| [next() % widths[0], next() % widths[1]])
+                    .collect::<Vec<_>>()
+            };
+            let (keys, values) = (pairs(), pairs());
+            let coverage = coverage(widths, &keys, &values);
+            let words = omitted_words(
+                captions.each_ref().map(Vec::as_slice),
+                &coverage,
+                Locale::En,
+            );
+            for (side, part) in coverage.iter().enumerate() {
+                let mut union = HashSet::new();
+                for &at in part.key.iter().chain(&part.compared).chain(&part.omitted) {
+                    assert!(union.insert(at), "column present twice");
+                }
+                assert_eq!(union, (0..widths[side]).collect());
+                assert!(words[side].contains(&format!("({})", part.omitted.len())));
+                for (changed, name) in captions[side].iter().enumerate() {
+                    let read = keys.iter().chain(&values).any(|pair| pair[side] == changed);
+                    assert_eq!(words[side].contains(name), !read, "{name}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -556,6 +671,7 @@ mod tests {
         let s = describe(
             [&table, &table],
             [3, 4],
+            &Current::default(),
             Locale::En,
             &AtomicBool::new(false),
         )

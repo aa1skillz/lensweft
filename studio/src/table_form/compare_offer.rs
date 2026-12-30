@@ -1,7 +1,8 @@
 //! Suggestions are local to the draft. Resolve names again against the live
 //! two-table lease before creating any PairRow.
 use super::*;
-use matching::{Advice, Choice, value_rule_words};
+use lensweft_editor::workflow::typed_join::MAX_COMPARE_VALUES;
+use matching::{Advice, Choice, Current, EXACT, rule_words};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Edit {
@@ -32,35 +33,37 @@ impl Edit {
 }
 
 impl Join {
-    pub(in crate::studio::table_form) fn current_match_rules(&self) -> Vec<Choice> {
-        self.pairs
+    pub(in crate::studio::table_form) fn current_match(&self) -> Current {
+        let choice = |pair: &PairRow| {
+            let indices = self.pair_indices(pair)?;
+            Some((
+                [0, 1].map(|side| self.sides[side].columns[indices[side]].caption.clone()),
+                pair.compare,
+            ))
+        };
+        let keys = self
+            .pairs
             .iter()
-            .map(|pair| {
-                (
-                    [0, 1].map(|side| column_name(pair, &self.sides, side).to_owned()),
-                    pair.compare,
-                )
-            })
-            .collect()
+            .map(choice)
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        let values = self
+            .comparison
+            .iter()
+            .flat_map(|form| &form.values)
+            .filter_map(|row| choice(&row.pair))
+            .collect();
+        Current { keys, values }
     }
 
     fn rule_offer_applies(&self, advice: &Advice) -> bool {
-        let exact = |rule| {
-            matches!(
-                rule,
-                JoinCompare::Text {
-                    ignore_case: false,
-                    ignore_spaces: false
-                }
-            )
-        };
         self.same_keys(&advice.rule_base, true)
             || !self.pair_edited
                 && self
                     .pairs
                     .iter()
                     .all(|pair| pair.columns.iter().any(Option::is_none))
-                && advice.rule_base.iter().all(|(_, rule)| exact(*rule))
+                && advice.rule_base.iter().all(|(_, rule)| *rule == EXACT)
     }
 
     fn resolve_match(&self, ([first, second], how): &Choice) -> Option<[usize; 2]> {
@@ -85,6 +88,27 @@ impl Join {
             })
     }
 
+    fn value_offers<'a>(&self, compare: &CompareForm, advice: &'a Advice) -> Vec<&'a Choice> {
+        if self
+            .pairs
+            .iter()
+            .any(|pair| self.pair_indices(pair).is_none())
+        {
+            return Vec::new();
+        }
+        let coverage = self.column_coverage(compare);
+        advice
+            .values
+            .iter()
+            .filter(|choice| {
+                self.resolve_match(choice).is_some_and(|pair| {
+                    (0..2).all(|side| coverage[side].omitted.contains(&pair[side]))
+                })
+            })
+            .take(MAX_COMPARE_VALUES.saturating_sub(compare.values.len()))
+            .collect()
+    }
+
     fn offers(&self, compare: &CompareForm) -> Vec<Edit> {
         let Some(advice) = &compare.advice else {
             return Vec::new();
@@ -92,12 +116,12 @@ impl Join {
         let same = self.same_keys(&advice.keys, false);
         let applied = self.same_keys(Edit::Rule.choices(advice), true);
         let mut edits = Vec::new();
-        for edit in [Edit::Key, Edit::Rule, Edit::Values] {
+        for edit in [Edit::Key, Edit::Rule] {
             let choices = edit.choices(advice);
             let show = match edit {
                 Edit::Key => !same && !applied,
                 Edit::Rule => !applied && self.rule_offer_applies(advice),
-                Edit::Values => compare.values.is_empty() && (same || applied),
+                Edit::Values => unreachable!(),
             };
             if show
                 && !choices.is_empty()
@@ -107,6 +131,9 @@ impl Join {
             {
                 edits.push(edit);
             }
+        }
+        if !self.value_offers(compare, advice).is_empty() {
+            edits.push(Edit::Values);
         }
         edits
     }
@@ -124,7 +151,12 @@ impl Join {
         }
         let values = edit == Edit::Values;
         let mut pairs = Vec::new();
-        for choice in edit.choices(advice) {
+        let choices = if values {
+            self.value_offers(compare, advice)
+        } else {
+            edit.choices(advice).iter().collect()
+        };
+        for choice in choices {
             let columns = self.resolve_match(choice)?;
             let mut pair = self.comparison_pair(values, Some(columns), cx);
             pair.compare = choice.1;
@@ -194,27 +226,28 @@ impl Studio {
             .children(advice.info.as_ref().map(|info| label("match-info", info)));
         let mut actions = div().flex().flex_wrap().items_center().gap_1();
         let offers = join.offers(compare);
-        if offers.contains(&Edit::Values) {
-            let rules = advice
-                .values
+        let values = join.value_offers(compare, advice);
+        if !values.is_empty() {
+            let words = values
                 .iter()
-                .filter_map(|([left, right], rule)| {
-                    let how = value_rule_words(*rule, locale)?;
+                .map(|([left, right], rule)| {
                     let name = if left == right {
                         run_results::readable(left)
                     } else {
-                        run_results::readable(&format!("{left} = {right}"))
+                        format!(
+                            "{} = {}",
+                            run_results::readable(left),
+                            run_results::readable(right)
+                        )
                     };
-                    Some(format!("{name}, {how}"))
+                    format!("{name} · {}", rule_words(*rule, locale))
                 })
                 .collect::<Vec<_>>();
-            if !rules.is_empty() {
-                group = group.child(label("match-value-rules", &rules.join("\n")));
-            }
+            group = group.child(label("match-value-rules", &words.join("\n")));
         }
+        let n = values.len();
         for edit in offers {
             let advice = advice.clone();
-            let n = advice.values.len();
             let words = match edit {
                 Edit::Key => say("Use this key", "Dùng cột ghép này").to_owned(),
                 Edit::Rule => advice.rule.as_ref().unwrap().0.clone(),

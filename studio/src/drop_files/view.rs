@@ -3,7 +3,7 @@ use crate::style::DIALOG_SCRIM;
 use crate::ui::parts::{Button, Density, Parts, Surface};
 use lensweft_editor::workflow::column_identity::authoring_provider::MAX_SESSION_SCHEMA_COLUMNS;
 use lensweft_runtime::{csv::Delimiter, table_intake::Format};
-use table_form::matching::value_rule_words;
+use table_form::matching::{self, rule_words};
 
 pub(super) struct Page {
     title: String,
@@ -137,6 +137,9 @@ impl Page {
             }
             if let Some((name, keys)) = &advice.rule {
                 options.push((name.clone(), Pick::Apply(keys.clone())));
+                if !advice.keys.is_empty() {
+                    summary.push(key_words(keys, locale));
+                }
                 if let Some(line) = &advice.after {
                     summary.push(line.clone());
                 }
@@ -179,12 +182,10 @@ impl Page {
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let [left, right] = key[0].0.each_ref().map(|name| run_results::readable(name));
         let coverage = coverage(visit, &key, locale);
-        let title = locale.label(Msg::Source("Match by", "Ghép theo"));
         Self::new(
             locale.label(COMPARE),
-            format!("{title} {left} = {right}\n\n{coverage}"),
+            coverage,
             [(
                 locale
                     .label(Msg::Source("Create comparison", "Tạo bước so sánh"))
@@ -244,13 +245,32 @@ fn suggestion_button(visit: &Visit, locale: Locale) -> Option<(String, Pick)> {
     })
 }
 
+fn pair_words(([left, right], rule): &Choice, locale: Locale) -> String {
+    let left_readable = run_results::readable(left);
+    let name = if left == right {
+        left_readable
+    } else {
+        format!("{left_readable} = {}", run_results::readable(right))
+    };
+    format!("{name} · {}", rule_words(*rule, locale))
+}
+
+fn key_words(key: &[Choice], locale: Locale) -> String {
+    let title = locale.label(Msg::Source("Key", "Khóa"));
+    let names = key
+        .iter()
+        .map(|choice| pair_words(choice, locale))
+        .collect::<Vec<_>>();
+    format!("{title} · {}", names.join(" + "))
+}
+
 fn coverage(visit: &Visit, key: &[Choice], locale: Locale) -> String {
     let [left, right] = visit.tables.as_slice() else {
         return String::new();
     };
     let say = |en, vi| locale.label(Msg::Source(en, vi));
-    let (values, omitted) = author::value_plan([left, right], key, visit.suggested_values());
-    let mut lines = Vec::new();
+    let (values, counts) = author::value_plan([left, right], key, visit.suggested_values());
+    let mut lines = vec![key_words(key, locale)];
     if values.is_empty() {
         lines.push(
             say(
@@ -261,34 +281,16 @@ fn coverage(visit: &Visit, key: &[Choice], locale: Locale) -> String {
         );
     } else {
         lines.push(say("Columns compared", "Các cột được so sánh").to_owned());
-        for ([left, right], rule) in values {
-            let mut pair = if left == right {
-                run_results::readable(&left)
-            } else {
-                format!(
-                    "{} {} {}",
-                    run_results::readable(&left),
-                    say("with", "với"),
-                    run_results::readable(&right)
-                )
-            };
-            if let Some(how) = value_rule_words(rule, locale) {
-                pair.push_str(", ");
-                pair.push_str(how);
-            }
-            lines.push(pair);
-        }
+        lines.extend(values.iter().map(|choice| pair_words(choice, locale)));
     }
-    for (names, label) in omitted.into_iter().zip([
-        say("Left out of the first file", "Bỏ qua trong tệp đầu"),
-        say("Left out of the second file", "Bỏ qua trong tệp thứ hai"),
-    ]) {
-        if !names.is_empty() {
-            lines.push(String::new());
-            lines.push(label.to_owned());
-            lines.extend(names.iter().map(|name| run_results::readable(name)));
-        }
-    }
+    let columns =
+        [left, right].map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
+    lines.push(String::new());
+    lines.extend(matching::omitted_words(
+        columns.each_ref().map(Vec::as_slice),
+        &counts,
+        locale,
+    ));
     lines.push(String::new());
     lines.push(say(
         "Rows are matched by key regardless of order. Rows with a blank key are shown as present in one file only.",

@@ -239,6 +239,8 @@ fn verify_with(
 pub(super) const EXACT: JoinCompare = JoinCompare::Text {
     ignore_case: false,
     ignore_spaces: false,
+    normalize_nfc: false,
+    ignore_leading_zeros: false,
 };
 
 pub(super) fn guess(tables: [&Table; 2]) -> Option<Choice> {

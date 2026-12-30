@@ -745,7 +745,8 @@ fn compare_tables_accepts_omitted_columns_by_key(app: &mut TestAppContext, key: 
         files.each_ref().map(|f| &**f),
     );
     wait_for_comparison(cx, "1 same · 0 different");
-    assert!(says(cx, "Not compared: amount."));
+    assert!(says(cx, "Left out of the first table (1) · amount"));
+    assert!(says(cx, "Left out of the second table (1) · amount"));
     let before = bytes(&studio, cx);
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before);
@@ -1019,7 +1020,7 @@ fn compare_tables_run_names_the_table_and_key_that_stopped_it(app: &mut TestAppC
     );
     for words in [
         "Stopped at step: Compare tables",
-        "Ledger has more than one row with key “0002”",
+        "Ledger has more than one row with key “0002” (row 3) / “0002” (row 4)",
         "Correct the file, or open the step and add another match column.",
     ] {
         assert!(says(cx, words), "{words}");
@@ -1128,7 +1129,9 @@ fn match_suggest_key_rule_values_and_undo(app: &mut TestAppContext) {
             compare.pairs[0].compare,
             JoinCompare::Text {
                 ignore_case: true,
-                ignore_spaces: false
+                ignore_spaces: false,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             }
         ));
         assert!(matches!(
@@ -1150,6 +1153,31 @@ fn match_suggest_key_rule_values_and_undo(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn match_suggest_more_values_after_named_pair(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        [
+            "ID,Debit-Amount,OldAmount,OldNote\nA,40,10,red\nB,40,20,blue\n",
+            "ID,Debit Amount,NewAmount,NewNote\nA,40,10,oak\nB,40,25,elm\n",
+        ],
+    );
+    wait_for_comparison(cx, "2 same · 0 different");
+    wait_for_comparison(cx, "Compare 1 column");
+    assert!(says(cx, "Left out of the first table (2) · OldAmount, OldNote"));
+    assert!(says(cx, "Left out of the second table (2) · NewAmount, NewNote"));
+    assert!(says(cx, "Exact text"));
+    presses::press(cx, "match-use-values");
+    wait_for_comparison(cx, "1 same · 1 different");
+    assert!(says(cx, "Left out of the first table (1) · OldNote"));
+    assert!(says(cx, "Left out of the second table (1) · NewNote"));
+}
+
+#[gpui::test]
 fn match_suggest_adding_case_keeps_rows_matched_by_spaces(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
@@ -1166,7 +1194,9 @@ fn match_suggest_adding_case_keeps_rows_matched_by_spaces(app: &mut TestAppConte
 }
 
 #[gpui::test]
-fn match_suggest_number_cancel_and_late_preview(app: &mut TestAppContext) {
+fn compare_tables_previews_and_saves_both_new_key_switches(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::typed_join::{JoinCompare, saved_compare};
+
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
@@ -1174,11 +1204,47 @@ fn match_suggest_number_cancel_and_late_preview(app: &mut TestAppContext) {
         &studio,
         cx,
         directory.path(),
-        ["Order\n001\n002\n", "Code\n1\n2\n"],
+        ["id\nsame\nNguyễn\n0042\n", "id\nsame\nNguye\u{302}\u{303}n\n42\n"],
+    );
+    wait_for_comparison(cx, "1 same · 0 different");
+    let before = bytes(&studio, cx);
+    presses::press(cx, "pair-0-options");
+    keys(cx, "tab tab tab space");
+    wait_for_comparison(cx, "2 same · 0 different");
+    keys(cx, "tab space");
+    wait_for_comparison(cx, "3 same · 0 different");
+    assert_eq!(bytes(&studio, cx), before);
+    click(cx, "table-form-apply");
+    studio.read_with(cx, |s, _| {
+        let Node::Action {
+            action: Action::Catalog(step),
+            ..
+        } = &s.document.editable().unwrap().document().body()[2]
+        else {
+            panic!()
+        };
+        let compare = saved_compare(step).unwrap();
+        assert!(matches!(
+            compare.pairs[0].compare,
+            JoinCompare::Text { normalize_nfc: true, ignore_leading_zeros: true, .. }
+        ));
+    });
+}
+
+#[gpui::test]
+fn match_suggest_leading_zeros_cancel_and_late_preview(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        ["Order\n0001\n2.0\n", "Code\n1\n2\n"],
     );
     let before = bytes(&studio, cx);
-    wait_for_comparison(cx, "Compare as numbers");
-    assert!(says(cx, "001 = 1"));
+    wait_for_comparison(cx, "Ignore leading zeros · 1 more");
+    assert!(!says(cx, "Compare as numbers"));
     assert!(cx.debug_bounds("match-use-key").is_none());
     presses::press(cx, "match-use-rule");
     keys(cx, "escape");

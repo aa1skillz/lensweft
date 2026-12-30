@@ -96,6 +96,35 @@ fn drop_compares_at_33_and_256_source_columns() {
 }
 
 #[test]
+fn drop_suggests_leading_zeros_for_keys_even_if_number_would_match_more() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut sources = [csv(&folder, "before.csv"), csv(&folder, "after.csv")];
+    for (source, data) in sources.iter_mut().zip(["ID\n0001\n2.0\n", "ID\n1\n2\n"]) {
+        std::fs::write(&source.path, data).unwrap();
+        *source = Source::new(source.path.clone(), Kind::Csv).unwrap();
+    }
+    let (_, advice) = prepared(&mut sources);
+    let advice = advice.unwrap();
+    assert!(advice.keys.is_empty());
+    let (name, pairs) = advice.rule.unwrap();
+    assert_eq!(name, "Ignore leading zeros · 1 more");
+    assert!(matches!(
+        pairs[0].1,
+        JoinCompare::Text {
+            ignore_leading_zeros: true,
+            ..
+        }
+    ));
+
+    std::fs::write(&sources[0].path, "ID\n0001\n1\n2.0\n").unwrap();
+    sources[0] = Source::new(sources[0].path.clone(), Kind::Csv).unwrap();
+    let (_, advice) = prepared(&mut sources);
+    let advice = advice.unwrap();
+    assert!(advice.rule.is_none());
+    assert!(advice.info.unwrap().contains("“0001” and “1”"));
+}
+
+#[test]
 fn mixed_files_and_same_file_twice_make_one_undoable_edit_in_order() {
     let folder = tempfile::tempdir().unwrap();
     let a = csv(&folder, "Đơn hàng.csv");
@@ -680,17 +709,20 @@ fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui
     studio.read_with(cx, |studio, _| {
         let detail = studio.drop_visit.as_ref().unwrap().page.detail();
         assert!(
-            detail.contains("OldAmount with NewAmount, as numbers"),
+            detail.contains("OldAmount = NewAmount · Number"),
             "{detail}"
         );
-        assert!(detail.contains("Columns compared\nSKU\n"), "{detail}");
+        assert!(
+            detail.contains("Columns compared\nSKU · Exact text\n"),
+            "{detail}"
+        );
         assert!(detail.contains("Absent cells read as blank"), "{detail}");
         assert!(
-            detail.contains("Left out of the first file\nOldNote"),
+            detail.contains("Left out of the first table (1) · OldNote"),
             "{detail}"
         );
         assert!(
-            detail.contains("Left out of the second file\nNewNote"),
+            detail.contains("Left out of the second table (1) · NewNote"),
             "{detail}"
         );
     });

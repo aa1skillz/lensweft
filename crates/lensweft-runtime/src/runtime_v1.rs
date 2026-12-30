@@ -27,7 +27,9 @@ mod set_scalar;
 mod set_text;
 mod stepwise;
 mod structured;
-pub use first_rows::{CompareColumnProblem, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
+pub use first_rows::{
+    CompareColumnProblem, DuplicateKeyRows, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES,
+};
 pub use formula::evaluate_formula;
 pub use preview::StepPreview;
 pub use regex_sample::{
@@ -69,7 +71,7 @@ pub use registry::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc::SyncSender;
+use std::sync::{mpsc::SyncSender, Arc};
 use std::time::{Duration, Instant};
 pub use stepwise::{Halt, Held, Stepper};
 use structured::{MemoryStructured, StructuredOutput};
@@ -422,16 +424,102 @@ pub struct KeyCells {
 
 /// Counts for the latest completed comparison, including unchanged rows
 /// omitted by the step. Each output row has one bit per differing value.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct CompareSummary {
     pub same: usize,
     pub different: usize,
     pub only_left: usize,
     pub only_right: usize,
     pub changed: Vec<u16>,
+    /// Which row of the first table belongs to which one of the second. Every
+    /// row of both is here once, also the equal ones that the step leaves out:
+    /// first the rows of the first table in their order, then those that only
+    /// the second one has. `None` for more than `MOST` of them. Only a run
+    /// holds this: it is never saved and never in events or logs.
+    pub pairs: Option<Arc<[ComparedRows]>>,
     /// One for each compared column with cells that could not be read, in the
     /// order of the pairs, the first table before the second.
     pub unread: Vec<UnreadCells>,
+}
+
+impl CompareSummary {
+    fn kept_pairs(&self) -> usize {
+        self.pairs.as_ref().map_or(0, |pairs| pairs.len())
+    }
+}
+
+/// The pairs only as a number: there can be a million of them.
+impl std::fmt::Debug for CompareSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            same,
+            different,
+            only_left,
+            only_right,
+            changed,
+            pairs,
+            unread,
+        } = self;
+        f.debug_struct("CompareSummary")
+            .field("same", same)
+            .field("different", different)
+            .field("only_left", only_left)
+            .field("only_right", only_right)
+            .field("changed", &changed.len())
+            .field("pairs", &pairs.as_ref().map(|pairs| pairs.len()))
+            .field("unread", unread)
+            .finish()
+    }
+}
+
+/// Two rows with the same key, or one row without a partner. By their places
+/// in the two tables, from 0, and never with a cell.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ComparedRows {
+    /// The top bit says that a compared value differs.
+    left: u32,
+    right: u32,
+}
+
+impl ComparedRows {
+    /// A comparison of more rows keeps no pairs, and one run keeps no more of
+    /// them for all its steps. So they take 8 MB at most.
+    pub const MOST: usize = 1_000_000;
+    const DIFFERS: u32 = 1 << 31;
+    const ALONE: u32 = Self::DIFFERS - 1;
+
+    fn new(left: Option<usize>, right: Option<usize>, differs: bool) -> Self {
+        let place = |row: Option<usize>| match row {
+            // Never more than `MOST`, far below the sign of an absent row.
+            Some(row) => u32::try_from(row).unwrap_or(Self::ALONE).min(Self::ALONE),
+            None => Self::ALONE,
+        };
+        Self {
+            left: place(left) | if differs { Self::DIFFERS } else { 0 },
+            right: place(right),
+        }
+    }
+
+    pub fn left(self) -> Option<usize> {
+        let left = self.left & !Self::DIFFERS;
+        (left != Self::ALONE).then_some(left as usize)
+    }
+
+    pub fn right(self) -> Option<usize> {
+        (self.right != Self::ALONE).then_some(self.right as usize)
+    }
+
+    /// Never for a row without a partner.
+    pub fn differs(self) -> bool {
+        self.left & Self::DIFFERS != 0
+    }
+}
+
+impl std::fmt::Debug for ComparedRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}/{:?}", self.left(), self.right())?;
+        f.write_str(if self.differs() { " differs" } else { "" })
+    }
 }
 
 /// Compared cells that are not such a number or date. Only cells of rows with
@@ -452,7 +540,7 @@ pub struct UnreadCells {
 #[derive(Default)]
 struct StepNotes {
     compare: Option<CompareSummary>,
-    duplicate: Option<(bool, Vec<String>)>,
+    duplicate: Option<DuplicateKeyRows>,
     /// One for each key or rule that compares typed values.
     cells: Vec<KeyCells>,
     /// `StepTable::right_alone`.
@@ -477,19 +565,42 @@ pub struct StepCells {
     pub keys: Vec<KeyCells>,
     /// Only for Compare tables. Like the table itself, this is the latest round.
     pub compare: Option<CompareSummary>,
+    /// Which of all the runs of these steps was the latest of this one.
+    latest: usize,
 }
 
 impl StepCells {
     fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>, compare: Option<CompareSummary>) {
+        let latest = steps.iter().map(|step| step.runs).sum::<usize>() + 1;
+        // The comparison that ran last is the one to be looked at, so the one
+        // that ran longest ago gives up its pairs first.
+        let kept = |step: &Self| step.compare.as_ref().map_or(0, CompareSummary::kept_pairs);
+        let new = compare.as_ref().map_or(0, CompareSummary::kept_pairs);
+        let mut others: Vec<_> = { steps.iter_mut() }
+            .filter(|step| step.node != *node && kept(step) > 0)
+            .collect();
+        others.sort_by_key(|step| step.latest);
+        let mut total = new + others.iter().map(|step| kept(step)).sum::<usize>();
+        for step in others {
+            if total <= ComparedRows::MOST {
+                break;
+            }
+            total -= kept(step);
+            if let Some(summary) = &mut step.compare {
+                summary.pairs = None;
+            }
+        }
         let Some(step) = steps.iter_mut().find(|step| &step.node == node) else {
             steps.push(Self {
                 node: node.clone(),
                 runs: 1,
                 keys,
                 compare,
+                latest,
             });
             return;
         };
+        step.latest = latest;
         step.compare = compare;
         step.runs += 1;
         for (total, key) in step.keys.iter_mut().zip(keys) {
@@ -1511,8 +1622,8 @@ fn execute(
                             .and_then(|read| read.path(host, values).ok())
                             .map(str::to_owned);
                     }
-                    if let Some((right, key)) = notes.duplicate.take() {
-                        trace.first_rows.set_duplicate(id, right, key);
+                    if let Some(rows) = notes.duplicate.take() {
+                        trace.first_rows.set_duplicate(id, rows);
                     }
                     if *error == Failure::MissingColumn {
                         let missing = operation.missing_column(values);

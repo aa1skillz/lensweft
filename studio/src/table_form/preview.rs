@@ -250,7 +250,7 @@ enum Ending {
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
     CompareColumn(String, String, CompareColumnProblem),
-    Duplicate(bool, Vec<String>),
+    Duplicate(lensweft_runtime::runtime_v1::DuplicateKeyRows),
     Stopped,
 }
 
@@ -350,10 +350,13 @@ impl Job {
                     return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
                 }
                 Terminal::Rejected(failure) | Terminal::Failed(failure) => {
-                    if here
-                        && let Some((right, key)) = run.report.first_rows.duplicate_key(&self.step)
+                    if here && let Some(rows) = run.report.first_rows.duplicate_key_rows(&self.step)
                     {
-                        return Ending::Duplicate(right, key.to_vec());
+                        return Ending::Duplicate(lensweft_runtime::runtime_v1::DuplicateKeyRows {
+                            right: rows.right,
+                            lines: rows.lines,
+                            keys: rows.keys.clone(),
+                        });
                     }
                     if let Some((table, shared, problem)) =
                         run.report.first_rows.compare_column_problem()
@@ -1340,10 +1343,7 @@ impl Studio {
             return;
         };
         let comparison = form.compare_sources();
-        let current_rules = form
-            .join()
-            .map(Join::current_match_rules)
-            .unwrap_or_default();
+        let current = form.join().map(Join::current_match).unwrap_or_default();
         let incomplete = comparison
             .as_ref()
             .and_then(|_| form.kind.config(locale, cx).err().map(|p| p.words));
@@ -1451,7 +1451,7 @@ impl Studio {
                 let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.table(id)) else {
                     return None;
                 };
-                matching::with_current_rules([left, right], &current_rules, locale, &cancel)
+                matching::with_current_rules([left, right], &current, locale, &cancel)
             });
             // A probe exists only to read the two inputs, never to show a
             // result or a duplicate-key error from invented settings.
@@ -1608,9 +1608,9 @@ impl Studio {
             }
             Ending::NotReached => (none(NOT_REACHED), None),
             Ending::Incomplete(words) => (State::None(words.into()), None),
-            Ending::Duplicate(right, key) => {
-                let side = usize::from(right);
-                let key = run_results::quoted_key(&key);
+            Ending::Duplicate(rows) => {
+                let side = usize::from(rows.right);
+                let key = run_results::duplicate_keys(&rows, locale);
                 let Kind::Join(join) = &form.kind else { return };
                 let table = run_results::readable(&join.sides[side].name);
                 let reason = match locale {
@@ -1712,10 +1712,11 @@ impl Studio {
             return;
         };
         let locale = form.place.locale;
+        let current = form.join().map(Join::current_match).unwrap_or_default();
         let token = form.preview.cancel_match.clone();
         let cancel = token.clone();
         let work = cx.background_spawn(async move {
-            matching::finished(&report, ids.each_ref(), locale, &cancel)
+            matching::finished(&report, ids.each_ref(), &current, locale, &cancel)
         });
         cx.spawn(async move |this, cx| {
             let Some(advice) = work.await else { return };

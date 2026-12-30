@@ -2,7 +2,7 @@
 //! and refer only to the supplied snapshots. Never persist them as identities.
 use super::{
     typed::Reader,
-    typed_join::{self, text_part},
+    typed_join::{self, text_key, text_part},
     DataTable,
 };
 use crate::runtime_v1::KeyCells;
@@ -32,6 +32,8 @@ const RULE_TIME: Duration = Duration::from_secs(2);
 const EXACT: JoinCompare = JoinCompare::Text {
     ignore_case: false,
     ignore_spaces: false,
+    normalize_nfc: false,
+    ignore_leading_zeros: false,
 };
 
 /// Left and right column positions.
@@ -169,17 +171,57 @@ pub enum Reason {
     Spaces,
     Unicode,
     LeadingZeros,
-    Number,
-    Date,
+}
+
+impl Reason {
+    pub const TEXT_RULES: [Self; 4] = [Self::Case, Self::Spaces, Self::Unicode, Self::LeadingZeros];
+
+    pub fn add_to(self, rule: JoinCompare) -> Option<JoinCompare> {
+        let JoinCompare::Text {
+            mut ignore_case,
+            mut ignore_spaces,
+            mut normalize_nfc,
+            mut ignore_leading_zeros,
+        } = rule
+        else {
+            return None;
+        };
+        let enabled = match self {
+            Self::Case => &mut ignore_case,
+            Self::Spaces => &mut ignore_spaces,
+            Self::Unicode => &mut normalize_nfc,
+            Self::LeadingZeros => &mut ignore_leading_zeros,
+        };
+        if *enabled {
+            return None;
+        }
+        *enabled = true;
+        Some(JoinCompare::Text {
+            ignore_case,
+            ignore_spaces,
+            normalize_nfc,
+            ignore_leading_zeros,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyCollision {
+    pub side: usize,
+    pub rows: [usize; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RuleEffect {
+    Gain { before: usize, after: usize },
+    Collision(KeyCollision),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Hint {
     pub columns: Pair,
     pub reason: Reason,
-    /// None means a missing rule (NFC or digits-only zero stripping).
-    /// Number also ignores leading zeros but can merge other spellings.
-    pub compare: Option<JoinCompare>,
+    pub compare: JoinCompare,
     /// New unique pairs. Subtract lost for the net change.
     pub added: usize,
     /// Previously unique pairs absent under this rule.
@@ -337,6 +379,7 @@ impl<'a> Search<'a> {
     // for examples only when both sides are unique.
     fn count<K: Eq + Hash>(
         &self,
+        collision: impl Fn(usize, usize, usize) -> bool,
         mut key: impl FnMut(usize, usize) -> Option<K>,
     ) -> Result<Counts, Cancelled> {
         let mut groups = HashMap::with_capacity(self.rows[0].max(self.rows[1]));
@@ -353,7 +396,14 @@ impl<'a> Search<'a> {
                 if counts[side] == 2 {
                     out.duplicates[side] += 1;
                 }
-                positions[side] = i as u32;
+                if counts[side] == 1 {
+                    positions[side] = i as u32;
+                } else if out.collision.is_none() && collision(side, positions[side] as usize, i) {
+                    out.collision = Some(KeyCollision {
+                        side,
+                        rows: [positions[side] as usize, i],
+                    });
+                }
             }
         }
         for (counts, positions) in groups.into_values() {
@@ -371,11 +421,14 @@ impl<'a> Search<'a> {
     }
 
     fn exact(&self, columns: &[Pair]) -> Result<Counts, Cancelled> {
-        self.count(|s, i| {
-            let first = self.cell(s, i, columns[0][s]);
-            let second = columns.get(1).map(|p| self.cell(s, i, p[s]));
-            (!first.is_empty() && second != Some("")).then_some((first, second))
-        })
+        self.count(
+            |_, _, _| false,
+            |s, i| {
+                let first = self.cell(s, i, columns[0][s]);
+                let second = columns.get(1).map(|p| self.cell(s, i, p[s]));
+                (!first.is_empty() && second != Some("")).then_some((first, second))
+            },
+        )
     }
 
     fn keys(&self, pairs: &[Evidence], names: &ColumnMatches) -> Result<Vec<Candidate>, Cancelled> {
@@ -450,6 +503,7 @@ struct Counts {
     only: [usize; 2],
     duplicates: [usize; 2],
     matches: Vec<[usize; 2]>,
+    collision: Option<KeyCollision>,
 }
 
 impl Counts {
@@ -607,13 +661,16 @@ impl<'a> Search<'a> {
                     return;
                 }
                 let lost = key.matched.saturating_sub(total - added.len());
+                if lost != 0 && matches!(reason, Reason::Unicode | Reason::LeadingZeros) {
+                    return;
+                }
                 let gain = added.len();
                 if gain > 3 {
                     added.select_nth_unstable(3);
                     added.truncate(3);
                 }
                 added.sort();
-                let hint = Hint {
+                hints.push(Hint {
                     columns: p,
                     reason,
                     compare,
@@ -621,32 +678,13 @@ impl<'a> Search<'a> {
                     lost,
                     duplicates: counts.duplicates,
                     examples: added,
-                };
-                let rank = |h: &Hint| {
-                    (
-                        h.duplicates == [0, 0],
-                        h.added as isize - h.lost as isize,
-                        h.added,
-                    )
-                };
-                if let Some(old) = hints
-                    .last_mut()
-                    .filter(|h| h.columns == p && h.reason == reason)
-                {
-                    if rank(&hint) > rank(old) {
-                        *old = hint;
-                    }
-                } else {
-                    hints.push(hint);
-                }
+                });
             };
             // Skip transformations that cannot change any checked key.
             let mut case = false;
             let mut spaces = false;
             let mut unicode = false;
             let mut zeros = false;
-            let mut separators = false;
-            let mut slash = false;
             for (side, &col) in p.iter().enumerate() {
                 for i in 0..self.rows[side] {
                     self.check()?;
@@ -655,16 +693,9 @@ impl<'a> Search<'a> {
                     case |= t.bytes().any(|b| b.is_ascii_uppercase());
                     spaces |= t.bytes().any(|b| b.is_ascii_whitespace());
                     zeros |= t.len() > 1 && t.starts_with('0');
-                    separators |= t.contains(['.', ',']) || t.starts_with("-0");
-                    slash |= t.contains('/');
                 }
             }
-            for reason in [
-                Reason::Case,
-                Reason::Spaces,
-                Reason::Unicode,
-                Reason::LeadingZeros,
-            ] {
+            for reason in Reason::TEXT_RULES {
                 match reason {
                     Reason::Case if !case && !unicode => continue,
                     Reason::Spaces if !spaces && !unicode => continue,
@@ -672,74 +703,30 @@ impl<'a> Search<'a> {
                     Reason::LeadingZeros if !zeros => continue,
                     _ => {}
                 }
-                let ignore_case = reason == Reason::Case;
-                let ignore_spaces = reason == Reason::Spaces;
-                let counts = self.count(|s, i| {
-                    let t = self.cell(s, i, p[s]);
-                    let part = match reason {
-                        Reason::Unicode if !t.is_ascii() => {
-                            std::borrow::Cow::Owned(t.nfc().collect())
-                        }
-                        Reason::LeadingZeros
-                            if t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty() =>
-                        {
-                            let digits = t.trim_start_matches('0');
-                            if digits.is_empty() { "0" } else { digits }.into()
-                        }
-                        _ => text_part(t, ignore_case, ignore_spaces),
-                    };
-                    if part.is_empty() {
-                        None
-                    } else {
-                        Some((part, rest(s, i)?))
-                    }
-                })?;
-                let compare = (ignore_case || ignore_spaces).then_some(JoinCompare::Text {
-                    ignore_case,
-                    ignore_spaces,
-                });
-                record(reason, compare, counts);
-            }
-            let formats = if separators {
-                numbers().to_vec()
-            } else if zeros {
-                vec![NumberFormat::PLAIN]
-            } else {
-                Vec::new()
-            };
-            for &left in &formats {
-                for &right in &formats {
-                    let counts = self.count(|s, i| {
-                        Some((
-                            ExactNumber::parse([left, right][s], self.cell(s, i, p[s]))?,
-                            rest(s, i)?,
-                        ))
-                    })?;
-                    record(
-                        Reason::Number,
-                        Some(JoinCompare::Number { left, right }),
-                        counts,
-                    );
-                }
-            }
-            if !slash {
-                continue;
-            }
-            for left in dates() {
-                for right in dates() {
-                    if left == right {
+                let compare = reason.add_to(EXACT).unwrap();
+                let counts = self.count(
+                    |_, _, _| false,
+                    |s, i| {
+                        let part = text_key(self.cell(s, i, p[s]), compare);
+                        (!part.is_empty()).then_some((part, rest(s, i)?))
+                    },
+                )?;
+                if matches!(reason, Reason::Unicode | Reason::LeadingZeros) {
+                    if counts.duplicates != [0, 0] {
                         continue;
                     }
-                    let compare = JoinCompare::Date { left, right };
-                    let readers = compare.sides().map(|c| Reader::new(c).unwrap());
-                    let counts = self.count(|s, i| {
-                        let Reader::Date(d) = readers[s] else {
-                            return None;
-                        };
-                        Some((Reader::day(d, self.cell(s, i, p[s]))?, rest(s, i)?))
-                    })?;
-                    record(Reason::Date, Some(compare), counts);
+                    if self.tables.map(|t| t.rows.len()) != self.rows {
+                        let modes: Vec<_> = key.columns.iter().map(|&p| (p, EXACT)).collect();
+                        let at = key.columns.iter().position(|&pair| pair == p).unwrap();
+                        if !matches!(
+                            rule_effect(self.tables, &modes, at, reason, self.cancel),
+                            Some(RuleEffect::Gain { .. })
+                        ) {
+                            continue;
+                        }
+                    }
                 }
+                record(reason, compare, counts);
             }
         }
         Ok(hints)
@@ -754,7 +741,16 @@ pub fn suggest(
     right: &DataTable,
     cancel: &AtomicBool,
 ) -> Result<Suggestions, Cancelled> {
-    let tables = [left, right];
+    suggest_with([left, right], None, cancel)
+}
+
+/// When editing an existing comparison, search for unused value pairs using
+/// its live key and values. Key discovery remains independent of those edits.
+pub fn suggest_with(
+    tables: [&DataTable; 2],
+    used: Option<&[Pair]>,
+    cancel: &AtomicBool,
+) -> Result<Suggestions, Cancelled> {
     let rows = tables.map(|t| t.rows.len().min(ROWS));
     let widths = tables.map(|t| t.columns.len().min(WIDTH));
     let search = Search {
@@ -770,11 +766,12 @@ pub fn suggest(
     let pairs = search.shortlist(&names)?;
     let keys = search.keys(&pairs, &names)?;
     let mut hints = Vec::new();
-    let mut values = Vec::new();
     if let Some(best) = keys.first() {
         hints = search.hints(best)?;
-        values = search.values(&pairs, &best.columns, &names);
     }
+    let values = used
+        .or_else(|| keys.first().map(|best| best.columns.as_slice()))
+        .map_or_else(Vec::new, |used| search.values(&pairs, used, &names));
     search.check()?;
     Ok(Suggestions {
         rows_checked: rows,
@@ -785,15 +782,17 @@ pub fn suggest(
     })
 }
 
-/// Check one rule change against every row using the same readers as Compare.
-/// A result requires more unique matches, no lost pairs, and no duplicate keys.
-pub fn rule_gain(
+/// Check one text-rule change against every row using the same readers as
+/// Compare. An offer requires more matches, no lost pairs, and unique keys.
+pub fn rule_effect(
     tables: [&DataTable; 2],
     pairs: &[(Pair, JoinCompare)],
     at: usize,
-    rule: JoinCompare,
+    reason: Reason,
     cancel: &AtomicBool,
-) -> Option<(usize, usize)> {
+) -> Option<RuleEffect> {
+    let (positions, original) = *pairs.get(at)?;
+    let rule = reason.add_to(original)?;
     let rows = tables.map(|t| t.rows.len());
     let widths = tables.map(|t| t.columns.len());
     if at >= pairs.len()
@@ -810,6 +809,33 @@ pub fn rule_gain(
         cancel,
         deadline: Some(Instant::now() + RULE_TIME),
     };
+    if reason == Reason::LeadingZeros {
+        let trim = matches!(
+            original,
+            JoinCompare::Text {
+                ignore_spaces: true,
+                ..
+            }
+        );
+        let mut padded = false;
+        for side in 0..2 {
+            for row in 0..rows[side] {
+                search.check().ok()?;
+                let cell = search.cell(side, row, positions[side]);
+                let cell = if trim { cell.trim() } else { cell };
+                padded |= matches!(cell.as_bytes(), [b'0', next, ..] if next.is_ascii_digit());
+                if padded {
+                    break;
+                }
+            }
+            if padded {
+                break;
+            }
+        }
+        if !padded {
+            return None;
+        }
+    }
     let count = |changed: bool| {
         let mut reads = [Vec::new(), Vec::new()];
         for (i, (positions, original)) in pairs.iter().enumerate() {
@@ -831,12 +857,21 @@ pub fn rule_gain(
             pairs.len()
         ];
         search
-            .count(|side, row| typed_join::key(&tables[side].rows[row], &reads[side], &mut counts))
+            .count(
+                |side, first, second| {
+                    if !changed || reason != Reason::LeadingZeros {
+                        return false;
+                    }
+                    let [a, b] = [first, second].map(|row| search.cell(side, row, positions[side]));
+                    text_key(a, original) != text_key(b, original)
+                },
+                |side, row| typed_join::key(&tables[side].rows[row], &reads[side], &mut counts),
+            )
             .ok()
     };
     let after = count(true)?;
     if after.duplicates != [0, 0] {
-        return None;
+        return after.collision.map(RuleEffect::Collision);
     }
     let before = count(false)?;
     if after.matches.len() <= before.matches.len() {
@@ -854,10 +889,11 @@ pub fn rule_gain(
         }
     }
     search.check().ok()?;
-    Some((before.matches.len(), after.matches.len()))
+    Some(RuleEffect::Gain {
+        before: before.matches.len(),
+        after: after.matches.len(),
+    })
 }
-
-pub use rule_gain as text_rule_gain;
 
 /// Reuse only complete text from a finished run's retained prefix. A clipped
 /// cell or heading could turn two distinct keys into the same text.

@@ -13,33 +13,24 @@ use lensweft_editor::{
 };
 use lensweft_runtime::{runtime_v1::suggest::ColumnMatches, table_intake::Format};
 use std::collections::HashSet;
-use table_form::matching::Choice;
+use table_form::matching::{self, Choice, ColumnCoverage};
 
 pub(super) fn value_plan(
     tables: [&Table; 2],
     key: &[Choice],
     suggested: &[Choice],
-) -> (Vec<Choice>, [Vec<String>; 2]) {
-    let mut used = [0, 1].map(|side| {
-        key.iter()
-            .map(|(names, _)| names[side].as_str())
-            .collect::<HashSet<_>>()
-    });
+) -> (Vec<Choice>, [ColumnCoverage; 2]) {
     let columns = tables.map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
-    let matching = ColumnMatches::new(columns.each_ref().map(Vec::as_slice));
+    let columns = columns.each_ref().map(Vec::as_slice);
+    let matching = ColumnMatches::new(columns);
+    let keys = key
+        .iter()
+        .filter_map(|(names, _)| matching::resolve_names(columns, names))
+        .collect::<Vec<_>>();
+    let mut used = [0, 1].map(|side| keys.iter().map(|pair| pair[side]).collect::<HashSet<_>>());
     let proposed: Vec<_> = suggested
         .iter()
-        .filter_map(|(names, how)| {
-            let [l, r] = [0, 1].map(|side| {
-                let mut matches = columns[side]
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, col)| **col == names[side]);
-                let (at, _) = matches.next()?;
-                matches.next().is_none().then_some(at)
-            });
-            Some(([l?, r?], *how))
-        })
+        .filter_map(|(names, how)| Some((matching::resolve_names(columns, names)?, *how)))
         .collect();
     let named = matching.named_pairs().map(|pair| {
         let rule = proposed
@@ -53,27 +44,24 @@ pub(super) fn value_plan(
         .copied()
         .filter(|(pair, _)| matching.allows_rename(*pair));
     let mut values = Vec::new();
+    let mut compared = Vec::new();
     for ([l, r], how) in named.chain(renamed) {
         let [left, right] = [columns[0][l], columns[1][r]];
-        if used[0].contains(left) || used[1].contains(right) {
+        if used[0].contains(&l) || used[1].contains(&r) {
             continue;
         }
-        used[0].insert(left);
-        used[1].insert(right);
+        used[0].insert(l);
+        used[1].insert(r);
+        compared.push([l, r]);
         values.push(([left.to_owned(), right.to_owned()], how));
         if values.len() == MAX_COMPARE_VALUES {
             break;
         }
     }
-    let omitted = [0, 1].map(|side| {
-        tables[side]
-            .columns
-            .iter()
-            .filter(|name| !used[side].contains(name.as_str()))
-            .cloned()
-            .collect()
-    });
-    (values, omitted)
+    (
+        values,
+        matching::coverage(columns.map(<[_]>::len), &keys, &compared),
+    )
 }
 
 pub(super) fn author(

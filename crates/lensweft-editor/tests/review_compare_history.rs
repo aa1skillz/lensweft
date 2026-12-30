@@ -195,6 +195,8 @@ fn text() -> JoinCompare {
     JoinCompare::Text {
         ignore_case: true,
         ignore_spaces: true,
+        normalize_nfc: false,
+        ignore_leading_zeros: false,
     }
 }
 
