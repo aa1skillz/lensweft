@@ -409,9 +409,22 @@ pub struct KeyCells {
     pub unfit: u64,
 }
 
+/// Counts for the latest completed comparison, including unchanged rows
+/// omitted by the step. Each output row has one bit per differing value.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CompareSummary {
+    pub same: usize,
+    pub different: usize,
+    pub only_left: usize,
+    pub only_right: usize,
+    pub changed: Vec<u16>,
+}
+
 /// What a step tells about its work besides its results.
 #[derive(Default)]
 struct StepNotes {
+    compare: Option<CompareSummary>,
+    duplicate: Option<(bool, Vec<String>)>,
     /// One for each key or rule that compares typed values.
     cells: Vec<KeyCells>,
     /// `StepTable::right_alone`.
@@ -434,18 +447,22 @@ pub struct StepCells {
     /// One for each key or rule, in the order of the step. A Join has two for
     /// each pair: the left and the right column.
     pub keys: Vec<KeyCells>,
+    /// Only for Compare tables. Like the table itself, this is the latest round.
+    pub compare: Option<CompareSummary>,
 }
 
 impl StepCells {
-    fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>) {
+    fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>, compare: Option<CompareSummary>) {
         let Some(step) = steps.iter_mut().find(|step| &step.node == node) else {
             steps.push(Self {
                 node: node.clone(),
                 runs: 1,
                 keys,
+                compare,
             });
             return;
         };
+        step.compare = compare;
         step.runs += 1;
         for (total, key) in step.keys.iter_mut().zip(keys) {
             total.empty += key.empty;
@@ -489,8 +506,7 @@ pub struct StepTable {
     /// The rows of each table that the step worked on, in the order of its
     /// inputs. Empty for a step that reads a file or a folder.
     pub source_rows: Vec<usize>,
-    /// Of a Join version 2: the rows of the right table without a partner. Its
-    /// second table has those of the left one.
+    /// Right rows without a partner for Join v2 or Compare tables.
     pub right_alone: Option<usize>,
 }
 
@@ -1433,6 +1449,7 @@ fn execute(
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
+                trace.first_rows.clear_duplicate();
                 let mut notes = StepNotes::default();
                 let made = operation.evaluate(id, host, values, files, budget, &mut notes);
                 let round = iteration.map(|(_, number)| number);
@@ -1445,6 +1462,9 @@ fn execute(
                             .and_then(|read| read.path(host, values).ok())
                             .map(str::to_owned);
                     }
+                    if let Some((right, key)) = notes.duplicate.take() {
+                        trace.first_rows.set_duplicate(id, right, key);
+                    }
                     if *error == Failure::MissingColumn {
                         trace.refused_column = operation.missing_column(values).map(str::to_owned);
                     }
@@ -1452,7 +1472,7 @@ fn execute(
                         let unfit = |key: &&KeyCells| key.unfit > 0;
                         let column = notes.cells.iter().find(unfit);
                         trace.refused_column = column.map(|key| key.column.clone());
-                        StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells));
+                        StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells), None);
                     }
                     if *error == Failure::ZeroDivisor {
                         trace.refused_variable = notes.refused_variable.take();
@@ -1482,7 +1502,7 @@ fn execute(
                 budget.check()?;
                 trace.failed_step = None;
                 if !notes.cells.is_empty() {
-                    StepCells::add(trace.cells, id, notes.cells);
+                    StepCells::add(trace.cells, id, notes.cells, notes.compare);
                 }
                 let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {

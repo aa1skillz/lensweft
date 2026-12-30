@@ -14,6 +14,8 @@ use lensweft_editor::Scalar;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+pub(super) mod compare;
+
 type Check<'c> = &'c dyn Fn() -> Result<(), Failure>;
 
 /// A step with the name of each column it uses.
