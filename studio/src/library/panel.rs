@@ -172,9 +172,25 @@ impl Studio {
         } else {
             limit.map(|_| EDIT_ONLY)
         };
-        let meaning = entry
-            .control_leaf()
-            .map(|kind| locale.label(control_description(kind)));
+        let meaning = match entry.id {
+            "text.format" if entry.version == lensweft_catalog::TEXT_FORMAT_PIECES_VERSION => {
+                Some(locale.label(Msg::Source(
+                    "Combine words and individual values into one text.",
+                    "Ghép từ và từng giá trị thành một văn bản.",
+                )))
+            }
+            "text.format" => Some(locale.label(Msg::Source(
+                "Combine values using a text template.",
+                "Ghép các giá trị theo mẫu văn bản.",
+            ))),
+            "text.join" => Some(locale.label(Msg::Source(
+                "Join the items of a list with a separator.",
+                "Nối các phần tử trong danh sách bằng dấu phân cách.",
+            ))),
+            _ => entry
+                .control_leaf()
+                .map(|kind| locale.label(control_description(kind))),
+        };
         let description = match meaning.or(limit) {
             Some(sentence) => format!("{sentence} {help}"),
             None => help.to_owned(),
@@ -335,10 +351,15 @@ impl Studio {
                 "Requires an editable workflow.",
                 "Cần quy trình có thể chỉnh sửa.",
             )
-        } else {
+        } else if self.in_memory.is_none() {
             Msg::Source(
                 "Editing is temporarily unavailable.",
                 "Tạm thời không thể chỉnh sửa.",
+            )
+        } else {
+            Msg::Source(
+                "Editing is temporarily unavailable. It returns when the run ends.",
+                "Tạm thời không thể chỉnh sửa. Có thể sửa lại khi lượt chạy kết thúc.",
             )
         });
         div()
@@ -645,7 +666,7 @@ impl Studio {
         let entries = self.library_results(cx);
         // While text is being composed the rows stay as they are. Adding waits
         // by itself until the composition is done.
-        let insertable = draft.is_some() && !blocked;
+        let insertable = draft.is_some() && !blocked && self.in_memory.is_none();
         let fields = draft
             .filter(|_| insertable && !self.library_search.is_composing(cx))
             .and_then(|draft| self.library_query_fields_offer(draft, &entries, cx));
@@ -799,6 +820,22 @@ impl Studio {
                         .border_t_1()
                         .border_color(rgb(theme.border))
                         .child(all),
+                )
+            })
+            .when(self.in_memory.is_some() && !single, |panel| {
+                let reason = locale.label(Msg::Source(
+                    "Edit when the run ends.",
+                    "Có thể sửa khi chạy xong.",
+                ));
+                panel.child(
+                    div()
+                        .id("library-run-lock")
+                        .role(Role::Label)
+                        .aria_label(reason)
+                        .px_3()
+                        .py_2()
+                        .text_size(px(metrics::CAPTION))
+                        .child(reason),
                 )
             })
             .when(hint, |panel| {

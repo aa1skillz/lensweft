@@ -17,6 +17,10 @@ pub(in crate::studio) fn save_button(studio: &Studio) -> &FocusHandle {
     &studio.results.as_ref().unwrap().focus.save
 }
 
+pub(in crate::studio) fn options_button(studio: &Studio) -> &FocusHandle {
+    &studio.results.as_ref().unwrap().focus.export_options
+}
+
 fn id(text: &str) -> Id {
     Id::new(text).unwrap()
 }
@@ -36,6 +40,29 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, Default::default());
     settle(cx);
+}
+
+fn open_result_list(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let toggle = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.items.clone());
+    // Reach the disclosure from the answer, using the regular Tab order.
+    for _ in 0..12 {
+        if cx.update(|w, _| toggle.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| toggle.is_focused(w)));
+    cx.simulate_keystrokes("space");
+    settle(cx);
+    assert!(cx.debug_bounds("results-list").is_some());
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    let selected = studio.read_with(cx, |s, _| {
+        let results = s.results.as_ref().unwrap();
+        results.item_focus(results.item.unwrap()).unwrap().clone()
+    });
+    assert!(cx.update(|w, _| selected.is_focused(w)));
 }
 
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
@@ -162,22 +189,312 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
     studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 3));
     assert!(says(cx, "3 rows, 2 columns"));
-    // The keyboard is on the open result.
+    assert!(cx.debug_bounds("results-list").is_none());
+    assert!(says(cx, "1 table · 1 output"));
+    open_result_list(&studio, cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+    studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 2));
     cx.simulate_keystrokes("down");
     settle(cx);
     assert_eq!(item(&studio, cx), Some(Item::Output(2)));
     assert!(says(cx, "the end"));
-    cx.simulate_keystrokes("up up up");
+    cx.simulate_keystrokes("up up");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_none());
+    assert!(says(cx, "1 table · 1 output"));
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_some());
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+}
+
+#[gpui::test]
+fn a_short_results_table_shows_every_column_and_amount_on_desktop(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let exceptions = result_export::tests::read_table(
+        b"invoice,unpaid_minor,ledger_minor,difference\n\
+          0002,25000,24999,amount\n\
+          0003,30000,,only_unpaid\n\
+          0005,,7200,only_ledger\n",
+    );
+    give(
+        &studio,
+        cx,
+        vec![("first", table(4, 2)), ("second", Value::Table(exceptions))],
+    );
+
+    for (width, height) in [(1440., 900.), (1366., 768.), (1280., 720.), (1024., 768.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+
+        let grid = cx.debug_bounds("result-rows").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.size.width > px(0.) && canvas.right() <= grid.left());
+        for selector in [
+            "result-row-cell-0-3",
+            "result-row-header-1",
+            "result-row-header-2",
+            "result-row-header-3",
+            "result-row-header-4",
+            "result-row-cell-2-4",
+        ] {
+            let part = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is missing at {width}×{height}"));
+            assert!(
+                part.size.width > px(0.) && grid.intersect(&part) == part,
+                "{selector} ({part:?}) is clipped by {grid:?} at {width}×{height}"
+            );
+        }
+        assert!(says(cx, "24999") && says(cx, "difference"));
+        assert!(cx.debug_bounds("results-list").is_none());
+        assert!(cx.debug_bounds("run-export-separators").is_none());
+        assert!(says(cx, "Save as CSV"));
+        let heading = cx.debug_bounds("run-results-status").unwrap();
+        let tabs = cx.debug_bounds("results-tabs").unwrap();
+        assert!(heading.bottom() <= tabs.top(), "{width}×{height}");
+        assert!(
+            heading.size.height <= px(metrics::TITLE_LINE),
+            "{heading:?}"
+        );
+    }
+
+    open_result_list(&studio, cx);
+    cx.simulate_keystrokes("down");
     settle(cx);
     assert_eq!(item(&studio, cx), Some(Item::Output(0)));
-    studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 2));
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    click(cx, "run-export-options");
+    click(cx, "run-export-semicolon");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.choices.separator,
+            crate::studio::choices::Separator::Semicolon
+        )
+    });
+    click(cx, "run-export-copy");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("0002\t25000\t24999\tamount"));
+}
+
+#[gpui::test]
+fn a_wide_result_still_scrolls_to_its_last_column_with_the_canvas_open(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1024., 768.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(3, 40)),
+            ("second", Value::Text("done".into())),
+        ],
+    );
+
+    let grid = cx.debug_bounds("result-rows").unwrap();
+    let last = "result-row-header-40";
+    assert!(
+        cx.debug_bounds(last)
+            .is_none_or(|header| header.right() > grid.right())
+    );
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(grid.center().x, grid.top() + px(12.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(-5000.), px(0.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let header = cx
+        .debug_bounds(last)
+        .expect("horizontal scroll reveals the final column");
+    assert_eq!(grid.intersect(&header), header);
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= grid.left());
+}
+
+#[gpui::test]
+fn keyboard_reaches_the_last_column_of_a_wide_result_and_returns(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(3, 40)),
+            ("second", Value::Text("done".into())),
+        ],
+    );
+    let rows = studio.read_with(cx, |s, c| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .rows
+            .as_ref()
+            .unwrap()
+            .focus_handle(c)
+    });
+    for _ in 0..12 {
+        if cx.update(|w, _| rows.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| rows.is_focused(w)), "Tab reaches the grid");
+
+    let visible = |cx: &mut VisualTestContext, selector| {
+        let grid = cx.debug_bounds("result-rows").unwrap();
+        cx.debug_bounds(selector)
+            .is_some_and(|part| part.size.width > px(0.) && grid.intersect(&part) == part)
+    };
+    let last_cell = "result-row-cell-0-40";
+    assert!(!visible(cx, last_cell));
+    cx.simulate_keystrokes("right end");
+    settle(cx);
+    assert!(
+        visible(cx, last_cell),
+        "Right then End reveals the last cell"
+    );
+    assert!(visible(cx, "result-row-header-40") && says(cx, "r0c39"));
+    assert!(cx.update(|w, _| rows.is_focused(w)));
+
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    assert!(visible(cx, "result-row-cell-0-1") && says(cx, "r0c0"));
+    assert!(!visible(cx, last_cell));
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+
+    cx.simulate_keystrokes("down down");
+    settle(cx);
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"]
+        .as_str()
+        .expect("focused row");
+    assert_eq!(tree["nodes"][active]["aria"]["row_index"], 2);
+}
+
+#[gpui::test]
+fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let names = [
+        "first", "second", "third", "r3", "r4", "r5", "r6", "r7", "r8",
+    ];
+    let outputs = names.into_iter().enumerate().map(|(at, name)| {
+        let value = if at == 5 {
+            table(3, 40)
+        } else {
+            Value::Text(name.into())
+        };
+        (name, value)
+    });
+    give(&studio, cx, outputs.collect());
+    open_result_list(&studio, cx);
+    let selected = "run-results-output-r5";
+    let focus = studio.read_with(cx, |s, _| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .item_focus(Item::Output(5))
+            .unwrap()
+            .clone()
+    });
+    let focused = |cx: &mut VisualTestContext| cx.update(|w, _| focus.is_focused(w));
+    let list = cx.debug_bounds("results-list").unwrap();
+    let row = cx.debug_bounds(selected).unwrap();
+    assert_eq!(item(&studio, cx), Some(Item::Output(5)));
+    assert_eq!(list.intersect(&row), row);
+    assert!(focused(cx));
+
+    cx.simulate_resize(size(px(1440.), px(720.)));
+    settle(cx);
+    let shorter = cx.debug_bounds("results-list").unwrap();
+    assert_eq!(shorter.size.width, list.size.width);
+    assert!(
+        shorter.bottom() < row.bottom(),
+        "the old position would now clip the row"
+    );
+    let row = cx.debug_bounds(selected).unwrap();
+    assert_eq!(
+        shorter.intersect(&row),
+        row,
+        "height-only resize reveals the focused result"
+    );
+    assert!(focused(cx));
+
+    cx.simulate_event(gpui::ScrollEvent {
+        position: shorter.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-500.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let row = cx.debug_bounds(selected).unwrap();
+    assert!(
+        row.top() < shorter.top(),
+        "manual scrolling is still possible"
+    );
+}
+
+#[gpui::test]
+fn results_without_a_final_table_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1080., 800.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", Value::Text("first result".into())),
+            ("second", Value::Text("second result".into())),
+        ],
+    );
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
+    let before = studio.read_with(cx, |s, _| (s.workbench.prefs, s.workbench.persisted));
+    let check = |cx: &mut VisualTestContext, content_width: i32| {
+        let dock = cx.debug_bounds("right-panel-content").unwrap();
+        let list = cx.debug_bounds("results-list").unwrap();
+        let viewer = cx.debug_bounds("result-viewer").unwrap();
+        assert_eq!(dock.size.width, px(content_width as f32));
+        assert_eq!(dock.intersect(&list), list);
+        assert_eq!(dock.intersect(&viewer), viewer);
+        if content_width < 420 {
+            assert_eq!(list.left(), viewer.left());
+            assert_eq!(list.right(), viewer.right());
+            assert!(list.bottom() <= viewer.top());
+        } else {
+            assert_eq!(list.top(), viewer.top());
+            assert_eq!(list.bottom(), viewer.bottom());
+            assert!(list.right() <= viewer.left());
+        }
+    };
+    for (column_width, content_width) in [(432, 394), (457, 419), (458, 420)] {
+        let current = cx.debug_bounds("right-panel-column").unwrap().size.width;
+        let from = cx.debug_bounds("right-splitter").unwrap().center();
+        let to = point(from.x + current - px(column_width as f32), from.y);
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(
+            cx.debug_bounds("right-panel-column").unwrap().size.width,
+            px(column_width as f32)
+        );
+        check(cx, content_width);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.separators[crate::workbench::Side::Right as usize].is_focused(w));
+            assert!(s.workbench.drag.is_none());
+            assert_eq!((s.workbench.prefs, s.workbench.persisted), before);
+        });
+    }
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    settle(cx);
+    check(cx, 458);
 }
 
 #[gpui::test]
 fn a_large_table_draws_only_what_is_in_sight(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(100_000, 3))]);
-    click(cx, "lower-enlarge");
+    assert!(cx.debug_bounds("designer-scroll").is_some());
     let started = Instant::now();
     for _ in 0..10 {
         settle(cx);
@@ -484,12 +801,18 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     let before = studio.read_with(cx, bytes);
     for control in 0..3 {
         give(&studio, cx, vec![("first", table(3, 2))]);
+        if control == 2 {
+            click(cx, "run-export-options");
+        }
         let handle = studio.read_with(cx, |s, _| match control {
-            0 => s.sheet.edge.clone(),
-            1 => s.sheet.enlarge.clone(),
+            0 => s.separators[Side::Right as usize].clone(),
+            1 => s.sheet.tabs[1].clone(),
             _ => s.results.as_ref().unwrap().focus.separators[1].clone(),
         });
-        cx.update(|w, c| w.focus(&handle, c));
+        cx.update(|w, c| {
+            assert!(handle.is_rendered(w), "{control}");
+            w.focus(&handle, c);
+        });
         settle(cx);
         cx.update(|w, _| assert!(handle.is_focused(w), "{control}"));
         for key in ["delete", "a", "ctrl-x", "ctrl-v", "ctrl-d", "alt-down"] {
@@ -506,97 +829,138 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     }
 }
 
-/// Data and Results take turns under the workflow, which stays in sight until
-/// the user gives the panel all the room.
 #[gpui::test]
-fn data_and_results_share_one_panel_under_the_workflow(app: &mut TestAppContext) {
+fn data_and_results_share_the_right_panel_and_keep_the_workflow_visible(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(3, 2))]);
-    let step = |cx: &mut VisualTestContext| cx.debug_bounds("flowchart-title-trim").is_some();
-    assert!(cx.debug_bounds("results-sheet").is_some() && step(cx));
-    click(cx, "lower-data");
-    assert!(cx.debug_bounds("data-page").is_some() && step(cx));
-    assert!(cx.debug_bounds("results-sheet").is_none());
-    // Larger over the workflow, and the other tab keeps that size.
-    click(cx, "lower-enlarge");
-    assert!(cx.debug_bounds("data-page").is_some() && !step(cx));
-    click(cx, "lower-results");
-    assert!(cx.debug_bounds("results-page").is_some() && !step(cx));
-    // Escape goes back under the workflow, then closes.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(cx.debug_bounds("results-sheet").is_some() && step(cx));
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(cx.debug_bounds("lower-panel").is_none());
-    cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
-    // On the closed names a key does nothing to the chosen step.
-    let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
-    let before = studio.read_with(cx, bytes);
-    studio.update_in(cx, |s, w, c| {
+    studio.update(cx, |s, c| {
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
-        w.focus(&s.sheet.tabs[0].clone(), c);
+        c.notify();
     });
     settle(cx);
-    for key in ["delete", "ctrl-x"] {
-        cx.simulate_keystrokes(key);
-        settle(cx);
-        assert!(studio.read_with(cx, bytes) == before, "{key}");
-        assert!(studio.read_with(cx, |s, _| s.placing.is_none()), "{key}");
+    let snapshot = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        (draft.workflow_bytes(), draft.selected.clone())
+    };
+    let before = studio.read_with(cx, snapshot);
+    let panel = cx.debug_bounds("right-panel-content").unwrap();
+    for selector in ["lower-data", "lower-results"] {
+        click(cx, selector);
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.right() <= panel.left());
+        assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+        assert_eq!(cx.debug_bounds("right-panel-content"), Some(panel));
+        assert!(studio.read_with(cx, snapshot) == before);
     }
-    // Both names stay in the corner.
-    click(cx, "lower-data");
-    assert!(cx.debug_bounds("data-page").is_some() && step(cx));
-    click(cx, "lower-close");
-    assert!(cx.debug_bounds("lower-panel").is_none());
-    // Keys on the flowchart are for the flowchart while the panel is open.
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_none());
+    cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
     click(cx, "lower-results");
-    cx.update(|w, c| {
-        let focus = studio.read(c).focus.clone();
-        w.focus(&focus, c);
-    });
+
+    // Canvas keys keep their usual scope while Results is open.
+    let step = cx.debug_bounds("flowchart-title-trim").unwrap().center();
+    cx.simulate_click(step, Default::default());
     settle(cx);
     studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
+    assert!(studio.read_with(cx, snapshot) == before);
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(cx.debug_bounds("results-sheet").is_some());
 }
 
 #[gpui::test]
-fn a_panel_over_the_flowchart_makes_room_for_the_results(app: &mut TestAppContext) {
-    let (studio, cx) = ran(app, (900., 800.));
-    let open = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
-        studio.update(cx, |s, c| {
-            s.workbench.drawer = Some(Side::Right);
-            c.notify();
-        });
-        settle(cx);
-    };
-    assert!(cx.debug_bounds("results-sheet").is_some());
-    open(&studio, cx);
-    assert!(
-        cx.debug_bounds("results-sheet").is_none(),
-        "control: one of the two"
+fn a_narrow_dock_reopens_results_with_the_workflow_in_sight(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (640., 480.));
+    give(
+        &studio,
+        cx,
+        vec![("first", table(2, 2)), ("second", table(3, 2))],
     );
-    studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
-    give(&studio, cx, vec![("first", table(2, 2))]);
-    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("results-page").is_some());
+    let before = item(&studio, cx);
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-tabs").is_none());
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+    click(cx, "toggle-properties");
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("results-page").is_some());
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    let sheet = cx.debug_bounds("right-panel-content").unwrap();
+    assert!(canvas.right() <= sheet.left());
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+    assert_eq!(item(&studio, cx), before);
     studio.update_in(cx, |s, w, c| assert!(s.results_have_keys(w, c)));
+}
+
+#[gpui::test]
+fn a_narrow_dock_shows_progress_for_a_held_rerun(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (640., 480.));
+    assert!(cx.debug_bounds("results-page").is_some());
+    cx.executor().advance_clock(RUN_AFTER_STOP);
+    studio.update_in(cx, |s, w, c| s.run_and_hold(w, c));
+    settle(cx);
+    assert!(cx.debug_bounds("run-results-running").is_some());
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    let progress = cx
+        .debug_bounds("run-progress")
+        .expect("progress in the right dock");
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= progress.left());
+    assert!(cx.debug_bounds("run-progress-steps").is_some());
+    assert!(cx.debug_bounds("runtime-v1-toolbar-stop").is_some());
+    assert!(cx.debug_bounds("results-page").is_none());
+    studio.read_with(cx, |s, _| s.let_run_end());
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    assert!(cx.debug_bounds("results-page").is_some());
+    assert!(cx.debug_bounds("run-progress").is_none());
+}
+
+#[gpui::test]
+fn a_narrow_dock_puts_the_step_details_below_the_step_list(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (640., 480.));
+    click(cx, "results-tab-steps");
+    click(cx, "run-summary-step-trim");
+    let list = cx.debug_bounds("run-summary-steps").unwrap();
+    let detail = cx.debug_bounds("run-step-detail").unwrap();
+    let show = cx.debug_bounds("run-step-show").unwrap();
+    assert!(list.bottom() <= detail.top());
+    assert_eq!(list.size.width, detail.size.width);
+    assert!(detail.size.width >= px(200.));
+    assert!(detail.contains(&show.origin) && show.right() <= detail.right());
+    assert!(show.bottom() <= detail.bottom());
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= detail.left());
+    click(cx, "run-step-show");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.editable().unwrap().selected, Some(id("trim")));
+    });
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
 }
 
 #[gpui::test]
 fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1000., 640.));
-    let names = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"];
-    let values = names.map(|name| (name, Value::Text(name.into())));
-    give(&studio, cx, values.into());
+    let names: Vec<_> = (0..20).map(|at| format!("r{at}")).collect();
+    let values = names
+        .iter()
+        .map(|name| (name.as_str(), Value::Text(name.clone())));
+    give(&studio, cx, values.collect());
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
     let seen = |cx: &mut VisualTestContext, name: &str| {
         let row = format!("run-results-output-{name}").leak();
         let (row, list) = (cx.debug_bounds(row), cx.debug_bounds("results-list"));
         let (row, list) = (row.unwrap(), list.unwrap());
         list.top() <= row.top() && row.bottom() <= list.bottom()
     };
-    assert!(seen(cx, "r9") && !seen(cx, "r0"));
+    assert!(seen(cx, names.last().unwrap()), "last output is revealed");
+    assert!(!seen(cx, &names[0]), "not all outputs fit in the list");
     for name in names.iter().rev().skip(1) {
         cx.simulate_keystrokes("up");
         settle(cx);
@@ -641,6 +1005,65 @@ fn a_workflow_stop_hides_this_runs_rows_but_keeps_the_log_and_previous_table(
     settle(cx);
     click(cx, "result-previous-first");
     assert!(says(cx, "Previous run, 3 rows"));
+}
+
+#[gpui::test]
+fn a_failed_run_with_table_results_has_a_visible_keyboard_and_pointer_log(
+    app: &mut TestAppContext,
+) {
+    use lensweft_runtime::runtime_v1::Failure;
+    use serde_json::json;
+
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    let literal = |value: &str| json!({"kind":"literal","value":{"type":"Text","value":value}});
+    let log = json!({"kind":"action","id":"say","action":"system.log","version":1,
+        "inputs":{"message":literal("Read the invoice table")},"outputs":{}});
+    let raise = json!({"kind":"action","id":"raise","action":"queue.raise_business","version":1,
+        "inputs":{"code":literal("CHECK_INVOICE"),"message":literal("Check the invoice")},"outputs":{}});
+    let mut report = result_export::tests::read_report(b"Item\nTea\nInk\n", vec![log, raise]);
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::BusinessException)
+    );
+    assert_eq!(report.tables[0].rows, 2);
+    assert_eq!(report.log.entries.len(), 1);
+    studio.update_in(cx, |s, w, c| {
+        report.workflow_id = s.last_report().unwrap().workflow_id.clone();
+        s.replace_report(report, w, c);
+    });
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Problem));
+    assert!(says(cx, "Check the invoice"));
+    assert!(says(cx, "Previous run, 3 rows"));
+    assert!(cx.debug_bounds("run-step-rows-reader").is_some());
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
+    let shortcut = cx.debug_bounds("results-open-log").unwrap();
+    let pane = cx.debug_bounds("result-viewer").unwrap();
+    assert!(shortcut.top() >= pane.bottom() && shortcut.size.height > px(0.));
+    assert!(says(cx, "1 log entry"));
+
+    let focus = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.log.clone());
+    for _ in 0..12 {
+        if cx.update(|w, _| focus.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Log));
+    assert!(says(cx, "Read the invoice table"));
+    let reader = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.reading.clone());
+    assert!(cx.update(|w, _| reader.is_focused(w)));
+
+    click(cx, "result-previous-first");
+    assert!(cx.debug_bounds("result-rows").is_some());
+    click(cx, "results-open-log");
+    assert_eq!(item(&studio, cx), Some(Item::Log));
+    assert!(says(cx, "Read the invoice table"));
 }
 
 #[gpui::test]
@@ -695,6 +1118,9 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
 #[gpui::test]
 fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("ctrl-f5").unwrap(),
+    });
     // Turning the flowchart changes no step, so the results are not old.
     cx.simulate_keystrokes("escape alt-2");
     settle(cx);
@@ -707,15 +1133,20 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
 
     studio.update_in(cx, |s, w, c| {
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        w.focus(&s.focus, c);
         s.execute(palette::Command::Duplicate, w, c);
     });
+    let steps = |s: &Studio, _: &App| s.document.editable().unwrap().document().body().len();
+    assert_eq!(studio.read_with(cx, steps), 2);
     let texts = ["first", "second"].map(|name| (name, Value::Text(name.into())));
     give(&studio, cx, texts.into());
     studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
     settle(cx);
     cx.simulate_keystrokes("ctrl-z");
     settle(cx);
+    assert_eq!(studio.read_with(cx, steps), 1);
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
     cx.simulate_keystrokes("up");
     settle(cx);
     assert_eq!(item(&studio, cx), Some(Item::Output(0)));
@@ -727,10 +1158,66 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert!(s.picker.is_some(), "the place to look for an action");
-        assert!(!s.results_full());
     });
+    assert!(cx.debug_bounds("designer-scroll").is_some());
     cx.simulate_keystrokes("escape");
     settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+    assert!(cx.debug_bounds("result-viewer").is_some());
+
+    let draft = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        (draft.selected.clone(), draft.workflow_bytes())
+    };
+    let before = studio.read_with(cx, draft);
+    let generation = studio.read_with(cx, |s, _| s.in_memory_generation);
+    cx.simulate_keystrokes("f5");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("f5").unwrap(),
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("check-panel").is_some());
+    assert!(cx.update(|w, c| studio.read(c).check_focus().is_focused(w)));
+    assert_eq!(studio.read_with(cx, draft), before);
+    cx.executor().advance_clock(RUN_AFTER_STOP);
+    cx.simulate_keystrokes("ctrl-f5");
+    for _ in 0..40 {
+        settle(cx);
+        if studio.read_with(cx, |s, _| {
+            s.in_memory_generation > generation && s.in_memory.is_none()
+        }) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.in_memory_generation, generation + 1);
+        assert_eq!(s.last_report().unwrap().terminal, Terminal::Succeeded);
+        assert!(!s.check_open());
+    });
+    assert!(cx.debug_bounds("check-panel").is_none());
+    assert!(cx.debug_bounds("run-results-status").is_some());
+    assert_eq!(studio.read_with(cx, draft), before);
+
+    click(cx, "right-properties-tab");
+    cx.simulate_keystrokes("ctrl-alt-f ctrl-b");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.workbench.focus);
+        assert_eq!(s.workbench.drawer, Some(Side::Left));
+    });
+    cx.simulate_keystrokes("ctrl-alt-b");
+    settle(cx);
+    click(cx, "lower-results");
+    let dock = cx.debug_bounds("right-panel-content").unwrap();
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
+    assert!(cx.debug_bounds("run-results-status").is_some());
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        assert!(s.workbench.focus && s.workbench.drawer.is_none());
+        assert!(s.results_have_keys(w, c));
+    });
+    assert_eq!(studio.read_with(cx, draft), before);
 }
 
 /// The check from the view Results shows its list beside the workflow.
@@ -916,4 +1403,149 @@ fn caught_table_round(jump: &str, nested: bool) {
         rounds(&Draft::new(flow), &report)[&id("table")],
         Round::Earlier
     );
+}
+#[gpui::test]
+fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestAppContext) {
+    use lensweft_runtime::runtime_v1::StepTable;
+    let (studio, cx) = ran(app, (1280., 720.));
+    let long_name = "Rows with no matching invoice in the ledger";
+    use serde_json::json;
+    let outputs = [id("joined"), id("unmatched")];
+    let step = id("join");
+    let column = |table: &str| {
+        let text = |value: &str| json!({"type":"Text","value":value});
+        json!({"type":"Record","value":{"table_id":text(table),"provider_id":text("prior"),
+            "schema_id":text(table),"schema_revision":text("v1"),"column_id":text("invoice")}})
+    };
+    let pair = json!({"type":"Record","value":{"left":column("left"),"right":column("right")}});
+    let literal = |kind: &str, value: serde_json::Value| json!({"kind":"literal","value":{"type":kind,"value":value}});
+    let wire = json!({
+        "schema_version":1,"workflow_id":"flow","name":"Compare invoices","revision":0,
+        "variables":[
+            {"id":"left","name":"Unpaid","type":"DataTable","scope":"input"},
+            {"id":"right","name":"Ledger","type":"DataTable","scope":"input"},
+            {"id":"raw","name":"Earlier export","type":"DataTable","scope":"output"},
+            {"id":"joined","name":"Joined rows","type":"DataTable","scope":"local"},
+            {"id":"unmatched","name":long_name,"type":"DataTable","scope":"local"}
+        ],
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "body":[
+            {"kind":"action","id":"read","action":"csv.read","version":1,
+             "inputs":{"path":literal("FilePath", json!("invoice.csv"))},
+             "outputs":{"table":"raw"}},
+            {"kind":"action","id":"join","action":"data.join","version":1,
+            "inputs":{"left":{"kind":"variable","id":"left"},"right":{"kind":"variable","id":"right"},
+              "keys":literal("List",json!([pair])),"mode":literal("Text",json!("inner")),
+              "cardinality":literal("Text",json!("one_to_one"))},
+            "outputs":{"table":"joined","unmatched":"unmatched"}}]
+    });
+    use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
+    let workflow = match decode_for_run(&serde_json::to_vec(&wire).unwrap()).unwrap() {
+        OpenedWorkflow::Editable(workflow) => workflow,
+        OpenedWorkflow::ReadOnly(readonly) => panic!("editable fixture: {:?}", readonly.reason()),
+    };
+    studio.update_in(cx, |s, w, c| {
+        let ended = Ended {
+            pin: s.results.as_ref().unwrap().pin.clone(),
+            identity: s.results.as_ref().unwrap().identity,
+            report: RunReport {
+                workflow_id: id("flow"),
+                revision: 0,
+                generation: 1,
+                terminal: Terminal::Succeeded,
+                rejected_node: None,
+                refused_file: None,
+                refused_column: None,
+                refused_variable: None,
+                script_problem: None,
+                business_reason: None,
+                log: Default::default(),
+                caught: Vec::new(),
+                cells: Vec::new(),
+                first_rows: Default::default(),
+                events: Vec::new(),
+                tables: [
+                    (id("read"), id("raw"), 1),
+                    (step.clone(), outputs[0].clone(), 2),
+                    (step.clone(), outputs[1].clone(), 3),
+                ]
+                .into_iter()
+                .map(|(node, output, rows)| StepTable {
+                    node,
+                    output,
+                    overwritten_in_loop: false,
+                    rows,
+                    columns: 2,
+                    source_rows: Vec::new(),
+                    right_alone: None,
+                })
+                .collect(),
+                outputs: [id("raw"), outputs[0].clone(), outputs[1].clone()]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, output)| (output, table(at + 1, 2)))
+                    .collect(),
+            },
+            stopped: false,
+            sent_inputs: Vec::new(),
+            took: Duration::from_millis(40),
+            until: None,
+        };
+        s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
+        s.show_ended_run(
+            Ended {
+                pin: DraftPin::current(s).unwrap(),
+                ..ended
+            },
+            w,
+            c,
+        );
+    });
+    settle(cx);
+    assert_eq!(
+        item(&studio, cx),
+        Some(Item::Output(1)),
+        "the latest writer leads"
+    );
+    assert!(says(cx, "Joined rows"));
+    let first = "flowchart-table-join-joined";
+    let second = "flowchart-table-join-unmatched";
+    let [left, right] = [first, second].map(|key| cx.debug_bounds(key).unwrap());
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert_eq!(canvas.intersect(&left), left);
+    assert_eq!(canvas.intersect(&right), right);
+    assert!(left.right() < right.left());
+    assert!(says(cx, long_name));
+
+    cx.simulate_mouse_move(right.center(), None, Default::default());
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    settle(cx);
+    assert!(cx.debug_bounds("studio-status-detail-tip").is_some());
+    cx.simulate_mouse_move(point(px(0.), px(0.)), None, Default::default());
+    let [left_focus, right_focus] = studio.read_with(cx, |s, _| {
+        let controls = s.canvas_controls.borrow();
+        [first, second].map(|key| controls[key].focus.clone())
+    });
+    cx.update(|w, c| w.focus(&left_focus, c));
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert!(cx.update(|w, _| right_focus.is_focused(w)));
+    assert!(cx.debug_bounds("flowchart-table-focus-tip").is_some());
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(2)));
+    assert_eq!(studio.read_with(cx, |s, c| s.open_rows_text(c).len()), 3);
+}
+
+#[gpui::test]
+fn an_empty_table_still_has_columns_and_can_be_saved(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(0, 4))]);
+    assert!(says(cx, "0 rows, 4 columns"));
+    assert!(cx.debug_bounds("result-row-header-4").is_some());
+    assert!(cx.debug_bounds("rows-row-0").is_none());
+    click(cx, "run-export-save");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
 }

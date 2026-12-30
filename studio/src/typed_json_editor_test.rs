@@ -81,6 +81,23 @@ fn select_from_inspector(cx: &mut VisualTestContext) {
     assert!(cx.debug_bounds("edit-typed-json-literal").is_some());
 }
 
+fn assert_opener_fits(cx: &mut VisualTestContext, kind: EditKind) {
+    // Debug bounds can exist outside the visible clip.
+    let viewport =
+        cx.update(|w, _| gpui::Bounds::new(gpui::point(px(0.), px(0.)), w.viewport_size()));
+    let fields = cx.debug_bounds("properties-scroll").unwrap();
+    let opener = cx.debug_bounds(kind.selector()).unwrap();
+    assert!(
+        viewport.contains(&opener.origin)
+            && opener.right() <= viewport.right()
+            && opener.bottom() <= viewport.bottom()
+            && opener.left() >= fields.left()
+            && opener.right() <= fields.right()
+            && opener.bottom() <= fields.top(),
+        "typed JSON opener {opener:?} must fit above fields {fields:?} in {viewport:?}"
+    );
+}
+
 fn paste(cx: &mut VisualTestContext, text: &str) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
     cx.simulate_keystrokes("ctrl-a ctrl-v");
@@ -130,21 +147,7 @@ fn roundtrip_journey(cx: &mut TestAppContext, compact: bool) {
     let (studio, cx) = fixture(cx, compact);
     select_from_inspector(cx);
     let before = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
-    // Debug bounds can exist for a row outside a scroller's clip. Require
-    // the real opener to fit the viewport before the unchanged pointer path.
-    let viewport =
-        cx.update(|w, _| gpui::Bounds::new(gpui::point(px(0.), px(0.)), w.viewport_size()));
-    let fields = cx.debug_bounds("properties-scroll").unwrap();
-    let opener = cx.debug_bounds("edit-typed-json-literal").unwrap();
-    assert!(
-        viewport.contains(&opener.origin)
-            && opener.right() <= viewport.right()
-            && opener.bottom() <= viewport.bottom()
-            && opener.left() >= fields.left()
-            && opener.right() <= fields.right()
-            && opener.bottom() <= fields.top(),
-        "typed JSON opener {opener:?} must fit above fields {fields:?} in {viewport:?}"
-    );
+    assert_opener_fits(cx, EditKind::Json);
     click(cx, "edit-typed-json-literal");
     let modal = cx.debug_bounds("typed-json-editor").unwrap();
     for name in ["typed-json-cancel", "typed-json-apply"] {
@@ -230,6 +233,44 @@ fn typed_json_literal_properties_rejects_duplicate_and_undoes_exact_value_vi_com
     cx: &mut TestAppContext,
 ) {
     roundtrip_journey(cx, true);
+}
+
+#[gpui::test]
+fn saved_json_openers_fit_compact_dock_and_overlay_in_both_locales(app: &mut TestAppContext) {
+    use crate::workbench::{Mode, Side};
+
+    for (width, mode) in [(352., Mode::Docked), (480., Mode::Overlay)] {
+        for (locale, labels) in [
+            (Locale::En, ["Edit JSON literal", "Edit JSON path"]),
+            (Locale::Vi, ["Sửa giá trị JSON", "Sửa đường dẫn JSON"]),
+        ] {
+            let (studio, cx) = fixture(app, true);
+            cx.simulate_accessibility_activation();
+            cx.simulate_resize(size(px(width), px(320.)));
+            studio.update(cx, |s, c| {
+                s.locale = locale;
+                c.notify();
+            });
+            repaint(cx);
+            select_from_inspector(cx);
+            let tree: serde_json::Value = cx.update(|w, c| {
+                let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
+                assert_eq!(shell.layout.panel(Side::Right).mode, mode);
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap()
+            });
+            let nodes = tree["nodes"].as_object().unwrap();
+            for (kind, label) in [EditKind::Json, EditKind::Path].into_iter().zip(labels) {
+                assert_opener_fits(cx, kind);
+                assert!(nodes.values().any(|n| n["aria"]["label"] == label));
+                click(cx, kind.selector());
+                modal_escape(cx, &studio);
+                cx.update(|w, c| {
+                    let focus = kind.focus(studio.read(c));
+                    assert!(focus.is_rendered(w) && focus.is_focused(w));
+                });
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -373,12 +414,7 @@ fn saved_extract_json_path_updates_only_the_literal_and_restores_the_origin(
     let (studio, cx) = fixture(cx, true);
     select_from_inspector(cx);
     let before = studio.read_with(cx, |s, _| inspect(s.document.editable().unwrap()));
-    let viewport =
-        cx.update(|w, _| gpui::Bounds::new(gpui::point(px(0.), px(0.)), w.viewport_size()));
-    let opener = cx.debug_bounds("edit-extract-json-path").unwrap();
-    let fields = cx.debug_bounds("properties-scroll").unwrap();
-    assert!(viewport.contains(&opener.origin) && opener.right() <= fields.right());
-    assert!(opener.bottom() <= fields.top() && opener.left() >= fields.left());
+    assert_opener_fits(cx, EditKind::Path);
     click(cx, "edit-extract-json-path");
     studio.read_with(cx, |s, c| {
         let edit = s.typed_json_edit.as_ref().unwrap();

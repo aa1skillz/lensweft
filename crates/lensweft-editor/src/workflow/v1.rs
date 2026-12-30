@@ -10,9 +10,9 @@ use crate::{
     },
     all_nodes,
     subflow::Look,
-    Action, Bindings, Callees, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input, Node,
-    Orientation, Retry, RowCell, SavedValue, Scalar, Scope, Signature, Subflow, Variable,
-    WorkflowDocument,
+    Action, Bindings, Callees, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input,
+    MessagePart, Node, Orientation, Retry, RowCell, SavedValue, Scalar, Scope, Signature, Subflow,
+    Variable, WorkflowDocument,
 };
 
 use super::blocks::BlockEdit;
@@ -481,6 +481,22 @@ fn project_node(
                     "tabular successor requires an active authoring route",
                 ));
             }
+            if (action, version) == ("system.log", 1)
+                && inputs
+                    .get("message")
+                    .and_then(|message| message.get("kind"))
+                    == Some(&json!("text_parts"))
+            {
+                only(inputs, &["message"])?;
+                only(outputs, &[])?;
+                let parts = project_parts(&inputs["message"])?;
+                let log = crate::CatalogAction::log_parts(parts)
+                    .map_err(|_| ProjectionError::Unsupported("message bounds"))?;
+                return Ok(Node::Action {
+                    id,
+                    action: Action::Catalog(log),
+                });
+            }
             let pdf_pages_insert = PdfPagesInsert::for_action(action, version);
             let file_collection = FileCollectionInsert::for_action(action, version);
             let request_input_v2 = is_request_input_v2_profile(action, version);
@@ -567,9 +583,15 @@ fn project_node(
                                     lensweft_catalog::SET_VARIABLE_SCALAR_VERSION,
                                     "value",
                                 );
-                        let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
-                            && key == "duration")
-                            .then_some(version);
+                        let wait_duration_version = match (action, version, key.as_str()) {
+                            (lensweft_catalog::SYSTEM_WAIT_ID, _, "duration")
+                            | (
+                                super::browser::WAIT_ID,
+                                super::browser::VERSION,
+                                "timeout" | "stable_ms",
+                            ) => Some(version),
+                            _ => None,
+                        };
                         let confirm_timeout = (action, version, key.as_str())
                             == (
                                 lensweft_catalog::SYSTEM_CONFIRM_ID,
@@ -793,6 +815,7 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
         "List" => Scalar::List,
         "ExcelSession" => Scalar::ExcelSession,
         "WordSession" => Scalar::WordSession,
+        "BrowserSession" => Scalar::BrowserSession,
         _ => return Err(unsupported),
     };
     let scope = match text(required(var, "scope")?)? {
@@ -801,7 +824,11 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
-    if matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local {
+    if matches!(
+        ty,
+        Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession
+    ) && scope != Scope::Local
+    {
         return Err(unsupported);
     }
     Ok(Variable {
@@ -810,6 +837,64 @@ fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
         ty,
         scope,
     })
+}
+
+fn project_parts(value: &Value) -> Projection<Vec<MessagePart>> {
+    let message = object(value)?;
+    only(message, &["kind", "parts"])?;
+    let parts = required(message, "parts")?
+        .as_array()
+        .filter(|parts| parts.len() <= crate::MAX_MESSAGE_PARTS)
+        .ok_or(ProjectionError::Unsupported("message parts"))?;
+    parts.iter().map(message_part).collect()
+}
+
+fn encode_parts(parts: &[MessagePart]) -> Value {
+    let parts = parts.iter().map(encode_message_part).collect::<Vec<_>>();
+    json!({"kind":"text_parts","parts":parts})
+}
+
+fn parts_bytes(parts: &[MessagePart]) -> usize {
+    parts
+        .iter()
+        .map(|part| match part {
+            MessagePart::Literal(value) => value.len(),
+            _ => part.reference().unwrap().0.as_str().len(),
+        })
+        .sum()
+}
+
+fn message_part(value: &Value) -> Projection<MessagePart> {
+    let part = object(value)?;
+    let kind = text(required(part, "kind")?)?;
+    if kind == "literal" {
+        only(part, &["kind", "value"])?;
+        return Ok(MessagePart::Literal(
+            text(required(part, "value")?)?.to_owned(),
+        ));
+    }
+    only(part, &["kind", "id"])?;
+    let source = id(required(part, "id")?)?;
+    Ok(match kind {
+        "text" => MessagePart::Text(source),
+        "integer" => MessagePart::Integer(source),
+        "boolean" => MessagePart::Boolean(source),
+        "date" => MessagePart::Date(source),
+        "row_count" => MessagePart::RowCount(source),
+        _ => return Err(ProjectionError::Unsupported("message part")),
+    })
+}
+
+fn encode_message_part(part: &MessagePart) -> Value {
+    let (kind, id) = match part {
+        MessagePart::Literal(value) => return json!({"kind":"literal","value":value}),
+        MessagePart::Text(id) => ("text", id),
+        MessagePart::Integer(id) => ("integer", id),
+        MessagePart::Boolean(id) => ("boolean", id),
+        MessagePart::Date(id) => ("date", id),
+        MessagePart::RowCount(id) => ("row_count", id),
+    };
+    json!({"kind":kind,"id":id.as_str()})
 }
 
 fn project_action_input(
@@ -829,6 +914,11 @@ fn project_action_input(
             let typed = object(required(binding, "value")?)?;
             match text(required(typed, "type")?)? {
                 "Text" => Ok(Input::Text(text(literal(value, "Text")?)?.to_owned())),
+                "TargetRef" => {
+                    crate::workflow::browser::TargetRef::from_value(literal(value, "TargetRef")?)
+                        .map(Input::TargetRef)
+                        .ok_or(ProjectionError::Unsupported("TargetRef literal"))
+                }
                 "JSON" if allow_json => {
                     super::JsonLiteral::from_projected(literal(value, "JSON")?.clone())
                         .map(Input::Json)
@@ -879,6 +969,9 @@ fn project_action_input(
 }
 
 fn project_call_input(value: &Value) -> Projection<Input> {
+    if value.get("kind").and_then(Value::as_str) == Some("text_parts") {
+        return project_parts(value).map(Input::TextParts);
+    }
     if let Ok(path) = literal(value, "FolderPath") {
         return Ok(Input::FolderPath(text(path)?.to_owned()));
     }
@@ -993,6 +1086,7 @@ fn validate_layout(value: &Value, body: &[Node]) -> Projection<Orientation> {
 enum EncodeDepth {
     Persisted,
     TextInsertCapacity,
+    UndoCapacity,
 }
 
 pub(super) fn encode(
@@ -1009,6 +1103,15 @@ pub(super) fn check_text_insert_capacity(
     metadata: &Metadata,
 ) -> Result<(), WorkflowError> {
     encode_with_depth(editor, metadata, EncodeDepth::TextInsertCapacity).map(|_| ())
+}
+
+// Undo may revisit an admitted draft with fields too deep to persist.
+// Count the complete restored wire, but never expose those bytes to Save.
+pub(super) fn check_undo_capacity(
+    editor: &EditorSession,
+    metadata: &Metadata,
+) -> Result<(), WorkflowError> {
+    encode_with_depth(editor, metadata, EncodeDepth::UndoCapacity).map(|_| ())
 }
 
 fn encode_with_depth(
@@ -1084,6 +1187,7 @@ fn encode_variables(document: &WorkflowDocument) -> Vec<Value> {
             Scalar::List => "List",
             Scalar::ExcelSession => "ExcelSession",
             Scalar::WordSession => "WordSession",
+            Scalar::BrowserSession => "BrowserSession",
         };
         let scope = match var.scope {
             Scope::Input => "input",
@@ -1133,6 +1237,9 @@ fn encode_body(
                     let mut bytes = 0;
                     for input in node.bindings.inputs.values() {
                         let (extra, len) = match input {
+                            Input::TextParts(_) => {
+                                return Err(WorkflowError::Invalid("parts outside Call"))
+                            }
                             Input::Variable(_) => (3, 0),
                             Input::Boolean(_) => (4, 0),
                             Input::Date(_) => (4, Date::WIRE_LEN),
@@ -1145,9 +1252,14 @@ fn encode_body(
                             Input::Text(s) | Input::FilePath(s) | Input::FolderPath(s) => {
                                 (4, s.len())
                             }
+                            Input::TargetRef(target) => (5, target.to_value().to_string().len()),
                         };
                         levels = levels.max(extra);
                         bytes += len;
+                    }
+                    if let Some(parts) = node.message_parts() {
+                        levels = levels.max(5);
+                        bytes += parts_bytes(parts);
                     }
                     if let Some(columns) = &node.sort_columns {
                         levels = levels.max(2 + columns.depth);
@@ -1175,9 +1287,14 @@ fn encode_body(
                     outputs,
                     ..
                 } => {
+                    let mut levels = 4;
                     let inputs = inputs.iter().map(|(key, input)| {
                         let len = match input {
                             Input::Text(s) | Input::FilePath(s) | Input::FolderPath(s) => s.len(),
+                            Input::TextParts(parts) => {
+                                levels = 5;
+                                parts_bytes(parts)
+                            }
                             Input::Variable(id) => id.as_str().len(),
                             _ => 0,
                         };
@@ -1186,7 +1303,7 @@ fn encode_body(
                     let outputs = outputs.iter();
                     let outputs = outputs.map(|(key, to)| key.as_str().len() + to.as_str().len());
                     let bytes = inputs.sum::<usize>() + outputs.sum::<usize>();
-                    (4, subflow.as_str().len() + bytes)
+                    (levels, subflow.as_str().len() + bytes)
                 }
                 Node::If { .. }
                 | Node::IfV2 {
@@ -1204,13 +1321,15 @@ fn encode_body(
                     ..
                 } => (6, rules.wire_bytes()),
             };
-            if depth + wire_depth > MAX_JSON_DEPTH
-                && !(depth_check == EncodeDepth::TextInsertCapacity
-                    && matches!(node, Node::Action { action, .. }
-                        if crate::text_insert_preflights_capacity_only(action)))
-            {
-                // Only the already-admitted Text leaf may outgrow field depth
-                // in this non-persisting check. Branch recursion is unchanged.
+            // Only field depth can be waived. Keep the bound on recursive
+            // branch traversal even when measuring an Undo candidate.
+            let check_fields = match depth_check {
+                EncodeDepth::Persisted => true,
+                EncodeDepth::TextInsertCapacity => !matches!(node, Node::Action { action, .. }
+                    if crate::text_insert_preflights_capacity_only(action)),
+                EncodeDepth::UndoCapacity => false,
+            };
+            if depth > MAX_JSON_DEPTH || (check_fields && depth + wire_depth > MAX_JSON_DEPTH) {
                 return Err(WorkflowError::TooDeep);
             }
             // A lower bound on encoded size, before allocating the wire tree.
@@ -1288,6 +1407,7 @@ fn encode_body(
                 } => {
                     let inputs = inputs.iter().map(|(key, input)| {
                         let wire = match input {
+                            Input::TextParts(parts) => encode_parts(parts),
                             Input::Text(text) => typed_literal("Text", text),
                             Input::FilePath(path) => typed_literal("FilePath", path),
                             Input::FolderPath(path) => typed_literal("FolderPath", path),
@@ -1299,7 +1419,8 @@ fn encode_body(
                             Input::Duration(_)
                             | Input::Json(_)
                             | Input::PdfPageList(_)
-                            | Input::FilePathList(_) => {
+                            | Input::FilePathList(_)
+                            | Input::TargetRef(_) => {
                                 return Err(WorkflowError::Invalid("value of a call"));
                             }
                         };
@@ -1349,12 +1470,16 @@ pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
     match action {
         Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
         Action::Catalog(node) => {
+            if let Some(parts) = node.message_parts() {
+                return (json!({"message":encode_parts(parts)}), json!({}));
+            }
             let mut inputs: Object = node
                 .bindings
                 .inputs
                 .iter()
                 .map(|(key, value)| {
                     let wire = match value {
+                        Input::TextParts(_) => unreachable!("Call-only binding"),
                         Input::Text(text) => typed_literal("Text", text),
                         Input::FilePath(path) => typed_literal("FilePath", path),
                         Input::FolderPath(path) => typed_literal("FolderPath", path),
@@ -1384,6 +1509,7 @@ pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::FilePathList(files) => json!({
                             "kind": "literal", "value": files.to_typed_value()
                         }),
+                        Input::TargetRef(target) => typed_literal("TargetRef", target.to_value()),
                         Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
                     };
                     (key.clone(), wire)

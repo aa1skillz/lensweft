@@ -314,6 +314,7 @@ mod tests {
         let button = cx.debug_bounds("properties-menu").unwrap().center();
         cx.simulate_click(button, Modifiers::default());
         settle(cx);
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Step)));
         cx.simulate_keystrokes("escape");
         settle(cx);
         studio.update_in(cx, |s, w, _| {
@@ -325,7 +326,10 @@ mod tests {
         settle(cx);
         studio.update_in(cx, |s, w, _| {
             assert!(!s.show_panel(Panel::Properties, w), "the panel closes");
+            assert!(s.properties_trigger.is_focused(w));
         });
+        assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        assert!(cx.debug_bounds("designer-scroll").is_some());
     }
 
     #[gpui::test]

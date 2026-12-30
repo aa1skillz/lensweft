@@ -43,6 +43,10 @@ pub(crate) struct Area {
 }
 
 impl Area {
+    pub(crate) fn first_row(self) -> Option<u32> {
+        self.rows.map(|(first, _)| first + 1)
+    }
+
     /// The whole text is the range, in A1 style. Names, other sheets and lists
     /// of ranges are not.
     pub(crate) fn parse(text: &str) -> Option<Self> {

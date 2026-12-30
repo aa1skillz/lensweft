@@ -20,6 +20,8 @@ use std::sync::Arc;
 mod lit;
 #[path = "data_name.rs"]
 mod name;
+#[path = "data_page_ports.rs"]
+mod ports;
 #[path = "data_saved.rs"]
 pub(super) mod saved;
 #[path = "data_page_view.rs"]
@@ -34,8 +36,8 @@ const SAMPLE: usize = 50;
 /// A wider table lists and counts only its first columns. Rows has all of them.
 const COLUMNS: usize = 100;
 
-/// Below this width the list and the chosen one take turns.
-const NARROW: f32 = 620.;
+/// Below this dock width the list and detail take turns.
+const NARROW: i32 = 520;
 
 /// The steps that fill a variable and the ones that use it, in their order and
 /// from both ways of every If.
@@ -65,10 +67,7 @@ pub(super) fn uses(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
             Node::Call {
                 inputs, outputs, ..
             } => {
-                let read = inputs.values().filter_map(|input| match input {
-                    Input::Variable(id) => Some(id),
-                    _ => None,
-                });
+                let read = inputs.values().flat_map(Input::call_sources);
                 for id in read.collect::<HashSet<_>>() {
                     uses.entry(id).or_default().readers.push(node);
                 }
@@ -306,12 +305,17 @@ struct Page {
     detail: bool,
     new: FocusHandle,
     manage: FocusHandle,
+    add_ports: [FocusHandle; 2],
+    delete_port: FocusHandle,
+    port_form: Option<ports::AddPort>,
     back: FocusHandle,
     /// Closes the chosen column.
     close: FocusHandle,
     tabs: [FocusHandle; 2],
     rename: FocusHandle,
     scroll: [ScrollHandle; 3],
+    list_focus: FocusHandle,
+    detail_focus: FocusHandle,
     /// The name that is being written here.
     naming: Option<name::Naming>,
     /// What the file keeps for the chosen one, when it is something to give.
@@ -323,13 +327,14 @@ struct Page {
 #[derive(Default)]
 pub(super) struct DataPage(Option<Box<Page>>, Option<Bookmark>);
 
-/// Keep only navigation state while hidden. Drop the table, background
-/// counts, editor and subscriptions with the page.
+/// Keep navigation and new declarations while the dock is hidden.
 struct Bookmark {
     chosen: Option<Id>,
     find: Entity<TextInput>,
     cells: bool,
     detail: bool,
+    port_form: Option<ports::AddPort>,
+    naming: Option<name::Naming>,
 }
 
 /// The parts of the list.
@@ -340,15 +345,50 @@ enum Part {
     /// Given like the ones above, by the file.
     Config,
     Variables,
+    Outputs,
+}
+
+impl Part {
+    const ORDER: [Self; 5] = [
+        Self::Tables,
+        Self::Asked,
+        Self::Config,
+        Self::Variables,
+        Self::Outputs,
+    ];
+
+    fn port(self) -> Option<ports::Port> {
+        match self {
+            Self::Asked => Some(ports::Port::Input),
+            Self::Outputs => Some(ports::Port::Output),
+            _ => None,
+        }
+    }
 }
 
 fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
         (Scope::Input, _) if document.saved_value(&variable.id).is_some() => Part::Config,
         (Scope::Input, _) => Part::Asked,
+        (Scope::Output, _) => Part::Outputs,
         (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
+}
+
+fn data_list_row(draft: &Draft, rows: &[&Variable], index: usize) -> usize {
+    let selected = part(draft.document(), rows[index]);
+    let headings = Part::ORDER
+        .into_iter()
+        .take_while(|group| *group <= selected)
+        .filter(|group| {
+            group.port().is_some()
+                || rows[..=index]
+                    .iter()
+                    .any(|variable| part(draft.document(), variable) == *group)
+        })
+        .count();
+    index + headings
 }
 
 /// The variables in the order of the list.
@@ -449,32 +489,50 @@ impl Studio {
             find: page.find,
             cells: page.cells,
             detail: page.detail,
+            port_form: page.port_form,
+            naming: page
+                .naming
+                .filter(name::Naming::is_new)
+                .map(name::Naming::for_bookmark),
         });
         true
     }
 
+    pub(super) fn data_needs_reveal(&self, window: &Window) -> bool {
+        self.data_open()
+            && (self.check_open()
+                || self.workbench.drawer.is_some()
+                || !self.show_panel(Panel::Properties, window))
+    }
+
     /// Opens Data and closes it again.
     pub(super) fn toggle_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.data_open() && self.workbench.drawer.is_none() {
-            self.close_lower(window, cx);
+        if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
-        if self.document.editable().is_none() || self.blocked(cx) {
+        if self.data_open() {
+            if self.data_needs_reveal(window) {
+                self.reveal_open_lower(window, cx);
+            } else {
+                self.close_lower(window, cx);
+            }
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
         self.sheet.results = false;
+        self.show_properties_tab();
         self.workbench.drawer = None;
-        let bookmark = self.data.1.take();
+        self.workbench.right_dock_in_focus = self.workbench.focus;
+        let mut bookmark = self.data.1.take();
         let first_visit = bookmark.is_none();
         let filter = bookmark
             .as_ref()
             .map_or("", |b| b.find.read(cx).value())
             .to_owned();
         let (find, watch) = search(self.theme(), self.locale, &filter, cx);
-        let narrow = self.data_is_narrow(window, cx);
+        let narrow = self.data_is_narrow(window);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
             pin,
@@ -490,15 +548,20 @@ impl Studio {
             columns: Vec::new(),
             column: None,
             narrow,
-            detail: narrow && bookmark.is_some_and(|b| b.detail),
+            detail: bookmark.as_ref().is_some_and(|b| b.detail),
             new: stop(),
             manage: stop(),
+            add_ports: [stop(), stop()],
+            delete_port: stop(),
+            port_form: bookmark.as_mut().and_then(|b| b.port_form.take()),
             back: stop(),
             close: stop(),
             tabs: std::array::from_fn(|_| stop()),
             rename: stop(),
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
-            naming: None,
+            list_focus: cx.focus_handle(),
+            detail_focus: cx.focus_handle(),
+            naming: bookmark.and_then(|b| b.naming),
             saved: None,
             lit: false,
         }));
@@ -519,6 +582,8 @@ impl Studio {
     pub(super) fn open_data_of(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if !self.data_open() {
             self.toggle_data(window, cx);
+        } else if self.data_needs_reveal(window) {
+            self.reveal_open_lower(window, cx);
         }
         self.choose_data(id, window, cx);
         self.show_detail(true, window, cx);
@@ -547,9 +612,12 @@ impl Studio {
 
     /// Follow the workflow and its last run while the page is open.
     pub(super) fn refresh_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &self.data.0 else {
+        let Some(page) = &mut self.data.0 else {
             return;
         };
+        if let Some(form) = &mut page.port_form {
+            form.remember_focus(window, cx);
+        }
         if self.document.editable().is_none() {
             self.close_data();
             return;
@@ -566,12 +634,20 @@ impl Studio {
             }
             self.fill_data(window, cx);
         }
-        let narrow = self.data_is_narrow(window, cx);
+        let narrow = self.data_is_narrow(window);
         if let Some(page) = self.data.0.as_mut().filter(|page| page.narrow != narrow) {
-            let keys = page.back.is_focused(window)
-                || page.items.iter().any(|(_, focus)| focus.is_focused(window));
-            (page.narrow, page.detail) = (narrow, false);
-            if keys {
+            if narrow {
+                if page.detail_focus.contains_focused(window, cx) {
+                    page.detail = true;
+                } else if page.list_focus.contains_focused(window, cx) {
+                    page.detail = false;
+                }
+            }
+            page.narrow = narrow;
+            if let Some(form) = &page.port_form {
+                form.reveal_focus(cx);
+            }
+            if !narrow && page.back.is_focused(window) {
                 self.data_takes_keys(window, cx);
             }
         }
@@ -607,15 +683,20 @@ impl Studio {
         page.items = items.collect();
         (page.pin, page.run) = (pin, run);
         let there = |id: &Id| page.items.iter().any(|(item, _)| item == id);
-        let kept = page.chosen.take().filter(|id| there(id));
+        if page.chosen.as_ref().is_some_and(|id| !there(id)) {
+            page.chosen = None;
+            page.detail = false;
+        }
         // The last table of a run is what most people come for.
-        let made = self
-            .results
-            .as_ref()
-            .and_then(|results| results.last_table());
-        let made = made.filter(|id| there(id));
-        let first = || page.items.first().map(|(id, _)| id.clone());
-        page.chosen = kept.or(made).or_else(first);
+        if page.chosen.is_none() {
+            let visible = found(draft, &page.find, cx);
+            page.chosen = self
+                .results
+                .as_ref()
+                .and_then(|results| results.last_table())
+                .filter(|id| visible.iter().any(|variable| &variable.id == id))
+                .or_else(|| visible.first().map(|variable| variable.id.clone()));
+        }
         self.open_data_item(window, cx);
     }
 
@@ -623,7 +704,12 @@ impl Studio {
     fn open_data_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         let chosen = self.data.0.as_ref().and_then(|page| page.chosen.clone());
-        let Some(chosen) = chosen else { return };
+        let Some(chosen) = chosen else {
+            if let Some(page) = &mut self.data.0 {
+                page.saved = None;
+            }
+            return;
+        };
         let (cells, whole) = match self.kept_table(&chosen) {
             Some((report, Some(at))) => (
                 Some(Cells::Result(Arc::clone(&report), at)),
@@ -652,10 +738,14 @@ impl Studio {
         self.open_saved_field(window, cx);
     }
 
-    fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.data.0 else { return };
-        if page.detail && page.chosen.is_some() {
-            window.focus(&page.back, cx);
+        if let Some(form) = &page.port_form {
+            form.focus(window, cx);
+            return;
+        }
+        if let Some(naming) = page.naming.as_ref().filter(|naming| naming.is_new()) {
+            window.focus(&naming.focus_handle(cx), cx);
             return;
         }
         let draft = self.document.editable();
@@ -664,8 +754,15 @@ impl Studio {
         let chosen = there
             .iter()
             .find(|one| Some(&one.id) == page.chosen.as_ref());
+        if page.narrow && page.detail && chosen.is_some() {
+            window.focus(&page.back, cx);
+            return;
+        }
         match chosen.or(there.first()).map(|one| one.id.clone()) {
             Some(id) => self.focus_data_item(&id, window, cx),
+            None if !page.find.read(cx).value().trim().is_empty() => {
+                window.focus(&page.find.focus_handle(cx), cx);
+            }
             None => window.focus(&page.new, cx),
         }
     }
@@ -679,17 +776,18 @@ impl Studio {
         }
         let there = found(draft, &page.find, cx);
         if let Some(at) = there.iter().position(|one| one.id == *id) {
-            // The names of the parts stand between them.
-            let part = |one: &&Variable| part(draft.document(), one);
-            let mut parts: Vec<_> = there[..=at].iter().map(part).collect();
-            parts.dedup();
-            page.scroll[0].scroll_to_item(at + parts.len());
+            page.scroll[0].scroll_to_item(data_list_row(draft, &there, at));
         }
     }
 
-    fn data_is_narrow(&self, window: &Window, cx: &App) -> bool {
-        let shell = self.measure_shell(window, cx.text_scale_factor());
-        (shell.layout.canvas.w as f32) < NARROW
+    fn data_is_narrow(&self, window: &Window) -> bool {
+        let (width, height) = adaptive::viewport(window);
+        self.workbench
+            .with_right_sheet()
+            .solve_r4(width, height)
+            .panel(crate::workbench::Side::Right)
+            .size
+            < NARROW
     }
 
     /// The step gives this one, or works with it.
@@ -797,7 +895,7 @@ impl Studio {
             }
         }
         if let Some(page) = &mut self.data.0 {
-            page.detail = detail && page.narrow;
+            page.detail = detail;
             self.data_takes_keys(window, cx);
             cx.notify();
         }
@@ -811,9 +909,11 @@ impl Studio {
         if page.find.read(cx).is_composing() {
             return true;
         }
-        if page.naming.is_some() {
+        if page.port_form.is_some() {
+            self.cancel_add_port(window, cx);
+        } else if page.naming.is_some() {
             self.leave_data_name(window, cx);
-        } else if page.detail && page.back.is_rendered(window) {
+        } else if page.narrow && page.detail && page.back.is_rendered(window) {
             self.show_detail(false, window, cx);
         } else if page.column.is_some() {
             self.choose_column(None, window, cx);

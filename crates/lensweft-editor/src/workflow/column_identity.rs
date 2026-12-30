@@ -757,6 +757,72 @@ mod tests {
     }
 
     #[test]
+    fn a_key_still_needs_a_readable_name() {
+        use crate::workflow::typed_join::{
+            CompareRows, CompareStatus, CompareTables, JoinCompare, JoinPair, TypedJoinError,
+            TypedJoinIssue,
+        };
+
+        let document = document();
+        let left_table = id("source_table");
+        let right_table = id("other_table");
+        let out = id("out_table");
+        let right_columns = [ColumnEvidence {
+            caption: Some("invoice"),
+            ..evidence("right_key")
+        }];
+        // Inject captions after schema definition so the Compare action validates them.
+        let action = |caption: &str| {
+            let left_columns = [ColumnEvidence {
+                caption: Some(caption),
+                ..evidence("left_key")
+            }];
+            let left = proof(&document, &left_table, &left_columns);
+            let left_key = left.listed_column_choices().unwrap()[0].reference().clone();
+            let right = proof(&document, &right_table, &right_columns);
+            let right_key = right.listed_column_choices().unwrap()[0]
+                .reference()
+                .clone();
+            let compare = CompareTables {
+                pairs: vec![JoinPair {
+                    left: left_key,
+                    right: right_key,
+                    compare: JoinCompare::Text {
+                        ignore_case: false,
+                        ignore_spaces: false,
+                    },
+                }],
+                values: vec![],
+                rows: CompareRows::All,
+                status: CompareStatus {
+                    name: "state".into(),
+                    only_left: "left".into(),
+                    only_right: "right".into(),
+                    same: "same".into(),
+                },
+            };
+            compare.action(
+                &document,
+                [&left_table, &right_table],
+                &out,
+                &[],
+                [&left, &right],
+            )
+        };
+
+        assert!(action("invoice").is_ok());
+        for name in ["  ", "invoice\tkey"] {
+            assert_eq!(
+                action(name).unwrap_err(),
+                TypedJoinError {
+                    issue: TypedJoinIssue::Shape,
+                    at: Some(0),
+                }
+            );
+        }
+    }
+
+    #[test]
     fn references_do_not_authorize_without_a_provider() {
         let draft = document();
         let table = id("source_table");

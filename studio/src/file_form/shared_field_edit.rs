@@ -1,7 +1,9 @@
 //! One saved, directed field across a pinned selection.
 use super::*;
+use crate::ui::parts::{Density, Parts};
 use lensweft_editor::{
-    DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS, workflow::DraftEditError,
+    BrowserLocator, DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS, TargetRef,
+    workflow::DraftEditError,
 };
 
 pub(super) const TITLE: Msg = Msg::Source("Edit across steps", "Chỉnh sửa nhiều bước");
@@ -11,6 +13,55 @@ const NO_SHARED: Msg = Msg::Source(
     "No editable field is shared by all selected steps.",
     "Không có trường nào có thể chỉnh sửa chung cho các bước đã chọn.",
 );
+
+pub(super) fn scroll_body(
+    fields: Stateful<Div>,
+    scroll: &ScrollHandle,
+    theme: Theme,
+    cx: &Context<Studio>,
+) -> Div {
+    let overflow = scroll.max_offset().y >= px(1.);
+    let after_layout = scroll.clone();
+    let owner = cx.entity().downgrade();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(fields)
+        .when(overflow, |body| {
+            body.child(
+                div()
+                    .id("shared-field-scrollbar")
+                    .debug_selector(|| "shared-field-scrollbar".into())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(8.))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .child(
+                        Parts::new(theme, Density::Compact)
+                            .scrollbar("shared-field-thumb".into(), scroll.clone()),
+                    ),
+            )
+        })
+        .child(
+            // ScrollHandle learns the available height during prepaint.
+            canvas(
+                move |_, w, _| {
+                    if (after_layout.max_offset().y >= px(1.)) != overflow {
+                        w.on_next_frame(move |_, app| {
+                            let _ = owner.update(app, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size(px(0.)),
+        )
+}
 
 fn selected(draft: &Draft) -> Vec<(usize, &Node)> {
     fn visit<'a>(
@@ -83,6 +134,34 @@ fn incumbent(node: &Node, field: &Field) -> Change {
     }
 }
 
+pub(super) fn mixed_text_inputs<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+) -> Option<Vec<Option<&'a Input>>> {
+    let nodes = selected(draft);
+    if !(2..=MAX_SHARED_FIELD_EDITS).contains(&nodes.len())
+        || !shared_entry(&nodes).is_some_and(|shared| std::ptr::eq(shared, entry))
+    {
+        return None;
+    }
+    let inputs: Vec<_> = nodes
+        .into_iter()
+        .map(|(_, node)| match node {
+            Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } => action.bindings().inputs.get(field.key),
+            _ => unreachable!(),
+        })
+        .collect();
+    inputs
+        .iter()
+        .skip(1)
+        .any(|input| *input != inputs[0])
+        .then_some(inputs)
+}
+
 fn is_reference(change: &Change) -> bool {
     matches!(
         change,
@@ -93,7 +172,7 @@ fn is_reference(change: &Change) -> bool {
     )
 }
 
-fn display(change: &Change, draft: &Draft, locale: Locale) -> String {
+fn display(change: &Change, entry: &Entry, draft: &Draft, locale: Locale) -> String {
     match change {
         Change::Output {
             value: Some(id), ..
@@ -117,10 +196,65 @@ fn display(change: &Change, draft: &Draft, locale: Locale) -> String {
             Input::Boolean(b) => b.to_string(),
             Input::Integer(i) => i.to_string(),
             Input::Date(d) => d.to_string(),
+            Input::Duration(duration)
+                if entry.id == lensweft_editor::workflow::browser::WAIT_ID =>
+            {
+                format!("{} ms", duration.as_wire())
+            }
+            Input::TargetRef(target) => target_caption(target, locale),
             _ => locale.label(Msg::BindingUnavailable).to_owned(),
         },
         _ => locale.label(Msg::NotSet).to_owned(),
     }
+}
+
+fn target_caption(target: &TargetRef, locale: Locale) -> String {
+    let locator = match &target.locator {
+        BrowserLocator::TestId(_) => Msg::Source("Test ID", "Test ID"),
+        BrowserLocator::Text(_) => Msg::Source("Visible text", "Văn bản hiển thị"),
+        BrowserLocator::RoleName { .. } => Msg::Source("Role and name", "Role và tên"),
+    };
+    let frame = if target.frame.is_some() {
+        Msg::Source("Frame set", "Có frame")
+    } else {
+        Msg::Source("Top-level page", "Trang cấp cao nhất")
+    };
+    format!("{} · {}", locale.label(locator), locale.label(frame))
+}
+
+// Describe which parts differ without echoing page or locator identifiers.
+fn target_changes(old: &Change, new: &Change, locale: Locale) -> Option<String> {
+    let (
+        Change::Input {
+            value: Some(Input::TargetRef(old)),
+            ..
+        },
+        Change::Input {
+            value: Some(Input::TargetRef(new)),
+            ..
+        },
+    ) = (old, new)
+    else {
+        return None;
+    };
+    let parts: Vec<_> = [
+        (old.origin != new.origin, Msg::Source("Origin", "Nguồn")),
+        (old.tab != new.tab, Msg::Source("Tab", "Tab")),
+        (old.frame != new.frame, Msg::Source("Frame", "Frame")),
+        (
+            old.locator != new.locator,
+            Msg::Source("Locator", "Locator"),
+        ),
+    ]
+    .into_iter()
+    .filter(|(different, _)| *different)
+    .map(|(_, part)| locale.label(part))
+    .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let changed = locale.label(Msg::Source("Changed", "Đã đổi"));
+    Some(format!("{changed}: {}", parts.join(", ")))
 }
 
 pub(super) struct Batch {
@@ -230,7 +364,7 @@ impl Studio {
                 };
                 format!("{} · {values}", locale.label(MIXED))
             } else {
-                display(&first, draft, locale)
+                display(&first, entry, draft, locale)
             };
             let pin = DraftPin::for_draft(&self.document_session, draft);
             let ids: Vec<_> = nodes.iter().map(|(_, n)| n.id().clone()).collect();
@@ -356,14 +490,24 @@ impl BindingForm {
         let batch = self.batch.as_ref()?;
         let draft = studio.document.editable()?;
         let row = &self.rows[0];
+        let title = locale.label(Msg::Source("Step previews", "Xem trước từng bước"));
         let mut preview = div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap_1()
-            .p_2()
+            .p_3()
             .rounded_md()
             .bg(rgb(theme.canvas))
-            .text_size(px(metrics::CAPTION));
+            .child(
+                div()
+                    .id("shared-preview-heading")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(title)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
         let nodes = selected(draft);
         if !batch.pin.matches(studio)
             || draft.binding_target() != self.edit
@@ -390,6 +534,8 @@ impl BindingForm {
                 preview.child(
                     button(theme, "shared-resolve")
                         .debug_selector(|| "shared-resolve".into())
+                        .relative()
+                        .children(self.exact_control_reveal(&batch.action_focus))
                         .key_context("ActivateChoice")
                         .track_focus(&batch.action_focus)
                         .aria_label(action.clone())
@@ -400,25 +546,55 @@ impl BindingForm {
                         .on_click(cx.listener(move |s, _, w, c| s.resolve_batch(&click, w, c))),
                 );
         }
-        let proposed = change
-            .filter(|_| !untouched)
-            .map(|value| display(&value, draft, locale));
+        let proposed = change.as_ref().filter(|_| !untouched);
+        let proposed_caption = proposed.map(|value| display(value, self.entry, draft, locale));
         let step = locale.label(Msg::Source("Step", "Bước"));
         for (i, (ordinal, node)) in nodes.into_iter().enumerate() {
-            let old = display(&incumbent(node, row.field), draft, locale);
-            let new = proposed.as_ref().unwrap_or(&old);
-            let text = format!(
-                "{step} {ordinal:02} · {} · {old} → {new}",
+            let incumbent = incumbent(node, row.field);
+            let old = display(&incumbent, self.entry, draft, locale);
+            let new = proposed_caption.as_ref().unwrap_or(&old);
+            let position = format!("{step} {ordinal:02}");
+            let mut text = format!(
+                "{position} · {} · {old} → {new}",
                 draft.localized_title(node, locale)
             );
+            if let Some(changed) = proposed.and_then(|new| target_changes(&incumbent, new, locale))
+            {
+                text.push_str(" · ");
+                text.push_str(&changed);
+            }
             preview = preview.child(
                 div()
                     .id(("shared-preview", i))
                     .debug_selector(move || format!("shared-preview-{i}"))
                     .role(Role::Label)
                     .aria_label(text.clone())
-                    .truncate()
-                    .child(text),
+                    .text_size(px(metrics::CAPTION))
+                    .map(|line| {
+                        if row.field.ty == FieldType::TargetRef {
+                            return line.whitespace_normal().child(text);
+                        }
+                        line.flex()
+                            .items_center()
+                            .gap_2()
+                            .tooltip(super::super::commands::tip(theme, &text))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(position),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(theme.muted))
+                                    .child(old.clone()),
+                            )
+                            .child(div().flex_none().text_color(rgb(theme.muted)).child("→"))
+                            .child(div().flex_1().min_w_0().truncate().child(new.clone()))
+                    }),
             );
         }
         Some(preview)
@@ -444,10 +620,11 @@ impl Batch {
         {
             return Err(stale);
         }
-        let change = form.checked_change(0, locale, window, cx)?;
-        if self.mixed && Some(&change) == self.initial.as_ref() {
+        let change = form.checked_change(0, locale, window, cx);
+        if self.mixed && change.as_ref().ok() == self.initial.as_ref() {
             return Err(locale.label(KEEP));
         }
+        let change = change?;
         self.conflict.replace(None);
         let role = match form.rows[0].field.role {
             FieldRole::Input => DirectedFieldRole::Input,

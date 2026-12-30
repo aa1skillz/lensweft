@@ -25,6 +25,10 @@ enum What {
     CannotAsk(String),
     /// The run would not begin, for this reason.
     Refused(Failure),
+    MissingCompareColumn {
+        file: String,
+        column: String,
+    },
     /// A run takes the workflow as it would be saved, and it cannot be saved.
     Unsavable(Unsavable),
     EmptyText,
@@ -56,7 +60,11 @@ impl Finding {
     fn stops(&self) -> bool {
         !matches!(
             self.what,
-            What::EmptyText | What::EmptyIf | What::EmptyLoop | What::EmptyTry
+            What::EmptyText
+                | What::EmptyIf
+                | What::EmptyLoop
+                | What::EmptyTry
+                | What::MissingCompareColumn { .. }
         )
     }
 
@@ -89,6 +97,14 @@ impl Finding {
                 Locale::Vi => format!("Lượt chạy chưa hỏi được {name}"),
             },
             What::Refused(failure) => refused_title(*failure, locale),
+            What::MissingCompareColumn { file, column } => {
+                let file = run_results::excerpt(file, false);
+                let column = run_results::excerpt(column, false);
+                match locale {
+                    Locale::En => format!("“{file}” had no column named “{column}” when checked."),
+                    Locale::Vi => format!("Khi kiểm tra, tệp “{file}” không có cột “{column}”."),
+                }
+            }
             What::Unsavable(Unsavable::TooDeep) => say(
                 "Too many steps lie inside each other",
                 "Quá nhiều bước lồng vào nhau",
@@ -132,6 +148,10 @@ impl Finding {
                 "Lượt chạy hỏi được văn bản, có hay không, số nguyên, ngày và tệp. Hãy lấy giá trị từ một bước đứng trước.",
             ),
             What::Refused(failure) => run_results::refused_advice(*failure, locale),
+            What::MissingCompareColumn { .. } => say(
+                "In Run setup, you can choose a file that has this column.",
+                "Trong Thiết lập lượt chạy, bạn có thể chọn tệp có cột này.",
+            ),
             What::Unsavable(Unsavable::TooDeep) => say(
                 "It can be neither run nor saved like this. Move steps out of the innermost If, loop or Try.",
                 "Quy trình như vậy không chạy và cũng không lưu được. Hãy đưa bớt bước ra khỏi If, vòng lặp hoặc Try nằm trong cùng.",
@@ -423,18 +443,23 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
             found.push(refused);
         }
     }
+    order_findings(draft, &mut found);
+    found
+}
+
+fn order_findings(draft: &Draft, found: &mut [Finding]) {
     // In the order of the steps, what stops a run first.
     let place = |one: &Finding| {
         let step = one.step.as_ref();
         step.and_then(|id| Studio::step_number(draft, id))
     };
     found.sort_by_key(|one| (!one.stops(), place(one)));
-    found
 }
 
 pub(super) struct Check {
     pin: Option<DraftPin>,
     columns: usize,
+    schema: Option<Rc<()>>,
     found: Vec<Finding>,
     /// "Open the step" of each entry.
     open: Vec<FocusHandle>,
@@ -453,6 +478,7 @@ impl Check {
             brought_panel: false,
             pressed: None,
             columns: 0,
+            schema: None,
             found: Vec::new(),
             open: Vec::new(),
             close: cx.focus_handle().tab_stop(true),
@@ -487,15 +513,46 @@ impl Studio {
     pub(super) fn refresh_check(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.document.editable() else {
             self.check.pin = None;
+            self.check.schema = None;
             self.check.found.clear();
             return;
         };
         let same = self.check.pin.as_ref().is_some_and(|pin| pin.matches(self));
-        if same && self.check.columns == self.known_column_count() {
+        let schema = self
+            .tabular_metadata
+            .as_ref()
+            .filter(|attached| attached.pin.matches(self))
+            .map(|attached| &attached.lease);
+        let same_schema = match (schema, self.check.schema.as_ref()) {
+            (Some(now), Some(before)) => Rc::ptr_eq(now, before),
+            (None, None) => true,
+            _ => false,
+        };
+        if same && same_schema && self.check.columns == self.known_column_count() {
             return;
         }
-        let found = look(draft, &self.run_columns());
+        let mut found = look(draft, &self.run_columns());
+        if schema.is_some() {
+            for node in subflow_steps::reached(draft) {
+                let Node::Action {
+                    id,
+                    action: Action::Catalog(node),
+                } = node
+                else {
+                    continue;
+                };
+                for (file, column) in self.missing_compare_columns(node) {
+                    let mut finding = refused_step(draft, id, Failure::MissingColumn);
+                    finding.what = What::MissingCompareColumn { file, column };
+                    if !found.contains(&finding) {
+                        found.push(finding);
+                    }
+                }
+            }
+            order_findings(draft, &mut found);
+        }
         self.check.pin = DraftPin::current(self);
+        self.check.schema = schema.cloned();
         self.check.columns = self.known_column_count();
         self.check.found = found;
         let len = self.check.found.len().min(LIMIT);
@@ -606,6 +663,7 @@ impl Studio {
             return;
         }
         self.leave_results(w, c);
+        self.restore_columns();
         self.refresh_check(w, c);
         if !self.show_panel(Panel::Properties, w) {
             self.toggle_panel(Panel::Properties, w, c);
@@ -672,12 +730,18 @@ impl Studio {
 
     /// The step with its Properties, at the input that has to change.
     fn open_finding(&mut self, at: usize, w: &mut Window, c: &mut Context<Self>) {
+        if !self.check_open() || self.blocked(c) {
+            return;
+        }
         self.point_at_finding(at, w, c);
         let Some(finding) = self.check.found.get(at).filter(|one| one.step.is_some()) else {
             return;
         };
         let key = finding.field;
-        self.show_properties_tab();
+        self.show_properties_dock(w, c);
+        if self.check_open() {
+            return;
+        }
         w.focus(&self.focus, c);
         let pin = DraftPin::current(self);
         // The input has to be drawn before it can take the keyboard.
@@ -802,7 +866,7 @@ impl Studio {
         }
         div()
             // Delete and the other keys of a step never act from this list.
-            .key_context("VariablesTab")
+            .key_context("VariablesTab CheckPanel")
             .debug_selector(|| "check-panel".into())
             .flex()
             .flex_col()

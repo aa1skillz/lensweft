@@ -978,6 +978,7 @@ impl TypedTableConfig {
             id: self.action_id(),
             version: TYPED_TABLE_VERSION,
             bindings,
+            text_parts: None,
             sort_columns,
         })))
     }
@@ -1021,6 +1022,13 @@ impl CatalogAction {
     /// Variables that a step reads inside its settings, with the type it
     /// needs. [`Bindings::inputs`] names all the others.
     pub fn rule_variables(&self) -> Vec<(Id, Scalar)> {
+        if let Some(parts) = self.message_parts() {
+            return parts
+                .iter()
+                .filter_map(crate::MessagePart::reference)
+                .map(|(id, ty)| (id.clone(), ty))
+                .collect();
+        }
         if let Some(recipe) = crate::recipe::find(self.id, self.version) {
             return recipe.piece_variables(&self.bindings);
         }
@@ -1048,6 +1056,12 @@ impl CatalogAction {
         &mut self,
         copies: &HashMap<&Id, &Id>,
     ) -> Result<(), EditError> {
+        if let Some(parts) = &mut self.text_parts {
+            for part in parts {
+                part.rebind(copies);
+            }
+            return Ok(());
+        }
         let copied = |(id, _): &(Id, Scalar)| copies.contains_key(id);
         if !self.rule_variables().iter().any(copied) {
             return Ok(());

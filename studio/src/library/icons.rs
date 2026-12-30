@@ -2,6 +2,10 @@
 //! kind of value it works on. Presentation only.
 use crate::style::{Family, Icon};
 
+pub(in crate::studio) fn compare_tables() -> Icon {
+    Icon::Equal
+}
+
 /// Actions the catalog gives a general or an unbundled icon name.
 pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
     Some(match id {
@@ -9,6 +13,15 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "data.sort" => Icon::Sort,
         "data.group" => Icon::Group,
         "data.join" => Icon::Combine,
+        "text.trim" => Icon::Trim,
+        "text.replace" => Icon::Replace,
+        "text.regex" => Icon::Regex,
+        "text.index_of" => Icon::TextIndex,
+        "text.length" => Icon::Hash,
+        "text.count" => Icon::Calculator,
+        "text.repeat" => Icon::Refresh,
+        "text.split" => Icon::Split,
+        "text.join" => Icon::Combine,
         "data.deduplicate" => Icon::Deduplicate,
         "number.compare" | "text.compare" => Icon::Equal,
         "text.sanitize_filename" => Icon::RenameFile,

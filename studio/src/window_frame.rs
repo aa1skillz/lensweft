@@ -89,6 +89,7 @@ impl Studio {
             return panel.runs() || f32::from(window.viewport_size().height) >= BAR_MIN_HEIGHT;
         }
         self.smart_layout_preview.is_none()
+            && self.subflow_canvas.is_none()
             && self.typed_json_edit.is_none()
             && self
                 .binding_lens

@@ -977,12 +977,19 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(command, Undo | RedoIfEdit)
+            && self.add_port_history(command == RedoIfEdit, window, cx)
+        {
+            return;
+        }
         if self.finish_step_name(command != Undo, window, cx) && command == Undo {
             return;
         }
         // A value of the workflow that cannot be is still there to repair.
         let held = match command {
             Undo => self.undo_in_saved_value(window, cx),
+            // Show a hidden draft before validation can send focus to it.
+            Data if self.data_needs_reveal(window) => false,
             _ => self.saved_value_holds(window, cx),
         };
         if held {

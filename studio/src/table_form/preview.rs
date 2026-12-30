@@ -2,7 +2,9 @@
 //! they stand now. The steps before it run once and stay in memory while the
 //! form is open, so a change of the form runs only this step again. Nothing in
 //! the workflow changes, and nothing here is saved or written to a log.
+use super::compare_preview::CompareRowsView;
 use super::*;
+use crate::studio::tabular_authoring::given::{long_column, long_column_words};
 use crate::ui::rows::RowsView;
 use gpui::AnyWindowHandle;
 use in_memory_run::files::Files;
@@ -19,14 +21,14 @@ use lensweft_runtime::{
     csv::DataTable,
     file_grants::FileGrants,
     runtime_v1::{
-        ColumnSummary, Failure, Host, Request, RunKey, StepCells, StepPreview, Terminal, Value,
-        column_summary, preview_step,
+        ColumnSummary, CompareColumnProblem, Failure, Host, Request, RunKey, StepCells,
+        StepPreview, Terminal, UnreadCells, Value, column_summary, preview_step,
     },
 };
 use lensweft_wait::{Deadline, StopSignal, WaitError};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -120,6 +122,7 @@ pub(super) struct Shown {
     pub(super) piles: Vec<Pile>,
     /// Every row that comes in, when there are no piles.
     pub(super) every: Option<RowsView>,
+    pub(super) compare: Option<CompareRowsView>,
     /// What else the user has to know.
     pub(super) notes: Vec<SharedString>,
 }
@@ -152,6 +155,7 @@ pub(super) struct Preview {
     pub(super) files: Option<Files>,
     pub(super) state: State,
     pub(super) shown: Option<Shown>,
+    pub(super) duplicate: Option<String>,
     /// The pile that is open now.
     pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
@@ -239,6 +243,8 @@ enum Ending {
     NotReached,
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
+    CompareColumn(String, String, CompareColumnProblem),
+    Duplicate(bool, Vec<String>),
     Stopped,
 }
 
@@ -312,6 +318,18 @@ impl Job {
                     return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
                 }
                 Terminal::Rejected(failure) | Terminal::Failed(failure) => {
+                    if here
+                        && let Some((right, key)) = run.report.first_rows.duplicate_key(&self.step)
+                    {
+                        return Ending::Duplicate(right, key.to_vec());
+                    }
+                    if let Some((table, shared, problem)) =
+                        run.report.first_rows.compare_column_problem()
+                        && let Some(column) = run.report.refused_column
+                    {
+                        let table = file_form::variable_label_with_duplicate(table, shared);
+                        return Ending::CompareColumn(table, column, problem);
+                    }
                     return Ending::Failed(failure, here);
                 }
             }
@@ -371,6 +389,7 @@ impl Preview {
             files: None,
             state: State::Waiting,
             shown: None,
+            duplicate: None,
             pile: "",
             piles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             asked_later: false,
@@ -444,6 +463,16 @@ impl Preview {
         pile.or(self.shown.as_ref()?.every.as_ref())
     }
 
+    fn compare_rows(&self) -> Option<&CompareRowsView> {
+        self.shown.as_ref()?.compare.as_ref()
+    }
+
+    fn row_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.rows()
+            .map(|rows| rows.focus_handle(cx))
+            .or_else(|| self.compare_rows().map(|rows| rows.focus_handle(cx)))
+    }
+
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let mut stops = Vec::new();
         let waits = self.stage(cx).is_some_and(|stage| stage >= Stage::Words);
@@ -451,7 +480,7 @@ impl Preview {
             stops.push(self.press.clone());
         }
         stops.extend(self.piles.iter().cloned());
-        stops.extend(self.rows().map(|rows| rows.focus_handle(cx)));
+        stops.extend(self.row_focus(cx));
         if let Some(files) = &self.files {
             if matches!(self.state, State::Files) {
                 stops.extend(files.controls().map(|(_, focus)| focus));
@@ -496,6 +525,10 @@ impl Kind {
                 let every = rows.table.every_row().ok_or_else(|| say(NO_ROWS))?;
                 Ok(vec![Config::Table(every)])
             }
+            Self::Join(join) if join.comparison.is_some() => self
+                .config(locale, cx)
+                .map(|config| vec![config])
+                .map_err(|problem| problem.words),
             Self::Join(join) if join.guesses() => join
                 .probe()
                 .map(|probe| vec![Config::Join(probe)])
@@ -541,7 +574,7 @@ impl Kind {
     /// Which table each column is from, where two tables come in.
     fn origins(&self) -> Option<join::Origins> {
         match self {
-            Self::Join(join) => Some(join.origins()),
+            Self::Join(join) if join.comparison.is_none() => Some(join.origins()),
             _ => None,
         }
     }
@@ -552,7 +585,8 @@ impl Kind {
             Self::Sort(sort) => sorted_rows(sort, set, made, locale, view),
             Self::Group(group) => grouped_rows(group, set, made, locale, view),
             Self::Shape(_) => shaped_rows(set, made, locale, view),
-            Self::Join(join) => join_rows(join, made, locale, view),
+            Self::Join(join) if join.comparison.is_none() => join_rows(join, made, locale, view),
+            Self::Join(_) => read_rows(made, locale, view),
             Self::Read(_)
             | Self::Compose(_)
             | Self::Formula(_)
@@ -608,6 +642,7 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         },
         piles,
         every: (!sorted).then(|| view(every, None)),
+        compare: None,
         notes: Vec::new(),
     }
 }
@@ -669,6 +704,7 @@ fn sorted_rows(
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes: notes.into_iter().map(SharedString::from).collect(),
     }
 }
@@ -728,6 +764,7 @@ fn grouped_rows(
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes,
     }
 }
@@ -769,6 +806,7 @@ fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Show
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes,
     }
 }
@@ -796,6 +834,7 @@ fn read_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes: Vec::new(),
     }
 }
@@ -805,6 +844,184 @@ fn rows_in(count: usize, locale: Locale) -> String {
         (Locale::En, 1) => "1 row comes in".to_owned(),
         (Locale::En, _) => format!("{} rows come in", locale.quantity(count)),
         (Locale::Vi, _) => format!("{} hàng đi vào", locale.quantity(count)),
+    }
+}
+
+fn comparison_rows(
+    join: &Join,
+    made: Made,
+    locale: Locale,
+    theme: Theme,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) -> Shown {
+    let [left, right] = join
+        .sides
+        .each_ref()
+        .map(|side| run_results::readable(&side.name));
+    let mut notes = compare_key_notes(&made.cells, [&left, &right], locale);
+    let summary = made
+        .cells
+        .into_iter()
+        .find_map(|cells| cells.compare)
+        .unwrap_or_default();
+    notes.extend(unread_notes(&summary.unread, [&left, &right], locale));
+    let count = |number| locale.quantity(number);
+    let (same, different, only_left, only_right) = (
+        count(summary.same),
+        count(summary.different),
+        count(summary.only_left),
+        count(summary.only_right),
+    );
+    let counts = match locale {
+        Locale::En => [
+            format!("{same} same"),
+            format!("{different} different"),
+            format!("{only_left} only in {left}"),
+            format!("{only_right} only in {right}"),
+        ],
+        Locale::Vi => [
+            format!("{same} giống"),
+            format!("{different} khác"),
+            format!("{only_left} chỉ trong {left}"),
+            format!("{only_right} chỉ trong {right}"),
+        ],
+    };
+    let table = made.tables.into_iter().flatten().next();
+    Shown {
+        total: counts.join(" · "),
+        piles: Vec::new(),
+        every: None,
+        compare: table.map(|table| {
+            CompareRowsView::new(
+                table,
+                join,
+                summary.changed,
+                counts,
+                (locale, theme),
+                window,
+                cx,
+            )
+        }),
+        notes,
+    }
+}
+
+fn compare_key_notes(cells: &[StepCells], tables: [&str; 2], locale: Locale) -> Vec<SharedString> {
+    // The engine alternates the two sides of every match pair. Count cells
+    // rather than rows because a row may have more than one bad key cell.
+    let mut totals = [[0, 0]; 2];
+    for step in cells {
+        for (at, key) in step.keys.iter().enumerate() {
+            totals[at % 2][0] += key.empty;
+            totals[at % 2][1] += key.unfit;
+        }
+    }
+    totals
+        .into_iter()
+        .zip(tables)
+        .filter(|([empty, unreadable], _)| *empty > 0 || *unreadable > 0)
+        .map(|([empty, unreadable], table)| {
+            let mut counts = Vec::with_capacity(2);
+            let say = |en, vi| locale.label(Msg::Source(en, vi));
+            for (count, words) in [
+                (empty, say("empty", "trống")),
+                (unreadable, say("unreadable", "không đọc được")),
+            ] {
+                if count > 0 {
+                    counts.push(format!("{} {words}", locale.quantity(count as usize)));
+                }
+            }
+            let next = say(
+                "Rows with these match cells appear without a match.",
+                "Các hàng có những ô ghép này được hiển thị là không có hàng khớp.",
+            );
+            format!("{table} · {}. {next}", counts.join(" · ")).into()
+        })
+        .collect()
+}
+
+/// The compared numbers and dates that could not be read, by table and column.
+fn unread_notes(cells: &[UnreadCells], tables: [&str; 2], locale: Locale) -> Vec<SharedString> {
+    // The rows below have to stay in view.
+    const SHOWN: usize = 3;
+    let mut notes: Vec<_> = cells
+        .iter()
+        .take(SHOWN)
+        .map(|one| {
+            let count = locale.quantity(one.count as usize);
+            let column = run_results::readable(&one.column);
+            let table = tables[one.side];
+            let how = rules::reading_words(one.compare, locale);
+            let example = run_results::readable(&one.example).replace('\n', " ");
+            match locale {
+                Locale::En => format!(
+                    "{count} {} of {column} in {table} cannot be read {how}. Example: “{example}”.",
+                    if one.count == 1 { "cell" } else { "cells" }
+                ),
+                Locale::Vi => format!(
+                    "{count} ô của {column} trong {table} không đọc được {how}. Ví dụ: “{example}”."
+                ),
+            }
+        })
+        .collect();
+    let more = cells.len().saturating_sub(SHOWN);
+    if more > 0 {
+        let mut columns = HashSet::new();
+        let distinct = cells
+            .iter()
+            .all(|one| columns.insert((one.side, &one.column)));
+        notes.push(match (distinct, locale) {
+            (true, Locale::En) if more == 1 => {
+                "1 more column has cells that cannot be read.".into()
+            }
+            (true, Locale::En) => format!("{more} more columns have cells that cannot be read."),
+            (true, Locale::Vi) => format!("Còn {more} cột khác có ô không đọc được."),
+            (false, Locale::En) if more == 1 => {
+                "1 more warning about cells that cannot be read.".into()
+            }
+            (false, Locale::En) => format!("{more} more warnings about cells that cannot be read."),
+            (false, Locale::Vi) => format!("Còn {more} cảnh báo về ô không đọc được."),
+        });
+    }
+    if !notes.is_empty() {
+        notes.push(
+            locale
+                .label(Msg::Source(
+                    "Such a cell never equals a number or date. Change how the column is read, or correct the file.",
+                    "Ô như vậy không bao giờ bằng một số hay ngày. Hãy đổi cách đọc cột hoặc sửa tệp.",
+                ))
+                .into(),
+        );
+    }
+    notes.into_iter().map(SharedString::from).collect()
+}
+
+#[test]
+fn extra_reading_formats_are_described_as_warnings() {
+    use lensweft_editor::workflow::typed_table::{NumberFormat, Separator};
+    let formats = [
+        NumberFormat::PLAIN,
+        NumberFormat::new(Separator::Dot, Some(Separator::Comma)).unwrap(),
+        NumberFormat::new(Separator::Comma, None).unwrap(),
+        NumberFormat::new(Separator::Comma, Some(Separator::Dot)).unwrap(),
+    ];
+    let warnings = formats.map(|format| UnreadCells {
+        side: 0,
+        column: "amount".into(),
+        compare: CellCompare::Number(format),
+        count: 1,
+        example: "?".into(),
+    });
+    for (locale, text) in [
+        (
+            Locale::En,
+            "1 more warning about cells that cannot be read.",
+        ),
+        (Locale::Vi, "Còn 1 cảnh báo về ô không đọc được."),
+    ] {
+        let notes = unread_notes(&warnings, ["One", "Two"], locale);
+        assert_eq!(notes[3].as_ref(), text);
     }
 }
 
@@ -868,6 +1085,7 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         },
         piles,
         every: None,
+        compare: None,
         notes: notes.into_iter().map(SharedString::from).collect(),
     }
 }
@@ -926,6 +1144,7 @@ impl Studio {
             }
         }
         let preview = &mut form.preview;
+        preview.duplicate = None;
         // What is there belongs to the settings before.
         if matches!(preview.state, State::Shown | State::Stopped(_)) {
             preview.state = State::Working;
@@ -1232,6 +1451,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let theme = self.theme();
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
@@ -1284,24 +1504,49 @@ impl Studio {
         let none = |words: Msg| State::None(locale.label(words).into());
         let asked_later = preview.asked_later;
         // New rows take the place of those that have the keyboard.
-        let held = preview.rows().is_some_and(|rows| {
-            let focus = rows.focus_handle(cx);
-            focus.contains_focused(window, cx)
-        });
+        let held = preview
+            .row_focus(cx)
+            .is_some_and(|focus| focus.contains_focused(window, cx));
         (preview.state, preview.shown) = match ending {
             Ending::Stopped | Ending::Guessed(_) | Ending::Tried(_) => return,
             Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
                 (State::Stopped(TOO_LONG), None)
             }
             Ending::NotReached => (none(NOT_REACHED), None),
+            Ending::Duplicate(right, key) => {
+                let side = usize::from(right);
+                let key = run_results::quoted_key(&key);
+                let Kind::Join(join) = &form.kind else { return };
+                let table = run_results::readable(&join.sides[side].name);
+                let reason = match locale {
+                    Locale::En => format!("{table} has more than one row with key {key}."),
+                    Locale::Vi => format!("{table} có nhiều hàng với khóa {key}."),
+                };
+                let next = locale.label(Msg::Source(
+                    "Add another match column or make the key unique in this table.",
+                    "Hãy thêm cột ghép hoặc sửa để khóa là duy nhất trong bảng này.",
+                ));
+                preview.duplicate = Some(format!("{reason} {next}"));
+                (State::None(reason.into()), None)
+            }
             Ending::Failed(failure, here) => {
                 let words = form.kind.failure_words(failure, here, locale);
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
                 (state, None)
             }
+            Ending::CompareColumn(table, column, problem) => {
+                let words = run_results::compare_column_words(&table, &column, problem, locale);
+                (State::None(words.into()), None)
+            }
             Ending::Made(made) => {
                 let set = form.kind.config(locale, cx).is_ok();
                 let origins = form.kind.origins();
+                let long_name = match &form.kind {
+                    Kind::Read(_) => {
+                        long_column(made.tables[0][0].columns().map(|column| column.name))
+                    }
+                    _ => None,
+                };
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
                     let rows = RowsView::new(table.clone(), rows, locale, window, cx);
                     match &origins {
@@ -1310,7 +1555,17 @@ impl Studio {
                     }
                 };
                 let rounds = made.rounds;
-                let mut shown = form.kind.shown(made, set, locale, &mut view);
+                let mut shown = match &form.kind {
+                    Kind::Join(join) if join.comparison.is_some() => {
+                        comparison_rows(join, made, locale, theme, window, cx)
+                    }
+                    _ => form.kind.shown(made, set, locale, &mut view),
+                };
+                if let Some(column) = long_name {
+                    shown
+                        .notes
+                        .push(long_column_words(column, None, locale).into());
+                }
                 if asked_later {
                     shown.notes.push(locale.label(ASKED_LATER).into());
                 }
@@ -1322,8 +1577,8 @@ impl Studio {
         };
         preview.since = None;
         let held = held || preview.press.is_focused(window);
-        if held && let Some(rows) = preview.rows() {
-            window.focus(&rows.focus_handle(cx), cx);
+        if held && let Some(focus) = preview.row_focus(cx) {
+            window.focus(&focus, cx);
         }
         cx.notify();
     }

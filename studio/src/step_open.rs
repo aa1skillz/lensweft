@@ -32,8 +32,11 @@ impl Studio {
             return;
         };
         let id = node.id().clone();
+        let is_log = matches!(node, Node::Action { action, .. }
+            if (action.id(), action.version()) == (LOG.id, LOG.version));
         let is_condition = matches!(node, Node::IfV2 { .. });
         let is_loop = matches!(node, Node::ForEach { .. });
+        let is_call = matches!(node, Node::Call { .. });
         // The keyboard comes back to the card when the form closes.
         let card = { self.canvas_controls.borrow() }
             .get(&format!("node-{}", id.as_str()))
@@ -72,6 +75,10 @@ impl Studio {
                 return;
             }
         }
+        if is_call {
+            self.edit_call(card, w, c);
+            return;
+        }
         if is_condition && let Some(pin) = DraftPin::current(self) {
             self.reopen_condition_form(&pin, &id, card, w, c);
             return;
@@ -82,11 +89,22 @@ impl Studio {
         {
             return;
         }
+        if is_log && self.lower_tab().is_some() {
+            self.show_properties_dock(w, c);
+            // A saved value that cannot be committed keeps Data open.
+            if self.lower_tab().is_some() {
+                return;
+            }
+        }
         if !self.show_panel(Panel::Properties, w) {
             self.toggle_panel(Panel::Properties, w, c);
             self.drawer_from = Some(card);
         }
-        self.focus_properties_entry(w, c);
+        if is_log {
+            self.edit_message(w, c);
+        } else {
+            self.focus_properties_entry(w, c);
+        }
         c.notify();
     }
 

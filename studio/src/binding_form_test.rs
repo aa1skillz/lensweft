@@ -2041,6 +2041,323 @@ fn dv21_form(s: &Studio) -> &BindingForm {
     form
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn shared_text_picker_keeps_controls_results_and_previews_reachable(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    let assert_visible = |cx: &mut VisualTestContext, selector: &'static str| {
+        let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let control = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector}"));
+        let apply = cx.debug_bounds("commit-insert").unwrap();
+        assert!(
+            control.top() >= body.top()
+                && control.bottom() <= body.bottom()
+                && control.bottom() <= apply.top(),
+            "{selector}: control {control:?}, body {body:?}, Apply {apply:?}"
+        );
+    };
+
+    for (action, width, height) in [("text.trim", 640., 640.), ("text.replace", 1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let mut wire = dv21_trim_fixture(&studio, cx);
+        wire["variables"][0]["name"] = json!("Customer label");
+        wire["variables"][1]["name"] = json!("Customer label from international orders");
+        wire["variables"][2]["name"] = json!("Clean label");
+        wire["variables"].as_array_mut().unwrap().extend([
+            json!({"id":"left","name":"Left","scope":"output","type":"Text"}),
+            json!({"id":"right","name":"Right","scope":"output","type":"Text"}),
+        ]);
+        let steps = wire["body"].as_array_mut().unwrap();
+        for (id, output) in [("first", "left"), ("second", "right")] {
+            let mut step = steps[0].clone();
+            step["id"] = json!(id);
+            step["action"] = json!(action);
+            step["outputs"]["text"] = json!(output);
+            if action == "text.replace" {
+                step["inputs"]["from"] =
+                    json!({"kind":"literal","value":{"type":"Text","value":"0007"}});
+                step["inputs"]["to"] =
+                    json!({"kind":"literal","value":{"type":"Text","value":"done"}});
+            }
+            steps.push(step);
+        }
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable Text batch");
+        };
+        studio.update_in(cx, |s, w, c| {
+            let mut draft = Draft::new(workflow);
+            draft.select_view(View::Steps);
+            s.locale = Locale::En;
+            s.apply_theme(action == "text.replace", c);
+            s.replace_document(Document::Editable(Box::new(draft)), "Text batch", w, c);
+            w.activate_window();
+        });
+        let show_properties = |cx: &mut VisualTestContext, show| {
+            studio.update_in(cx, |s, w, c| {
+                if s.show_panel(Panel::Properties, w) != show {
+                    s.toggle_panel(Panel::Properties, w, c);
+                }
+            });
+            settle(cx);
+        };
+        show_properties(cx, width >= 900.);
+        dv21_click(cx, "steps-title-second");
+        show_properties(cx, width >= 900.);
+        let first_step = cx.debug_bounds("steps-title-first").unwrap().center();
+        cx.simulate_click(
+            first_step,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        show_properties(cx, true);
+        let before = snapshot(&studio, cx);
+
+        dv21_click(cx, "shared-field-0");
+        dv21_click(cx, "ea-text-mode-0");
+        cx.simulate_keystrokes("tab tab");
+        dv21_check_focus(&studio, cx, |s, app| {
+            dv21_form(s)
+                .destination_filter
+                .as_ref()
+                .unwrap()
+                .input
+                .focus_handle(app)
+        });
+        if action == "text.trim" {
+            cx.simulate_keystrokes("alt-down");
+        } else {
+            cx.simulate_input("label");
+        }
+        settle(cx);
+        assert_visible(cx, "ea-text-variable-0");
+        assert_visible(cx, "binding-source-match-trimmed");
+        assert_visible(cx, "shared-preview-1");
+
+        if action == "text.replace" {
+            cx.simulate_resize(size(px(640.), px(320.)));
+            settle(cx);
+            let apply = cx.debug_bounds("commit-insert").unwrap();
+            let cancel = cx.debug_bounds("cancel-insert").unwrap();
+            assert_visible(cx, "shared-text-search");
+            let rail = cx
+                .debug_bounds("shared-field-scrollbar")
+                .expect("short form has a scroll bar");
+            let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            assert!(rail.bottom() <= apply.top() && apply.bottom() <= px(320.));
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+                ..Default::default()
+            });
+            settle(cx);
+            assert_visible(cx, "shared-preview-1");
+            assert_eq!(cx.debug_bounds("commit-insert"), Some(apply));
+            assert_eq!(cx.debug_bounds("cancel-insert"), Some(cancel));
+            cx.simulate_keystrokes("tab tab tab");
+            settle(cx);
+            assert_visible(cx, "binding-source-match-trimmed");
+            cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+            settle(cx);
+            assert_visible(cx, "shared-text-search");
+            cx.simulate_resize(size(px(width), px(height)));
+            settle(cx);
+        }
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("clean");
+        settle(cx);
+        dv21_mode_copy(cx, "1 match. Select a Text source to stage it.");
+        assert_visible(cx, "binding-source-match-trimmed");
+        assert_visible(cx, "shared-preview-1");
+        dv21_click(cx, "binding-source-match-trimmed");
+        settle(cx);
+        assert_eq!(
+            snapshot(&studio, cx),
+            before,
+            "search and staging leave the workflow alone"
+        );
+        dv21_click(cx, "commit-insert");
+        let after = snapshot(&studio, cx);
+        assert_eq!(after.1, before.1 + 1);
+        let applied: Value = serde_json::from_slice(&after.0).unwrap();
+        for node in &applied["body"].as_array().unwrap()[1..] {
+            assert_eq!(node["inputs"]["text"]["id"], "trimmed");
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        settle(cx);
+        let undone = snapshot(&studio, cx);
+        let restored: Value = serde_json::from_slice(&undone.0).unwrap();
+        assert_eq!(undone.1, before.1);
+        assert_eq!(restored["body"], wire["body"]);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn shared_text_picker_keyboard_stages_compact_replace_source(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    };
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let mut wire = dv21_trim_fixture(&studio, cx);
+    wire["variables"][0]["name"] = json!("Customer label");
+    wire["variables"][1]["name"] = json!("Customer label from international orders");
+    wire["variables"][2]["name"] = json!("Clean label");
+    wire["variables"].as_array_mut().unwrap().extend([
+        json!({"id":"left","name":"Left","scope":"output","type":"Text"}),
+        json!({"id":"right","name":"Right","scope":"output","type":"Text"}),
+    ]);
+    let steps = wire["body"].as_array_mut().unwrap();
+    for (id, output) in [("first", "left"), ("second", "right")] {
+        let mut step = steps[0].clone();
+        step["id"] = json!(id);
+        step["action"] = json!("text.replace");
+        step["outputs"]["text"] = json!(output);
+        step["inputs"]["from"] = json!({"kind":"literal","value":{"type":"Text","value":"0007"}});
+        step["inputs"]["to"] = json!({"kind":"literal","value":{"type":"Text","value":"done"}});
+        steps.push(step);
+    }
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable Text batch");
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(workflow);
+        draft.select_view(View::Steps);
+        s.locale = Locale::En;
+        s.apply_theme(true, c);
+        s.replace_document(
+            Document::Editable(Box::new(draft)),
+            "Text keyboard batch",
+            w,
+            c,
+        );
+        w.activate_window();
+    });
+    let show_properties = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+        });
+        settle(cx);
+    };
+    show_properties(cx);
+    dv21_click(cx, "steps-title-second");
+    show_properties(cx);
+    let first_step = cx.debug_bounds("steps-title-first").unwrap().center();
+    cx.simulate_click(
+        first_step,
+        gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    show_properties(cx);
+    let before = snapshot(&studio, cx);
+    dv21_click(cx, "shared-field-0");
+    dv21_click(cx, "ea-text-mode-0");
+    cx.simulate_keystrokes("tab tab");
+    dv21_check_focus(&studio, cx, |s, app| {
+        dv21_form(s)
+            .destination_filter
+            .as_ref()
+            .unwrap()
+            .input
+            .focus_handle(app)
+    });
+    cx.simulate_resize(size(px(640.), px(320.)));
+    settle(cx);
+    let assert_search_visible = |cx: &mut VisualTestContext| {
+        let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let search = cx.debug_bounds("shared-text-search").unwrap();
+        assert!(
+            search.top() >= aperture.top() && search.bottom() <= aperture.bottom(),
+            "Text search must stay inside the compact aperture: search={search:?}, aperture={aperture:?}"
+        );
+    };
+    assert_search_visible(cx);
+    cx.simulate_input("label");
+    settle(cx);
+    assert_search_visible(cx);
+    let initial_search = cx.debug_bounds("shared-text-search").unwrap();
+    let body = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("shared-text-search").unwrap().top() < initial_search.top());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("clean");
+    settle(cx);
+    let assert_result_in_aperture = |cx: &mut VisualTestContext| {
+        let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+        let result = cx.debug_bounds("binding-source-match-trimmed").unwrap();
+        assert!(
+            result.top() >= aperture.top() && result.bottom() <= aperture.bottom(),
+            "Text result must remain inside the compact aperture: result={result:?}, aperture={aperture:?}"
+        );
+    };
+    assert_search_visible(cx);
+    assert_result_in_aperture(cx);
+    let trimmed_focus = studio.read_with(cx, |s, app| {
+        let form = dv21_form(s);
+        let filter = form.destination_filter.as_ref().unwrap();
+        let index = form.rows[0]
+            .choices
+            .iter()
+            .position(|(id, _)| id.as_str() == "trimmed")
+            .unwrap();
+        let _ = app;
+        filter.result_focus[index].clone()
+    });
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    dv21_check_focus(&studio, cx, |_, _| trimmed_focus.clone());
+    assert_search_visible(cx);
+    assert_result_in_aperture(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        let form = dv21_form(s);
+        assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "trimmed");
+    });
+    assert_search_visible(cx);
+    assert_result_in_aperture(cx);
+    assert_eq!(
+        snapshot(&studio, cx),
+        before,
+        "keyboard staging is non-mutating"
+    );
+}
+
 fn dv21_mode_copy(cx: &mut VisualTestContext, text: &str) {
     cx.update(|window, _| {
         let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
@@ -4318,8 +4635,8 @@ fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
         let check = |cx: &mut VisualTestContext, selected: Msg| {
             let mode = cx.debug_bounds("ea-text-mode-0").unwrap();
             let current = cx.debug_bounds("r4-binding-mode-current-0").unwrap();
-            let withheld = cx.debug_bounds("r4-binding-mode-withheld-0").unwrap();
-            assert!(mode.contains(&current.center()) && mode.contains(&withheld.center()));
+            assert!(mode.contains(&current.center()));
+            assert!(cx.debug_bounds("r4-binding-mode-withheld-0").is_none());
             let future = locale.label(Msg::Source(
                 "Expression and Resource",
                 "Biểu thức và Tài nguyên",
@@ -4338,7 +4655,15 @@ fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
             });
         };
         check(cx, Msg::EaModeValue);
-        dv21_click(cx, "ea-text-mode-0");
+        dv21_click(cx, "r4-binding-mode-current-0");
+        dv21_check_focus(&studio, cx, |s, _| dv21_form(s).rows[0].focus.clone());
+        check(cx, Msg::EaModeVariable);
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        check(cx, Msg::EaModeValue);
+        dv21_check_focus(&studio, cx, |s, _| dv21_form(s).rows[0].focus.clone());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         check(cx, Msg::EaModeVariable);
         assert_eq!(snapshot(&studio, cx), before, "mode browsing never applies");
         assert!(cx.debug_bounds("ea-text-variable-0").is_some());
@@ -4547,6 +4872,9 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
 #[cfg(debug_assertions)]
 #[path = "file_form/inline_edit_test.rs"]
 mod inline_edit_test;
+#[cfg(debug_assertions)]
+#[path = "file_form/parity_test.rs"]
+mod parity_test;
 #[cfg(debug_assertions)]
 #[path = "file_form/shared_field_test.rs"]
 mod shared_field_test;

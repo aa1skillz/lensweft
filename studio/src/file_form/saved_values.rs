@@ -1,11 +1,12 @@
 //! What each field of an Edit All form held when it opened. The form marks a
 //! field that differs and offers to put that one field back. Staged state only:
 //! nothing here writes a binding, an Undo entry or another field.
-use super::*;
+use super::{browser_target::BrowserTargetHeld, *};
 
 /// Every control of a row, so a reset also restores the inactive ones.
 pub(super) struct Held {
     literal: Option<String>,
+    browser_target: Option<BrowserTargetHeld>,
     index: usize,
     mode: Option<(TextMode, Option<Id>)>,
 }
@@ -17,6 +18,7 @@ impl Held {
                 .input
                 .as_ref()
                 .map(|input| input.entity().read(cx).value().to_owned()),
+            browser_target: row.browser_target.as_ref().map(|target| target.held(cx)),
             index: row.index,
             mode: row
                 .text_modes
@@ -25,9 +27,12 @@ impl Held {
         }
     }
 
-    /// Only the control in use counts. Text left behind a chosen variable is
-    /// not a change, because Apply would not read it.
+    /// In text modes, only the control in use counts. Target is a group whose
+    /// reset also covers values typed under a different locator kind.
     pub(super) fn differs(&self, row: &Row, cx: &App) -> bool {
+        if let (Some(held), Some(target)) = (&self.browser_target, &row.browser_target) {
+            return target.differs(held, cx);
+        }
         match (&self.mode, &row.text_modes) {
             (Some((mode, variable)), Some(now)) => {
                 if *mode != now.mode {
@@ -217,6 +222,9 @@ impl Studio {
             input
                 .entity()
                 .update(cx, |input, cx| input.restore_value(text, window, cx));
+        }
+        if let (Some(target), Some(held)) = (&row.browser_target, &held.browser_target) {
+            target.restore(held, window, cx);
         }
         // A refusal shown beside another field stays until that field is repaired.
         if !form

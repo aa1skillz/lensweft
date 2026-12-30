@@ -385,6 +385,7 @@ impl NativeSortSchemaAttachment {
             id: ID,
             version: 1,
             bindings,
+            text_parts: None,
             sort_columns: None,
         }));
         let changed = replace_saved_action(

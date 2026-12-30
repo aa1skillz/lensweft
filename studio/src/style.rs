@@ -371,6 +371,7 @@ pub enum Icon {
     MarkBody,
     MarkWing,
     Search,
+    TextIndex,
 }
 
 impl Icon {
@@ -486,6 +487,7 @@ impl Icon {
             Self::MarkWing => "mark-wing.svg",
             // Lucide, from the pinned gpui-kit-assets.
             Self::Search => "search.svg",
+            Self::TextIndex => "text-index.svg",
         }
     }
 
@@ -638,6 +640,7 @@ assets!(
     "mark-body.svg",
     "mark-wing.svg",
     "search.svg",
+    "text-index.svg",
 );
 
 #[cfg(test)]

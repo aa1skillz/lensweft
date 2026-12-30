@@ -154,15 +154,7 @@ impl Studio {
         };
         let locale = self.locale;
         let variables = draft.document().variables();
-        let (bound, scope) = saved_all::summary(
-            entry,
-            field,
-            node.bindings(),
-            variables,
-            &name_counts(variables),
-            locale,
-        );
-        let value = value.map_or(bound, str::to_owned);
+        let names = name_counts(variables);
         let labelled = open.map_or(entry, |(own, ..)| own);
         let name = name.unwrap_or_else(|| form_label(labelled, field, locale));
         // The exact declaration, since two variables can share a name.
@@ -173,15 +165,29 @@ impl Studio {
                 _ => None,
             },
         }
-        .filter(|_| scope.is_some())
         .and_then(|id| variables.iter().find(|variable| variable.id == *id));
-        let caption = match declared {
-            Some(variable) => binding_choice_label(
+        let prior_path = declared
+            .filter(|_| prior_text_picker::excel_read_path(entry, field))
+            .and_then(|variable| {
+                prior_text_picker::saved_source(draft, entry, field, variable, locale)
+                    .map(|source| (variable, source))
+            });
+        let (value, scope) = if let Some((variable, source)) = &prior_path {
+            (variable_label(variable, &names), Some(source.clone()))
+        } else {
+            let (bound, scope) =
+                saved_all::summary(entry, field, node.bindings(), variables, &names, locale);
+            (value.map_or(bound, str::to_owned), scope)
+        };
+        let declared = declared.filter(|_| scope.is_some());
+        let caption = match (prior_path, declared) {
+            (Some((_, source)), _) => binding_choice_label(name, &value, Some(&source)),
+            (None, Some(variable)) => binding_choice_label(
                 name,
                 &saved_parse_json_destination::caption(variable),
                 binding_relationship(variable, field, locale),
             ),
-            None => binding_choice_label(name, &value, None),
+            (None, None) => binding_choice_label(name, &value, None),
         };
         let heading = field_anatomy::property_heading(
             index,

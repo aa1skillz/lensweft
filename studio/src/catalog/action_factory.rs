@@ -2,8 +2,8 @@
 //! Catalog membership is not visibility, binding-form support, or run authority.
 
 use lensweft_catalog::{
-    Availability, Entry as Descriptor, Field, Kind, Role, SYSTEM_CONFIRM_AUTHORING_VERSION,
-    SYSTEM_CONFIRM_ID, resolve,
+    Availability, Entry as Descriptor, Field, FieldType, Kind, Role,
+    SYSTEM_CONFIRM_AUTHORING_VERSION, SYSTEM_CONFIRM_ID, resolve,
 };
 
 use lensweft_catalog::{FILE_RENAME_AUTHORING_VERSION, FILE_RENAME_ID};
@@ -116,9 +116,20 @@ impl ActionPresentation {
         Some(only)
     }
 
+    /// Revalidate a BrowserSession reference against the canonical input row.
+    pub(crate) fn selected_browser_session_input<'vars>(
+        &self,
+        field: &Field,
+        variables: &'vars [Variable],
+        selected: &Id,
+    ) -> Option<&'vars Variable> {
+        if field.role != Role::VariableInput || field.ty != FieldType::BrowserSession {
+            return None;
+        }
+        self.selected_declared_reference(field, variables, selected)
+    }
+
     /// Revalidate a staged choice for this exact directed Workflow Input.
-    /// The ordinary declaration resolver also admits Outputs; a saved input
-    /// picker must not use it without this direction fence.
     pub(crate) fn selected_workflow_input<'vars>(
         &self,
         field: &Field,
@@ -290,19 +301,21 @@ impl ActionPresentation {
         self.ordered_insert_projection(super::excel_read_file_v1_fields()?)
     }
 
-    /// Use the existing ordered provider contract. The Editor owns the literal
-    /// and persisted size admission. Nothing here opens a workbook.
+    /// Earlier path sources must come from the Editor at the insertion slot.
     pub(crate) fn prepare_excel_read_file_insertion(
         &self,
         rows: [&Field; 4],
         bindings: Bindings,
         variables: &[Variable],
+        earlier_paths: &[&Id],
     ) -> Option<Action> {
         let [path, sheet, range, output] =
             Self::ordered_insert_submission(self.excel_read_file_insert_fields()?, rows)?;
         for field in [path, sheet, range] {
             match bindings.inputs.get(field.key) {
-                Some(Input::Variable(id)) => {
+                Some(Input::Variable(id))
+                    if !std::ptr::eq(field, path) || !earlier_paths.contains(&id) =>
+                {
                     self.selected_declared_reference(field, variables, id)?;
                 }
                 Some(_) => (),
@@ -371,6 +384,63 @@ impl ActionPresentation {
                 if value.milliseconds().is_some())
         {
             return None;
+        }
+        Action::catalog(self.identity.id, self.identity.version, bindings).ok()
+    }
+
+    pub(crate) fn browser_insert_fields(&self) -> Option<Vec<&'static Field>> {
+        let fields =
+            lensweft_editor::workflow::browser::fields(self.identity.id, self.identity.version)?;
+        (self.authoring == CatalogAuthoring::BindingForm
+            && self.fields().len() == fields.len()
+            && self
+                .fields()
+                .iter()
+                .zip(fields)
+                .all(|(row, field)| std::ptr::eq(row.descriptor, field)))
+        .then(|| fields.iter().collect())
+    }
+
+    pub(crate) fn prepare_browser_insertion(
+        &self,
+        rows: &[&Field],
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Option<Action> {
+        let expected = self.browser_insert_fields()?;
+        if rows.len() != expected.len()
+            || rows
+                .iter()
+                .zip(expected.iter())
+                .any(|(actual, canonical)| !std::ptr::eq(*actual, *canonical))
+        {
+            return None;
+        }
+        match self.identity.id {
+            super::BROWSER_LAUNCH_ID => {
+                let session = bindings.outputs.get("session")?;
+                self.selected_writable_destination(expected[2], variables, session)?;
+                matches!(bindings.inputs.get("profile"), Some(Input::Text(value)) if !value.trim().is_empty())
+                    .then_some(())?;
+                matches!(bindings.inputs.get("headless"), Some(Input::Boolean(_))).then_some(())?;
+            }
+            super::BROWSER_NAVIGATE_ID | super::BROWSER_WAIT_ID | super::BROWSER_CLOSE_ID => {
+                let session = bindings.inputs.get("session")?;
+                let Input::Variable(session) = session else {
+                    return None;
+                };
+                self.selected_browser_session_input(expected[0], variables, session)?;
+            }
+            super::BROWSER_GET_TEXT_ID | super::BROWSER_EXTRACT_TABLE_ID => {
+                let session = bindings.inputs.get("session")?;
+                let Input::Variable(session) = session else {
+                    return None;
+                };
+                self.selected_browser_session_input(expected[0], variables, session)?;
+                let output = bindings.outputs.get(expected[2].key)?;
+                self.selected_writable_destination(expected[2], variables, output)?;
+            }
+            _ => return None,
         }
         Action::catalog(self.identity.id, self.identity.version, bindings).ok()
     }
@@ -877,6 +947,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn browser_close_factory_requires_the_exact_session_input() {
+        use crate::catalog::BROWSER_CLOSE_ID;
+        use lensweft_editor::{Scalar, Scope};
+
+        let factory = present(v1(BROWSER_CLOSE_ID)).unwrap();
+        let rows = factory.browser_insert_fields().unwrap();
+        let [session] = rows.as_slice() else {
+            panic!("Close browser requires one canonical session field");
+        };
+        let local = Variable {
+            id: Id::new("session").unwrap(),
+            name: "Browser session".into(),
+            ty: Scalar::BrowserSession,
+            scope: Scope::Local,
+        };
+        let bind = |value| Bindings {
+            inputs: [(session.key.into(), value)].into(),
+            ..Default::default()
+        };
+        let bindings = bind(Input::Variable(local.id.clone()));
+        let prepare = |variables: &[Variable]| {
+            factory.prepare_browser_insertion(&rows, bindings.clone(), variables)
+        };
+        let variables = std::slice::from_ref(&local);
+        assert_eq!(
+            prepare(variables).unwrap(),
+            Action::catalog(BROWSER_CLOSE_ID, 1, bindings.clone()).unwrap()
+        );
+        assert!(prepare(&[]).is_none());
+        assert!(prepare(&[local.clone(), local.clone()]).is_none());
+        for wrong in [
+            Variable {
+                scope: Scope::Input,
+                ..local.clone()
+            },
+            Variable {
+                ty: Scalar::Text,
+                ..local.clone()
+            },
+        ] {
+            assert!(prepare(&[wrong]).is_none());
+        }
+        let detached = Field {
+            key: session.key,
+            role: Role::VariableInput,
+            ty: FieldType::BrowserSession,
+            required: true,
+            choices: Choices::Unspecified,
+        };
+        assert!(
+            factory
+                .prepare_browser_insertion(&[&detached], bindings, variables)
+                .is_none()
+        );
+        assert!(
+            factory
+                .prepare_browser_insertion(&rows, bind(Input::Text("session".into())), variables)
+                .is_none()
+        );
+    }
+
     fn v1(id: &str) -> ActionIdentity<'_> {
         ActionIdentity { id, version: 1 }
     }
@@ -1212,10 +1344,10 @@ Hai  ",
         assert_eq!(hidden.authoring, CatalogAuthoring::NotOffered);
         assert!(hidden.fields().is_empty());
 
-        let view_only = present(v1("browser.wait")).unwrap();
-        assert!(view_only.listed_in_studio);
-        assert_eq!(view_only.authoring, CatalogAuthoring::NotOffered);
-        assert!(view_only.fields().is_empty());
+        let browser_wait = present(v1(super::super::BROWSER_WAIT_ID)).unwrap();
+        assert!(browser_wait.listed_in_studio);
+        assert_eq!(browser_wait.authoring, CatalogAuthoring::BindingForm);
+        assert_eq!(browser_wait.browser_insert_fields().unwrap().len(), 6);
 
         let log = present(v1("system.log")).unwrap();
         assert!(log.listed_in_studio);
@@ -3057,7 +3189,7 @@ Hai  ",
             outputs: [("table".into(), variables[1].id.clone())].into(),
         };
         let Some(Action::Catalog(action)) =
-            factory.prepare_excel_read_file_insertion(rows, bindings.clone(), &variables)
+            factory.prepare_excel_read_file_insertion(rows, bindings.clone(), &variables, &[])
         else {
             panic!("valid ordered Excel bindings must use the actual Editor")
         };
@@ -3077,7 +3209,7 @@ Hai  ",
         ] {
             assert!(
                 factory
-                    .prepare_excel_read_file_insertion(bad, bindings.clone(), &variables)
+                    .prepare_excel_read_file_insertion(bad, bindings.clone(), &variables, &[])
                     .is_none()
             );
         }
@@ -3085,14 +3217,14 @@ Hai  ",
         private[0].scope = lensweft_editor::Scope::Local;
         assert!(
             factory
-                .prepare_excel_read_file_insertion(rows, bindings.clone(), &private)
+                .prepare_excel_read_file_insertion(rows, bindings.clone(), &private, &[])
                 .is_none()
         );
         let mut duplicate = variables.to_vec();
         duplicate.push(variables[1].clone());
         assert!(
             factory
-                .prepare_excel_read_file_insertion(rows, bindings, &duplicate)
+                .prepare_excel_read_file_insertion(rows, bindings, &duplicate, &[])
                 .is_none()
         );
     }

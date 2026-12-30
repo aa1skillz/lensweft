@@ -28,6 +28,8 @@ pub enum Scalar {
     ExcelSession,
     /// Separate symbolic Local Word document identity, never an Office handle.
     WordSession,
+    /// Symbolic browser session, never a driver or process handle.
+    BrowserSession,
 }
 
 impl Scalar {
@@ -99,6 +101,14 @@ impl Variable {
                 .then_some(())
                 .ok_or(InvalidBinding);
         }
+        if self.ty == Scalar::BrowserSession {
+            if self.scope != Scope::Local {
+                return Err(EditError::InvalidScope);
+            }
+            return crate::workflow::browser::is_exact_session_field(field)
+                .then_some(())
+                .ok_or(InvalidBinding);
+        }
         // Only workflow inputs are definitely assigned at every insertion site.
         if (field.role == Role::Output) != matches!(self.scope, Scope::Output | Scope::Local) {
             return Err(EditError::InvalidScope);
@@ -148,6 +158,9 @@ impl Variable {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Input {
+    /// Only for a Text port of a Call. Log has its own structured binding.
+    TextParts(Vec<crate::MessagePart>),
+    TargetRef(crate::workflow::browser::TargetRef),
     Text(String),
     Boolean(bool),
     FilePath(String),
@@ -220,6 +233,7 @@ pub struct CatalogAction {
     pub(crate) id: &'static str,
     pub(crate) version: u32,
     pub(crate) bindings: Bindings,
+    pub(crate) text_parts: Option<Vec<crate::MessagePart>>,
     // Only the directed Sort transaction can set this. Never a generic Input.
     pub(crate) sort_columns: Option<crate::workflow::JsonLiteral>,
 }
@@ -1819,6 +1833,13 @@ impl Action {
         version: u32,
         mut bindings: Bindings,
     ) -> Result<Self, EditError> {
+        if bindings
+            .inputs
+            .values()
+            .any(|input| matches!(input, Input::TextParts(_)))
+        {
+            return Err(InvalidBinding);
+        }
         let (id, action) = descriptor(id, version)?;
         if matches!(id, "text.length" | "text.case") {
             let [source, setting, output] =
@@ -1841,6 +1862,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1865,6 +1887,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1874,6 +1897,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1906,6 +1930,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1918,6 +1943,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1927,6 +1953,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1948,6 +1975,17 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
+                sort_columns: None,
+            })));
+        }
+        if crate::workflow::browser::is_profile(id, version) {
+            crate::workflow::browser::validate_binding_shape(id, version, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1957,6 +1995,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1973,6 +2012,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -1995,6 +2035,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2004,6 +2045,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2013,6 +2055,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2022,6 +2065,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2031,6 +2075,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2040,6 +2085,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2049,6 +2095,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2064,6 +2111,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2073,6 +2121,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2090,6 +2139,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2099,6 +2149,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2115,6 +2166,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2124,6 +2176,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2133,6 +2186,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2142,6 +2196,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2151,6 +2206,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2160,6 +2216,7 @@ impl Action {
                 id,
                 version,
                 bindings,
+                text_parts: None,
                 sort_columns: None,
             })));
         }
@@ -2414,6 +2471,7 @@ impl Action {
             id,
             version,
             bindings,
+            text_parts: None,
             sort_columns: None,
         })))
     }
@@ -2478,6 +2536,32 @@ impl Action {
                 None => &variables.ordered,
             };
             return crate::workflow::word_session::validate_bindings(
+                node.id,
+                node.version,
+                &node.bindings,
+                available,
+            );
+        }
+        if crate::workflow::browser::is_profile(node.id, node.version) {
+            let prospective;
+            let available = match local {
+                Some(local)
+                    if node.id == crate::workflow::browser::LAUNCH_ID
+                        && local.ty == Scalar::BrowserSession
+                        && !variables.by_id.contains_key(&local.id) =>
+                {
+                    prospective = variables
+                        .ordered
+                        .iter()
+                        .cloned()
+                        .chain([local.clone()])
+                        .collect::<Vec<_>>();
+                    prospective.as_slice()
+                }
+                Some(_) => return Err(EditError::InvalidScope),
+                None => &variables.ordered,
+            };
+            return crate::workflow::browser::validate_bindings(
                 node.id,
                 node.version,
                 &node.bindings,

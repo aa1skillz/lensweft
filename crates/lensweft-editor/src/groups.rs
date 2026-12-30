@@ -6,6 +6,7 @@ use super::{
 };
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// More than this at once is refused, and nothing changes.
 pub const MAX_STEPS_AT_ONCE: usize = 1000;
@@ -18,6 +19,13 @@ pub(crate) type Labels = Vec<(Id, Map<String, Value>)>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopiedSteps {
     workflow: Id,
+    // Undo can restore another port under the same ID even when the
+    // replacement happened before Copy. Check only the mapped ports.
+    ports: HashMap<(Id, Id), Arc<()>>,
+    callers: HashMap<Id, Arc<()>>,
+    // reading() has no live document. Share the possible Call argument
+    // identities across remaps without reserving unrelated declarations.
+    argument_targets: Arc<HashMap<Id, Arc<()>>>,
     nodes: Vec<Node>,
     /// What the steps declare or write, as it was.
     variables: Vec<Variable>,
@@ -62,6 +70,15 @@ impl CopiedSteps {
         let mut steps = self.clone();
         for node in &mut steps.nodes {
             loop_edit::rename_copy(node, &same, &other, true)?;
+        }
+        // Writes were excluded above, so every Call binding to `from`
+        // was an argument and has now moved to `to`.
+        if steps.callers.remove(from).is_some() {
+            let token = self
+                .argument_targets
+                .get(to)
+                .ok_or(EditError::InvalidBinding)?;
+            steps.callers.insert(to.clone(), token.clone());
         }
         Ok(steps)
     }
@@ -127,7 +144,11 @@ impl Node {
                 let rules = action.rule_variables().into_iter().map(|(id, _)| id);
                 inputs.chain(rules).collect()
             }
-            Self::Call { inputs, .. } => inputs.values().filter_map(read).collect(),
+            Self::Call { inputs, .. } => inputs
+                .values()
+                .flat_map(super::Input::call_sources)
+                .cloned()
+                .collect(),
             Self::IfV2 { condition, .. } => condition.variables().into_iter().cloned().collect(),
             Self::ForEach { items, .. } => vec![items.clone()],
             _ => Vec::new(),
@@ -193,6 +214,52 @@ impl EditorSession {
         let document = self.document();
         let body = super::if_structure::sequence_at(document.body(), scope)?;
         let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
+        let mut ports = HashMap::new();
+        let mut callers = HashMap::new();
+        let mut has_arguments = false;
+        {
+            let mut copied = self.copied_call_variables.lock().unwrap();
+            for node in all_nodes(&nodes) {
+                if let Node::Call {
+                    subflow,
+                    inputs,
+                    outputs,
+                    ..
+                } = node
+                {
+                    let arguments = node.used();
+                    has_arguments |= !arguments.is_empty();
+                    for id in arguments.into_iter().chain(node.written().cloned()) {
+                        let token = document
+                            .variables
+                            .declaration_tokens
+                            .get(&id)
+                            .ok_or(EditError::InvalidBinding)?;
+                        callers.insert(id.clone(), token.clone());
+                        copied.callers.insert(id);
+                    }
+                    let signature = document
+                        .signature(subflow)
+                        .ok_or(EditError::InvalidBinding)?;
+                    for id in inputs.keys().chain(outputs.keys()) {
+                        let token = signature
+                            .port_tokens
+                            .get(id)
+                            .ok_or(EditError::InvalidBinding)?;
+                        ports.insert((subflow.clone(), id.clone()), token.clone());
+                        copied.ports.insert(id.clone());
+                    }
+                }
+            }
+        }
+        let mut argument_targets = HashMap::new();
+        if has_arguments {
+            for variable in document.variables() {
+                let id = &variable.id;
+                let token = &document.variables.declaration_tokens[id];
+                argument_targets.insert(id.clone(), token.clone());
+            }
+        }
         let known: HashSet<_> = all_nodes(&nodes)
             .flat_map(|node| node.loop_locals().chain(node.written()))
             .collect();
@@ -200,6 +267,9 @@ impl EditorSession {
         let variables = variables.filter(|one| known.contains(&one.id)).cloned();
         Ok(CopiedSteps {
             workflow: document.id().clone(),
+            ports,
+            callers,
+            argument_targets: Arc::new(argument_targets),
             variables: variables.collect(),
             nodes,
             labels,
@@ -276,6 +346,15 @@ impl EditorSession {
         if steps.workflow != self.document.id {
             return Err(EditError::WrongWorkflow);
         }
+        for ((subflow, id), original) in &steps.ports {
+            let current = self
+                .document
+                .signature(subflow)
+                .and_then(|s| s.port_tokens.get(id));
+            if !current.is_some_and(|token| Arc::ptr_eq(original, token)) {
+                return Err(EditError::InvalidBinding);
+            }
+        }
         let fresh_ids: HashMap<_, _> = ids.iter().map(|(old, new)| (old, new)).collect();
         let fresh_locals: HashMap<_, _> = locals.iter().map(|(old, one)| (old, &one.id)).collect();
         let needed = steps.declares(&self.document);
@@ -290,6 +369,20 @@ impl EditorSession {
             })
         {
             return Err(EditError::InvalidBinding);
+        }
+        // A result or loop item created by the copy has a fresh declaration.
+        // Every binding left external must still name the original one.
+        for (id, original) in &steps.callers {
+            if !fresh_locals.contains_key(id)
+                && !self
+                    .document
+                    .variables
+                    .declaration_tokens
+                    .get(id)
+                    .is_some_and(|current| Arc::ptr_eq(original, current))
+            {
+                return Err(EditError::InvalidBinding);
+            }
         }
         let mut copies = steps.nodes.clone();
         for copy in &mut copies {

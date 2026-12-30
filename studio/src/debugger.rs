@@ -118,6 +118,8 @@ fn authored_binding_mode(
 ) -> Option<BindingMode> {
     Some(match role {
         FieldRole::Input => match input {
+            // Structured Text belongs only to Call, never a catalog field.
+            Some(AuthoredInput::TextParts(_)) => return None,
             Some(AuthoredInput::Variable(_)) => BindingMode::VariableReference,
             Some(
                 AuthoredInput::Text(_)
@@ -127,6 +129,7 @@ fn authored_binding_mode(
                 | AuthoredInput::Date(_)
                 | AuthoredInput::Integer(_)
                 | AuthoredInput::Duration(_)
+                | AuthoredInput::TargetRef(_)
                 | AuthoredInput::Json(_)
                 | AuthoredInput::PdfPageList(_)
                 | AuthoredInput::FilePathList(_),

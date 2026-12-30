@@ -1,6 +1,7 @@
-//! Narrow Runtime V1 authoring admission for prior-produced values.
-//! Not a runtime executor, general variable mode, or capability grant.
+//! Definite-assignment admission for prior-produced values in the Editor.
+//! Runtime V1 checks execution eligibility separately.
 use super::subflow::{publish_call, Walk};
+use super::workflow::browser;
 use super::{
     all_nodes, Action, Binding, Branch, BranchStep, Change, Command, EditError, EditorSession, Id,
     IfV2Condition, IfV2Target, Input, InsertionSlot, Node, RowCell, Scalar, Scope, Variable,
@@ -10,6 +11,14 @@ use lensweft_catalog::{
     self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_JOIN_VERSION, TYPED_TABLE_VERSION,
 };
 use std::collections::HashSet;
+
+const LOG_SOURCE_TYPES: &[Scalar] = &[
+    Scalar::Text,
+    Scalar::Integer,
+    Scalar::Boolean,
+    Scalar::Date,
+    Scalar::DataTable,
+];
 
 /// Exact editor coordinate for the prior-produced Text source Picker.
 /// Studio must also keep its current document-instance and form-visit pin.
@@ -464,6 +473,25 @@ impl EditorSession {
         self.values_before(cursor)
     }
 
+    /// Typed values proven at this saved Log. Dispatch checks the binding again.
+    pub fn log_sources(&self, node: &Id) -> Result<Vec<&Id>, EditError> {
+        let Some(Node::Action { id, action }) =
+            all_nodes(self.document().body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        if (action.id(), action.version()) != ("system.log", 1) {
+            return Err(EditError::InvalidBinding);
+        }
+        self.known_before(Cursor::Before(id), LOG_SOURCE_TYPES)
+    }
+
+    /// Typed values proven at a Log's insertion slot. Dispatch checks the binding again.
+    pub fn log_insert_sources(&self, slot: &InsertionSlot) -> Result<Vec<&Id>, EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        self.known_before(slot_cursor(self.document(), slot)?, LOG_SOURCE_TYPES)
+    }
+
     /// The variables that a text put together from pieces can hold at this
     /// place: the inputs of the workflow, and what earlier steps certainly
     /// made. In the order of the declarations. Dispatch checks them again.
@@ -494,6 +522,85 @@ impl EditorSession {
             }
         };
         self.values_before(cursor)
+    }
+
+    /// Declared values available immediately before this saved Call, in
+    /// declaration order, for whole-argument bindings of its input types.
+    pub fn saved_call_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Variable>, EditError> {
+        self.check_target(workflow, revision)?;
+        let document = self.document();
+        let Some(Node::Call {
+            id,
+            subflow,
+            outputs,
+            ..
+        }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        let signature = document
+            .signature(subflow)
+            .ok_or(EditError::InvalidBinding)?;
+        let available = self.available_at(Cursor::Before(id))?;
+        let mut input_types = Vec::new();
+        for port in signature.inputs() {
+            if !input_types.contains(&port.ty) {
+                input_types.push(port.ty);
+            }
+        }
+        let destinations: HashSet<_> = outputs.values().collect();
+        Ok(document
+            .variables()
+            .iter()
+            .filter(|variable| {
+                !matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession)
+                    && input_types.contains(&variable.ty)
+                    && !destinations.contains(&variable.id)
+                    && (variable.scope == Scope::Input || available.contains(&variable.id))
+            })
+            .collect())
+    }
+
+    /// Log-compatible pieces for a saved Call with a Text input. A piece may
+    /// use a type absent from the signature. The Call's destinations are excluded.
+    pub fn saved_call_text_piece_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Variable>, EditError> {
+        self.check_target(workflow, revision)?;
+        let document = self.document();
+        let Some(Node::Call {
+            id,
+            subflow,
+            outputs,
+            ..
+        }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        let signature = document
+            .signature(subflow)
+            .ok_or(EditError::InvalidBinding)?;
+        if !signature
+            .inputs()
+            .iter()
+            .any(|port| port.ty == Scalar::Text)
+        {
+            return Err(EditError::InvalidBinding);
+        }
+        let destinations: HashSet<_> = outputs.values().collect();
+        Ok(self
+            .known_variables_before(Cursor::Before(id), LOG_SOURCE_TYPES)?
+            .into_iter()
+            .filter(|variable| !destinations.contains(&variable.id))
+            .collect())
     }
 
     /// The variables that a script or a formula, `step`, can get at this place:
@@ -536,17 +643,27 @@ impl EditorSession {
     }
 
     fn known_before(&self, cursor: Cursor<'_>, kinds: &[Scalar]) -> Result<Vec<&Id>, EditError> {
-        let document = self.document();
-        let mut found = HashSet::new();
-        for kind in kinds {
-            found.extend(self.available_sources(cursor, *kind, None)?);
-        }
-        let given =
-            |variable: &Variable| variable.scope == Scope::Input && kinds.contains(&variable.ty);
-        let variables = document.variables().iter();
-        Ok(variables
-            .filter(|variable| given(variable) || found.contains(&variable.id))
+        Ok(self
+            .known_variables_before(cursor, kinds)?
+            .into_iter()
             .map(|variable| &variable.id)
+            .collect())
+    }
+
+    fn known_variables_before(
+        &self,
+        cursor: Cursor<'_>,
+        kinds: &[Scalar],
+    ) -> Result<Vec<&Variable>, EditError> {
+        let available = self.available_at(cursor)?;
+        Ok(self
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| {
+                kinds.contains(&variable.ty)
+                    && (variable.scope == Scope::Input || available.contains(&variable.id))
+            })
             .collect())
     }
 
@@ -556,6 +673,22 @@ impl EditorSession {
         kind: Scalar,
         excluded: Option<&Id>,
     ) -> Result<Vec<&Id>, EditError> {
+        let available = self.available_at(cursor)?;
+        Ok(self
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| {
+                variable.ty == kind
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                    && excluded != Some(&variable.id)
+                    && available.contains(&variable.id)
+            })
+            .map(|variable| &variable.id)
+            .collect())
+    }
+
+    fn available_at(&self, cursor: Cursor<'_>) -> Result<HashSet<&Id>, EditError> {
         let document = self.document();
         let mut captured = None;
         validate_sequence(
@@ -570,18 +703,7 @@ impl EditorSession {
                 }
             },
         )?;
-        let available = captured.ok_or(EditError::InvalidScope)?;
-        Ok(document
-            .variables()
-            .iter()
-            .filter(|variable| {
-                variable.ty == kind
-                    && matches!(variable.scope, Scope::Local | Scope::Output)
-                    && excluded != Some(&variable.id)
-                    && available.contains(&variable.id)
-            })
-            .map(|variable| &variable.id)
-            .collect())
+        captured.ok_or(EditError::InvalidScope)
     }
 
     /// Explain the exact existing prior-Text source query. The original query
@@ -742,7 +864,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             TYPED_TABLE_VERSION,
             "table",
         )
-        | ("data.join", 1 | TYPED_JOIN_VERSION, "left" | "right") => Some(Scalar::DataTable),
+        | ("data.join", 1 | TYPED_JOIN_VERSION | catalog::COMPARE_VERSION, "left" | "right") => {
+            Some(Scalar::DataTable)
+        }
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
                 if operation.integer_input(key) {
@@ -798,6 +922,7 @@ pub(super) fn structured_producer_type(
         )
         | ("data.validate", 1, "valid" | "errors")
         | ("data.deduplicate", 1, "table" | "duplicates")
+        | ("data.join", catalog::COMPARE_VERSION, "table")
         | ("data.join", 1 | TYPED_JOIN_VERSION, "table" | "unmatched") => Some(Scalar::DataTable),
         _ if output_key == "result" => {
             crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {
@@ -837,6 +962,17 @@ fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
         && step.fields.iter().any(|Field { key, role, ty, .. }| {
             (*key, role, ty) == (output_key, &Role::Output, &FieldType::Text)
         })
+}
+
+fn browser_output_type(action: &super::CatalogAction, key: &str) -> Option<Scalar> {
+    let ty = match (action.id, action.version, key) {
+        (browser::GET_TEXT_ID, browser::VERSION, "text") => Scalar::Text,
+        (browser::EXTRACT_TABLE_ID, browser::VERSION, "table") => Scalar::DataTable,
+        _ => return None,
+    };
+    // The Editor separately validates Browser bindings and session lifecycle.
+    // The exact profile establishes only these data outputs for authoring.
+    browser::is_profile(action.id, action.version).then_some(ty)
 }
 
 fn scalar_set_value(action: &str, version: u32, key: &str) -> bool {
@@ -1071,6 +1207,7 @@ pub(super) fn publish_outputs<'a>(
             Some(Scalar::Text)
         } else {
             structured_producer_type(action.id, action.version, key)
+                .or_else(|| browser_output_type(action, key))
         };
         let typed_destination = document
             .variables
@@ -1189,12 +1326,10 @@ fn validate_sequence<'a>(
                 inputs,
                 outputs,
             } => {
-                let missing = inputs.values().find_map(|input| match input {
-                    Input::Variable(source) if is_produced(document, source) => {
-                        (!available.contains(source)).then_some(source)
-                    }
-                    _ => None,
-                });
+                let missing = inputs
+                    .values()
+                    .flat_map(Input::call_sources)
+                    .find(|source| is_produced(document, source) && !available.contains(*source));
                 if let Some(source) = missing {
                     return Err(EditError::UnavailableBinding {
                         node: id.clone(),
@@ -1320,4 +1455,113 @@ fn validate_sequence<'a>(
     }
     observe(Cursor::End(location), available);
     Ok(())
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use crate::workflow::{decode, OpenedWorkflow};
+    use serde_json::json;
+
+    #[test]
+    fn log_insert_sources_match_saved_log_in_its_scope() {
+        let wire = json!({
+            "schema_version":1,"workflow_id":"flow","name":"Log scope","revision":1,
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[
+                {"id":"team","name":"Team","type":"Text","scope":"input"},
+                {"id":"ready","name":"Ready","type":"Boolean","scope":"input"},
+                {"id":"rows","name":"Orders","type":"DataTable","scope":"input"},
+                {"id":"items","name":"Items","type":"List","scope":"local"},
+                {"id":"item","name":"Item","type":"Text","scope":"local"},
+                {"id":"later","name":"Later","type":"Text","scope":"local"}
+            ],
+            "body":[
+                {"kind":"action","id":"split","action":"text.split","version":1,
+                 "inputs":{
+                    "text":{"kind":"literal","value":{"type":"Text","value":"a,b"}},
+                    "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}
+                 },"outputs":{"parts":"items"}},
+                {"kind":"for_each","id":"each","items":"items","item":"item","body":[
+                    {"kind":"action","id":"log","action":"system.log","version":1,"outputs":{},
+                     "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"A"}}}},
+                    {"kind":"action","id":"trim","action":"text.trim","version":1,
+                     "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" B "}}},
+                     "outputs":{"text":"later"}}
+                ]}
+            ]
+        });
+        let OpenedWorkflow::Editable(document) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable Log fixture");
+        };
+        let editor = document.editor();
+        let id = |value| Id::new(value).unwrap();
+        let root = InsertionSlot {
+            workflow: id("flow"),
+            revision: 1,
+            scope: vec![],
+            left: Some(id("split")),
+            right: Some(id("each")),
+        };
+        let inside = InsertionSlot {
+            scope: vec![BranchStep {
+                parent: id("each"),
+                branch: Branch::Body,
+            }],
+            left: None,
+            right: Some(id("log")),
+            ..root.clone()
+        };
+        let names = |values: Vec<&Id>| {
+            values
+                .into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(editor.log_insert_sources(&root).unwrap()),
+            ["team", "ready", "rows"]
+        );
+        let available = editor.log_insert_sources(&inside).unwrap();
+        assert_eq!(available, editor.log_sources(&id("log")).unwrap());
+        assert_eq!(names(available), ["team", "ready", "rows", "item"]);
+        let end_inside = InsertionSlot {
+            left: Some(id("trim")),
+            right: None,
+            ..inside.clone()
+        };
+        assert_eq!(
+            names(editor.log_insert_sources(&end_inside).unwrap()),
+            ["team", "ready", "rows", "item", "later"]
+        );
+        let foreign = InsertionSlot {
+            workflow: id("other"),
+            ..inside.clone()
+        };
+        assert_eq!(
+            editor.log_insert_sources(&foreign),
+            Err(EditError::WrongWorkflow)
+        );
+        let stale = InsertionSlot {
+            revision: 0,
+            ..inside.clone()
+        };
+        assert_eq!(
+            editor.log_insert_sources(&stale),
+            Err(EditError::StaleRevision {
+                expected: 0,
+                actual: 1
+            })
+        );
+        let invalid_anchors = InsertionSlot {
+            right: None,
+            ..inside
+        };
+        assert_eq!(
+            editor.log_insert_sources(&invalid_anchors),
+            Err(EditError::InvalidAnchors)
+        );
+    }
 }

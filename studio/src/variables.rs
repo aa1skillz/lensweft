@@ -15,8 +15,8 @@ pub(super) use data::tile as type_tile;
 
 #[path = "variables/schema_columns.rs"]
 mod schema_columns;
-pub(super) use schema_columns::HeaderDialog;
-use schema_columns::{DEFINE_COLUMNS, SAVED_WITH_STEPS, SchemaColumns};
+pub(super) use schema_columns::{DEFINE_COLUMNS, HeaderDialog};
+use schema_columns::{SAVED_WITH_STEPS, SchemaColumns};
 
 use super::{
     ActivateChoice, DraftPin, Phase, Picker, Studio,
@@ -40,9 +40,16 @@ const LOCAL_TYPES: [Scalar; 6] = [
 // Additional type choices are browsed with Left/Right/Home/End and Alt+T,
 // then explicitly chosen; the Editor's canonical list owns visible Input types.
 const PRIMARY_TYPE_STOPS: usize = 4;
-const SCOPES: [Scope; 2] = [Scope::Local, Scope::Input];
+const SCOPES: [Scope; 3] = [Scope::Local, Scope::Input, Scope::Output];
+const OUTPUT_TABLES: Msg = Msg::Source("Output tables · Alt+O", "Bảng đầu ra · Alt+O");
 const DECLARATION_ROW_HEIGHT: f32 = 44.;
 const DECLARATION_LIST_BORDER: f32 = 2.;
+
+fn scoped_variables(rows: &[Variable], scope: Scope) -> impl Iterator<Item = &Variable> + Clone {
+    rows.iter().filter(move |row| {
+        row.scope == scope && (scope != Scope::Output || row.ty == Scalar::DataTable)
+    })
+}
 
 pub(super) fn type_label(ty: Scalar) -> &'static str {
     match ty {
@@ -58,6 +65,7 @@ pub(super) fn type_label(ty: Scalar) -> &'static str {
         Scalar::FolderPath => "FolderPath",
         Scalar::ExcelSession => "ExcelSession",
         Scalar::WordSession => "WordSession",
+        Scalar::BrowserSession => "BrowserSession",
     }
 }
 
@@ -299,8 +307,15 @@ struct FormatRecordReview {
     caller: FocusHandle,
 }
 
+struct PickerColumnsReturn {
+    picker: Picker,
+    pin: DraftPin,
+    sort_source: Option<Id>,
+}
+
 pub(super) struct Variables {
     format_record_review: Option<FormatRecordReview>,
+    picker_columns_return: Option<PickerColumnsReturn>,
     session: Rc<()>,
     workflow: Id,
     revision: u64,
@@ -429,10 +444,10 @@ impl Variables {
     }
 
     fn kinds(&self) -> &'static [Scalar] {
-        if self.scope == Scope::Input {
-            &INPUT_TYPES
-        } else {
-            &LOCAL_TYPES
+        match self.scope {
+            Scope::Local => &LOCAL_TYPES,
+            Scope::Input => &INPUT_TYPES,
+            Scope::Output => &[],
         }
     }
 }
@@ -519,6 +534,7 @@ impl Studio {
         window.focus(&name.focus_handle(cx), cx);
         self.variables = Some(Variables {
             format_record_review: None,
+            picker_columns_return: None,
             session: Rc::clone(&self.document_session),
             workflow,
             revision,
@@ -592,11 +608,81 @@ impl Studio {
         cx.notify();
     }
 
+    pub(super) fn open_picker_columns(
+        &mut self,
+        table: &Id,
+        pin: &DraftPin,
+        for_sort: bool,
+        current_sort_source: Option<Id>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.document.editable().and_then(|draft| {
+            scoped_variables(draft.document().variables(), Scope::Output)
+                .position(|variable| &variable.id == table)
+        }) else {
+            return;
+        };
+        let Some(mut picker) = self.picker.take() else {
+            return;
+        };
+        self.open_variables(window, cx);
+        let Some(form) = &mut self.variables else {
+            self.picker = Some(picker);
+            return;
+        };
+        // The returning search must issue new controls, even after Cancel.
+        picker.columns_offer_epoch.take();
+        picker.predicate_offer_epoch.take();
+        picker.grouping_offer_epoch.take();
+        // Publishing an unsuitable schema should not change the source of an
+        // existing Sort offer when that new schema precedes it in the list.
+        if let Some(source) = current_sort_source {
+            picker.table_choice = Some(source);
+        }
+        form.scope = Scope::Output;
+        form.picker_columns_return = Some(PickerColumnsReturn {
+            picker,
+            pin: pin.clone(),
+            sort_source: for_sort.then(|| table.clone()),
+        });
+        let trigger = form.schema_trigger.clone();
+        self.open_schema_columns(index, table, &trigger, window, cx);
+        if self
+            .variables
+            .as_ref()
+            .is_some_and(|form| form.schema_columns.is_none())
+        {
+            let error = self.variables.as_ref().and_then(|form| form.error);
+            self.forget_look();
+            self.close_variables(window, cx);
+            self.set_status(
+                error.unwrap_or_else(|| self.locale.label(Msg::FormStale)),
+                true,
+            );
+        }
+    }
+
+    fn has_output_tables(&self) -> bool {
+        self.document.editable().is_some_and(|draft| {
+            scoped_variables(draft.document().variables(), Scope::Output)
+                .next()
+                .is_some()
+        })
+    }
+
     fn select_variable_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        if scope == Scope::Output && !self.has_output_tables() {
+            return;
+        }
         let Some(form) = &mut self.variables else {
             return;
         };
-        if form.find.is_some() || form.name.read(cx).is_composing() {
+        if form.format_record_review.is_some()
+            || form.find.is_some()
+            || form.schema_columns.is_some()
+            || form.name.read(cx).is_composing()
+        {
             return;
         }
         if form.scope != scope {
@@ -617,18 +703,12 @@ impl Studio {
                 // The buffers for a shared staged name can have different
                 // supported types in Local and Workflow Input.
                 form.scope_types[from] = Some(form.ty);
-                form.scope_selection[from] = rows
-                    .iter()
-                    .filter(|row| row.scope == form.scope)
+                form.scope_selection[from] = scoped_variables(rows, form.scope)
                     .nth(form.selected)
                     .map(|row| row.id.clone());
                 form.scope_selection[to]
                     .as_ref()
-                    .and_then(|id| {
-                        rows.iter()
-                            .filter(|row| row.scope == scope)
-                            .position(|row| &row.id == id)
-                    })
+                    .and_then(|id| scoped_variables(rows, scope).position(|row| &row.id == id))
                     .unwrap_or(0)
             } else {
                 form.scope_selection.fill(None);
@@ -640,13 +720,15 @@ impl Studio {
             // Local Boolean to Text. The newly admitted Input Boolean must
             // be explicitly chosen in its own scope, not copied by accident.
             // Once chosen, its scope bookmark restores it normally.
-            form.ty = match form.scope_types[to] {
-                Some(ty) => ty,
-                None if scope == Scope::Input && form.ty == Scalar::Boolean => Scalar::Text,
-                None => form.ty,
-            };
-            if !form.kinds().contains(&form.ty) {
-                form.ty = Scalar::Text;
+            if scope != Scope::Output {
+                form.ty = match form.scope_types[to] {
+                    Some(ty) => ty,
+                    None if scope == Scope::Input && form.ty == Scalar::Boolean => Scalar::Text,
+                    None => form.ty,
+                };
+                if !form.kinds().contains(&form.ty) {
+                    form.ty = Scalar::Text;
+                }
             }
             form.name_refusal = None;
             form.error = None;
@@ -659,7 +741,11 @@ impl Studio {
             // Replace any queued reveal from the previous scope at paint.
             form.scroll.scroll_to_item(form.selected);
         }
-        window.focus(&form.name.focus_handle(cx), cx);
+        if scope == Scope::Output {
+            window.focus(&form.list, cx);
+        } else {
+            window.focus(&form.name.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -672,6 +758,21 @@ impl Studio {
             return;
         }
         if let Some(form) = self.variables.take() {
+            if let Some(continuation) = form.picker_columns_return {
+                if self.picker.is_none() {
+                    if continuation.pin.matches(self)
+                        && self.predicate_search_available(&continuation.picker, cx)
+                    {
+                        window.focus(&continuation.picker.phase.focus_handle(cx), cx);
+                        self.picker = Some(continuation.picker);
+                    } else {
+                        window.focus(&self.focus, cx);
+                        self.set_notice(Msg::FormStale, true);
+                    }
+                }
+                cx.notify();
+                return;
+            }
             if let Some(review) = form.format_record_review {
                 let current = !self.file_busy
                     && self.picker.is_none()
@@ -839,7 +940,12 @@ impl Studio {
             return;
         };
         let input = form.name.read(cx);
-        if form.format_record_review.is_some() || form.find.is_some() || input.is_composing() {
+        if form.scope == Scope::Output
+            || form.format_record_review.is_some()
+            || form.find.is_some()
+            || form.schema_columns.is_some()
+            || input.is_composing()
+        {
             return;
         }
         let name = input.value();
@@ -2381,20 +2487,48 @@ impl Studio {
         (form.find.is_none()
             && Rc::ptr_eq(&form.session, &self.document_session)
             && doc.id() == &form.workflow
-            && doc.revision() == form.revision)
-            .then(|| Rc::clone(&form.schema_visit))
+            && doc.revision() == form.revision
+            && form
+                .picker_columns_return
+                .as_ref()
+                .is_none_or(|continuation| continuation.pin.matches(self)))
+        .then(|| Rc::clone(&form.schema_visit))
     }
 
     fn variable_schema_target(&self, form: &Variables, index: usize) -> Option<&Id> {
         self.define_columns_visit()?;
         let document = self.document.editable()?.document();
-        document
-            .variables()
-            .iter()
-            .filter(|variable| variable.scope == form.scope)
+        scoped_variables(document.variables(), form.scope)
             .nth(index)
+            .filter(|variable| variable.ty == Scalar::DataTable)
             .map(|variable| &variable.id)
             .filter(|id| lensweft_editor::workflow::column_identity::definable_table(document, id))
+    }
+
+    fn select_output_table(
+        &mut self,
+        index: usize,
+        table: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.define_columns_visit().is_some()
+            && self.document.editable().is_some_and(|draft| {
+                scoped_variables(draft.document().variables(), Scope::Output)
+                    .nth(index)
+                    .is_some_and(|row| &row.id == table)
+            });
+        if current
+            && let Some(form) = self.variables.as_mut()
+            && form.scope == Scope::Output
+            && form.schema_columns.is_none()
+        {
+            form.selected = index;
+            form.error = None;
+            form.scroll.scroll_to_item(index);
+            window.focus(&form.list, cx);
+            cx.notify();
+        }
     }
 
     fn variable_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2445,8 +2579,12 @@ impl Studio {
             .position(|handle| handle.is_focused(window));
         // Preserve the established Tab route into the declaration list. The
         // type groups expose additional choices with Left/Right.
-        let mut controls = vec![&name];
-        controls.extend(&form.types[..PRIMARY_TYPE_STOPS]);
+        let output_tables = form.scope == Scope::Output;
+        let mut controls = Vec::new();
+        if !output_tables {
+            controls.push(&name);
+            controls.extend(&form.types[..PRIMARY_TYPE_STOPS]);
+        }
         controls.push(&form.list);
         if self.variable_schema_target(form, form.selected).is_some()
             && form.schema_trigger.is_rendered(window)
@@ -2460,8 +2598,10 @@ impl Studio {
         if inspect.is_some() {
             controls.push(&form.add_inspect);
         }
-        controls.push(&form.add);
-        controls.extend(&form.scopes);
+        if !output_tables {
+            controls.push(&form.add);
+        }
+        controls.extend(form.scopes.iter().filter(|focus| focus.is_rendered(window)));
         let duplicate = self
             .live_duplicate_declaration(form, cx)
             .filter(|(_, receipt)| receipt.focus.is_rendered(window))
@@ -2508,6 +2648,9 @@ impl Studio {
             ("l", modifiers) if modifiers == Modifiers::alt() => {
                 self.select_variable_scope(Scope::Local, window, cx)
             }
+            ("o", modifiers) if modifiers == Modifiers::alt() => {
+                self.select_variable_scope(Scope::Output, window, cx)
+            }
             ("tab", modifiers)
                 if modifiers == Modifiers::default() || modifiers == Modifiers::shift() =>
             {
@@ -2516,7 +2659,8 @@ impl Studio {
                 } else {
                     1
                 };
-                let selected_extension = if modifiers.shift
+                let selected_extension = if !output_tables
+                    && modifiers.shift
                     && form.list.is_rendered(window)
                     && form.list.is_focused(window)
                 {
@@ -2577,7 +2721,10 @@ impl Studio {
                     _ if form.scopes[1].is_focused(window) => {
                         self.select_variable_scope(Scope::Input, window, cx)
                     }
-                    _ if form.list.is_focused(window) && !event.is_held => {
+                    _ if form.scopes[2].is_focused(window) => {
+                        self.select_variable_scope(Scope::Output, window, cx)
+                    }
+                    _ if !output_tables && form.list.is_focused(window) && !event.is_held => {
                         if self.document.editable().is_some_and(|draft| {
                             draft
                                 .document()
@@ -2588,7 +2735,10 @@ impl Studio {
                             self.inspect_variable_row(form.selected, None, window, cx);
                         }
                     }
-                    _ if form.schema_trigger.is_focused(window) && !event.is_held => {
+                    _ if !event.is_held
+                        && (form.schema_trigger.is_focused(window)
+                            || (output_tables && form.list.is_focused(window))) =>
+                    {
                         let index = form.selected;
                         if let Some(table) = self.variable_schema_target(form, index).cloned() {
                             let painted = form.schema_trigger.clone();
@@ -2606,12 +2756,7 @@ impl Studio {
                 let Some(draft) = self.document.editable() else {
                     return;
                 };
-                let count = draft
-                    .document()
-                    .variables()
-                    .iter()
-                    .filter(|v| v.scope == form.scope)
-                    .count();
+                let count = scoped_variables(draft.document().variables(), form.scope).count();
                 let Some(last) = count.checked_sub(1) else {
                     return;
                 };
@@ -2672,15 +2817,18 @@ impl Studio {
         let wide = parked.is_none() && viewport.width >= px(940.) && viewport.height >= px(682.);
         let parts = crate::parts::Parts::new(theme, crate::parts::Density::Comfortable);
         let workflow_input = form.scope == Scope::Input;
+        let output_tables = form.scope == Scope::Output;
+        let show_output_tables = output_tables || self.has_output_tables();
+        let authoring = parked.is_none() && !output_tables;
         let title = locale.label(if workflow_input {
             Msg::VariableInputTitle
         } else {
             Msg::VariablesTitle
         });
-        let empty = locale.label(if workflow_input {
-            Msg::VariableInputEmpty
-        } else {
-            Msg::VariablesEmpty
+        let empty = locale.label(match form.scope {
+            Scope::Local => Msg::VariablesEmpty,
+            Scope::Input => Msg::VariableInputEmpty,
+            Scope::Output => Msg::Source("No output tables", "Chưa có bảng đầu ra"),
         });
         let name = locale.label(Msg::VariableName);
         let ty = locale.label(Msg::VariableType);
@@ -2703,8 +2851,7 @@ impl Studio {
             .document
             .editable()
             .into_iter()
-            .flat_map(|draft| draft.document().variables())
-            .filter(|variable| variable.scope == form.scope)
+            .flat_map(|draft| scoped_variables(draft.document().variables(), form.scope))
             .filter(|_| parked.is_none_or(|review| review.pin.matches(self)));
         let current = declarations.clone().nth(form.selected);
         let count = declarations.clone().count();
@@ -2733,15 +2880,14 @@ impl Studio {
             let id = variable.id.clone();
             let title = format!("{} · {}", variable.name, type_label(variable.ty));
             let selected = form.selected == i;
-            let schema_table = parked
-                .is_none()
+            let schema_table = (parked.is_none() && variable.ty == Scalar::DataTable)
                 .then(|| self.variable_schema_target(form, i).cloned())
                 .flatten();
             div()
                 .id(format!("local-variable-{}", id.as_str()))
                 .debug_selector(move || format!("variable-lens-{i}"))
                 .role(Role::ListBoxOption)
-                .aria_label(if parked.is_some() {
+                .aria_label(if parked.is_some() || output_tables {
                     format!("{title} · {}", id.as_str())
                 } else {
                     format!(
@@ -2792,7 +2938,7 @@ impl Studio {
                                         id.as_str()
                                     ))),
                             )
-                            .when(schema_table.is_none(), |row| {
+                            .when(!output_tables && schema_table.is_none(), |row| {
                                 row.child(crate::style::Icon::Collapsed.glyph(theme.muted))
                             })
                     },
@@ -2814,13 +2960,14 @@ impl Studio {
                                             .child(id.as_str().to_owned()),
                                     ),
                             )
-                            .child(div().flex_none().text_color(rgb(theme.accent)).child(
-                                if parked.is_some() {
-                                    ""
-                                } else {
-                                    locale.label(super::binding_lens::WHERE_USED)
-                                },
-                            ))
+                            .when(authoring, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(rgb(theme.accent))
+                                        .child(locale.label(super::binding_lens::WHERE_USED)),
+                                )
+                            })
                     },
                 )
                 .when_some(schema_table, |row, table| {
@@ -2836,6 +2983,9 @@ impl Studio {
                     row.child(
                         button(theme, control.clone())
                             .debug_selector(move || control.clone())
+                            .when(output_tables, |button| {
+                                button.border_color(rgb(theme.control_outline))
+                            })
                             .when(selected, |button| button.track_focus(&form.schema_trigger))
                             .aria_label(format!("{caption} · {}", variable.name))
                             .when(live_count.is_some(), |button| {
@@ -2860,49 +3010,52 @@ impl Studio {
                 })
                 .when(parked.is_none(), |row| {
                     row.on_click(cx.listener(move |this, _, window, cx| {
-                        this.inspect_variable_row(i, Some(&id), window, cx);
+                        if output_tables {
+                            this.select_output_table(i, &id, window, cx);
+                        } else {
+                            this.inspect_variable_row(i, Some(&id), window, cx);
+                        }
                     }))
                 })
         });
-        let scopes = SCOPES.into_iter().enumerate().map(|(i, scope)| {
-            let (id, label) = if scope == Scope::Input {
-                ("variable-input", Msg::VariableScopeInput)
-            } else {
-                ("variable-local", Msg::VariableScopeLocal)
-            };
-            let label = locale.label(label);
-            let shortcut = if scope == Scope::Input {
-                "Alt+I"
-            } else {
-                "Alt+L"
-            };
-            let caption = label.split(" · ").next().unwrap_or(label);
-            button(theme, id)
-                .aria_keyshortcuts(shortcut)
-                .tooltip(super::commands::tip(theme, label))
-                .debug_selector(move || id.into())
-                .track_focus(&form.scopes[i])
-                .aria_label(label)
-                .aria_toggled(toggled(form.scope == scope))
-                .when(form.scope == scope, |item| {
-                    item.when_else(
-                        wide,
-                        |d| d.bg(rgb(theme.workspace)).shadow_sm(),
-                        |d| d.bg(rgb(theme.selection)).border_color(rgb(theme.accent)),
-                    )
-                })
-                // The standard button is flex-none. Let both labels share the
-                // available width even in a compact Vietnamese dialog.
-                .flex_auto()
-                .min_w_0()
-                .justify_center()
-                .text_size(px(metrics::CAPTION))
-                .px_1()
-                .child(div().min_w_0().truncate().child(caption))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_variable_scope(scope, window, cx)
-                }))
-        });
+        let scopes = SCOPES
+            .into_iter()
+            .enumerate()
+            .filter(|(_, scope)| *scope != Scope::Output || show_output_tables)
+            .map(|(i, scope)| {
+                let (id, label, shortcut) = match scope {
+                    Scope::Local => ("variable-local", Msg::VariableScopeLocal, "Alt+L"),
+                    Scope::Input => ("variable-input", Msg::VariableScopeInput, "Alt+I"),
+                    Scope::Output => ("variable-output", OUTPUT_TABLES, "Alt+O"),
+                };
+                let label = locale.label(label);
+                let caption = label.split(" · ").next().unwrap_or(label);
+                button(theme, id)
+                    .aria_keyshortcuts(shortcut)
+                    .tooltip(super::commands::tip(theme, label))
+                    .debug_selector(move || id.into())
+                    .track_focus(&form.scopes[i])
+                    .aria_label(label)
+                    .aria_toggled(toggled(form.scope == scope))
+                    .when(form.scope == scope, |item| {
+                        item.when_else(
+                            wide,
+                            |d| d.bg(rgb(theme.workspace)).shadow_sm(),
+                            |d| d.bg(rgb(theme.selection)).border_color(rgb(theme.accent)),
+                        )
+                    })
+                    // The standard button is flex-none. Let both labels share the
+                    // available width even in a compact Vietnamese dialog.
+                    .flex_auto()
+                    .min_w_0()
+                    .justify_center()
+                    .text_size(px(metrics::CAPTION))
+                    .px_1()
+                    .child(div().min_w_0().truncate().child(caption))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_variable_scope(scope, window, cx)
+                    }))
+            });
         let types = form.kinds().iter().copied().enumerate().map(|(i, kind)| {
             button(theme, ("variable-type", i))
                 .debug_selector(move || format!("variable-type-{i}"))
@@ -3047,7 +3200,7 @@ impl Studio {
                         })),
                 )
             })
-            .when(parked.is_none(), |footer| {
+            .when(authoring, |footer| {
                 footer.child(
                     crate::ui::dialog::primary(theme, button_base(theme, "add-variable"))
                         .debug_selector(|| "add-variable".into())
@@ -3155,12 +3308,17 @@ impl Studio {
                     d.child(self.declaration_summary(form, variable, parts))
                 })
                 .child(div().flex_1().min_h_0())
-                .child(parts.divider())
-                .child(parts.section("new-declaration", add))
-                .when_some(form.error.filter(|_| local_validation_error), |d, error| {
+                .when(authoring, |d| {
+                    d.child(parts.divider())
+                        .child(parts.section("new-declaration", add))
+                        .when_some(form.error.filter(|_| local_validation_error), |d, error| {
+                            d.child(validation_alert(error))
+                        })
+                        .child(fields)
+                })
+                .when_some(form.error.filter(|_| output_tables), |d, error| {
                     d.child(validation_alert(error))
                 })
-                .child(fields)
                 .child(footer);
             let dialog = parts
                 .split_dialog("local-variables", data, aside, detail)
@@ -3248,10 +3406,11 @@ impl Studio {
                 // Keep Local validation and actions together; only the fields
                 // absorb compact height pressure.
                 .when_some(
-                    form.error.filter(|_| local_validation_error),
+                    form.error
+                        .filter(|_| local_validation_error || output_tables),
                     |dialog, error| dialog.child(validation_alert(error)),
                 )
-                .when(parked.is_none(), |dialog| dialog.child(fields))
+                .when(authoring, |dialog| dialog.child(fields))
                 .child(list)
                 .child(footer);
         variables_backdrop(dialog, self.variables_over_workbench(), theme).into_any_element()
@@ -3277,6 +3436,10 @@ fn variables_backdrop(dialog: impl IntoElement, over: bool, theme: Theme) -> imp
         })
         .child(dialog)
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "variables/output_columns_test.rs"]
+mod output_columns_test;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

@@ -1663,6 +1663,10 @@ pub(crate) fn key_audit_sql(db: &Connection) -> rusqlite::Result<String> {
     }
 }
 
+fn temporary_segment(name: &str) -> bool {
+    name.ends_with(".tmp") || name.ends_with(".tmp-journal")
+}
+
 /// Verify every live file referenced by the manifest. Remove only the one
 /// crash leftover the rotation and spool protocols can create (next sequence
 /// number, not in the manifest) and temporary files. Anything else fails closed.
@@ -1707,7 +1711,7 @@ pub(crate) fn verify_segments_with(
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         let path = entry.path();
-        if name.ends_with(".tmp") || name.ends_with(".tmp-journal") {
+        if temporary_segment(&name) {
             report.leftovers.push(path);
             continue;
         }
@@ -2270,8 +2274,15 @@ impl DCoordinator {
             }
             tx.commit()?;
             for path in std::mem::take(&mut report.leftovers) {
-                fs::remove_file(&path)?;
-                report.orphans_removed += 1;
+                match fs::remove_file(&path) {
+                    Ok(()) => report.orphans_removed += 1,
+                    // An in-flight rotation can discard its staging files after
+                    // verification. Never extend this exception to final names.
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && temporary_segment(&path.to_string_lossy()) => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
             fsync_dir(&segment_dir(dir))?;
             if let Some(a) = intent {
@@ -2914,8 +2925,19 @@ impl DCoordinator {
         })?;
         let logical: String =
             tx.query_row("SELECT logical_queue FROM d_state", [], |r| r.get(0))?;
-        let tmp = sdir.join(format!("history-{seq:08}.tmp"));
-        let _ = fs::remove_file(&tmp);
+        // Another rotation can choose the same sequence while we yield. Keep each
+        // copy private until its manifest insert succeeds, and drop it on error.
+        let mut staging = tempfile::Builder::new();
+        staging.prefix("history-").suffix(".tmp");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Match SQLite's default file mode (subject to umask).
+            staging.permissions(fs::Permissions::from_mode(0o644));
+        }
+        let tmp = staging.tempfile_in(&sdir)?.into_temp_path();
+        // On error the per-copy sidecars must not accumulate across retries.
+        let _journal = tempfile::TempPath::try_from_path(tmp.with_extension("tmp-journal"))?;
         let content = {
             let seg = Connection::open(&tmp)?;
             seg.pragma_update(None, "journal_mode", "DELETE")?;
@@ -2933,6 +2955,7 @@ impl DCoordinator {
         drop(tx); // rollback: nothing was written to the active store
         let copy_us = t0.elapsed().as_micros();
         if fault == Fault::AfterTempWrite {
+            tmp.keep().map_err(|e| e.error)?;
             return Err(DError::Io(std::io::Error::other("fault: after temp write")));
         }
         yield_point(db)?;
@@ -2970,17 +2993,12 @@ impl DCoordinator {
         // Round 7 (R7-A, F4D_SEG_ZSTD): store the audited image as one zstd frame; the
         // frame is decoded again and compared with the image before it is hashed.
         if let Some(level) = sealimg::level() {
+            let _work = tempfile::TempPath::try_from_path(tmp.with_extension("zst.tmp"))?;
             sealimg::compress_in_place(&tmp, level)?;
         }
         let sha = sha256_file(&tmp)?;
         let bytes = fs::metadata(&tmp)?.len() as i64;
-        let fin = sdir.join(segment_name("history", seq, &sha));
-        fs::rename(&tmp, &fin)?;
-        fsync_dir(&sdir)?;
         let seal_us = t1.elapsed().as_micros();
-        if fault == Fault::AfterRename {
-            return Err(DError::Io(std::io::Error::other("fault: after rename")));
-        }
         yield_point(db)?;
         // Phase C: one IMMEDIATE transaction publishes the manifest row and removes the rows.
         let t2 = Instant::now();
@@ -3085,6 +3103,14 @@ impl DCoordinator {
         }
         let ledger_us = t_ledger.elapsed().as_micros();
         require_commitment(&tx, seq, "history", &keys)?;
+        // A spool may have taken seq at either yield. Only publish after the
+        // append trigger accepted seq under this writer lock, before committing.
+        tmp.persist(sdir.join(segment_name("history", seq, &sha)))
+            .map_err(|e| e.error)?;
+        fsync_dir(&sdir)?;
+        if fault == Fault::AfterRename {
+            return Err(DError::Io(std::io::Error::other("fault: after rename")));
+        }
         // Round 8 (D30): move the new segment's keys to the archive (archive commit
         // first, durable; the deletion and mark commit with this transaction).
         if karch::on(&tx)? {
@@ -4147,7 +4173,7 @@ impl DPermit {
         if file_identity(target).map_err(|_| ClaimError::TargetUnavailable)? != self.target_id {
             return Err(ClaimError::TargetUnavailable);
         }
-        let tx = write_tx(db)?;
+        let tx = c.wtx(db)?;
         c.require_active(&tx, &self.lease)?;
         let spent = tx.execute(
             "UPDATE employee_save_v1 SET permit_spent_at=CURRENT_TIMESTAMP
@@ -4162,7 +4188,8 @@ impl DPermit {
         let save = writer
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| ClaimError::TargetUnavailable)?;
-        let tx = write_tx(db)?;
+        // Another writer may have committed an intent while we waited for the target.
+        let tx = c.wtx(db)?;
         c.require_active(&tx, &self.lease)?;
         tx.commit()?;
         if file_identity(target).map_err(|_| ClaimError::TargetUnavailable)? != self.target_id {

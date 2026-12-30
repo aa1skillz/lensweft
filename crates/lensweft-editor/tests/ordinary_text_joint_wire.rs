@@ -93,6 +93,95 @@ fn request(action: Action) -> Command {
     }
 }
 
+fn root_request(action: Action, revision: u64) -> Command {
+    Command::InsertAction {
+        slot: InsertionSlot {
+            workflow: id("joint_bounds"),
+            revision,
+            scope: vec![],
+            left: None,
+            right: Some(id("gate0")),
+        },
+        node_id: id("root_inserted"),
+        action,
+    }
+}
+
+#[test]
+fn ordinary_text_undo_recovers_through_too_deep_intermediate_state() {
+    let (deep_step, _) = action("text.trim", "text", "dest");
+    let (root_step, _) = action("text.trim", "text", "dest");
+    let mut draft = editable(&serde_json::to_vec(&fixture()).unwrap());
+    draft.dispatch(request(deep_step)).unwrap();
+    assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    draft
+        .dispatch(root_request(root_step, 1))
+        .expect("root edit remains authorable");
+    draft.dispatch(Command::Undo).unwrap();
+    assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.dispatch(Command::Undo).unwrap();
+    assert!(draft.to_bytes().is_ok());
+    assert!(draft.editor().document().body().len() == 1);
+}
+
+#[test]
+fn log_undo_recovers_through_too_deep_intermediate_state() {
+    let mut draft = editable(&serde_json::to_vec(&fixture()).unwrap());
+    let original = draft.editor().document().clone();
+    let initial = draft.editor().history_state();
+    let log = Action::Log {
+        message: "x".into(),
+    };
+    draft.dispatch(request(log.clone())).unwrap();
+    let intermediate = draft.editor().history_state();
+    assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    draft.dispatch(root_request(log, 1)).unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().history_state(), intermediate);
+    assert_eq!(draft.editor().undo_depth(), 1);
+    assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(draft.editor().history_state(), initial);
+    assert_eq!(draft.editor().undo_depth(), 0);
+    assert_eq!(
+        editable(&draft.to_bytes().unwrap())
+            .editor()
+            .document()
+            .body(),
+        original.body()
+    );
+}
+
+#[test]
+fn deep_log_undo_checks_exact_capacity_before_changing_history() {
+    let node = json!({
+        "kind":"action","id":"inserted","action":"system.log","version":1,
+        "inputs":{"message":literal("x")},"outputs":{}
+    });
+    for extra in [1, 0] {
+        let mut draft = pad_for_candidate(node.clone(), extra);
+        let log = Action::Log {
+            message: "x".into(),
+        };
+        draft.dispatch(request(log.clone())).unwrap();
+        draft.dispatch(root_request(log, 1)).unwrap();
+        let before = draft.editor().document().clone();
+        let history = draft.editor().history_state();
+        let result = draft.dispatch_with_diagnostic(Command::Undo);
+        if extra == 0 {
+            result.unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+        } else {
+            assert_eq!(result, Err(DraftEditError::WireTooLarge));
+            assert_eq!(draft.editor().document(), &before);
+            assert_eq!(draft.editor().history_state(), history);
+            assert_eq!(draft.editor().undo_depth(), 2);
+        }
+        assert!(matches!(draft.to_bytes(), Err(WorkflowError::TooDeep)));
+    }
+}
+
 fn pad_for_candidate(node: Value, extra: usize) -> WorkflowDraft {
     let mut original = fixture();
     let mut projected = original.clone();

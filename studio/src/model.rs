@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -10,7 +10,7 @@ use lensweft_editor::workflow::{
 };
 use lensweft_editor::{
     Action, Binding, Bindings, Branch, BranchStep, Command, EditError, EditorSession,
-    HistoryStateId, Id, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
+    HistoryStateId, Id, Input, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
     WorkflowDocument,
 };
 
@@ -992,21 +992,10 @@ impl Draft {
     // namespace. This chooses a prospective ID; only Editor dispatch can
     // validate the current target and publish an edit.
     pub(super) fn fresh_authored_id(&self, prefix: &str, revision: u64) -> Id {
-        let document = self.document();
         let base = format!("{prefix}_{revision}");
         let mut candidate = id(&base);
         for suffix in 1.. {
-            if &candidate != document.id()
-                && !document.variables().iter().any(|v| v.id == candidate)
-                && find_node(document.body(), &candidate).is_none()
-                // An ID is unique in the workflow and all of its subflows.
-                && document.subflows().iter().all(|subflow| {
-                    let inside = &subflow.document;
-                    &candidate != inside.id()
-                        && !inside.variables().iter().any(|v| v.id == candidate)
-                        && find_node(inside.body(), &candidate).is_none()
-                })
-            {
+            if self.editor().can_allocate_declaration_id(&candidate) {
                 break;
             }
             candidate = id(&format!("{base}_{suffix}"));
@@ -1029,6 +1018,34 @@ impl Draft {
             revision: self.document().revision(),
             node_id: self.selected_node()?.id().clone(),
         })
+    }
+
+    pub(super) fn set_call_inputs(
+        &mut self,
+        target: &BindingTarget,
+        inputs: BTreeMap<Id, Input>,
+    ) -> Result<bool, Msg> {
+        if !self.additional_steps.is_empty() || self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        let Some(Node::Call { outputs, .. }) = self.selected_node() else {
+            return Err(Msg::FormStale);
+        };
+        self.workflow
+            .dispatch_with_diagnostic(Command::SetCall {
+                workflow: target.workflow.clone(),
+                revision: target.revision,
+                node_id: target.node_id.clone(),
+                inputs,
+                outputs: outputs.clone(),
+            })
+            .map_err(|error| match error {
+                DraftEditError::Edit(
+                    EditError::InvalidBinding | EditError::UnavailableBinding { .. },
+                ) => Msg::BindingUnavailable,
+                other => bounded_authoring_error(other),
+            })?;
+        Ok(self.document().revision() != target.revision)
     }
 
     pub(super) fn add_workflow_input_with_diagnostic(

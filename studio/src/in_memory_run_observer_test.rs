@@ -640,3 +640,47 @@ fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for count in [3, 30] {
+        let draft = trims(count, Input::Text("sample".into()));
+        let (studio, test) = open_setup(app, draft, Locale::En, (1440., 900.));
+        let hold = studio.read_with(test, |s, _| {
+            s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
+        });
+        hold.set(true);
+        click_on(test, "runtime-v1-submit");
+        test.executor().advance_clock(Duration::from_millis(600));
+        loop_draw(test);
+        let list = test.debug_bounds("run-progress-steps").unwrap();
+        let panel = test.debug_bounds("run-progress").unwrap();
+        assert!(test.debug_bounds("toolbar-run-time").is_some());
+        assert!(test.debug_bounds("run-progress-time").is_none());
+        assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
+        if count == 3 {
+            assert!(panel.size.height <= px(210.), "{panel:?}");
+            assert!(list.contains(&test.debug_bounds("run-progress-step-trim_2").unwrap().center()));
+        } else {
+            assert!(list.size.height < px(30. * metrics::ROW_COMPACT));
+            test.update(|w, c| {
+                let focus = studio.read(c).progress_list_focus();
+                w.focus(&focus, c);
+            });
+            for (key, row) in [("home", "run-progress-step-trim_0"), ("end", "run-progress-step-trim_29")] {
+                test.simulate_keystrokes(key);
+                loop_draw(test);
+                loop_draw(test);
+                let target = test.debug_bounds(row).unwrap();
+                assert!(list.contains(&target.center()), "{row} {target:?} {list:?}");
+            }
+        }
+        hold.set(false);
+        wait_for(test, "run-results-status");
+    }
+}

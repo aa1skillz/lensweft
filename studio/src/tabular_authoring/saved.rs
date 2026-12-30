@@ -10,7 +10,7 @@ use lensweft_editor::{
         saved::keeps_names,
     },
     workflow::{
-        typed_join::saved_typed_join,
+        typed_join::{saved_compare, saved_typed_join},
         typed_table::{TypedTableConfig, saved_typed_table},
     },
 };
@@ -19,11 +19,12 @@ pub(in crate::studio) const RESELECT: Msg = Msg::Source(
     "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Data first.",
     "Không tìm thấy một cột của bước này, hoặc tên của nó khớp nhiều cột. Hãy bỏ cột đó ở đây rồi chọn lại, hoặc sửa danh sách cột trong Dữ liệu trước.",
 );
-pub(in crate::studio) const MISSING: Msg = Msg::Source("Unresolved column", "Cột chưa xác định");
-const AMBIGUOUS: Msg = Msg::Source("Name fits more than one column", "Tên khớp nhiều cột");
+pub(in crate::studio) const MISSING: Msg = Msg::Source("not in this table", "không có trong bảng");
+const AMBIGUOUS: Msg = Msg::Source("fits more than one column", "khớp nhiều cột");
+const UNNAMED: Msg = Msg::Source("Unknown column", "Cột không rõ tên");
 pub(in crate::studio) const FROM_WORKFLOW: Msg = Msg::Source(
-    "Column names come from the steps of this workflow, not from a file. Add more in Data with Define columns.",
-    "Tên cột lấy từ các bước của quy trình này, không phải từ tệp. Thêm cột khác trong Dữ liệu bằng Định nghĩa cột.",
+    "come from this workflow, not from a file opened now. To update them, choose the file again in the step that reads it, or use Define columns in Data.",
+    "lấy từ quy trình này, không phải từ tệp vừa mở. Để cập nhật, hãy chọn lại tệp ở bước đọc tệp, hoặc dùng Định nghĩa cột trong Dữ liệu.",
 );
 pub(in crate::studio) const STALE: Msg = Msg::Source(
     "The draft, selection or schema changed. Nothing was saved. Close and reopen this form.",
@@ -59,6 +60,7 @@ pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
                 | TypedTableConfig::Columns(_)
         )
     ) || saved_typed_join(node).is_some()
+        || saved_compare(node).is_some()
 }
 
 /// A saved table step and the names of the inputs that hold its tables.
@@ -93,13 +95,12 @@ pub(in crate::studio) fn column_label(
     lost_label(key.saved_name(), ambiguous.contains(key), locale)
 }
 
-/// The same for a column of which only the name is known.
+/// The same for a column of which only the name is known. The name comes first,
+/// because a narrow field shows the start.
 pub(in crate::studio) fn lost_label(name: Option<&str>, several: bool, locale: Locale) -> String {
     let reason = locale.label(if several { AMBIGUOUS } else { MISSING });
-    match name {
-        Some(name) => format!("{reason}: {}", run_results::readable(name)),
-        None => reason.to_owned(),
-    }
+    let name = name.map_or_else(|| locale.label(UNNAMED).to_owned(), run_results::readable);
+    format!("{name}, {reason}")
 }
 
 /// Whether each of these columns can still be chosen in this form.
@@ -268,13 +269,30 @@ impl Studio {
         locale: Locale,
         theme: Theme,
     ) -> Option<Stateful<Div>> {
-        let text = locale.label(FROM_WORKFLOW);
+        self.recalled_note_of(None, tables, locale, theme)
+    }
+
+    /// The same, naming the table where another one beside it was read.
+    pub(in crate::studio) fn recalled_note_of<'a>(
+        &self,
+        table: Option<&str>,
+        tables: impl IntoIterator<Item = &'a Id>,
+        locale: Locale,
+        theme: Theme,
+    ) -> Option<Stateful<Div>> {
         self.only_recalled(tables).then(|| {
+            let of = match (locale, table) {
+                (Locale::En, None) => "These column names".to_owned(),
+                (Locale::En, Some(table)) => format!("The column names of {table}"),
+                (Locale::Vi, None) => "Các tên cột này".to_owned(),
+                (Locale::Vi, Some(table)) => format!("Tên cột của {table}"),
+            };
+            let text = SharedString::from(format!("{of} {}", locale.label(FROM_WORKFLOW)));
             div()
                 .id("columns-from-workflow")
                 .debug_selector(|| "columns-from-workflow".into())
                 .role(Role::Note)
-                .aria_label(text)
+                .aria_label(text.clone())
                 .whitespace_normal()
                 .text_size(px(metrics::CAPTION))
                 .text_color(rgb(theme.muted))
@@ -354,10 +372,11 @@ impl Studio {
     /// Whether the table form can open for this step.
     pub(in crate::studio) fn offers_table_edit(&self, action: &Action) -> bool {
         table_sources(action).is_some_and(|(node, sources)| {
-            sources.iter().all(|key| {
-                matches!(node.bindings().inputs.get(*key),
+            saved_compare(node).is_some()
+                || sources.iter().all(|key| {
+                    matches!(node.bindings().inputs.get(*key),
                     Some(Input::Variable(table)) if self.table_is_known(table))
-            })
+                })
         })
     }
 
@@ -383,15 +402,17 @@ impl Studio {
         let Some((node, sources)) = table_sources(&action) else {
             return false;
         };
-        let tables: Option<Vec<_>> = { sources.iter() }
-            .map(|key| match node.bindings().inputs.get(*key) {
+        let compare = saved_compare(node).is_some();
+        let tables: Vec<_> = sources
+            .iter()
+            .filter_map(|key| match node.bindings().inputs.get(*key) {
                 Some(Input::Variable(table)) if self.table_is_known(table) => Some(table.clone()),
                 _ => None,
             })
             .collect();
-        let Some(tables) = tables else {
+        if !compare && tables.len() != sources.len() {
             return false;
-        };
+        }
         let target = SavedTableTarget {
             workflow: draft.document().id().clone(),
             revision: draft.document().revision(),
@@ -407,6 +428,7 @@ impl Studio {
         };
         picker.saved_table = Some(target);
         match action.id() {
+            "data.join" if compare => self.reopen_compare(node, w, c),
             "data.join" => self.reopen_join(node, w, c),
             "data.deduplicate" => self.reopen_grouping(node, w, c),
             _ => self.reopen_predicate(action.id(), node, w, c),
@@ -446,17 +468,26 @@ impl Studio {
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut tables = Vec::new();
+        let compare = saved_compare(node).is_some();
         for key in sources {
-            let Some(Input::Variable(id)) = node.bindings().inputs.get(*key) else {
+            let var = node.bindings().inputs.get(*key).and_then(|input| {
+                let Input::Variable(id) = input else {
+                    return None;
+                };
+                vars.iter().find(|var| &var.id == id)
+            });
+            let Some(var) = var else {
+                if compare {
+                    continue;
+                }
                 return None;
             };
-            let var = vars.iter().find(|v| &v.id == id)?;
-            if !told {
+            if !told || compare {
                 panel = panel.child(file_form::variable_label(var, &names));
             }
-            tables.push(id.clone());
+            tables.push(var.id.clone());
         }
-        if !tables.iter().all(|table| self.table_is_known(table)) {
+        if !compare && !tables.iter().all(|table| self.table_is_known(table)) {
             let panel = panel.child(self.locale.label(DEFINE)).children(notice);
             return Some(panel.into_any_element());
         }

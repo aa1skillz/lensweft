@@ -51,14 +51,15 @@ pub(super) fn fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field
         .flatten()
 }
 
-/// The insertion validator of each Action, so a saved step can never hold a
-/// combination that could not have been inserted.
+/// Rebuild from the insertion rows, using the saved reference validator when
+/// Parse JSON already reads a workflow input.
 fn prepare(
     entry: &Entry,
     rows: &[&'static Field],
     bindings: Bindings,
-    vars: &[Variable],
+    draft: &Draft,
 ) -> Option<Action> {
+    let vars = draft.document().variables();
     let factory = present(ActionIdentity {
         id: entry.id,
         version: entry.version,
@@ -82,21 +83,37 @@ fn prepare(
         ("data.map_columns", &[a, b, c]) => {
             factory.prepare_map_columns_insert([a, b, c], bindings, vars)
         }
-        ("data.parse_json", &[input, output]) => {
-            let Some(Input::Text(literal)) = bindings.inputs.get(input.key) else {
-                return None;
-            };
-            let selected = bindings.outputs.get(output.key)?;
-            let destination = factory.selected_writable_destination(output, vars, selected)?;
-            portable_json_draft::prepare_factory_literal(rows, literal, selected, destination).ok()
-        }
+        ("data.parse_json", &[input, output]) => match bindings.inputs.get(input.key) {
+            Some(Input::Text(literal)) => {
+                let selected = bindings.outputs.get(output.key)?;
+                let destination = factory.selected_writable_destination(output, vars, selected)?;
+                portable_json_draft::prepare_factory_literal(rows, literal, selected, destination)
+                    .ok()
+            }
+            Some(Input::Variable(_)) => {
+                saved_parse_json_source::prepare_reference(rows, &bindings, vars)
+            }
+            _ => None,
+        },
         (EXTRACT_JSON_ID, &[a, b, c]) => {
             factory.prepare_extract_json_insertion([a, b, c], bindings, vars)
         }
         ("file.write_text", &[a, b, c, d, e]) => {
             factory.prepare_file_write_text_insertion([a, b, c, d, e], bindings, vars)
         }
-        (FILE_INFO_ID, &[a, b]) => factory.prepare_file_info_insert(a, b, bindings, vars).ok(),
+        (FILE_INFO_ID, &[path, output]) => {
+            let earlier_paths = match bindings.inputs.get(path.key) {
+                Some(Input::Variable(id))
+                    if factory.selected_workflow_input(path, vars, id).is_none() =>
+                {
+                    saved_file_info_prior_paths(draft)
+                }
+                _ => Vec::new(),
+            };
+            factory
+                .prepare_file_info_insert(path, output, bindings, vars, &earlier_paths)
+                .ok()
+        }
         (BUSINESS_ID, &[a, b]) => factory.prepare_business_insert([a, b], bindings, vars),
         (ENVIRONMENT_ID, &[a, b]) => factory.prepare_environment_insertion([a, b], bindings, vars),
         (NOTIFY_ID, &[a, b]) => factory.prepare_notify_insertion([a, b], bindings, vars),
@@ -126,19 +143,50 @@ pub(super) fn editable(draft: &Draft) -> Option<&'static Entry> {
     };
     let entry = registered_entry(action.id(), action.version()).filter(|entry| supported(entry))?;
     let rows = form_fields(entry, FormMode::Insert)?;
-    let same = prepare(
-        entry,
-        &rows,
-        node.bindings().clone(),
-        draft.document().variables(),
-    )?;
+    let same = prepare(entry, &rows, node.bindings().clone(), draft)?;
     (&same == action).then_some(entry)
 }
 
 /// Put the saved binding into a freshly built insertion row.
-pub(super) fn seed(row: &mut Row, saved: &Bindings, window: &mut Window, cx: &mut Context<Studio>) {
+pub(super) fn seed(
+    row: &mut Row,
+    saved: &Bindings,
+    variables: &[Variable],
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) {
     let key = row.field.key;
+    if let Some(Input::Variable(incumbent)) = saved.inputs.get(key)
+        && row.field.role == FieldRole::Input
+        && saved_parse_json_source::candidate(row.field, variables, incumbent).is_some()
+    {
+        row.input = None;
+        row.choices = variables
+            .iter()
+            .filter_map(|variable| {
+                saved_parse_json_source::candidate(row.field, variables, &variable.id).map(
+                    |candidate| {
+                        (
+                            candidate.id.clone(),
+                            saved_parse_json_destination::caption(candidate),
+                        )
+                    },
+                )
+            })
+            .collect();
+        row.index = row
+            .choices
+            .iter()
+            .position(|(id, _)| id == incumbent)
+            .map_or(0, |index| index + 1);
+        return;
+    }
     if row.field.role == FieldRole::Output {
+        if portable_json_draft::parse_json_fields()
+            .is_some_and(|(_, output)| std::ptr::eq(output, row.field))
+        {
+            ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+        }
         row.index = position(&row.choices, saved.outputs.get(key));
         return;
     }
@@ -252,9 +300,7 @@ impl BindingForm {
             return Err(locale.label(typed_editors::DATE_ADD_RANGE));
         }
         let rows: Vec<_> = self.rows.iter().map(|row| row.field).collect();
-        let Some(Action::Catalog(node)) =
-            prepare(self.entry, &rows, bindings, draft.document().variables())
-        else {
+        let Some(Action::Catalog(node)) = prepare(self.entry, &rows, bindings, draft) else {
             let blank = self.rows.iter().position(|row| {
                 row.literal()
                     .is_some_and(|input| input.read(cx).value().trim().is_empty())

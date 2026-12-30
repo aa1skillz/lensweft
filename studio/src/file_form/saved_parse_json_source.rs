@@ -36,6 +36,48 @@ pub(super) fn candidate<'a>(
     factory.selected_workflow_input(field, variables, id)
 }
 
+/// Rebuild the saved reference form of Parse JSON from canonical rows and IDs.
+/// This route is only used by saved Edit All. Factory Insert remains literal-only.
+pub(super) fn prepare_reference(
+    rows: &[&'static Field],
+    bindings: &Bindings,
+    variables: &[Variable],
+) -> Option<Action> {
+    let [input, output] = rows else {
+        return None;
+    };
+    let (factory, canonical_input) = projection()?;
+    if !std::ptr::eq(*input, canonical_input)
+        || input.role != FieldRole::Input
+        || input.key != "text"
+        || output.role != FieldRole::Output
+        || output.key != "value"
+    {
+        return None;
+    }
+    let Input::Variable(source_id) = bindings.inputs.get(input.key)? else {
+        return None;
+    };
+    let source = candidate(input, variables, source_id)?;
+    let destination_id = bindings.outputs.get(output.key)?;
+    let destination = factory.selected_writable_destination(output, variables, destination_id)?;
+    let action = Action::catalog(
+        ACTION.id,
+        ACTION.version,
+        Bindings {
+            inputs: [(input.key.into(), Input::Variable(source.id.clone()))].into(),
+            outputs: [(output.key.into(), destination.id.clone())].into(),
+        },
+    )
+    .ok()?;
+    let Action::Catalog(step) = &action else {
+        return None;
+    };
+    (step.bindings().inputs.get(input.key) == Some(&Input::Variable(source.id.clone()))
+        && step.bindings().outputs.get(output.key) == Some(&destination.id))
+    .then_some(action)
+}
+
 pub(super) struct Existing<'a> {
     pub(super) field: &'static Field,
     pub(super) input: &'a Variable,

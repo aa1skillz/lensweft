@@ -2,8 +2,8 @@
 //! one the run does not have to ask. A run is still given all its inputs by its
 //! host: nothing here grants, reads or starts anything.
 use crate::{
-    Date, EditError, EditorSession, Id, Scalar, Scope, UndoEntry, Variables, WorkflowDocument,
-    SET_VARIABLE_TEXT_MAX_BYTES,
+    Date, EditError, EditorSession, Id, Scalar, Scope, UndoEntry, Variable, Variables,
+    WorkflowDocument, SET_VARIABLE_TEXT_MAX_BYTES,
 };
 
 /// Only plain values. Files, folders and tables are chosen for each run.
@@ -33,13 +33,19 @@ impl Variables {
     fn check_saved(&self, variable: &Id, value: &SavedValue) -> Result<(), EditError> {
         let declared = self.by_id.get(variable).map(|at| &self.ordered[*at]);
         let declared = declared.ok_or(EditError::InvalidScope)?;
+        value.check_for(declared)
+    }
+}
+
+impl SavedValue {
+    pub(super) fn check_for(&self, declared: &Variable) -> Result<(), EditError> {
         if declared.scope != Scope::Input {
             return Err(EditError::InvalidScope);
         }
-        if declared.ty != value.ty() {
+        if declared.ty != self.ty() {
             return Err(EditError::InvalidBinding);
         }
-        match value {
+        match self {
             SavedValue::Text(text) if text.len() > SET_VARIABLE_TEXT_MAX_BYTES => {
                 Err(EditError::TextLimit {
                     max_bytes: SET_VARIABLE_TEXT_MAX_BYTES,

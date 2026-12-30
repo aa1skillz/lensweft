@@ -17,6 +17,10 @@ pub(super) const NOTICE_ROOM: f32 = NOTICE_INSET + 48.;
 /// Glyph, gap, both insets and borders around a caption.
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;
+const TINY_EDGE: f32 = 6.;
+const TINY_GAP: f32 = 2.;
+const VIEW_FRAME: f32 = 6.;
+const MENU_ICON: f32 = 26.;
 pub(super) const STOP_FIRST: Msg = Msg::Source(
     "Stop the run before editing",
     "Dừng lượt chạy trước khi sửa",
@@ -325,68 +329,80 @@ impl Studio {
     }
 
     /// The workflow name opens the one menu of the bar.
-    fn bar_document(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+    fn bar_document(&self, shell: &Shell, compact: bool, theme: Theme, cx: &Context<Self>) -> Div {
         let open = self.menu == Some(Menu::File);
         let label = self.document_label();
         let menu_name = self.locale.label(WORKFLOW_MENU);
         let dirty = self.has_unsaved(cx);
-        let tip_label = label.clone();
-        let name = div()
-            .id("active-document")
-            .debug_selector(|| "active-document".into())
-            .role(Role::Label)
-            .aria_label(label)
-            .when(!self.blocked(cx), |name| {
-                name.tooltip(move |_, cx| {
-                    cx.new(|_| rail::RailTip::document_title(tip_label.clone(), theme))
-                        .into()
+        let dot = |dot: Div| {
+            dot.flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .when(dirty, |dot| {
+                    dot.debug_selector(|| "active-document-dirty".into())
+                        .bg(rgb(theme.accent))
                 })
-            })
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap(px(6.))
-            .pl_2()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                div()
-                    .debug_selector(|| "active-document-title".into())
-                    .min_w_0()
-                    .truncate()
-                    .child(self.bar_title()),
-            )
-            // The place stays, so an edit never moves what follows.
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(6.))
-                    .mr_2()
-                    .rounded_full()
-                    .when(dirty, |dot| {
-                        dot.debug_selector(|| "active-document-dirty".into())
-                            .bg(rgb(theme.accent))
-                    }),
-            );
+        };
+        let tip_label = label.clone();
+        let tooltip = move |_: &mut Window, cx: &mut App| -> gpui::AnyView {
+            cx.new(|_| rail::RailTip::document_title(tip_label.clone(), theme))
+                .into()
+        };
         let trigger = button(theme, "file-trigger")
             .debug_selector(|| "file-trigger".into())
             .h(px(shell.control()))
-            .flex_initial()
-            .min_w(px(NAME_LEAST + NAME_FRAME))
-            .max_w(px(if shell.centred { 480. } else { 280. }))
             .key_context("FileTrigger")
             .track_focus(&self.file_trigger)
             .aria_label(menu_name)
             .aria_expanded(open)
             .when(open, |d| d.bg(rgb(theme.selection)))
             .active(move |d| d.bg(rgb(theme.selection)))
-            .child(name)
-            .child(
-                div()
-                    .flex_none()
-                    .pr_2()
-                    .child(Icon::Expanded.glyph(theme.muted).size(px(ARROW))),
-            )
             .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::File, w, c)));
+        let trigger = if compact {
+            trigger
+                .relative()
+                .w(px(MENU_ICON))
+                .justify_center()
+                .aria_description(label)
+                .when(!self.blocked(cx), |d| d.tooltip(tooltip))
+                .child(Icon::File.glyph(theme.ink))
+                .when(dirty, |d| {
+                    d.child(dot(div().absolute().top(px(2.)).right(px(2.))))
+                })
+        } else {
+            let name = div()
+                .id("active-document")
+                .debug_selector(|| "active-document".into())
+                .role(Role::Label)
+                .aria_label(label)
+                .when(!self.blocked(cx), |name| name.tooltip(tooltip))
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(6.))
+                .pl_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div()
+                        .debug_selector(|| "active-document-title".into())
+                        .min_w_0()
+                        .truncate()
+                        .child(self.bar_title()),
+                )
+                // The place stays, so an edit never moves what follows.
+                .child(dot(div().mr_2()));
+            trigger
+                .flex_initial()
+                .min_w(px(NAME_LEAST + NAME_FRAME))
+                .max_w(px(if shell.centred { 480. } else { 280. }))
+                .child(name)
+                .child(
+                    div()
+                        .flex_none()
+                        .pr_2()
+                        .child(Icon::Expanded.glyph(theme.muted).size(px(ARROW))),
+                )
+        };
         div()
             .relative()
             .flex()
@@ -562,7 +578,13 @@ impl Studio {
 
     /// Flowchart and Steps: the two ways to look at one workflow.
     /// What acts on it stands at the right.
-    fn bar_views(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn bar_views(
+        &self,
+        shell: &Shell,
+        icon_width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let named = shell.detail >= Detail::Views;
         let running = self.in_memory.is_some();
@@ -588,7 +610,7 @@ impl Studio {
                     .text_color(rgb(ink))
                     .child(icon.glyph(ink))
                     .when(named, |d| d.px(px(9.)).gap(px(6.)).child(name))
-                    .when(!named, |d| d.w(px(ICON)))
+                    .when(!named, |d| d.w(px(icon_width)))
                     .when(!enabled && !selected && !brief, |d| d.opacity(0.65))
                     .when(selected, |d| {
                         d.bg(rgb(theme.workspace))
@@ -599,12 +621,7 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let page = if running {
-                self.run_on_page()
-            } else {
-                self.page_open()
-            };
-            let selected = !page && view == Some(own);
+            let selected = view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
@@ -807,7 +824,13 @@ impl Studio {
     }
 
     /// Shown only in Focus, as its one visible way out.
-    fn bar_exit_focus(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn bar_exit_focus(
+        &self,
+        shell: &Shell,
+        icon_width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let label = self
             .locale
             .label(Msg::Source("Exit Focus Mode", "Thoát chế độ tập trung"));
@@ -827,7 +850,7 @@ impl Studio {
             .flex_none()
             .justify_center()
             .bg(rgb(theme.selection))
-            .child(Icon::Close.glyph(theme.ink))
+            .child(Icon::Reduce.glyph(theme.ink))
             .when(named, |d| {
                 d.px(px(10.)).gap(px(6.)).child(
                     div()
@@ -835,7 +858,7 @@ impl Studio {
                         .child(caption),
                 )
             })
-            .when(!named, |d| d.w(px(ICON)))
+            .when(!named, |d| d.w(px(icon_width)))
             // A press here first saves an open field, then acts.
             .when(!self.blocked(cx) || self.editing_inline(), |d| {
                 d.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -872,8 +895,33 @@ impl Studio {
                     c.stop_propagation();
                 })
         };
-        // The narrowest bar saves its room for the workflow name.
-        let gap = if detail == Detail::Tiny { 2. } else { GAP };
+        let tiny = detail == Detail::Tiny;
+        let focus = shell.layout.focus;
+        let gap = if tiny { TINY_GAP } else { GAP };
+        // Budget the title before flex layout. The views, Check and Run keep
+        // their own room, and the framed window reserves space for its buttons.
+        let focus_room = if focus { ICON + TINY_GAP } else { 0. };
+        let title_min = NAME_LEAST
+            + NAME_FRAME
+            + 2. * TINY_EDGE
+            + 4. * TINY_GAP
+            + GAP
+            + 3. * ICON
+            + VIEW_FRAME
+            + in_memory_run::TINY_SLOT_WIDTH
+            + focus_room;
+        let compact = tiny
+            && shell.bar_end > 0.
+            && self.document.editable().is_some()
+            && (self.last_width as f32 - shell.bar_end) < title_min;
+        let icon_width = match (compact, focus) {
+            (true, true) => 24.,
+            (true, false) => 28.,
+            (false, _) => ICON,
+        };
+        let edge = if tiny { TINY_EDGE } else { EDGE };
+        // The native button reserve already includes clearance at the separator.
+        let right_edge = if compact && focus { 0. } else { edge };
         let own_frame = self.own_frame;
         // On our own title bar whatever acts covers the area that drags.
         let acts = move |group: Div| {
@@ -886,7 +934,7 @@ impl Studio {
             .items_center()
             .min_w_0()
             .gap(px(gap))
-            .child(self.bar_document(shell, theme, cx))
+            .child(self.bar_document(shell, compact, theme, cx))
             .child(self.bar_saved(shell, theme, cx))
             .when(detail > Detail::Slim, |left| {
                 left.child(
@@ -941,6 +989,7 @@ impl Studio {
                     cx,
                 )
                 .track_focus(&self.test_trigger)
+                .when(compact, |check| check.w(px(icon_width)))
                 .relative()
                 .children(self.check_badge(theme)),
             )
@@ -948,38 +997,60 @@ impl Studio {
                 // Keep Search and Check's measured space so a tick never
                 // moves the view tabs or Stop. These commands are locked.
                 let clock = self.toolbar_run_time().filter(|_| detail > Detail::Tiny);
-                tools.child(cover("runtime-v1-toolbar-authoring-scrim").when_some(
-                    clock,
-                    |cover, time| {
-                        let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
-                        let status = self
-                            .in_memory
-                            .as_ref()
-                            .and_then(|p| p.execution_status(self));
+                let cover = cover("runtime-v1-toolbar-authoring-scrim");
+                let status = self
+                    .in_memory
+                    .as_ref()
+                    .and_then(|p| p.execution_status(self));
+                if let Some(paused @ in_memory_run::ExecutionStatus::Paused) = status {
+                    let label = paused.label(locale);
+                    let tone = paused.tone(theme);
+                    return tools.child(
                         cover
-                            .debug_selector(|| "toolbar-run-time".into())
-                            .role(Role::Label)
-                            .aria_label(format!("{label} {time}"))
+                            .debug_selector(|| "toolbar-paused".into())
+                            .role(Role::Status)
+                            .aria_label(label)
                             .bg(rgb(theme.titlebar))
                             .flex()
                             .items_center()
-                            .justify_end()
-                            .gap(px(6.))
-                            .pr_1()
+                            .justify_center()
+                            .gap_1()
                             .text_size(px(shell.caption))
-                            .text_color(rgb(theme.muted))
-                            .when_some(status.filter(|_| full), |d, status| {
-                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            .text_color(rgb(tone))
+                            .when(detail > Detail::Tiny, |d| {
+                                d.child(paused.icon().glyph(tone))
                             })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.ink))
-                                    .child(time),
-                            )
-                    },
-                ))
+                            .child(label),
+                    );
+                }
+                tools.child(cover.when_some(clock, |cover, time| {
+                    let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
+                    cover
+                        .debug_selector(|| "toolbar-run-time".into())
+                        .role(Role::Label)
+                        .aria_label(format!("{label} {time}"))
+                        .bg(rgb(theme.titlebar))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.))
+                        .pr_1()
+                        .text_size(px(shell.caption))
+                        .text_color(rgb(theme.muted))
+                        .when_some(
+                            status.filter(|_| full && self.run_on_page()),
+                            |d, status| {
+                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            },
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.ink))
+                                .child(time),
+                        )
+                }))
             });
         let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()
@@ -993,8 +1064,8 @@ impl Studio {
             .w_full()
             .h(px(shell.layout.chrome.tabs as f32))
             .relative()
-            .pl(px(if detail == Detail::Tiny { 6. } else { EDGE }))
-            .pr(px(if detail == Detail::Tiny { 6. } else { EDGE }))
+            .pl(px(edge))
+            .pr(px(right_edge))
             .gap(px(if named { 12. } else { gap }))
             .text_size(px(shell.font))
             .line_height(px(shell.line))
@@ -1019,7 +1090,7 @@ impl Studio {
             .child(
                 acts(div())
                     .flex_none()
-                    .child(self.bar_views(shell, theme, cx)),
+                    .child(self.bar_views(shell, icon_width, theme, cx)),
             )
             .child(
                 div()
@@ -1038,7 +1109,7 @@ impl Studio {
                             // wider than the other end of the bar.
                             .mr(px(shell.bar_end))
                             .when(shell.layout.focus, |right| {
-                                right.child(self.bar_exit_focus(shell, theme, cx))
+                                right.child(self.bar_exit_focus(shell, icon_width, theme, cx))
                             })
                             .child(tools)
                             // One slot: Run, or Stop while a run is going on.
@@ -1061,3 +1132,120 @@ pub(super) const SAVED: Msg = Msg::Source("Saved", "Đã lưu");
 pub(super) const SAVE: Msg = Msg::Source("Save", "Lưu");
 pub(super) const RUN_MENU: Msg = Msg::Source("More ways to run", "Cách chạy khác");
 pub(super) const WORKFLOW_MENU: Msg = Msg::Source("Workflow menu", "Trình đơn quy trình");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+
+    fn draw(test: &mut VisualTestContext) {
+        test.run_until_parked();
+        // The frame uses the height measured on the first draw.
+        for _ in 0..2 {
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn tiny_framed_header_keeps_the_workflow_menu_clear_of_the_view_tabs(app: &mut TestAppContext) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+        });
+        for (locale, dark, name) in [
+            (Locale::En, false, "Clean and review the imported rows"),
+            (Locale::Vi, true, "Chuẩn bị và kiểm tra các hàng đã nhập"),
+        ] {
+            let (studio, test) =
+                app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_accessibility_activation();
+            test.simulate_resize(size(px(352.), px(320.)));
+            studio.update_in(test, |s, w, c| {
+                s.own_frame = true;
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                let doc = WorkflowDocument::new(Id::new("tiny-framed-header").unwrap(), 0, vec![])
+                    .unwrap();
+                let draft = Draft::from_template(WorkflowDraft::new(name, EditorSession::new(doc)));
+                s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+                w.activate_window();
+                w.focus(&s.file_trigger, c);
+                c.notify();
+            });
+            draw(test);
+
+            let assert_row = |test: &mut VisualTestContext, focus| {
+                assert!(test.debug_bounds("active-document-title").is_none());
+                let file = test.debug_bounds("file-trigger").unwrap();
+                let dot = test.debug_bounds("active-document-dirty").unwrap();
+                let drag = test.debug_bounds("window-drag").unwrap();
+                assert!(file.contains(&dot.center()));
+                assert!(drag.contains(&file.center()) && drag.right() == px(352.));
+                let mut row = vec!["file-trigger", "designer-canvas-view-tabs"];
+                if focus {
+                    row.push("view.focus");
+                }
+                row.extend([
+                    Cmd::Test.id(),
+                    "runtime-v1-run",
+                    "window-separator",
+                    "window-minimize",
+                    "window-maximize",
+                    "window-close",
+                ]);
+                let row: Vec<_> = row
+                    .iter()
+                    .map(|id| test.debug_bounds(id).unwrap_or_else(|| panic!("{id}")))
+                    .collect();
+                assert!(
+                    row.windows(2).all(|pair| pair[0].right() <= pair[1].left()),
+                    "{row:?}"
+                );
+                assert_eq!(row.last().unwrap().right(), px(352.));
+                file
+            };
+            let file = assert_row(test, false);
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.file_trigger.is_focused(w));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = s.document_label();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Button"
+                        && aria["label"] == locale.label(WORKFLOW_MENU)
+                        && aria["description"] == label.as_str()
+                        && aria["on_action"]
+                            .as_array()
+                            .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+                }));
+            });
+
+            test.simulate_keystrokes("enter");
+            draw(test);
+            assert!(test.debug_bounds("file-menu").is_some());
+            test.simulate_keystrokes("escape");
+            draw(test);
+            test.update(|w, c| assert!(studio.read(c).file_trigger.is_focused(w)));
+            test.simulate_click(file.center(), Default::default());
+            draw(test);
+            assert!(test.debug_bounds("file-menu").is_some());
+            test.simulate_keystrokes("escape");
+            draw(test);
+
+            studio.update_in(test, Studio::toggle_focus);
+            draw(test);
+            assert_row(test, true);
+
+            test.simulate_resize(size(px(800.), px(600.)));
+            draw(test);
+            let title = test.debug_bounds("active-document-title").unwrap();
+            assert!(title.size.width >= px(NAME_LEAST));
+        }
+    }
+}

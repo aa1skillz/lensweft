@@ -85,6 +85,7 @@ impl Studio {
         // Give code the wider column even at the minimum side-by-side width.
         let settings_width = match form.kind {
             Kind::Script(_) => 352.,
+            Kind::Join(ref join) if join.comparison.is_some() => 388.,
             _ => WIDTH,
         };
         let (title, place) = self.table_form_heading(picker, form);
@@ -121,7 +122,12 @@ impl Studio {
                         }))
                     })
                     .when(!compact || form.shows_rows, |body| {
-                        body.child(self.rows_side(form, !compact, theme, cx))
+                        let width = if compact {
+                            bounds.size.width
+                        } else {
+                            bounds.size.width - px(settings_width + 1.)
+                        };
+                        body.child(self.rows_side(form, !compact, width, theme, cx))
                     }),
             )
             .child(self.table_form_footer(picker, form, theme, cx));
@@ -159,6 +165,16 @@ impl Studio {
             .border_color(rgb(theme.border))
             .child(
                 match (&form.kind, crate::catalog::registered_entry(read::ID, 1)) {
+                    (Kind::Join(join), _) if join.comparison.is_some() => {
+                        let entry = crate::catalog::registered_entry(
+                            "data.join",
+                            lensweft_catalog::COMPARE_VERSION,
+                        );
+                        entry.map_or_else(
+                            || library::step_tile(form.kind.action(), theme),
+                            |entry| library::action_tile(entry, false, theme),
+                        )
+                    }
                     (Kind::Read(_), Some(entry)) => library::action_tile(entry, false, theme),
                     _ => library::step_tile(form.kind.action(), theme),
                 },
@@ -257,6 +273,7 @@ impl Studio {
         &self,
         form: &TableForm,
         beside: bool,
+        width: Pixels,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -313,7 +330,9 @@ impl Studio {
             (preview::State::Stopped(words), _) => self
                 .stopped_view(form, *words, theme, cx)
                 .into_any_element(),
-            (_, Some(shown)) => self.shown_rows(form, shown, theme, cx).into_any_element(),
+            (_, Some(shown)) => self
+                .shown_rows(form, shown, width, theme, cx)
+                .into_any_element(),
             // Nothing yet, until it takes a moment.
             (_, None) => div()
                 .flex()
@@ -359,6 +378,7 @@ impl Studio {
         &self,
         form: &TableForm,
         shown: &preview::Shown,
+        width: Pixels,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -393,10 +413,36 @@ impl Studio {
                 .child(words)
         };
         let total = shown.total.clone();
+        let counts = match &shown.compare {
+            Some(rows) => div()
+                .flex()
+                .flex_wrap()
+                .min_w_0()
+                .gap_x_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(metrics::BODY))
+                .text_color(rgb(theme.ink))
+                .children(rows.counts.iter().enumerate().map(|(at, count)| {
+                    div()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .when(at == 0, |words| {
+                            words
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(rgb(theme.muted))
+                        })
+                        .child(if at == 0 {
+                            count.clone()
+                        } else {
+                            format!("· {count}")
+                        })
+                })),
+            None => caption(total.clone().into()),
+        };
         let notes = shown.notes.iter().cloned();
         let notes = notes.chain(open.and_then(|open| open.note).map(SharedString::from));
         div()
-            .flex_1()
+            .when(shown.compare.is_none(), |body| body.flex_1())
             .min_h_0()
             .flex()
             .flex_col()
@@ -417,7 +463,7 @@ impl Studio {
                         )
                     })
                     .child(
-                        caption(total.clone().into())
+                        counts
                             .id("table-form-total")
                             .debug_selector(|| "table-form-total".into())
                             .role(Role::Status)
@@ -427,21 +473,43 @@ impl Studio {
             )
             .children(notes.enumerate().map(|(at, words)| {
                 caption(words.clone())
+                    .when(
+                        shown.compare.is_some() || matches!(form.kind, Kind::Read(_)),
+                        |line| line.whitespace_normal(),
+                    )
                     .id(("table-form-note", at))
                     .role(Role::Note)
                     .aria_label(words)
             }))
-            .children(preview.rows().map(|rows| {
-                div()
-                    .debug_selector(|| "table-form-table".into())
-                    .flex_1()
-                    .min_h(px(0.))
-                    .rounded(px(metrics::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(rgb(theme.border))
-                    .overflow_hidden()
-                    .child(rows.view(name, cx))
-            }))
+            .children(
+                shown
+                    .compare
+                    .as_ref()
+                    .map(|rows| {
+                        let label = say("Preview", "Xem trước");
+                        let inner_width = (width - px(metrics::SPACE_16 * 2. + 2.)).max(px(0.));
+                        rows.view(label, inner_width).into_any_element()
+                    })
+                    .or_else(|| {
+                        preview
+                            .rows()
+                            .map(|rows| rows.view(name, cx).into_any_element())
+                    })
+                    .map(|rows| {
+                        div()
+                            .debug_selector(|| "table-form-table".into())
+                            .min_h(px(0.))
+                            .map(|frame| match &shown.compare {
+                                Some(rows) => frame.h(rows.height()),
+                                None => frame.flex_1(),
+                            })
+                            .rounded(px(metrics::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(rgb(theme.border))
+                            .overflow_hidden()
+                            .child(rows)
+                    }),
+            )
     }
 
     /// The variables that can take this result, and the chosen one in any case.
@@ -559,6 +627,10 @@ impl Studio {
             .gap(px(metrics::SPACE_14))
             .px_4()
             .py_4()
+            .when(
+                form.join().is_some_and(|join| join.comparison.is_some()),
+                |side| side.gap(px(metrics::SPACE_10)),
+            )
             .when(matches!(form.kind, Kind::Script(_)), |side| {
                 side.gap_2().py_3()
             })
@@ -734,11 +806,14 @@ impl Studio {
             .as_ref()
             .map(|id| named.items.iter().position(|(known, _)| known == id));
         let shown = |name: &str| file_form::field_anatomy::bare(name).to_owned();
-        let mut items: Vec<SharedString> = named
-            .items
-            .iter()
-            .map(|(_, name)| shown(name).into())
-            .collect();
+        let mut items: Vec<SharedString> = match (&form.kind, place) {
+            (Kind::Read(read), Open::File) => read.path_menu_labels(form.place.locale),
+            _ => named
+                .items
+                .iter()
+                .map(|(_, name)| shown(name).into())
+                .collect(),
+        };
         if chosen.is_some() {
             items.extend(named.type_again.map(SharedString::from));
         }
@@ -819,15 +894,27 @@ impl Studio {
     ) -> Dropdown {
         let open = form.open == Some(choices.place);
         let selector = choices.id.to_string();
-        let trigger = parts
-            .choice_field(
-                choices.id.clone(),
-                choices.label.clone(),
-                choices.words.clone(),
-                open,
-            )
+        let compact_pair = matches!(choices.place, Open::Pair(_, PairPart::Column(_)))
+            && form.join().is_some_and(|join| join.comparison.is_some());
+        // The end of these words says which format it is, or that the column is
+        // lost, so they may take more lines.
+        let whole = matches!(choices.place, Open::Pair(_, PairPart::Reading(_)))
+            || matches!(choices.place, Open::Pair(key, PairPart::Column(side))
+                if form.join().is_some_and(|join| join.is_lost(key, side)));
+        let (id, label, words) = (
+            choices.id.clone(),
+            choices.label.clone(),
+            choices.words.clone(),
+        );
+        let field = if whole {
+            parts.whole_choice_field(id, label, words, open)
+        } else {
+            parts.choice_field(id, label, words, open)
+        };
+        let trigger = field
             .debug_selector(move || selector)
             .track_focus(focus)
+            .when(compact_pair, |field| field.gap_1().px_2())
             // The whole value, where the field is too narrow for it.
             .when(!open, |field| {
                 field.tooltip(commands::tip(self.theme(), &choices.words))
