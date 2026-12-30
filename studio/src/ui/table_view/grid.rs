@@ -548,20 +548,25 @@ impl TableView {
             .children(selection.map(|selection| {
                 let rows = selection.rows();
                 let columns = selection.cols();
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_color(rgb(if active {
-                        theme.focus
-                    } else {
-                        theme.meaningful_edge
-                    }))
-                    .when(active || at.row == rows.start, |edge| edge.border_t_1())
-                    .when(active || at.row + 1 == rows.end, |edge| edge.border_b_1())
-                    .when(active || at.col == columns.start, |edge| edge.border_l_1())
-                    .when(active || at.col + 1 == columns.end, |edge| {
-                        edge.border_r_1()
-                    })
+                div().absolute().inset_0().when_else(
+                    active,
+                    |edge| {
+                        // Keep all four sides inside the row and column grid lines.
+                        edge.top(px(1.))
+                            .right(px(1.))
+                            .bottom(px(1.))
+                            .left(px(1.))
+                            .border_1()
+                            .border_color(rgb(theme.focus))
+                    },
+                    |edge| {
+                        edge.border_color(rgb(theme.meaningful_edge))
+                            .when(at.row == rows.start, |edge| edge.border_t_1())
+                            .when(at.row + 1 == rows.end, |edge| edge.border_b_1())
+                            .when(at.col == columns.start, |edge| edge.border_l_1())
+                            .when(at.col + 1 == columns.end, |edge| edge.border_r_1())
+                    },
+                )
             }))
     }
 

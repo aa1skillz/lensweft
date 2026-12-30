@@ -83,21 +83,6 @@ impl Studio {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{most, natural};
-
-    #[test]
-    fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
-        assert_eq!(natural(1, 0, 1000.), 208.);
-        assert!(natural(6, 0, 1000.) > natural(4, 0, 1000.));
-        assert_eq!(natural(10_000, 2, 1000.), 420.);
-        assert_eq!(natural(2, 40, 700.), 294.);
-        assert_eq!(most(1040.), 748.);
-        assert_eq!(most(640.), 460.);
-    }
-}
-
 impl Studio {
     /// Give the reader the workspace while retaining the exact Results view
     /// underneath, including its selected item, scroll handles and focus.
@@ -263,5 +248,20 @@ impl Studio {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{most, natural};
+
+    #[test]
+    fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
+        assert_eq!(natural(1, 0, 1000.), 208.);
+        assert!(natural(6, 0, 1000.) > natural(4, 0, 1000.));
+        assert_eq!(natural(10_000, 2, 1000.), 420.);
+        assert_eq!(natural(2, 40, 700.), 294.);
+        assert_eq!(most(1040.), 748.);
+        assert_eq!(most(640.), 460.);
     }
 }
