@@ -135,6 +135,8 @@ pub(super) struct Panel {
     #[cfg(test)]
     hold_terminal_delivery: Rc<std::cell::Cell<bool>>,
     #[cfg(test)]
+    terminal_sent: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
     observation_batch_limit: Rc<std::cell::Cell<usize>>,
     #[cfg(test)]
     worker_pause: Rc<RefCell<Option<progress::WorkerPause>>>,
@@ -591,6 +593,15 @@ impl Studio {
     }
 
     #[cfg(test)]
+    pub(super) fn terminal_sent(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            panel
+                .terminal_sent
+                .load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn let_run_end(&self) {
         let panel = self.in_memory.as_ref().expect("a run is on");
         panel.hold_terminal_delivery.set(false);
@@ -842,6 +853,8 @@ impl Studio {
             opened: c.background_executor().now(),
             #[cfg(test)]
             hold_terminal_delivery: Rc::new(std::cell::Cell::new(false)),
+            #[cfg(test)]
+            terminal_sent: Arc::default(),
             #[cfg(test)]
             observation_batch_limit: Rc::new(std::cell::Cell::new(usize::MAX)),
             #[cfg(test)]
@@ -1266,6 +1279,8 @@ impl Studio {
         #[cfg(test)]
         let hold_terminal_delivery = panel.hold_terminal_delivery.clone();
         #[cfg(test)]
+        let terminal_sent = panel.terminal_sent.clone();
+        #[cfg(test)]
         let observation_batch_limit = panel.observation_batch_limit.clone();
         #[cfg(test)]
         let hold = panel.worker_pause.take();
@@ -1290,7 +1305,7 @@ impl Studio {
         // the threads that everything else in the background shares.
         let threaded = held || walker.is_some() || python.is_some();
         let worker = move || {
-            if let Some(record) = &record {
+            if let Some(record) = &mut record {
                 record.before_dispatch();
             }
             let request = Request {
@@ -1357,6 +1372,8 @@ impl Studio {
                 },
             };
             let _ = terminal.try_send(result);
+            #[cfg(test)]
+            terminal_sent.store(true, std::sync::atomic::Ordering::Release);
         };
         if threaded {
             // Without a thread the run is lost, and the screen says so.
@@ -1671,6 +1688,10 @@ impl Studio {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
             };
+            // A completed Python worker can report success before Stop reaches the UI.
+            // Use its authoritative outcome for both the list and Results.
+            let stopped = active.requested_stop && !active.python;
+            let unsaved = record.as_ref().is_some_and(|record| record.unsaved);
             if let Some(record) = record {
                 active.entry.accept(record);
             }
@@ -1678,7 +1699,7 @@ impl Studio {
                 self.document.editable(),
                 &finished,
                 stop_id,
-                active.requested_stop,
+                stopped,
                 python.is_some_and(python_run::Outcome::uncertain),
                 self.locale,
             );
@@ -1686,7 +1707,8 @@ impl Studio {
                 identity: active.identity,
                 report: finished,
                 python,
-                stopped: active.requested_stop,
+                unsaved,
+                stopped,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
                 took,
                 until: part.and_then(|part| self.part_ran(&panel.reach, part)),

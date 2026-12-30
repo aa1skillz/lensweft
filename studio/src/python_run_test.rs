@@ -666,3 +666,58 @@ fn held_report(app: &mut TestAppContext, answer: Answer) {
         })
     });
 }
+
+#[gpui::test]
+fn python_history_stop_after_success_keeps_results_and_list_in_sync(app: &mut TestAppContext) {
+    use crate::run_log::{End, Keeper};
+    let (studio, test) = mounted(app);
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(Keeper::open(dir.path().into()));
+    let host = Fake::new(Answer::Success);
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::En, false, w, c);
+        s.run_log = Some(log.clone());
+    });
+    draw(test);
+    studio.update_in(test, |s, w, c| s.run_and_hold(w, c));
+    draw(test);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |test| {
+        studio.read_with(test, |s, _| s.terminal_sent())
+    });
+    test.simulate_keystrokes("shift-f5");
+    draw(test);
+    studio.read_with(test, |s, _| s.let_run_end());
+    result(test);
+    studio.read_with(test, |s, _| {
+        assert!(s.results.as_ref().unwrap().status() == ExecutionStatus::Succeeded);
+        assert_eq!(s.last_report().unwrap().outputs.len(), 1);
+    });
+    assert!(log.flush(Duration::from_secs(3)));
+    assert!(matches!(log.snapshot().runs.as_slice(), [run] if run.end == End::Finished));
+}
+
+#[gpui::test]
+fn python_history_write_failure_warns_without_blocking_dispatch(app: &mut TestAppContext) {
+    use crate::run_log::Keeper;
+    let (studio, test) = mounted(app);
+    let dir = tempfile::tempdir().unwrap();
+    let host = Fake::new(Answer::Success);
+    std::fs::write(dir.path().join("run-log.json"), b"damaged").unwrap();
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::Vi, false, w, c);
+        s.run_log = Some(Rc::new(Keeper::open(dir.path().into())));
+    });
+    draw(test);
+    prompt(test);
+    test.simulate_keystrokes("tab enter");
+    result(test);
+    assert_eq!(host.started.lock().unwrap().len(), 1);
+    test.update(|w, _| {
+        assert!(
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains(Locale::Vi.label(python_run::UNSAVED))
+        )
+    });
+}

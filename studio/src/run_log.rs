@@ -37,7 +37,7 @@ const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const CLOSE_RETRY: Duration = Duration::from_millis(25);
 /// How long a closing window waits for its last runs.
-const LAST_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const LAST_WAIT: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 30_000 });
 
 /// How a run ended. The caller maps the exact runtime outcome to one of these.
@@ -209,7 +209,7 @@ pub(crate) struct Unsaved {
 
 /// Requests of the user carry the time at which they were made.
 enum Command {
-    Record(Run),
+    Record(Run, u64, Option<mpsc::Sender<bool>>),
     Settle(u64, Run),
     Recording(bool, u64),
     Clear(u64),
@@ -237,25 +237,22 @@ impl Receipt {
     pub(crate) fn settle(&self, run: Run) {
         let _ = self.commands.send(Command::Settle(self.id, run));
     }
-
-    pub(crate) fn await_record(&self) {
-        let (done, answer) = mpsc::channel();
-        if self.commands.send(Command::Flush(done)).is_ok() {
-            let _ = answer.recv_timeout(LAST_WAIT);
-        }
-    }
 }
 
 impl RunLog {
-    pub(crate) fn begin_python(&self, mut run: Run) -> Receipt {
+    pub(crate) fn begin_python(&self, mut run: Run) -> (Receipt, mpsc::Receiver<bool>) {
         use std::hash::{BuildHasher, RandomState};
         let id = RandomState::new().hash_one(run.started);
         run.pending = Some(id);
-        self.record(run);
-        Receipt {
-            id,
-            commands: self.commands.clone(),
-        }
+        let (done, saved) = mpsc::channel();
+        self.send(Command::Record(run, millis(SystemTime::now()), Some(done)));
+        (
+            Receipt {
+                id,
+                commands: self.commands.clone(),
+            },
+            saved,
+        )
     }
 
     /// `dir` is the folder that already holds the preferences of this user.
@@ -289,7 +286,7 @@ impl RunLog {
 
     /// Hands one ended run over. Never waits, never fails.
     pub(crate) fn record(&self, run: Run) {
-        self.send(Command::Record(run));
+        self.send(Command::Record(run, millis(SystemTime::now()), None));
     }
 
     /// Off keeps the entries there are. They still go after 90 days.
@@ -665,7 +662,8 @@ impl Log {
 struct Pending {
     clear: Option<u64>,
     recording: Option<(bool, u64)>,
-    runs: Vec<Run>,
+    // The queue time decides which side of a recording switch the run belongs to.
+    runs: Vec<(u64, Run)>,
     settlements: Vec<(u64, Run)>,
 }
 
@@ -697,8 +695,13 @@ impl Pending {
         }
         if log.recording {
             let cleared = past(log.cleared);
-            let runs = self.runs.iter().filter(|run| run.ended() >= cleared);
-            log.runs.extend(runs.cloned());
+            let switched = past(log.switched);
+            log.runs.extend(
+                self.runs
+                    .iter()
+                    .filter(|(queued, run)| *queued >= switched && run.ended() >= cleared)
+                    .map(|(_, run)| run.clone()),
+            );
         }
         // Never recreate a row removed by Clear, retention, or recording being off.
         for (id, run) in &self.settlements {
@@ -736,10 +739,21 @@ impl Writer {
             } else {
                 inbox.recv().map_err(|_| Disconnected)
             };
+            let mut acknowledge = None;
             match next {
-                Ok(Command::Record(run)) => {
-                    if !self.pending.is_off() {
-                        self.pending.runs.push(run.stored());
+                Ok(Command::Record(run, queued, done)) => {
+                    let on = self
+                        .pending
+                        .recording
+                        .map(|(on, _)| on)
+                        .or_else(|| self.saved.as_ref().map(|log| log.recording));
+                    if on == Some(false) {
+                        if let Some(done) = done {
+                            let _ = done.send(true); // No write requested.
+                        }
+                    } else {
+                        acknowledge = done;
+                        self.pending.runs.push((queued, run.stored()));
                         let extra = self.pending.runs.len().saturating_sub(MAX_RUNS);
                         self.pending.runs.drain(..extra);
                     }
@@ -776,6 +790,9 @@ impl Writer {
                 }
             }
             problem = self.sync();
+            if let Some(done) = acknowledge {
+                let _ = done.send(problem.is_none());
+            }
         }
     }
 
@@ -983,8 +1000,8 @@ mod tests {
         let mut initial = at(now(), "same");
         initial.end = End::Failed;
         initial.error = Some(Error::PythonUncertain);
-        let first = log.begin_python(initial.clone());
-        let second = log.begin_python(initial.clone());
+        let (first, _) = log.begin_python(initial.clone());
+        let (second, _) = log.begin_python(initial.clone());
         settle(&log);
         let mut done = initial.clone();
         done.end = End::Finished;
@@ -1002,7 +1019,7 @@ mod tests {
         assert!(log.snapshot().runs.is_empty());
         log.set_recording(false);
         settle(&log);
-        let off = log.begin_python(initial.clone());
+        let (off, _) = log.begin_python(initial.clone());
         settle(&log);
         log.set_recording(true);
         settle(&log);
@@ -1263,6 +1280,33 @@ mod tests {
     }
 
     #[test]
+    fn turning_recording_back_on_never_recovers_runs_queued_while_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        log.set_recording(false);
+        settle(&log);
+        let held = lock(dir.path()).unwrap();
+        let (receipt, saved) = log.begin_python(at(now(), "off"));
+        log.record(at(now(), "also off"));
+        log.set_recording(true);
+        assert!(saved.recv_timeout(LAST_WAIT).unwrap());
+        assert!(!log.flush(Duration::from_secs(5)));
+        drop(held);
+        receipt.settle(at(now(), "off"));
+        settle(&log);
+        assert!(names(&open(dir.path())).is_empty());
+
+        let held = lock(dir.path()).unwrap();
+        log.record(at(now(), "queued"));
+        log.set_recording(false);
+        log.set_recording(true);
+        assert!(!log.flush(Duration::from_secs(5)));
+        drop(held);
+        settle(&log);
+        assert!(names(&open(dir.path())).is_empty());
+    }
+
+    #[test]
     fn a_busy_file_keeps_the_entry_here_and_saves_it_later() {
         let dir = tempfile::tempdir().unwrap();
         let log = open(dir.path());
@@ -1378,7 +1422,10 @@ mod tests {
     fn clear_reaches_entries_another_window_could_not_save_yet() {
         let cleared = now() - 1000;
         let waiting = Pending {
-            runs: vec![at(cleared - 500, "older"), at(cleared + 500, "newer")],
+            runs: vec![
+                (now(), at(cleared - 500, "older")),
+                (now(), at(cleared + 500, "newer")),
+            ],
             ..Pending::default()
         };
         let mut log = Log {
