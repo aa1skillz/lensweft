@@ -224,6 +224,7 @@ impl TableDelegate for CompareGrid {
                 self.ellipsis
                     + px(space_marks_width(raw) + if changed { self.change_mark } else { 0. }),
                 self.ellipsis,
+                column + 1 == self.headers.len(),
             ))
     }
 
@@ -261,23 +262,24 @@ fn clipped_value(
     height: Pixels,
     min_value_width: Pixels,
     ellipsis: Pixels,
+    status: bool,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let clip = window.content_mask().bounds;
             let visible = bounds.intersect(&clip);
-            // At the panel edge a column can lose a few pixels of padding.
-            // Fit the text into the visible width so the regular truncation
-            // still applies. A smaller slice gets just the edge marker.
+            // Fit status text and cells that only lose padding inside the
+            // visible width. A smaller slice of a value gets the edge marker.
             let nearly_full = visible.size.width + px(CELL_PADDING) >= bounds.size.width;
-            let mut cell =
-                if nearly_full && (visible.size.width >= min_value_width || edge.is_none()) {
-                    full
-                } else if visible.size.width >= ellipsis {
-                    edge?
-                } else {
-                    return None;
-                };
+            let mut cell = if (nearly_full || status)
+                && (visible.size.width >= min_value_width || edge.is_none())
+            {
+                full
+            } else if visible.size.width >= ellipsis {
+                edge?
+            } else {
+                return None;
+            };
             cell.prepaint_as_root(
                 point(visible.left(), bounds.top()),
                 size(
