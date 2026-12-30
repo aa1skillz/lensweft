@@ -58,7 +58,7 @@ impl Render for Ghost {
             .bg(rgb(theme.selection))
             .text_color(rgb(theme.ink))
             .text_size(px(metrics::BODY))
-            .child(self.icon.glyph(theme.accent))
+            .child(self.icon.glyph(theme.ink))
             .child(self.title.clone())
     }
 }

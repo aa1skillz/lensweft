@@ -27,14 +27,18 @@ impl Studio {
         let (width, height) = (canvas.w as f32, canvas.h as f32);
         let steps = draft.view != View::Flowchart;
         let roomy = width >= ROOMY.0 && height >= ROOMY.1;
-        let place = div().absolute().left_0().right_0().flex().justify_center();
+        // In the middle of what can be seen, like Start and End.
+        let place = { div().absolute().left_0() }
+            .right(px(if steps { 0. } else { shell.control_edges().0 }))
+            .flex()
+            .justify_center();
         // Clear of the centred Start and End, and of the row in Steps.
         let place = if steps {
             place.top(px(72.))
         } else if roomy {
             place.top(px(height / 2. + 84.))
         } else {
-            place.bottom(px(shell.canvas_bar()
+            place.bottom(px(shell.control_edges().1
                 + self.overview_bottom_height(shell)
                 + 12.))
         };
@@ -61,7 +65,7 @@ impl Studio {
                 button(theme, id)
                     .px_3()
                     .bg(rgb(theme.workspace))
-                    .border_color(rgb(theme.control_outline))
+                    .border_color(rgb(theme.button_edge))
                     .child(icon.glyph(theme.ink))
             };
             buttons = buttons.child(
@@ -109,7 +113,7 @@ impl Studio {
                                     .aria_keyshortcuts("A")
                                     .px_3()
                                     .bg(rgb(theme.workspace))
-                                    .border_color(rgb(theme.control_outline))
+                                    .border_color(rgb(theme.button_edge))
                                     .child(locale.label(ALL))
                                     .on_click(cx.listener(|this, _, w, c| {
                                         this.execute(palette::Command::Insert, w, c)

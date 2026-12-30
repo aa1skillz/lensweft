@@ -563,14 +563,8 @@ impl Studio {
             .aria_label(read)
             .aria_selected(on)
             .when_some(focus, |item, focus| item.track_focus(&focus))
-            .hover(move |row| {
-                row.bg(rgb(if on {
-                    theme.tone(Family::Table).fill
-                } else {
-                    theme.hover
-                }))
-            })
-            .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
+            .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
+            .when(on, |row| row.bg(rgb(theme.selection)))
             .h_auto()
             .min_h(px(ITEM))
             .w_full()

@@ -794,7 +794,7 @@ impl Studio {
                 .track_focus(focus)
                 .aria_label(format!("{text} · {} · {steps}", row.caption))
                 .px_2()
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .child(text);
             pressed(button, c, move |s, w, c| s.choose_run_file(&painted, w, c))
         };

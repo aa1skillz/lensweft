@@ -281,6 +281,8 @@ fn overview_element(
 
 #[derive(Clone, Copy)]
 struct OverviewGeometry {
+    /// The width of the column of controls that the map stands beside.
+    beside: Option<f32>,
     bar_height: Pixels,
     map_width: f32,
     map_height: f32,
@@ -327,6 +329,7 @@ fn inset_with_selection(
     theme: Theme,
 ) -> Stateful<Div> {
     let OverviewGeometry {
+        beside,
         bar_height,
         map_width,
         map_height,
@@ -368,8 +371,14 @@ fn inset_with_selection(
             inset
                 .debug_selector(|| "flowchart-overview-inset".into())
                 .absolute()
-                .right_0()
-                .bottom(bar_height + px(10.))
+                .map(|inset| match beside {
+                    // The zoom group below is three controls and a line high. The
+                    // upper end of the column can grow, the lower one is fixed.
+                    Some(column) => inset
+                        .right(px(column + 10.))
+                        .bottom(-(bar_height * 3. + px(2. * footer::EDGE + 1.))),
+                    None => inset.right_0().bottom(bar_height + px(10.)),
+                })
                 .w(px(map_width + 2.))
                 .h(px(HEAD + map_height + 2.))
                 .flex()
@@ -460,7 +469,8 @@ impl Studio {
 
     pub(in crate::studio) fn overview_bottom_height(&self, shell: &Shell) -> f32 {
         let (width, height) = shell.graph_viewport();
-        if width < MIN_WIDTH
+        if shell.controls_stand()
+            || width < MIN_WIDTH
             || width > BOTTOM_MAX_CANVAS
             || height < BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
             || self
@@ -511,6 +521,7 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
+                beside: None,
                 bar_height: px(buttons),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
@@ -1126,13 +1137,17 @@ impl Studio {
         &self,
         flow: bool,
         (width, height): (f32, f32),
-        bar_height: Pixels,
-        cell: f32,
+        (stands, bar_height, cell): (bool, Pixels, f32),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
         let slot = &self.navigation.overview;
-        let placement = OverviewPlacement::for_width(width);
+        // Beside a column of controls the map always has its corner.
+        let placement = if stands {
+            OverviewPlacement::Floating
+        } else {
+            OverviewPlacement::for_width(width)
+        };
         slot.room.set(
             width >= MIN_WIDTH
                 && height
@@ -1246,6 +1261,7 @@ impl Studio {
                     v,
                     label,
                     OverviewGeometry {
+                        beside: stands.then_some(cell),
                         bar_height,
                         map_width,
                         map_height,

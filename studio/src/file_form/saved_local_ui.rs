@@ -151,7 +151,7 @@ impl Studio {
             .aria_label(label.clone())
             .aria_expanded(local.active)
             .px_2()
-            .child(Icon::Variable.glyph(theme.accent))
+            .child(Icon::Variable.glyph(theme.ink))
             .child(label)
             .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                 if keyboard.is_focused(w) {

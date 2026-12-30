@@ -712,7 +712,10 @@ pub struct Studio {
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
     properties_trigger: FocusHandle,
+    /// What had the keyboard in the last frame, and whether a press gave it.
+    focus_seen: (Option<FocusHandle>, bool),
     dock_properties_tab: FocusHandle,
+    tab_names: Cell<lower_panel::TabNames>,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
     /// The card whose step was opened in the panel that lies over the canvas.
@@ -1144,7 +1147,9 @@ impl Studio {
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
             properties_trigger: cx.focus_handle().tab_stop(true),
+            focus_seen: (None, false),
             dock_properties_tab: cx.focus_handle().tab_stop(true),
+            tab_names: Cell::default(),
             before_focus: None,
             before_focus_drawer: None,
             drawer_from: None,
@@ -2621,10 +2626,11 @@ impl Studio {
         &self,
         mut shell: Shell,
         progress: f32,
-        _window: &Window,
+        window: &Window,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
+        self.fit_dock_tabs(&shell, window);
         let reserve = progress;
         shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
         div()
@@ -3554,7 +3560,7 @@ impl Studio {
                             .aria_label(format!("{label} · {text}"))
                             .px_2()
                             .child(text)
-                            .child(Icon::Right.glyph(theme.accent))
+                            .child(Icon::Right.glyph(theme.ink))
                             .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
                                 activate(this, w, cx)
                             }))
@@ -3892,7 +3898,7 @@ impl Studio {
                     .border_color(rgb(if aimed {
                         theme.accent
                     } else {
-                        theme.control_outline
+                        theme.button_edge
                     }))
                     .when(aimed, |place| place.border_dashed())
                     .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
@@ -3926,9 +3932,7 @@ impl Studio {
                         .gap(px(6.))
                         .text_size(px(metrics::CAPTION))
                         .when(end, |place| {
-                            place
-                                .border_dashed()
-                                .border_color(rgb(theme.control_outline))
+                            place.border_dashed().border_color(rgb(theme.button_edge))
                         })
                         .when(!end, |place| place.text_color(rgb(theme.muted)))
                         .when(aimed, |place| {
@@ -5090,15 +5094,15 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // The buttons stand in the lower right corner, whatever opens beside or
+        // The controls stand in the lower right corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
-        let under = if draft.view == View::Flowchart && strip == 0. {
-            shell.canvas_bar()
+        let (right, under) = if draft.view == View::Flowchart && strip == 0. {
+            shell.control_edges()
         } else {
-            0.
+            (0., 0.)
         };
-        self.navigation.under.set(under);
+        self.navigation.edges.set((right, under));
         self.navigation.buttons.set(None);
         let mut zoom = None;
         let mut indexed_rows = None;
@@ -5106,21 +5110,25 @@ impl Studio {
         let view = match draft.view {
             View::Flowchart => {
                 self.navigation.rows.set(self.row_width(draft, shell));
-                self.navigation
-                    .dock_lane
-                    .set((shell.layout.right_navigation > 0).then_some(shell.graph_viewport().0));
+                self.navigation.dock_lane.set(
+                    (shell.layout.panel(Side::Right).mode == Mode::Docked)
+                        .then_some(shell.graph_viewport().0),
+                );
                 let graph = self.flow_graph(draft);
                 let z = self
                     .camera
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
-                // The canvas extends behind the footer. Leave enough room
-                // to scroll its end fully into view.
+                // The canvas goes on behind the controls. Leave enough room
+                // to scroll its ends fully into view.
+                let width = px(graph.size.0 * z + right);
                 let height = px(graph.size.1 * z + under);
                 Some(
                     self.flowchart(draft, graph, z, theme, cx)
+                        .min_w(width)
                         .min_h(height)
+                        .pr(px(right))
                         .pb(px(under))
                         .into_any_element(),
                 )
@@ -5218,14 +5226,14 @@ impl Studio {
             div()
                 .relative()
                 .flex_none()
-                .w(px(width))
+                .w(px(width + right))
                 .h(px(height + under))
                 .overflow_hidden()
                 .children(zoom.map(|zoom| {
                     flowchart_paint::grid(
                         self.scroll.clone(),
                         self.navigation.extent.get(),
-                        under,
+                        (right, under),
                         zoom,
                         theme,
                     )
@@ -5275,11 +5283,19 @@ impl Studio {
                         .id("designer-camera-strip")
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
-                        .bottom_0()
-                        .right(shell.camera_footer_gap())
-                        .h(px(shell.canvas_bar()))
+                        .when_else(
+                            shell.controls_stand(),
+                            |corner| corner.bottom(px(8.)).right(px(6.)),
+                            |corner| {
+                                corner
+                                    .bottom_0()
+                                    .right(shell.camera_footer_gap())
+                                    .h(px(shell.canvas_bar()))
+                            },
+                        )
                         .flex()
                         .items_center()
+                        // Nothing between the two groups reaches the canvas.
                         .occlude()
                         .child(
                             canvas(
@@ -5290,11 +5306,7 @@ impl Studio {
                             .inset_0(),
                         )
                         .child(
-                            div()
-                                .rounded(px(metrics::CARD_RADIUS))
-                                .border_1()
-                                .border_color(rgb(theme.border))
-                                .bg(rgb(theme.workspace))
+                            ui::parts::quiet_group(theme, "canvas-controls")
                                 .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
                         ),
                 )
@@ -5580,7 +5592,7 @@ impl Studio {
                                 .gap_2()
                                 .py_1()
                                 .debug_selector(|| "log-add-heading".into())
-                                .child(Icon::Log.glyph(theme.accent))
+                                .child(Icon::Log.glyph(theme.ink))
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -5783,6 +5795,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_who_moved_the_focus(window, cx);
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);
         self.settle_library(window, cx);
@@ -5793,6 +5806,16 @@ impl Render for Studio {
 }
 
 impl Studio {
+    /// The focus outline belongs to the keyboard. What a press reached keeps
+    /// none, also when a key comes after it.
+    fn note_who_moved_the_focus(&mut self, window: &Window, cx: &App) {
+        let now = window.focused(cx);
+        if now != self.focus_seen.0 {
+            self.focus_seen = (now, !window.last_input_was_keyboard());
+        }
+        crate::style::focus_came_from_pointer(self.focus_seen.1);
+    }
+
     /// Another screen lies in front of the workbench.
     fn is_covered(&self) -> bool {
         self.home.is_some()

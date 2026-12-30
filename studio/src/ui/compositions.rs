@@ -114,7 +114,7 @@ impl Parts<'_> {
         };
         // An unavailable mark keeps its shape and loses its weight.
         let on = if self.state.available() {
-            t.ink
+            t.accent
         } else {
             t.muted
         };

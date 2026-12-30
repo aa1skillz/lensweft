@@ -224,7 +224,7 @@ impl Studio {
                     .mr_2()
                     .child(
                         if expand { Icon::Down } else { Icon::Right }
-                            .glyph(theme.accent)
+                            .glyph(theme.ink)
                             .size(px(14.)),
                     )
                     .on_click(cx.listener(move |s, _, w, c| {
@@ -286,7 +286,7 @@ impl Studio {
             .mx_3()
             .px_2()
             .text_size(px(metrics::CAPTION))
-            .child(Icon::Canvas.glyph(theme.accent).size(px(14.)))
+            .child(Icon::Canvas.glyph(theme.ink).size(px(14.)))
             .child(label)
             .on_click(cx.listener(move |s, _, w, c| {
                 s.show_scope_in_designer(&shown, w, c);

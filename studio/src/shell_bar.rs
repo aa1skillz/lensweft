@@ -245,7 +245,7 @@ impl Studio {
                 .w(px(room))
                 .bottom(px(shell.layout.chrome.status as f32
                     + reserve
-                    + shell.canvas_bar()
+                    + shell.control_edges().1
                     + NOTICE_INSET))
                 .flex()
                 .justify_center()
@@ -340,7 +340,7 @@ impl Studio {
                 .rounded_full()
                 .when(dirty, |dot| {
                     dot.debug_selector(|| "active-document-dirty".into())
-                        .bg(rgb(theme.accent))
+                        .bg(rgb(theme.ink))
                 })
         };
         let tip_label = label.clone();

@@ -1459,7 +1459,7 @@ impl Studio {
             .aria_keyshortcuts(shortcut)
             .tooltip(tip(theme, &format!("{title} · {shortcut}")))
             .px_2()
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.button_edge))
             .hover(move |d| d.bg(rgb(theme.hover)))
             .capture_any_mouse_down(|event, w, _| {
                 if event.button == gpui::MouseButton::Left {
@@ -2313,7 +2313,7 @@ impl Studio {
             .aria_keyshortcuts("Control+Shift+F")
             .tooltip(tip(theme, &format!("{title} · Ctrl+Shift+F")))
             .px_2()
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.button_edge))
             .hover(move |d| d.bg(rgb(theme.hover)))
             .capture_any_mouse_down(|event, w, _| {
                 if event.button == gpui::MouseButton::Left {
@@ -2882,7 +2882,7 @@ impl Studio {
                     .tooltip(tip(theme, &format!("{label} · Alt+←")))
             })
             .aria_label(label)
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.button_edge))
             .px_4()
             .hover(move |d| d.bg(rgb(theme.hover)))
             .child(back)
@@ -3403,7 +3403,7 @@ impl Studio {
                                             }
                                         })
                                         .px_2()
-                                        .border_color(rgb(theme.control_outline))
+                                        .border_color(rgb(theme.button_edge))
                                         .hover(move |d| d.bg(rgb(theme.hover)))
                                         .child(self.locale.label(TEMPLATE_DETAILS_SHORT))
                                         .on_click(cx.listener(move |s, _, w, c| {
@@ -3424,7 +3424,7 @@ impl Studio {
                                             "Alt+Home / Alt+End: kết quả đầu / cuối",
                                         )))))
                                         .px_2()
-                                        .border_color(rgb(theme.control_outline))
+                                        .border_color(rgb(theme.button_edge))
                                         .hover(move |d| d.bg(rgb(theme.hover)))
                                         .child(
                                             self.locale.label(Msg::Source(
@@ -3869,7 +3869,7 @@ impl Studio {
                                 .aria_keyshortcuts("Alt+E")
                                 .tooltip(tip(theme, &hint))
                                 .px_3()
-                                .border_color(rgb(theme.control_outline))
+                                .border_color(rgb(theme.button_edge))
                                 .hover(move |d| d.bg(rgb(theme.hover)))
                                 .capture_any_mouse_down(|event, w, _| {
                                     if event.button == gpui::MouseButton::Left {
@@ -3896,7 +3896,7 @@ impl Studio {
                                 .aria_keyshortcuts("Alt+S")
                                 .tooltip(tip(theme, &hint))
                                 .px_3()
-                                .border_color(rgb(theme.control_outline))
+                                .border_color(rgb(theme.button_edge))
                                 .hover(move |d| d.bg(rgb(theme.hover)))
                                 .capture_any_mouse_down(|event, w, _| {
                                     if event.button == gpui::MouseButton::Left {
@@ -3927,7 +3927,7 @@ impl Studio {
                                 .aria_keyshortcuts("Alt+S")
                                 .tooltip(tip(theme, &format!("{title} · Alt+S")))
                                 .px_3()
-                                .border_color(rgb(theme.control_outline))
+                                .border_color(rgb(theme.button_edge))
                                 .hover(move |d| d.bg(rgb(theme.hover)))
                                 .capture_any_mouse_down(|event, w, _| {
                                     if event.button == gpui::MouseButton::Left {
@@ -3955,7 +3955,7 @@ impl Studio {
                                 .aria_keyshortcuts("Control+Shift+O")
                                 .tooltip(tip(theme, &hint))
                                 .px_3()
-                                .border_color(rgb(theme.control_outline))
+                                .border_color(rgb(theme.button_edge))
                                 .hover(move |d| d.bg(rgb(theme.hover)))
                                 .capture_any_mouse_down(|event, w, _| {
                                     if event.button == gpui::MouseButton::Left {
@@ -3985,7 +3985,7 @@ impl Studio {
                             .debug_selector(|| "workspace-close".into())
                             .track_focus(&state.controls[last])
                             .aria_label(close)
-                            .border_color(rgb(theme.control_outline))
+                            .border_color(rgb(theme.button_edge))
                             .px_4()
                             .hover(move |d| d.bg(rgb(theme.hover)))
                             .child(close)

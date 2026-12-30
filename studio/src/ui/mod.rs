@@ -146,7 +146,7 @@ fn project_studio_kit_theme(dark: bool, palette: Theme, cx: &mut App) {
         colors.foreground = rgb(palette.ink).into();
         colors.border = rgb(palette.border).into();
         colors.ring = rgb(palette.focus).into();
-        colors.primary = rgb(palette.accent).into();
+        colors.primary = rgb(palette.ink).into();
         colors.primary_foreground = rgb(palette.accent_on).into();
         colors.table = rgb(palette.canvas).into();
         colors.table_head = rgb(palette.panel).into();

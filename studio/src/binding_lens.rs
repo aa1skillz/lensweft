@@ -2555,7 +2555,7 @@ impl Studio {
                     .items_start()
                     .min_w_0()
                     .gap_2()
-                    .child(Icon::Variable.glyph(theme.accent))
+                    .child(Icon::Variable.glyph(theme.ink))
                     .child(
                         div()
                             .flex_1()
@@ -3077,7 +3077,7 @@ impl Studio {
                         )
                     })
                     .when(!passive_find, |row| {
-                        row.child(Icon::Right.glyph(theme.accent))
+                        row.child(Icon::Right.glyph(theme.ink))
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.activate_binding_lens_row(i, &painted, w, c);
                             }))

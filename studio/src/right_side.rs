@@ -67,17 +67,14 @@ impl Studio {
         });
     }
 
-    pub(super) fn dock_title(&self, title: Msg, id: &'static str) -> impl IntoElement {
-        let words = self.locale.label(title);
+    /// The tabs show what is open. Someone who listens gets it as a heading.
+    pub(super) fn dock_heading(&self, title: Msg) -> impl IntoElement {
         div()
-            .id(id)
-            .debug_selector(move || id.into())
+            .id("dock-heading")
             .role(Role::Heading)
             .aria_level(2)
-            .aria_label(words)
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(words)
+            .aria_label(self.locale.label(title))
+            .size(px(0.))
     }
 }
 
