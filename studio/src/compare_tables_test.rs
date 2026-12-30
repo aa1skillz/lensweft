@@ -695,3 +695,14 @@ fn compare_tables_run_names_the_table_and_key_that_stopped_it(app: &mut TestAppC
     assert!(!says(cx, "Unpaid has more than one row"));
     assert!(cx.debug_bounds("run-results-show-step").is_some());
 }
+
+#[test]
+fn compare_tables_shows_where_each_value_of_a_repeated_key_ends() {
+    let shown = |parts: &[&str]| {
+        let parts: Vec<_> = parts.iter().map(|part| part.to_string()).collect();
+        run_results::quoted_key(&parts)
+    };
+    assert_eq!(shown(&["0002"]), "“0002”");
+    assert_eq!(shown(&["A, B", "C"]), "“A, B” + “C”");
+    assert_eq!(shown(&["A", "B, C"]), "“A” + “B, C”");
+}

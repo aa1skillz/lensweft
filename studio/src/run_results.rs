@@ -608,14 +608,24 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
     }
 }
 
+/// The values of a key in quotes, each its own: “A, B” + “C” is another key
+/// than “A” + “B, C”.
+pub(super) fn quoted_key(parts: &[String]) -> String {
+    let quoted: Vec<_> = parts
+        .iter()
+        .map(|part| format!("“{}”", readable(part)))
+        .collect();
+    quoted.join(" + ")
+}
+
 /// Why a comparison stopped, with the row to look for.
 pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> String {
     match locale {
         Locale::En => format!(
-            "{table} has more than one row with key “{key}”. Correct the file, or open the step and add another match column."
+            "{table} has more than one row with key {key}. Correct the file, or open the step and add another match column."
         ),
         Locale::Vi => format!(
-            "{table} có nhiều dòng với khóa “{key}”. Hãy sửa tệp, hoặc mở bước này và thêm cột ghép."
+            "{table} có nhiều dòng với khóa {key}. Hãy sửa tệp, hoặc mở bước này và thêm cột ghép."
         ),
     }
 }

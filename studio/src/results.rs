@@ -675,8 +675,7 @@ fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<
     let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
         return None;
     };
-    let key: Vec<_> = key.iter().map(|part| run_results::readable(part)).collect();
-    Some((names(draft).remove(table)?, key.join(", ")))
+    Some((names(draft).remove(table)?, run_results::quoted_key(key)))
 }
 
 impl Studio {

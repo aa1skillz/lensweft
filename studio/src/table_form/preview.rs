@@ -1421,16 +1421,12 @@ impl Studio {
             Ending::NotReached => (none(NOT_REACHED), None),
             Ending::Duplicate(right, key) => {
                 let side = usize::from(right);
-                let key = key
-                    .iter()
-                    .map(|part| run_results::readable(part))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let key = run_results::quoted_key(&key);
                 let Kind::Join(join) = &form.kind else { return };
                 let table = run_results::readable(&join.sides[side].name);
                 let reason = match locale {
-                    Locale::En => format!("{table} has more than one row with key “{key}”."),
-                    Locale::Vi => format!("{table} có nhiều hàng với khóa “{key}”."),
+                    Locale::En => format!("{table} has more than one row with key {key}."),
+                    Locale::Vi => format!("{table} có nhiều hàng với khóa {key}."),
                 };
                 let next = locale.label(Msg::Source(
                     "Add another match column or make the key unique in this table.",
