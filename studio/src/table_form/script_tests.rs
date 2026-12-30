@@ -557,3 +557,25 @@ fn code_and_access_note_fit_beside_settings(app: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn form_switch_javascript_dirty_discard_goes_to_the_pressed_step(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, Locale::En);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    code(&studio, cx, "return { result: 'changed' };");
+    let focus = form(&studio, cx, |f, c| f.script().unwrap().editor_focus(c));
+    click(cx, "node-trim");
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    click(cx, "table-form-keep");
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    form(&studio, cx, |f, c| {
+        assert_eq!(
+            f.script().unwrap().code().text(c),
+            "return { result: 'changed' };"
+        );
+    });
+    click(cx, "node-trim");
+    click(cx, "table-form-discard");
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}

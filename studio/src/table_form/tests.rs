@@ -517,7 +517,7 @@ fn a_filter_of_version_1_opens_in_the_form_and_is_saved_as_version_2(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_form_stays_in_the_window_and_only_its_buttons_close_it(cx: &mut TestAppContext) {
+fn the_form_stays_in_the_window_and_keeps_edits_until_decided(cx: &mut TestAppContext) {
     let (studio, cx) = fixture(cx, Locale::En);
     open(cx);
     for _ in 0..4 {
@@ -554,8 +554,11 @@ fn the_form_stays_in_the_window_and_only_its_buttons_close_it(cx: &mut TestAppCo
         cx.debug_bounds("table-form").is_some(),
         "a press beside it keeps the work"
     );
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
     cx.simulate_keystrokes("escape");
     settle(cx);
+    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    click(cx, "cancel-insert");
     assert!(cx.debug_bounds("table-form").is_none());
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
