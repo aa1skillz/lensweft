@@ -62,8 +62,11 @@ jobs:
       - name: Clippy all workspace targets
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       # Ordinary CI runs the complementary Oracle harness in its own job.
-      - run: cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
+      - name: Test the workspace
         if: ${{ !inputs.v2_split_tests }}
+        run: |
+          $env:LENSWEFT_TEST_PYTHON = python -I -c "import sys; print(sys.executable)"
+          cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
       - name: Build Journal release
         run: cargo build --locked --release -p lensweft-journal
       - name: Smoke-test and hash the Windows x64 executable

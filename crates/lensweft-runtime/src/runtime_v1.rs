@@ -12,6 +12,14 @@ mod formula;
 mod join_text;
 mod list_text;
 mod preview;
+mod python;
+pub use lensweft_script::python::{VIRTUAL_ENV_EN, VIRTUAL_ENV_VI};
+#[cfg(windows)]
+pub use python::PinnedPython;
+pub use python::{
+    python_needs, run_with_python, ConfirmedPython, PythonDispatch, PythonFailure, PythonHost,
+    PythonInterpreter, PythonLimits, PythonNeed, PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
+};
 mod regex_sample;
 mod script;
 mod set_scalar;
@@ -55,7 +63,8 @@ pub use reads::{
     FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey, TableHeader,
 };
 pub use registry::{
-    is_supported, is_supported_control, needs_host, needs_person, needs_script, needs_web,
+    is_supported, is_supported_control, needs_host, needs_person, needs_python, needs_script,
+    needs_web,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -68,8 +77,8 @@ pub use table::{
     SUMMARY_EXAMPLES,
 };
 pub use web::{
-    web_needs, WebClaim, WebHost, WebNeed, WebProblem, WebRead, WebRefusal, DEFAULT_WEB_SECONDS,
-    MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
+    web_needs, ConfirmedWeb, WebClaim, WebGet, WebHost, WebNeed, WebProblem, WebRead, WebRefusal,
+    DEFAULT_WEB_SECONDS, MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
 };
 
 const MAX_NODES: usize = 256;
@@ -659,6 +668,7 @@ struct Budget<'a> {
     person: Option<&'a dyn Person>,
     web: Option<&'a dyn WebHost>,
     script: Option<&'a ScriptRunner>,
+    python: Option<&'a python::Session<'a>>,
     stepper: Option<&'a dyn Stepper>,
     /// The calls around the step that runs, from the outside.
     calls: Vec<Id>,
@@ -1000,14 +1010,24 @@ impl<'a> Planner<'a, '_> {
             match node {
                 Node::Control { id, kind } => plan.push(Step::Control { id, kind: *kind }),
                 Node::Action { id, action } => {
-                    let admitted = Operation::admit(
-                        action,
-                        &self.variables,
-                        self.columns,
-                        self.today,
-                        self.person,
-                        self.script,
-                    );
+                    let admitted = if needs_python(action.id(), action.version())
+                        && self.budget.python.is_some()
+                    {
+                        let Action::Catalog(step) = action else {
+                            return Err(Failure::InvalidBinding);
+                        };
+                        script::ScriptStep::admit(step, lensweft_editor::script::PYTHON_STEP)
+                            .map(Operation::Script)
+                    } else {
+                        Operation::admit(
+                            action,
+                            &self.variables,
+                            self.columns,
+                            self.today,
+                            self.person,
+                            self.script,
+                        )
+                    };
                     let operation = match admitted {
                         Ok(operation) => operation,
                         Err(failure) => {
@@ -1958,20 +1978,31 @@ fn ungranted(
 fn unconfirmed(
     steps: &[Step<'_>],
     run: &RunKey,
-    web: Option<&dyn WebHost>,
+    budget: &Budget<'_>,
     calls: &mut Vec<Id>,
-) -> Result<(), (Id, WebRefusal)> {
+) -> Result<(), (Id, Failure)> {
     for step in steps {
         match step {
             Step::Action {
                 id,
                 operation: Operation::Web(step),
-            } => web
-                .ok_or(WebRefusal::NotConfirmed)
-                .and_then(|web| web.grants(run, step.claim(calls, id)))
-                .map_err(|refusal| ((*id).clone(), refusal))?,
+            } => {
+                let check = || budget.check().map_err(|error| ((*id).clone(), error));
+                check()?;
+                let grant = budget.web.ok_or(WebRefusal::NotConfirmed).and_then(|web| {
+                    web.grants(
+                        run,
+                        step.claim(calls, id, budget.deadline, &|| {
+                            budget.control.check().is_err()
+                        }),
+                    )
+                });
+                // Stop and expiry take precedence even when the host refuses.
+                check()?;
+                grant.map_err(|reason| ((*id).clone(), WebProblem::Refused(reason).into()))?;
+            }
             Step::Control { .. } | Step::Action { .. } => {}
-            Step::ForEach { body, .. } => unconfirmed(body, run, web, calls)?,
+            Step::ForEach { body, .. } => unconfirmed(body, run, budget, calls)?,
             Step::If {
                 then_steps: one,
                 else_steps: other,
@@ -1982,12 +2013,12 @@ fn unconfirmed(
                 catch_steps: other,
                 ..
             } => {
-                unconfirmed(one, run, web, calls)?;
-                unconfirmed(other, run, web, calls)?;
+                unconfirmed(one, run, budget, calls)?;
+                unconfirmed(other, run, budget, calls)?;
             }
             Step::Call { id, body, .. } => {
                 calls.push((*id).clone());
-                unconfirmed(body, run, web, calls)?;
+                unconfirmed(body, run, budget, calls)?;
                 calls.pop();
             }
         }
@@ -2118,6 +2149,7 @@ pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<
         person: None,
         web: None,
         script: None,
+        python: None,
         stepper: None,
         calls: Vec::new(),
     };
@@ -2444,6 +2476,16 @@ fn run_inner(
     sink: Option<&dyn Fn(StepUpdate)>,
     extent: &mut Extent<'_>,
 ) -> RunReport {
+    run_session(request, host, sink, extent, None)
+}
+
+fn run_session(
+    request: Request<'_>,
+    host: Host<'_>,
+    sink: Option<&dyn Fn(StepUpdate)>,
+    extent: &mut Extent<'_>,
+    python: Option<&python::Session<'_>>,
+) -> RunReport {
     let (waits, until) = match extent {
         Extent::Whole { waits } => (*waits, None),
         Extent::UpTo(until, _) => (true, Some(*until)),
@@ -2498,6 +2540,7 @@ fn run_inner(
             person: host.person,
             web: host.web,
             script: host.script,
+            python,
             stepper: host.stepper,
             calls: Vec::new(),
         };
@@ -2530,15 +2573,18 @@ fn run_inner(
             revision_hash: request.revision_hash,
             generation: request.generation,
         };
+        if let Some(session) = python {
+            session.check(&run, document, &mut report.rejected_node)?;
+        }
         let refused = ungranted(&plan, &run, request.inputs, host.files, &mut Vec::new())?;
         if let Some((node, path)) = refused {
             report.rejected_node = Some(node);
             report.refused_file = path;
             return Err(Failure::File(ReadError::Denied));
         }
-        if let Err((node, refusal)) = unconfirmed(&plan, &run, host.web, &mut Vec::new()) {
+        if let Err((node, error)) = unconfirmed(&plan, &run, &budget, &mut Vec::new()) {
             report.rejected_node = Some(node);
-            return Err(WebProblem::Refused(refusal).into());
+            return Err(error);
         }
         let shown = until.map_or_else(Vec::new, |until| last_outputs(&plan, until));
         // A run up to a step shows that step, and not what is unread only because
@@ -2776,6 +2822,7 @@ mod tests {
             person: None,
             web: None,
             script: None,
+            python: None,
             stepper: None,
             calls: Vec::new(),
         };
@@ -2912,6 +2959,7 @@ mod tests {
             person: None,
             web: None,
             script: None,
+            python: None,
             stepper: None,
             calls: Vec::new(),
         };
