@@ -1,7 +1,7 @@
 //! Create the base interpreter inside the Job. Only the three pipe ends are inherited.
 use super::{
     host::{LaunchWindow, POLL, WORKER},
-    Runner, StartupError, Uncertain,
+    RunError, Runner, StartupError, Uncertain,
 };
 use crate::Problem;
 use std::{
@@ -25,9 +25,12 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ID_INFO,
+        FileIdInfo, FindClose, FindFirstFileW, GetFileInformationByHandleEx,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ID_INFO, WIN32_FIND_DATAW,
     },
-    System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
+    System::{
+        JobObjects::*, Pipes::CreatePipe, SystemServices::IO_REPARSE_TAG_APPEXECLINK, Threading::*,
+    },
 };
 
 pub(super) struct Process {
@@ -114,35 +117,75 @@ fn allowed(path: &Path) -> bool {
     let mut parts = path.components();
     matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
         && matches!(parts.next(), Some(Component::RootDir))
-        && parts.all(
-            |part| matches!(part,Component::Normal(n) if !n.as_encoded_bytes().contains(&b':')),
-        )
-        && path
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"))
+        && parts.all(|part| {
+            matches!(part, Component::Normal(n) if !n.as_encoded_bytes().iter().any(|&b| {
+                matches!(b, 0 | b':' | b'*' | b'?' | b'"')
+            }))
+        })
 }
 
-/// Require a direct x64 CPython executable. The Windows Python launcher and
-/// venv redirectors do not import Py_Main, even when renamed to python.exe.
-/// This identifies the layout of a trusted install, not its authenticity.
-pub fn check_base(path: &Path) -> Result<(), StartupError> {
+fn app_execution_alias(path: &Path) -> bool {
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut info = WIN32_FIND_DATAW::default();
+    // SAFETY: the validated literal path is NUL-terminated and the output
+    // buffer is writable. A successful search transfers exactly one handle.
+    unsafe {
+        let search = FindFirstFileW(name.as_ptr(), &mut info);
+        if search == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        FindClose(search);
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && info.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK
+    }
+}
+
+/// Require a direct x64 CPython executable and return the DLL that supplies
+/// Py_Main. This identifies the layout of a trusted install.
+pub fn check_base(path: &Path) -> Result<String, StartupError> {
     use object::{read::pe::PeFile64, Architecture, Object};
     use std::{fs, io::Read, os::windows::fs::MetadataExt};
-    use StartupError::Unverified;
+    use StartupError::{Shortcut, Unverified};
 
     if !allowed(path) {
         return Err(Unverified);
     }
-    // Store execution aliases are reparse points. Do not follow one to
-    // inspect the image or its configuration.
+    let name = path.file_name().ok_or(Unverified)?;
+    if [
+        "py.exe",
+        "pyw.exe",
+        "python3.exe",
+        "pymanager.exe",
+        "pymanagerw.exe",
+    ]
+    .iter()
+    .any(|alias| name.eq_ignore_ascii_case(alias))
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+    {
+        return Err(Shortcut);
+    }
+    if !name.eq_ignore_ascii_case("python.exe") {
+        return Err(Unverified);
+    }
     let plain = |p: &Path| {
         fs::symlink_metadata(p)
             .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
     };
-    if !path.ancestors().all(plain) {
+    if !path.ancestors().skip(1).all(plain) {
         return Err(Unverified);
     }
-    super::check_site(path)?;
+    // A venv may point to a plain executable by a symbolic link.
+    super::check_venv(path)?;
+    if !plain(path) {
+        return Err(if app_execution_alias(path) {
+            Shortcut
+        } else {
+            Unverified
+        });
+    }
+    super::check_pth(path)?;
     const MAX_IMAGE: usize = 4 * 1024 * 1024;
     let mut bytes = Vec::new();
     File::open(path)
@@ -159,21 +202,26 @@ pub fn check_base(path: &Path) -> Result<(), StartupError> {
     }
     for entry in image.imports().map_err(|_| Unverified)? {
         let entry = entry.map_err(|_| Unverified)?;
-        if entry.name().into_name() == Some(b"Py_Main".as_slice()) {
-            let library = std::str::from_utf8(entry.library()).map_err(|_| Unverified)?;
-            let name = library.to_ascii_lowercase();
-            if name.starts_with("python3")
-                && name.ends_with(".dll")
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
-                && plain(&path.with_file_name(library))
-            {
-                return Ok(());
-            }
+        if entry.name().into_name() != Some(b"Py_Main".as_slice()) {
+            continue;
         }
+        let library = std::str::from_utf8(entry.library()).map_err(|_| Unverified)?;
+        let name = library.to_ascii_lowercase();
+        if !name.starts_with("python3")
+            || !name.ends_with(".dll")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+            || !fs::symlink_metadata(path.with_file_name(library)).is_ok_and(|m| {
+                m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            })
+        {
+            return Err(Unverified);
+        }
+        return Ok(library.to_owned());
     }
-    Err(Unverified)
+    // The base executable imports Py_Main. Forwarders do not.
+    Err(Shortcut)
 }
 
 // The runtime holds a deny-write/delete handle and guards every ancestor.
@@ -284,8 +332,7 @@ impl Process {
         runner: &Runner,
         deadline: Instant,
         stop: &impl Fn() -> bool,
-        diagnostics: &mut Vec<String>,
-    ) -> Result<Result<Started, Problem>, Uncertain> {
+    ) -> Result<Result<Started, Problem>, RunError> {
         // Even a drive-letter path can block in a filesystem filter. Bound
         // outstanding starts and never give the launcher authority to resume.
         let path = &runner.program;
@@ -341,19 +388,6 @@ impl Process {
                         Ok(Err(
                             reason @ (StartFailure::Installation(_) | StartFailure::Refused),
                         )) => {
-                            // A configuration change can also be detected while
-                            // the verified child is still suspended.
-                            if let StartFailure::Installation(error) = reason {
-                                match error {
-                                    StartupError::VirtualEnvironment => {
-                                        diagnostics.push(super::VIRTUAL_ENV_EN.into());
-                                        diagnostics.push(super::VIRTUAL_ENV_VI.into());
-                                    }
-                                    StartupError::Unverified => diagnostics.push(
-                                        "Cannot verify the base Python installation. Check python.exe and its ._pth files.".into()
-                                    ),
-                                }
-                            }
                             super::host::supervise(
                                 Instant::now() + Duration::from_secs(2),
                                 || {
@@ -361,11 +395,16 @@ impl Process {
                                     empty(&job)
                                 },
                             )?;
-                            Ok(Err(Problem::CannotStart))
+                            let error = if let StartFailure::Installation(error) = reason {
+                                error
+                            } else {
+                                StartupError::Unverified
+                            };
+                            Err(RunError::Refused(error))
                         }
                         _ => {
                             terminate(&job);
-                            Err(Uncertain)
+                            Err(RunError::Uncertain)
                         }
                     };
                 }
@@ -377,13 +416,13 @@ impl Process {
         let cleanup = stop_launcher(&job, &task, end);
         if !signaled(&task) {
             super::host::retain(task)?;
-            return Err(Uncertain);
+            return Err(RunError::Uncertain);
         }
         task.join().map_err(|_| Uncertain)?;
         cleanup?;
         // A late membership failure can leave a process outside the Job.
         if matches!(rx.try_recv(), Ok(Err(StartFailure::Unverified))) {
-            return Err(Uncertain);
+            return Err(RunError::Uncertain);
         }
         Ok(Err(reason?))
     }
@@ -401,14 +440,6 @@ impl Process {
         window: &LaunchWindow,
     ) -> Result<Self, StartFailure> {
         let mut exe: Vec<_> = path.as_os_str().encode_wide().collect();
-        if exe.contains(&0)
-            || exe.contains(&34)
-            || !path
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"))
-        {
-            return Err(StartFailure::Refused);
-        }
         check_base(path).map_err(StartFailure::Installation)?;
         let mut cmd = vec![34];
         cmd.extend_from_slice(&exe);
@@ -690,7 +721,7 @@ mod tests {
             r"C:\dir:stream\python.exe",
             r"C:\..\python.exe",
             "python.exe",
-            r"C:\Python\py.exe",
+            r"C:\Python\py*.exe",
         ] {
             assert!(!allowed(Path::new(p)));
         }

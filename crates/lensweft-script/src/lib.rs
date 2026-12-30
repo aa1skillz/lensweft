@@ -121,6 +121,8 @@ pub enum Problem {
     TooLong(String),
     /// A whole number that JavaScript cannot hold exactly.
     InexactNumber(String),
+    /// Studio's portable integer boundary, independent of Python integer precision.
+    PythonInexactNumber(String),
     /// Text with half of a character, such as an emoji that was cut in two.
     HalfCharacter,
     /// The rows of this result have a column without a name, or with a name that

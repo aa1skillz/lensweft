@@ -37,6 +37,16 @@ Delta to the list above: merged as [PR #212](https://github.com/aa1skillz/lenswe
 - **Refused by design**: a non-empty `timezone` or `locale` on Date parse and Date format, because the Catalog defines no vocabulary for them.
 - **NOT TESTED**: interactive Windows 11, screen readers, IME, DPI and Office. G2 and D100 are unchanged.
 
+## Shell, comparison, Python and web reads (2026-12-31)
+
+Delta to the lists above: merged as [PR #318](https://github.com/aa1skillz/lensweft/pull/318) and [PR #319](https://github.com/aa1skillz/lensweft/pull/319), extended by the pull request that carries this text.
+
+- **Studio shell** (#318): new title bar, panels and canvas controls, a full table view, and per-row comparison data for Compare tables results.
+- **Engine for Python and web reads** (#319): a bounded Python run with a pinned base interpreter (virtual environments are refused), and HTTP GET over https to a server the user confirmed, on Windows. Neither can start without a confirmation bound to that one run.
+- **Python step in Studio** (this pull request): form, choice of interpreter on this computer, consent before each run with the warning that the code has the user's rights, Stop, output, errors and an Uncertain end that is never shown as success. Trying a single Python step or running up to it is not available yet. Web reads have no Studio form yet.
+- **Holds**: the Owner lifted the holds on [PR #274](https://github.com/aa1skillz/lensweft/pull/274) (Python) and [PR #280](https://github.com/aa1skillz/lensweft/pull/280) (web GET) on 2026-12-30, with these conditions: independent review and green Windows CI before merge, GET only, and consent for each Python run. Writes or sends to other systems and live browser use stay held.
+- **Evidence**: hosted Linux and hosted Windows Server CI on the merged heads. **NOT TESTED**: the Python step and web reads on interactive Windows 11.
+
 ## Open gates and holds
 
 - G2 (native reliability) and G3 (full Studio) are **open**. No gate is certified by CI or by this documentation work.

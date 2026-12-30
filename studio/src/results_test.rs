@@ -1488,6 +1488,8 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
                     .map(|(at, output)| (output, table(at + 1, 2)))
                     .collect(),
             },
+            python: None,
+            unsaved: false,
             stopped: false,
             sent_inputs: Vec::new(),
             took: Duration::from_millis(40),

@@ -563,6 +563,20 @@ impl Studio {
             }
             return page;
         };
+        let page = page.when(results.unsaved, |page| {
+            let words = locale.label(python_run::UNSAVED);
+            page.child(
+                div()
+                    .id("results-unsaved")
+                    .role(Role::Status)
+                    .aria_label(words)
+                    .flex_none()
+                    .px_3()
+                    .whitespace_normal()
+                    .text_color(rgb(theme.warning))
+                    .child(words),
+            )
+        });
         let body = match results.page {
             Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
@@ -1216,7 +1230,10 @@ impl Studio {
             }
         });
         let script = report.script_problem.as_ref();
-        let script = script.map(|problem| crate::script::words(problem, locale));
+        let script = results
+            .python
+            .and_then(|outcome| outcome.detail(script, locale))
+            .or_else(|| script.map(|problem| crate::script::words(problem, locale)));
         let repeated = results.repeated_key.as_ref();
         let repeated =
             repeated.map(|(table, key)| run_results::repeated_key_words(table, key, locale));

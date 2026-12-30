@@ -689,3 +689,37 @@ fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppCont
         wait_for(test, "run-results-status");
     }
 }
+
+#[gpui::test]
+fn leaving_without_python_still_records_stopped(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = open_setup(
+        app,
+        trims(1, Input::Text("test".into())),
+        Locale::En,
+        (1440., 900.),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(crate::run_log::Keeper::open(dir.path().into()));
+    studio.update(test, |s, _| {
+        s.run_log = Some(log.clone());
+        s.in_memory
+            .as_ref()
+            .unwrap()
+            .hold_terminal_delivery
+            .set(true);
+    });
+    click_on(test, "runtime-v1-submit");
+    test.simulate_keystrokes("shift-f5");
+    test.run_until_parked();
+    test.simulate_keystrokes("escape");
+    test.run_until_parked();
+    assert!(log.flush(Duration::from_secs(3)));
+    assert!(
+        matches!(log.snapshot().runs.as_slice(), [run] if run.end == crate::run_log::End::Stopped && run.pending.is_none())
+    );
+}

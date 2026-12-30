@@ -150,6 +150,8 @@ fn comparison_facts_are_only_exposed_on_the_results_page(app: &mut gpui::TestApp
                     revision: [0; 32],
                 },
                 report,
+                python: None,
+                unsaved: false,
                 stopped: false,
                 sent_inputs: Vec::new(),
                 took: Duration::ZERO,
