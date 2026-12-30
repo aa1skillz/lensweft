@@ -418,6 +418,23 @@ pub struct CompareSummary {
     pub only_left: usize,
     pub only_right: usize,
     pub changed: Vec<u16>,
+    /// One for each compared column with cells that could not be read, in the
+    /// order of the pairs, the first table before the second.
+    pub unread: Vec<UnreadCells>,
+}
+
+/// Compared cells that are not such a number or date. Only cells of rows with
+/// a partner are compared, and an empty cell is not counted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnreadCells {
+    /// Which of the two tables: 0 or 1.
+    pub side: usize,
+    pub column: String,
+    pub compare: CellCompare,
+    pub count: u64,
+    /// The first of them, shortened to 100 characters. For display only, never
+    /// included in events or logs.
+    pub example: String,
 }
 
 /// What a step tells about its work besides its results.

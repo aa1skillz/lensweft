@@ -68,6 +68,15 @@ pub fn check_selected(
     inspect(held, &check)
 }
 
+/// Inspect a bounded prefix of a file already held by the trusted picker.
+pub fn check_held(
+    held: &SelectedFile,
+    control: &WaitControl,
+    deadline: Deadline,
+) -> Result<CsvPreview, ReadError> {
+    inspect(held.share()?, &|| check_budget(control, deadline))
+}
+
 fn inspect(held: SelectedFile, check: &Check<'_>) -> Result<CsvPreview, ReadError> {
     let pinned = held.capture_prefix(SAMPLE_BYTES, check)?;
     let complete = pinned.source_len == pinned.bytes.len();

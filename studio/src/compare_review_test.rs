@@ -268,10 +268,13 @@ fn run_with(
                 click(cx, browse);
                 select_comparison_file(cx, files[at]);
             }
-            None => click(cx, confirm),
+            // A file chosen in its form is ready without a second question.
+            None if cx.debug_bounds(confirm).is_some() => click(cx, confirm),
+            None => {}
         }
         comparison_pause(cx);
     }
+    wait_for_ready_files(studio, cx, 2);
     click(cx, "runtime-v1-submit");
     wait_until(cx, "the run ends", |cx| {
         studio.read_with(cx, |s, _| s.in_memory.is_none())
@@ -726,6 +729,201 @@ fn review_files_without_rows(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("run-export-save").is_none());
 }
 
+/// What the closed lists of the window say.
+fn chosen(cx: &mut VisualTestContext) -> Vec<String> {
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let tree: Wire = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    nodes
+        .filter_map(|node| node["aria"]["value"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What the form says about cells that it could not read.
+fn told(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut words = heard(cx);
+    words.retain(|one| one.contains("cannot be read") || one.starts_with("Such a cell"));
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// How many compared amounts could not be read, where, and one of them. The
+/// answer is the same as without the note.
+#[gpui::test]
+fn finding_unreadable_amounts_are_not_told(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = blank(app);
+    let texts = ["id,amount\n1,\"1,000\"\n2,5\n", "id,amount\n1,1000\n2,5\n"];
+    compare_texts(&studio, cx, dir.path(), texts);
+    presses::press(cx, "pair-1-options");
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 2);
+    counted(cx, [1, 1, 0, 0], ["One", "Two"]);
+    let how = "Such a cell never equals a number or date. Change how the column is read, or correct the file.";
+    assert_eq!(
+        told(cx),
+        [
+            "1 cell of amount in One cannot be read as number, 1234.5. Example: “1,000”.",
+            how
+        ]
+    );
+    assert!(hears(cx, "cannot be read as number, 1234.5"));
+    // The right way to read the first table leaves nothing to tell.
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 3);
+    counted(cx, [2, 0, 0, 0], ["One", "Two"]);
+    assert!(told(cx).is_empty());
+}
+
+/// Many unread columns do not push the rows out of view.
+#[gpui::test]
+fn many_unread_columns_are_summed_up(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = blank(app);
+    let texts = [
+        "id,a,b,c\n1,x,\"x\ny\",x\n2,y,1,1\n",
+        "id,a,b,c\n1,z,z,z\n2,2,1,1\n",
+    ];
+    compare_texts(&studio, cx, dir.path(), texts);
+    for pair in 1..=3 {
+        presses::press(cx, format!("pair-{pair}-options").leak());
+        presses::choose(&studio, cx, Open::Pair(pair, PairPart::Reading(0)), 2);
+    }
+    counted(cx, [0, 2, 0, 0], ["One", "Two"]);
+    assert_eq!(
+        told(cx),
+        [
+            "1 cell of a in Two cannot be read as number, 1234.5. Example: “z”.",
+            "1 cell of b in One cannot be read as number, 1234.5. Example: “x y”.",
+            "2 cells of a in One cannot be read as number, 1234.5. Example: “x”.",
+            "3 more columns have cells that cannot be read.",
+            "Such a cell never equals a number or date. Change how the column is read, or correct the file.",
+        ]
+    );
+}
+
+/// The end of "as number, 1.234,5" says which number it is. The two fields
+/// share the width of the form, and a value that needs more takes a new line.
+#[gpui::test]
+fn the_chosen_format_is_not_cut(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = blank(app);
+    compare_texts(&studio, cx, dir.path(), COMPARE_INVOICES);
+    presses::press(cx, "pair-1-options");
+    let bounds = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap();
+    let line = bounds(cx, "pair-1-left-reading").size.height;
+    let ways = [
+        "as number, 1234.5",
+        "as number, 1,234.5",
+        "as number, 1234,5",
+        "as number, 1.234,5",
+        "as date, 2026-12-31",
+        "as date, 31/12/2026",
+        "as date, 12/31/2026",
+    ];
+    for (way, words) in ways.into_iter().enumerate() {
+        presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), way + 2);
+        assert!(chosen(cx).iter().any(|one| one == words));
+        let [left, right] =
+            ["pair-1-left-reading", "pair-1-right-reading"].map(|name| bounds(cx, name));
+        assert_eq!(left.left(), bounds(cx, "pair-1-left").left());
+        assert_eq!(right.right(), bounds(cx, "pair-1-remove").right());
+        // The box of the text itself, without padding and arrow.
+        let room = left.size.width - px(2. * metrics::SPACE_12 + 16. + 8. + 2.);
+        let wide = cx.update(|window, _| {
+            let run = gpui::TextRun {
+                len: words.len(),
+                font: crate::style::interface_font(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(words.into(), px(metrics::BODY), &[run], None);
+            shaped.width > room
+        });
+        assert!(!wide || left.size.height > line, "{words} is cut");
+    }
+}
+
+/// Each column has its heading above its three names, and the names of the
+/// status have one of their own.
+#[gpui::test]
+fn names_in_the_result_have_a_heading_for_each_column(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = blank(app);
+    let texts = [
+        "id,Số tiền,Ngày,Tổng\n1,2,3,4\n",
+        "id,Số tiền,Ngày,Tổng\n1,2,3,4\n",
+    ];
+    compare_texts(&studio, cx, dir.path(), texts);
+    presses::choose(&studio, cx, Open::Pair(3, PairPart::Column(1)), 1);
+    click(cx, "compare-names");
+    let headings = [
+        "compare-name-heading-0",
+        "compare-name-heading-1",
+        "compare-name-heading-2",
+        "compare-name-heading-3",
+    ];
+    let words = heard(cx);
+    for name in ["Ngày", "Tổng = Số tiền", "Status of each row"] {
+        assert!(words.iter().any(|one| one == name), "{name}: {words:#?}");
+    }
+    let tops = headings.map(|name| cx.debug_bounds(name).unwrap().top());
+    assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
+    assert!(cx.debug_bounds("compare-name-heading-4").is_none());
+}
+
+/// A lost column keeps its old name in view, and the note names the table
+/// whose columns were not read from a file.
+#[gpui::test]
+fn a_lost_column_keeps_its_name_in_view(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = blank(app);
+    compare_texts(&studio, cx, dir.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    let saved = dir.path().join("lost.lwflow");
+    save_as(cx, &saved);
+    open_saved(cx, &saved);
+    let renamed = COMPARE_INVOICES[0].replace("amount_minor", "amount");
+    let renamed = write(dir.path(), "renamed.csv", renamed);
+    select_step(cx, "#3");
+    click(cx, "saved-table-edit");
+    assert!(hears(
+        cx,
+        "These column names come from this workflow, not from a file opened now."
+    ));
+    keys(cx, "escape");
+    select_step(cx, "#1");
+    give_read_file(cx, &renamed, "30000");
+    click(cx, "table-form-apply");
+    wait_until(cx, "the file is read", |cx| {
+        !studio.read_with(cx, |s, _| s.reads_file_columns())
+    });
+    select_step(cx, "#3");
+    click(cx, "saved-table-edit");
+    wait_for_comparison(cx, "Choose a column that is still in the table");
+    assert!(
+        chosen(cx)
+            .iter()
+            .any(|one| one == "amount_minor, not in this table")
+    );
+    assert!(hears(
+        cx,
+        "The column names of Two come from this workflow, not from a file opened now."
+    ));
+    click(cx, "compare-names");
+    assert!(
+        heard(cx)
+            .iter()
+            .any(|one| one == "amount_minor, not in this table = amount_minor")
+    );
+}
+
 // The tests below fail at 059f0738. Each one is a finding of the review.
 
 /// Check is the place to find this before a run, and the form knows it.
@@ -810,20 +1008,6 @@ fn finding_a_blank_column_name_ends_in_no_matching_actions(app: &mut TestAppCont
 #[gpui::test]
 fn finding_a_very_long_column_name_ends_in_no_matching_actions(app: &mut TestAppContext) {
     offered_after(app, &format!("id,{},amount", "n".repeat(513)));
-}
-
-/// The form tells how many match cells it could not read, and says nothing
-/// about the compared ones.
-#[gpui::test]
-fn finding_unreadable_amounts_are_not_told(app: &mut TestAppContext) {
-    let dir = folder();
-    let (studio, cx) = blank(app);
-    let texts = ["id,amount\n1,\"1,000\"\n2,5\n", "id,amount\n1,1000\n2,5\n"];
-    compare_texts(&studio, cx, dir.path(), texts);
-    presses::press(cx, "pair-1-options");
-    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 2);
-    counted(cx, [1, 1, 0, 0], ["One", "Two"]);
-    assert!(hears(cx, "unreadable") || hears(cx, "cannot be read"));
 }
 
 /// The user unfolded the other results, and runs the same workflow again.

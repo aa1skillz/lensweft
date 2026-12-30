@@ -62,7 +62,7 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
             open_form(&studio, cx, true);
             let submit = edit_of(kind).submit;
             for name in lost {
-                let told = format!("{}: {name}", locale.label(MISSING));
+                let told = format!("{name}, {}", locale.label(MISSING));
                 assert!(says(cx, &told), "{kind}: {told}");
             }
             if has_rows_beside(kind) {
@@ -166,7 +166,7 @@ fn a_step_after_two_branches_shows_its_saved_column(app: &mut TestAppContext) {
     let (studio, cx) = reopen(app, &file, (Locale::En, false));
     resize(cx, (1440., 900.));
     open_form(&studio, cx, true);
-    let missing = format!("{}: Item", Locale::En.label(MISSING));
+    let missing = format!("Item, {}", Locale::En.label(MISSING));
     assert!(!says(cx, &missing), "the workflow itself names Item");
 }
 
@@ -521,7 +521,7 @@ fn a_name_that_acceptance_leaves_out_is_told_and_can_be_added(app: &mut TestAppC
     assert!(says(cx, "The table can have more columns."));
     click(cx, "schema-apply");
     keys(cx, "escape");
-    let missing = format!("{}: Item", Locale::En.label(MISSING));
+    let missing = format!("Item, {}", Locale::En.label(MISSING));
     open_form(&studio, cx, true);
     assert!(says(cx, &missing), "the field says which one");
     assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));

@@ -252,6 +252,32 @@ mod run_files_journey {
         questions::read_first(cx);
     }
 
+    fn wait_for_ready_files(studio: &Entity<Studio>, cx: &mut VisualTestContext, count: usize) {
+        for _ in 0..200 {
+            if studio.read_with(cx, |s, _| {
+                s.in_memory
+                    .as_ref()
+                    .is_some_and(|panel| panel.files.names().len() == count)
+            }) {
+                return;
+            }
+            comparison_pause(cx);
+        }
+        panic!("expected {count} ready files");
+    }
+
+    fn run_is_focused(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|w, c| {
+            studio
+                .read(c)
+                .in_memory
+                .as_ref()
+                .unwrap()
+                .launch
+                .is_focused(w)
+        })
+    }
+
     #[gpui::test]
     fn read_filter_sort_group_runs_on_a_file_chosen_once(app: &mut TestAppContext) {
         let folder = folder();
@@ -820,14 +846,15 @@ mod run_files_journey {
             assert!(!String::from_utf8_lossy(&applied).contains("1,50"));
 
             setup(cx);
-            if keyboard {
-                keys(cx, "enter");
-            } else {
-                click(cx, "run-file-confirm-0");
-            }
+            wait_for_ready_files(&studio, cx, 1);
             let ready = locale.label(Msg::Source("Ready:", "Sẵn sàng:"));
-            assert!(says(cx, ready), "the run independently confirms the checked file");
+            assert!(says(cx, ready) && run_is_focused(&studio, cx));
+            assert!(cx.debug_bounds("run-file-confirm-0").is_none());
             if keyboard {
+                keys(cx, "shift-tab");
+                assert!(!run_is_focused(&studio, cx));
+                keys(cx, "tab");
+                assert!(run_is_focused(&studio, cx));
                 keys(cx, "enter");
             } else {
                 click(cx, "runtime-v1-submit");
@@ -856,6 +883,190 @@ mod run_files_journey {
                 let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
                 assert_eq!(table.rows()[0].cells(), ["Old", "1"]);
             });
+        }
+    }
+
+    #[gpui::test]
+    fn csv_dialog_names_its_tables_and_the_files_actually_chosen(app: &mut TestAppContext) {
+        app.update(gpui_component::init);
+        let directory = folder();
+        let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+        resize(cx, (1440., 900.));
+        compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+        wait_for_comparison(
+            cx,
+            "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger",
+        );
+        click(cx, "table-form-apply");
+        setup(cx);
+        wait_for_ready_files(&studio, cx, 2);
+        assert!(run_is_focused(&studio, cx));
+        assert!(says(cx, "unpaid.csv · Table: Unpaid"));
+        assert!(says(cx, "ledger.csv · Table: Ledger"));
+        assert!(says(cx, "Check the files, then press Run."));
+        assert!(says(cx, "Choose another file…"));
+
+        let replacement = directory.path().join("revised-ledger.csv");
+        std::fs::write(&replacement, COMPARE_INVOICES[1]).unwrap();
+        keys(cx, "shift-tab enter");
+        select_comparison_file(cx, &replacement);
+        for _ in 0..200 {
+            if says(cx, "revised-ledger.csv · Table: Ledger") {
+                break;
+            }
+            comparison_pause(cx);
+        }
+        assert!(says(cx, "revised-ledger.csv · Table: Ledger"));
+        assert!(!says(cx, "\"ledger.csv · Table: Ledger\""));
+        assert!(run_is_focused(&studio, cx));
+        keys(cx, "enter");
+        assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+    }
+
+    #[gpui::test]
+    fn csv_dialog_keeps_choices_with_the_exact_step_and_open_workflow(app: &mut TestAppContext) {
+        let directory = folder();
+        let chosen = directory.path().join("chosen.csv");
+        std::fs::write(&chosen, b"Item,Amount\nTea,1357\n").unwrap();
+        let wire = flow(
+            json!([table("First", "output"), table("Second", "output")]),
+            json!([
+                read_step("read-first", literal(&chosen), "First"),
+                read_step("read-second", literal(&chosen), "Second"),
+            ]),
+        );
+        let (studio, cx) = mount(app, &wire, Locale::En, false);
+        keys(cx, "alt-3 home");
+        give_read_file(cx, &chosen, "1357");
+        click(cx, "table-form-apply");
+        setup(cx);
+        wait_for_ready_files(&studio, cx, 1);
+        assert!(cx.debug_bounds("run-file-confirm-0").is_none());
+        assert!(cx.debug_bounds("run-file-confirm-1").is_some());
+        assert!(says(cx, "Not chosen yet"));
+        assert!(!run_is_focused(&studio, cx));
+        keys(cx, "escape ctrl-s");
+        let saved = directory.path().join("first.lwflow");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        for _ in 0..200 {
+            if saved.is_file() {
+                break;
+            }
+            comparison_pause(cx);
+        }
+        let mut another: Wire = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        another["workflow_id"] = json!("another-workflow");
+        let other = directory.path().join("other.lwflow");
+        std::fs::write(&other, serde_json::to_vec(&another).unwrap()).unwrap();
+
+        for path in [&saved, &other] {
+            keys(cx, "ctrl-o");
+            select_comparison_file(cx, path);
+            comparison_pause(cx);
+            setup(cx);
+            assert!(says(cx, "Not chosen yet"));
+            assert!(!says(cx, "Ready:"));
+            assert!(!run_is_focused(&studio, cx));
+            keys(cx, "escape");
+            if path == &saved {
+                // Leave this workflow with a choice again before opening the other one.
+                keys(cx, "alt-3 home");
+                give_read_file(cx, &chosen, "1357");
+                click(cx, "table-form-apply");
+                setup(cx);
+                wait_for_ready_files(&studio, cx, 1);
+                keys(cx, "escape ctrl-s");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn csv_dialog_asks_again_after_the_path_or_file_identity_changes(app: &mut TestAppContext) {
+        let directory = folder();
+        let chosen = directory.path().join("chosen.csv");
+        let changed = directory.path().join("different.csv");
+        std::fs::write(&chosen, b"Item,Amount\nTea,1357\n").unwrap();
+        std::fs::write(&changed, b"Item,Amount\nInk,2468\n").unwrap();
+        let wire = flow(
+            json!([table("Rows", "output")]),
+            json!([read_step("read", literal(&chosen), "Rows")]),
+        );
+        let (studio, cx) = mount(app, &wire, Locale::Vi, false);
+        keys(cx, "alt-3 home");
+        give_read_file(cx, &chosen, "1357");
+        click(cx, "table-form-apply");
+        setup(cx);
+        wait_for_ready_files(&studio, cx, 1);
+        assert!(says(cx, "chosen.csv · Bảng: Rows"));
+        keys(cx, "escape");
+
+        // Replace at the same path while the workflow remembers the selection.
+        std::fs::rename(&chosen, directory.path().join("previous.csv")).unwrap();
+        std::fs::write(&chosen, b"Item,Amount\nTea,9753\n").unwrap();
+        setup(cx);
+        wait_for_comparison(cx, "Chưa chọn");
+        assert!(!run_is_focused(&studio, cx));
+        keys(cx, "escape");
+
+        give_read_file(cx, &chosen, "9753");
+        click(cx, "table-form-apply");
+        setup(cx);
+        wait_for_ready_files(&studio, cx, 1);
+        keys(cx, "escape");
+        click(cx, "saved-read-edit");
+        keys(cx, "ctrl-a");
+        cx.simulate_input(changed.to_str().unwrap());
+        settle(cx);
+        click(cx, "table-form-apply");
+        setup(cx);
+        assert!(says(cx, "different.csv · Bảng: Rows") && says(cx, "Chưa chọn"));
+        assert!(!run_is_focused(&studio, cx));
+    }
+
+    #[gpui::test]
+    fn csv_dialog_asks_again_if_a_file_is_overwritten_replaced_removed_or_recreated(
+        app: &mut TestAppContext,
+    ) {
+        use std::{fs, path::Path};
+
+        const ORIGINAL: &[u8] = b"Item,Amount\nTea,1357\n";
+        const REPLACEMENT: &[u8] = b"Item,Amount\nInk,2468\n";
+        let overwrite = |path: &Path| fs::write(path, REPLACEMENT).unwrap();
+        let rename_over = |path: &Path| {
+            let replacement = path.with_extension("tmp");
+            fs::write(&replacement, REPLACEMENT).unwrap();
+            fs::rename(replacement, path).unwrap();
+        };
+        let recreate = |path: &Path| {
+            fs::remove_file(path).unwrap();
+            fs::write(path, REPLACEMENT).unwrap();
+        };
+        let remove = |path: &Path| fs::remove_file(path).unwrap();
+        let changes: [fn(&Path); 4] = [overwrite, rename_over, recreate, remove];
+        for change in changes {
+            let directory = folder();
+            let chosen = directory.path().join("chosen.csv");
+            fs::write(&chosen, ORIGINAL).unwrap();
+            let wire = flow(
+                json!([table("Rows", "output")]),
+                json!([read_step("read", literal(&chosen), "Rows")]),
+            );
+            let (studio, cx) = mount(app, &wire, Locale::En, false);
+            keys(cx, "alt-3 home");
+            give_read_file(cx, &chosen, "1357");
+            click(cx, "table-form-apply");
+            setup(cx);
+            wait_for_ready_files(&studio, cx, 1);
+            assert!(run_is_focused(&studio, cx));
+            keys(cx, "escape");
+
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            change(&chosen);
+            setup(cx);
+            wait_for_comparison(cx, "Not chosen yet");
+            assert!(says(cx, "Use this file") && !says(cx, "Ready:"));
+            assert!(!run_is_focused(&studio, cx));
         }
     }
 
