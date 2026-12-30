@@ -34,8 +34,8 @@ mod python_trial;
 use python_trial::ScriptStage;
 
 pub(super) const PYTHON_STATUS: Msg = Msg::Source(
-    "Python runs from the workflow’s Run command.",
-    "Để chạy Python, hãy dùng lệnh Chạy của quy trình.",
+    "Python requires confirmation before each run.",
+    "Bạn cần xác nhận trước mỗi lần chạy Python.",
 );
 /// The name in the code of the first result of a new step.
 const FIRST_RESULT: &str = "result";

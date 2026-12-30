@@ -424,6 +424,21 @@ impl Preview {
         self.stop.clone()
     }
 
+    // A Python process may still have made changes. Only its report can
+    // distinguish a verified stop from an uncertain outcome.
+    pub(super) fn request_trial_stop(&mut self, locale: Locale) {
+        self.stop.stop();
+        self.since = None;
+        self.state = State::None(
+            locale
+                .label(Msg::Source(
+                    "Waiting for Python to stop.",
+                    "Đang chờ Python dừng.",
+                ))
+                .into(),
+        );
+    }
+
     /// The user does not want to wait.
     pub(super) fn halt(&mut self) {
         self.stop.stop();

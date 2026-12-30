@@ -810,3 +810,37 @@ fn python_history_write_failure_warns_without_blocking_dispatch(app: &mut TestAp
         )
     });
 }
+
+#[gpui::test]
+fn python_try_refuses_a_changed_interpreter_before_dispatch(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Success);
+    open_trial(&studio, test, &host);
+    studio.update(test, |s, _| {
+        s.python_choice.selected.as_mut().unwrap().file_id = [9; 24]
+    });
+    test.simulate_keystrokes("tab enter");
+    draw(test);
+    assert!(host.started.lock().unwrap().is_empty());
+    test.update(|w, _| {
+        assert!(
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains(Locale::En.label(python_run::CHANGED))
+        )
+    });
+}
+
+#[gpui::test]
+fn python_try_stop_reaches_the_bound_host(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Stop);
+    open_trial(&studio, test, &host);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    press(test, "table-form-rows-stop");
+    wait_for(test, |test| {
+        test.debug_bounds("table-form-stopped").is_some()
+    });
+    assert_eq!(host.started.lock().unwrap().len(), 1);
+}
