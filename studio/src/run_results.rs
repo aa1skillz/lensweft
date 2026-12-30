@@ -685,6 +685,7 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
         Failure::File(error) => return Some(file_message(error, locale)),
         Failure::OverLimit(excess) => return Some(excess_message(excess, locale)),
+        Failure::Web(problem) => return Some(super::web_run::problem(problem, locale)),
         Failure::NoScripts => label(
             locale,
             "This computer did not let Studio start its JavaScript part. Restart Studio, then run again.",

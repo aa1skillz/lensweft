@@ -654,8 +654,7 @@ fn a_problem_inside_a_subflow_leads_to_the_step_that_calls_it() {
     assert!(found[0].stops() && !found[0].holds());
 }
 
-/// Studio cannot ask the user for an address yet, so no run takes such a step,
-/// wherever it is.
+/// Check reports HTTP steps when the platform cannot run them.
 #[test]
 fn a_step_that_reads_from_the_web_stops_a_run() {
     let get = |id: &str, to: &str| {
@@ -675,7 +674,9 @@ fn a_step_that_reads_from_the_web_stops_a_run() {
     else {
         panic!("an editable workflow")
     };
-    let found = look(&Draft::new(flow), &[]);
+    let draft = Draft::new(flow);
+    assert!(look_with_web(&draft, &[], true).is_empty());
+    let found = look_with_web(&draft, &[], false);
     let found: Vec<_> = { found.iter() }
         .map(|one| (one.step.as_ref().unwrap().as_str(), one.inside, one.stops()))
         .collect();

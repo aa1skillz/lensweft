@@ -17,9 +17,9 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-/// On Python runs the provisional row survives both a lost worker and a lost
+/// The provisional row survives both a lost worker and a lost
 /// window. A report dropped on its way to the UI still settles that same row.
-pub(super) struct PythonRecord {
+pub(super) struct ProvisionalRecord {
     receipt: Receipt,
     saved: std::sync::mpsc::Receiver<bool>,
     pub(super) unsaved: bool,
@@ -27,7 +27,7 @@ pub(super) struct PythonRecord {
     clock: Instant,
 }
 
-impl PythonRecord {
+impl ProvisionalRecord {
     pub(super) fn before_dispatch(&mut self) {
         self.unsaved = !self
             .saved
@@ -45,7 +45,7 @@ impl PythonRecord {
     }
 }
 
-impl Drop for PythonRecord {
+impl Drop for ProvisionalRecord {
     fn drop(&mut self) {
         if let Some(run) = self.run.take() {
             self.receipt.settle(run);
@@ -242,7 +242,7 @@ impl Entry {
         self
     }
 
-    pub(super) fn begin_python(&mut self) -> Option<PythonRecord> {
+    pub(super) fn begin_uncertain(&mut self, error: Error) -> Option<ProvisionalRecord> {
         let log = self.log.take()?;
         let run = Run {
             pending: None,
@@ -250,15 +250,15 @@ impl Entry {
             started: self.started,
             duration: Default::default(),
             end: End::Failed,
-            error: Some(Error::PythonUncertain),
+            error: Some(error),
             files: self.files.clone(),
             step: None,
             stop_id: None,
             rows_read: None,
             rows_made: None,
         };
-        let (receipt, saved) = log.begin_python(run.clone());
-        Some(PythonRecord {
+        let (receipt, saved) = log.begin_provisional(run.clone());
+        Some(ProvisionalRecord {
             receipt,
             saved,
             unsaved: false,
@@ -267,7 +267,7 @@ impl Entry {
         })
     }
 
-    pub(super) fn accept(&mut self, mut record: PythonRecord) {
+    pub(super) fn accept(&mut self, mut record: ProvisionalRecord) {
         record.run = None;
         self.receipt = Some(record.receipt.clone());
     }

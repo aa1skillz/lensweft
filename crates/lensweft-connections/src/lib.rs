@@ -12,7 +12,7 @@ mod secret;
 mod windows;
 
 pub use host::Host;
-pub use secret::{MemoryStore, Secret, SecretStore, StoreError, MAX_SECRET_BYTES};
+pub use secret::{ConnectionStore, MemoryStore, Secret, SecretStore, StoreError, MAX_SECRET_BYTES};
 #[cfg(windows)]
 pub use windows::WindowsStore;
 
@@ -59,6 +59,33 @@ pub struct Connection {
     id: ConnectionId,
     host: Host,
     method: Method,
+    // Store metadata only. Never part of a workflow or derived from the secret.
+    version: Option<uuid::Uuid>,
+}
+
+/// Display metadata for a credential managed by Studio.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavedConnection {
+    connection: Connection,
+    name: String,
+}
+
+impl SavedConnection {
+    pub fn new(connection: Connection, name: String) -> Option<Self> {
+        let name = name.trim();
+        (!name.is_empty() && name.len() <= MAX_NAME_BYTES && !has_control(name)).then(|| Self {
+            connection,
+            name: name.into(),
+        })
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// Why a secret is not sent.
@@ -94,7 +121,23 @@ impl Connection {
             }
             Method::Header { name } => is_own_header(name),
         };
-        sound.then_some(Self { id, host, method })
+        sound.then_some(Self {
+            id,
+            host,
+            method,
+            version: None,
+        })
+    }
+
+    pub fn versioned(&self) -> bool {
+        self.version.is_some()
+    }
+
+    fn renewed(&self) -> Self {
+        Self {
+            version: Some(uuid::Uuid::new_v4()),
+            ..self.clone()
+        }
     }
 
     pub fn id(&self) -> &ConnectionId {
@@ -119,6 +162,39 @@ impl Connection {
             Method::BasicKey => format!("{host} key"),
             Method::Header { name } => format!("{host} header {}", name.to_ascii_lowercase()),
         }
+    }
+
+    #[cfg(any(windows, test))]
+    fn stored_binding(&self) -> String {
+        format!(
+            "@v1:{} {}",
+            self.version.expect("versioned write"),
+            self.binding()
+        )
+    }
+
+    #[cfg(any(windows, test))]
+    fn from_binding(id: ConnectionId, binding: &str) -> Option<Self> {
+        let (version, binding) = match binding.strip_prefix("@v1:") {
+            Some(versioned) => {
+                let (version, rest) = versioned.split_once(' ')?;
+                (Some(uuid::Uuid::try_parse(version).ok()?), rest)
+            }
+            None => (None, binding),
+        };
+        let (host, method) = binding.split_once(' ')?;
+        let method = match method {
+            "bearer" => Method::Bearer,
+            "key" => Method::BasicKey,
+            _ => match method.split_once(' ')? {
+                ("basic", user) => Method::Basic { user: user.into() },
+                ("header", name) => Method::Header { name: name.into() },
+                _ => return None,
+            },
+        };
+        let mut connection = Connection::new(id, Host::read(host)?, method)?;
+        connection.version = version;
+        Some(connection)
     }
 
     /// The header for a request to `address`, which has to be the very host of this
@@ -159,8 +235,8 @@ impl Connection {
     /// Replace every credential length, even when this masks ordinary words.
     /// Pass decoded UTF-8 before exposing text to a workflow. Matches literal
     /// and JSON- or URL-escaped text, including mixed escapes for ASCII. Also
-    /// matches standard Base64 of the secret and standard or URL-safe Basic
-    /// payloads with or without padding.
+    /// matches standard or URL-safe Base64 of the secret and Basic payloads
+    /// with or without padding.
     /// JSON nested inside JSON text, HTML escapes, repeated URL escaping and
     /// text decoded with the wrong charset are outside this masking contract.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
@@ -183,16 +259,15 @@ impl Connection {
             Method::Bearer | Method::Header { .. } => None,
         };
         let basic = coded.as_ref().map(|pair| base64(pair.as_bytes()));
-        let basic_url = coded.as_ref().map(|pair| {
-            base64_with(
-                pair.as_bytes(),
-                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
-            )
-        });
+        let basic_url = coded.as_ref().map(|pair| base64_url(pair.as_bytes()));
         let encoded = base64(secret.as_bytes());
+        let encoded_url = base64_url(secret.as_bytes());
         let mut forms: Vec<&str> = [
             Some(secret),
             Some(encoded.as_str()),
+            Some(encoded.trim_end_matches('=')),
+            Some(encoded_url.as_str()),
+            Some(encoded_url.trim_end_matches('=')),
             basic.as_deref().map(String::as_str),
             basic.as_deref().map(|text| text.trim_end_matches('=')),
             basic_url.as_deref().map(String::as_str),
@@ -202,7 +277,7 @@ impl Connection {
         .flatten()
         .collect();
         // Where one form is the start of the other, the longer one goes.
-        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         forms.dedup();
         let found = |rest: &[u8]| {
             forms.iter().find_map(|form| {
@@ -339,6 +414,13 @@ fn base64(bytes: &[u8]) -> Zeroizing<String> {
     base64_with(
         bytes,
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+    )
+}
+
+fn base64_url(bytes: &[u8]) -> Zeroizing<String> {
+    base64_with(
+        bytes,
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
     )
 }
 

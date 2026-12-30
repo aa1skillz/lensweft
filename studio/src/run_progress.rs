@@ -409,6 +409,19 @@ impl Studio {
                 s.running_key(&stops, event, w, c);
             }))
             .child(self.shell_bar(&shell, theme, c))
+            .when(active.web && !active.disconnected, |view| {
+                view.child(
+                    Parts::new(theme, Density::Compact)
+                        .caption(self.locale.label(web_run::STOP_NOTICE))
+                        .id("web-stop-notice")
+                        .debug_selector(|| "web-stop-notice".into())
+                        .flex_none()
+                        .px_4()
+                        .py_1()
+                        .text_right()
+                        .bg(rgb(theme.titlebar)),
+                )
+            })
             .child(
                 div()
                     .relative()

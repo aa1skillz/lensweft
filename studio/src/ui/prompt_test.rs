@@ -86,6 +86,7 @@ fn the_keyboard_starts_on_what_loses_nothing_and_stays_inside(cx: &mut TestAppCo
     // Save has the keyboard. Tab goes around the three answers.
     cx.simulate_keystrokes("tab tab");
     draw(cx);
+    arm_for_test(cx);
     cx.simulate_keystrokes("shift-tab shift-tab enter");
     draw(cx);
     assert_eq!(answer.get(), Some(2));
@@ -113,6 +114,29 @@ fn escape_and_a_press_answer_once(cx: &mut TestAppContext) {
     let drop = cx.debug_bounds("prompt-answer-1").unwrap();
     cx.simulate_click(drop.center(), Modifiers::default());
     draw(cx);
+    assert_eq!(answer.get(), None);
+    arm_for_test(cx);
+    cx.simulate_click(drop.center(), Modifiers::default());
+    draw(cx);
+    assert_eq!(answer.get(), Some(1));
+}
+
+#[gpui::test]
+fn continuing_requires_frames_and_time_but_cancel_is_immediate(cx: &mut TestAppContext) {
+    let buttons = [
+        PromptButton::cancel("Cancel"),
+        PromptButton::new("Continue"),
+    ];
+    let (answer, _, cx) = ask(cx, &buttons, (900., 600.));
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(answer.get(), None);
+    cx.executor().advance_clock(PRESENTATION_TIME);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(answer.get(), None, "time alone is insufficient");
+    cx.simulate_keystrokes("tab");
+    arm_for_test(cx);
+    cx.simulate_keystrokes("tab enter");
+    draw(cx);
     assert_eq!(answer.get(), Some(1));
 }
 
@@ -120,6 +144,7 @@ fn escape_and_a_press_answer_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_key_that_is_still_down_answers_nothing(cx: &mut TestAppContext) {
     let (answer, _, cx) = ask(cx, &leave(), (900., 600.));
+    arm_for_test(cx);
     for key in ["enter", "space"] {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
         cx.simulate_event(gpui::KeyDownEvent {

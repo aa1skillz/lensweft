@@ -389,7 +389,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 105]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 106]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -570,6 +570,11 @@ static ENTRIES: std::sync::LazyLock<[Entry; 105]> = std::sync::LazyLock::new(|| 
             binding_form: false,
             ..pure::version("data.join", lensweft_catalog::COMPARE_VERSION, Group::Data)
         },
+        pure::version(
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_GET_VERSION,
+            Group::Data,
+        ),
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
@@ -1434,7 +1439,29 @@ pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
     Some([path, record])
 }
 
+pub(crate) fn http_fields() -> &'static [Field] {
+    let entry = resolve(
+        lensweft_catalog::HTTP_REQUEST_ID,
+        Some(lensweft_catalog::HTTP_GET_VERSION),
+    )
+    .expect("HTTP GET descriptor");
+    let Kind::Action(action) = &entry.kind else {
+        unreachable!("HTTP GET is an action");
+    };
+    action.fields
+}
+
 pub fn binding_label(field: &Field) -> Option<Msg> {
+    if http_fields().iter().any(|one| std::ptr::eq(one, field)) {
+        return Some(match field.key {
+            "host" => Msg::Source("HTTPS server", "Máy chủ HTTPS"),
+            "path" => Msg::Source("Path and query", "Đường dẫn và truy vấn"),
+            "connection" => Msg::Source("Connection", "Kết nối"),
+            "timeout" => Msg::Source("Timeout (seconds)", "Thời gian chờ (giây)"),
+            "text" => Msg::Source("Response text", "Văn bản phản hồi"),
+            _ => return None,
+        });
+    }
     if let Some(label) = pure::label(field) {
         return Some(label);
     }
@@ -1892,6 +1919,14 @@ pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
 }
 
 impl Entry {
+    pub(crate) fn http_get(&self) -> bool {
+        (self.id, self.version)
+            == (
+                lensweft_catalog::HTTP_REQUEST_ID,
+                lensweft_catalog::HTTP_GET_VERSION,
+            )
+    }
+
     pub fn fields(&self) -> impl Iterator<Item = &'static Field> {
         let fields = match resolve(self.id, Some(self.version)).map(|e| &e.kind) {
             Ok(Kind::Action(action)) => action.fields,
@@ -2363,7 +2398,7 @@ impl Entry {
         if self.group == Group::Browser {
             return self.browser_insert();
         }
-        if self.has_script_form() || self.calculates_value() {
+        if self.has_script_form() || self.calculates_value() || self.http_get() {
             return true;
         }
         if self.typed_pure_form() {
@@ -3056,6 +3091,7 @@ mod tests {
             lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
             lensweft_catalog::SCRIPT_PYTHON_ID,
             "data.join",
+            lensweft_catalog::HTTP_REQUEST_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
@@ -3093,6 +3129,7 @@ mod tests {
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 SET_VARIABLE_ID if entry.version == 3 => 3,
                 "data.join" => lensweft_catalog::COMPARE_VERSION,
+                lensweft_catalog::HTTP_REQUEST_ID => lensweft_catalog::HTTP_GET_VERSION,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID => {
@@ -3293,6 +3330,13 @@ mod tests {
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
+                lensweft_catalog::HTTP_REQUEST_ID => &[
+                    Input("host"),
+                    Input("path"),
+                    Input("connection"),
+                    Input("timeout"),
+                    Output("text"),
+                ],
                 "data.join" => &[
                     Input("left"),
                     Input("right"),
@@ -3334,6 +3378,7 @@ mod tests {
                     "system.log"
                         | lensweft_catalog::SCRIPT_JAVASCRIPT_ID
                         | lensweft_catalog::SCRIPT_PYTHON_ID
+                        | lensweft_catalog::HTTP_REQUEST_ID
                         | "text.case"
                         | "text.length"
                         | "text.compare"

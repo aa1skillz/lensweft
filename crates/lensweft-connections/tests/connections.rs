@@ -338,3 +338,85 @@ fn basic_echoes_include_unpadded_and_url_safe_payloads() {
     let echoes = b"YTrwn7+/YQ YTrwn7-_YQ== YTrwn7-_YQ";
     assert_eq!(api.hide(&key, echoes.to_vec()), b"*** *** ***");
 }
+
+#[test]
+fn bearer_and_header_echoes_include_all_four_base64_forms() {
+    let key = secret("🿿");
+    let echoes = b"8J+/vw== 8J+/vw 8J-_vw== 8J-_vw";
+    for method in [
+        Method::Bearer,
+        Method::Header {
+            name: "X-Key".into(),
+        },
+    ] {
+        let api = connection("fixture.example.invalid", method);
+        assert_eq!(api.hide(&key, echoes.to_vec()), b"*** *** *** ***");
+    }
+}
+
+#[test]
+fn replacing_a_key_invalidates_the_reviewed_connection_even_with_the_same_value() {
+    let store = MemoryStore::default();
+    let saved = SavedConnection::new(
+        connection("one.example.invalid", Method::Bearer),
+        "Orders".into(),
+    )
+    .unwrap();
+    store.save(&saved, Some(&secret("fixture"))).unwrap();
+    let before = store.list().unwrap().pop().unwrap();
+    assert!(store.read(before.connection()).is_ok());
+    store.save(&before, Some(&secret("fixture"))).unwrap();
+    assert_eq!(
+        store.read(before.connection()).err(),
+        Some(StoreError::OtherConnection)
+    );
+    let after = store.list().unwrap().pop().unwrap();
+    assert!(store.read(after.connection()).is_ok());
+}
+
+#[test]
+fn stale_rename_cannot_rebind_another_servers_key() {
+    let store = MemoryStore::default();
+    let saved = SavedConnection::new(
+        connection("one.example.invalid", Method::Bearer),
+        "Orders".into(),
+    )
+    .unwrap();
+    store.save(&saved, Some(&secret("fixture"))).unwrap();
+    let before = store.list().unwrap().pop().unwrap();
+    let rename = SavedConnection::new(before.connection().clone(), "Renamed".into()).unwrap();
+    let other = connection("two.example.invalid", Method::Bearer);
+    store.write(&other, &secret("other-fixture")).unwrap();
+    assert_eq!(store.save(&rename, None), Err(StoreError::OtherConnection));
+    assert!(store.read(&other).is_ok());
+    assert!(store.read(before.connection()).is_err());
+}
+
+#[test]
+fn rename_keeps_the_version_but_stale_edits_are_refused() {
+    let store = MemoryStore::default();
+    let saved = SavedConnection::new(
+        connection("one.example.invalid", Method::Bearer),
+        "Orders".into(),
+    )
+    .unwrap();
+    store.save(&saved, Some(&secret("fixture"))).unwrap();
+    let before = store.list().unwrap().pop().unwrap();
+    let rename = SavedConnection::new(before.connection().clone(), "Renamed".into()).unwrap();
+    store.save(&rename, None).unwrap();
+    assert_eq!(
+        store.list().unwrap().as_slice(),
+        std::slice::from_ref(&rename)
+    );
+    assert!(store.read(before.connection()).is_ok());
+    store.save(&rename, Some(&secret("next"))).unwrap();
+    assert_eq!(store.save(&before, None), Err(StoreError::OtherConnection));
+    assert_eq!(
+        store.remove_saved(&before),
+        Err(StoreError::OtherConnection)
+    );
+    let after = store.list().unwrap().pop().unwrap();
+    assert_eq!(after.name(), "Renamed");
+    store.remove_saved(&after).unwrap();
+    assert!(store.list().unwrap().is_empty());
+}

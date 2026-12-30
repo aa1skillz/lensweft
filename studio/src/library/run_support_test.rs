@@ -88,7 +88,9 @@ fn listed(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (usize, usize)
             .iter()
             .filter(|entry| {
                 (runtime_v1::is_supported(entry.id, entry.version)
-                    && !runtime_v1::needs_person(entry.id, entry.version))
+                    && !runtime_v1::needs_person(entry.id, entry.version)
+                    && (cfg!(windows) || !runtime_v1::needs_web(entry.id, entry.version)))
+                    || (cfg!(windows) && runtime_v1::needs_python(entry.id, entry.version))
                     || runtime_v1::is_supported_control(entry.id)
                     || entry.id == crate::catalog::TRY_ID
             })

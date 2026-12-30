@@ -79,6 +79,8 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
+        let trial =
+            self.python_trial && form.script().is_some_and(|script| !script.is_javascript());
         let preview = &mut form.preview;
         let before = preview.pressed.replace(now);
         if before.is_some_and(|before| now.duration_since(before) < TWICE) {
@@ -86,7 +88,11 @@ impl Studio {
         }
         match preview.state {
             preview::State::Working => {
-                preview.halt();
+                if trial {
+                    preview.request_trial_stop(form.place.locale);
+                } else {
+                    preview.halt();
+                }
                 cx.notify();
             }
             preview::State::Stopped(_) if current && preview.script => {

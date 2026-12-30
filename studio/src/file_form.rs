@@ -441,6 +441,8 @@ mod saved_rename;
 mod saved_local_ui;
 #[path = "file_form/saved_request_input.rs"]
 mod saved_request_input;
+#[path = "file_form/web.rs"]
+mod web;
 
 fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
     if let Some(field) = log_message_field(entry) {
@@ -1034,6 +1036,16 @@ fn choose_file_destination(entry: &Entry, field: &Field) -> bool {
 }
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
+    if entry.http_get() {
+        return locale.label(if cfg!(windows) {
+            Msg::Source(
+                "GET over HTTPS · You review the requests before each run.",
+                "GET qua HTTPS · Bạn xem các yêu cầu trước mỗi lượt chạy.",
+            )
+        } else {
+            super::web_run::WINDOWS_ONLY
+        });
+    }
     if entry.browser_insert() {
         return locale.label(Msg::Source(
             "Offline editing · Browser actions cannot run in this version.",
@@ -1732,6 +1744,9 @@ struct NewLocal {
 }
 
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
+    if entry.http_get() && field.role == FieldRole::Output {
+        return Some(Scalar::Text);
+    }
     if field.role == FieldRole::Output
         && let Some(recipe) = lensweft_editor::recipe::find(entry.id, entry.version)
     {
@@ -1895,6 +1910,7 @@ struct Row {
     index: usize,
     focus: FocusHandle,
     new_local: Option<NewLocal>,
+    web_connection: Option<web::ConnectionField>,
 }
 
 impl Row {
@@ -1987,6 +2003,7 @@ impl Row {
             index,
             focus: cx.focus_handle().tab_stop(true),
             new_local: None,
+            web_connection: None,
         }
     }
 
@@ -2092,6 +2109,24 @@ impl Row {
     fn change(&self, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         let variable = self.selected().map(|(id, _)| id.clone());
         let key = self.field.key;
+        if let Some(web) = &self.web_connection {
+            return Ok(Change::Input {
+                key: key.into(),
+                value: web
+                    .selected(self.index)
+                    .map(|id| Input::Text(id.as_str().into())),
+            });
+        }
+        if web::field(self.field, "timeout")
+            && self
+                .literal()
+                .is_some_and(|input| input.read(cx).value().trim().is_empty())
+        {
+            return Ok(Change::Input {
+                key: key.into(),
+                value: None,
+            });
+        }
         if let Some(target) = &self.browser_target {
             return Ok(Change::Input {
                 key: key.into(),
@@ -3669,6 +3704,10 @@ impl BindingForm {
         }
         let mut controls = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
+            if let Some(web) = &row.web_connection {
+                controls.extend(web.controls(row));
+                continue;
+            }
             if let Some(target) = &row.browser_target {
                 controls.extend(target.controls(cx));
             }
@@ -3871,6 +3910,9 @@ impl BindingForm {
             inline.reset();
         }
         let stale = locale.label(Msg::FormStale);
+        if self.entry.http_get() {
+            return self.apply_http(draft, target, document_session, locale, window, cx);
+        }
         if self.entry.typed_pure_form() {
             if self
                 .inert_insert_pin
@@ -6379,6 +6421,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if entry.http_get() {
+            self.refresh_web_catalog(cx);
+        }
         let theme = self.theme();
         if matches!(mode, FormMode::Insert) && (entry.id, entry.version) == ("csv.read", 1) {
             let mut picker = self.picker.iter();
@@ -6909,7 +6954,8 @@ impl Studio {
         let browser_insert = matches!(layout, FormMode::Insert) && browser_form;
         let prior_text_insert =
             matches!(layout, FormMode::Insert) && prior_text_picker::action(entry);
-        let inert_insert_pin = (entry.typed_pure_form()
+        let inert_insert_pin = (entry.http_get()
+            || entry.typed_pure_form()
             || saved_all
             || prior_text_insert
             || prior_text_picker::read_text(entry)
@@ -7135,6 +7181,7 @@ impl Studio {
                 let collision = CollisionChoice::for_field(entry, layout, f);
                 let excel_row = ExcelSessionRow::for_field(entry, f);
                 let row_vars = if excel_row.is_some_and(|kind| kind != ExcelSessionRow::Table)
+                    || (entry.http_get() && matches!(f.key, "host" | "connection" | "timeout"))
                     || saved_rename_kind == Some(saved_rename::RowKind::Name)
                     || transfer_collision
                     || unzip_policy
@@ -7160,6 +7207,16 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if entry.http_get() {
+                    let settings = web::RowSettings {
+                        draft,
+                        slot: &picker.target.slot,
+                        vars,
+                        current,
+                        can_manage: cfg!(windows),
+                    };
+                    web::configure(&mut row, settings, &self.web_catalog.entries, cx);
+                }
                 if browser_form
                     && let lensweft_catalog::Choices::Known(options) = f.choices
                 {
@@ -8222,7 +8279,8 @@ impl Studio {
         }
         let saved_parse_json_all =
             form.saved_all() && parse_json_insert_fields(form.entry).is_some();
-        let pinned_insert_choice = saved_parse_json_all
+        let pinned_insert_choice = form.entry.http_get()
+            || saved_parse_json_all
             || form.entry.typed_pure_form()
             || prior_text_mode
             || prior_text_picker::read_text(form.entry)
@@ -9625,6 +9683,10 @@ impl Studio {
             "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
         )));
         for (i, row) in form.rows.iter().enumerate() {
+            if let Some(connection) = &row.web_connection {
+                body = body.child(self.web_connection_field(i, row, connection, theme, cx));
+                continue;
+            }
             let excel_row = ExcelSessionRow::for_field(form.entry, row.field);
             let parse_first_local = !form.editing()
                 && (form.entry.id, form.entry.version) == ("data.parse_json", 1)
@@ -11325,6 +11387,9 @@ impl Studio {
                 ))
             });
             let (value, relationship) = prior.unwrap_or_else(|| {
+                if entry.http_get() && web::field(field, "connection") {
+                    return (self.web_connection_summary(bindings), None);
+                }
                 if let Some(option) = CsvReadOption::exact(field) {
                     let value = bindings.inputs.get(field.key);
                     if !matches!(value, Some(Input::Variable(_))) {
@@ -11390,6 +11455,10 @@ impl Studio {
                     value_label.into_any_element()
                 };
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                if entry.http_get() {
+                    this.edit_all_at(entry, i, w, c);
+                    return;
+                }
                 this.open_property_field(
                     entry,
                     FormMode::Single(field),
