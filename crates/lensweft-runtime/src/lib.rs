@@ -22,6 +22,7 @@ pub mod run_control;
 pub mod runtime_v1;
 pub mod simulation;
 pub mod table_file;
+pub mod table_intake;
 pub mod terminal_history;
 #[allow(dead_code, reason = "quarantined lab host, no production caller")]
 pub(crate) mod text_run_session;
