@@ -171,6 +171,29 @@ fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Ve
     })
 }
 
+fn changed_cell_width(cx: &mut VisualTestContext, value: &str) -> Pixels {
+    cx.update(|window, _| {
+        let measure = |text: &str| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::Font {
+                    weight: FontWeight::SEMIBOLD,
+                    ..crate::style::interface_font()
+                },
+                color: rgb(0).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.to_owned().into(), px(metrics::BODY), &[run], None)
+                .width
+        };
+        measure(value) + measure("≠") + px(12.)
+    })
+}
+
 #[gpui::test]
 fn compare_tables_shows_every_digit_of_changed_amounts(app: &mut TestAppContext) {
     let directory = folder();
@@ -197,37 +220,43 @@ fn compare_tables_shows_every_digit_of_changed_amounts(app: &mut TestAppContext)
             ("compare-preview-cell-0-2", "2634811"),
         ] {
             let cell = cx.debug_bounds(selector).unwrap();
-            let needed = cx.update(|window, _| {
-                let measure = |text: &str| {
-                    let run = gpui::TextRun {
-                        len: text.len(),
-                        font: gpui::Font {
-                            weight: FontWeight::SEMIBOLD,
-                            ..crate::style::interface_font()
-                        },
-                        color: rgb(0).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    window
-                        .text_system()
-                        .shape_line(text.to_owned().into(), px(metrics::BODY), &[run], None)
-                        .width
-                };
-                measure(amount) + measure("≠") + px(12.)
-            });
             assert_eq!(grid.intersect(&cell), cell, "{amount} at {bounds:?}");
             assert!(
-                cell.size.width >= needed,
+                cell.size.width >= changed_cell_width(cx, amount),
                 "{amount} at {bounds:?}: {cell:?}"
             );
         }
     }
+    let grid = cx.debug_bounds("table-form-table").unwrap();
+    let cell = cx.debug_bounds("compare-preview-cell-0-1").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(cell.center().x, grid.top() + px(22.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(-48.), px(0.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    settle(cx);
+    let edge = cx
+        .debug_bounds("compare-preview-cell-0-1-edge")
+        .expect("partly visible amount has an ellipsis");
+    cx.simulate_mouse_move(edge.center(), None, Default::default());
+    settle(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    settle(cx);
+    assert!(cx.debug_bounds("studio-status-detail-tip").is_some());
+    let json = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let tree: Wire = serde_json::from_str(&json).unwrap();
+    assert!(
+        tree["nodes"].as_object().unwrap().values().any(|node| {
+            node["aria"]["role"] == "Tooltip" && node["aria"]["label"] == "2634810"
+        })
+    );
 }
 
 #[gpui::test]
-fn compare_tables_shows_the_first_shop_pair_and_marks_the_scroll_edge(app: &mut TestAppContext) {
+fn compare_tables_shows_the_first_shop_pair_at_compact_widths(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
@@ -244,26 +273,28 @@ fn compare_tables_shows_the_first_shop_pair_and_marks_the_scroll_edge(app: &mut 
         resize(cx, bounds);
         let grid = cx.debug_bounds("table-form-table").unwrap();
         let key = cx.debug_bounds("compare-preview-cell-0-0").unwrap();
-        for (selector, edge) in [
-            ("compare-preview-cell-0-1", "compare-preview-cell-0-1-edge"),
-            ("compare-preview-cell-0-2", "compare-preview-cell-0-2-edge"),
+        for (selector, edge, shop) in [
+            (
+                "compare-preview-cell-0-1",
+                "compare-preview-cell-0-1-edge",
+                "North Market Grocery",
+            ),
+            (
+                "compare-preview-cell-0-2",
+                "compare-preview-cell-0-2-edge",
+                "North Market Grocer",
+            ),
         ] {
             let cell = cx.debug_bounds(selector).unwrap();
             assert!(cell.left() >= key.right(), "{bounds:?}");
             assert_eq!(grid.intersect(&cell), cell, "{selector} at {bounds:?}");
             assert!(cx.debug_bounds(edge).is_none());
+            assert!(
+                cell.size.width >= changed_cell_width(cx, shop),
+                "{shop} at {bounds:?}"
+            );
         }
     }
-    let cell = cx.debug_bounds("compare-preview-cell-0-1").unwrap();
-    cx.simulate_event(gpui::ScrollEvent {
-        position: cell.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(-48.), px(0.))),
-        modifiers: Default::default(),
-        touch_phase: gpui::TouchPhase::Moved,
-        source: gpui::ScrollSource::Pointer,
-    });
-    settle(cx);
-    assert!(cx.debug_bounds("compare-preview-cell-0-1-edge").is_some());
 }
 
 #[gpui::test]

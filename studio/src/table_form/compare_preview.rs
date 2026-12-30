@@ -1,7 +1,7 @@
 //! The same table surface as other previews, with one mark on each changed cell.
 use super::*;
 use crate::ui::rows::{cell_text, cell_words, number_columns};
-use gpui::{AvailableSpace, Font, GlobalElementId, LayoutId, TextRun, relative};
+use gpui::{AvailableSpace, Font, TextRun};
 use gpui_component::{
     ActiveTheme, Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
@@ -13,10 +13,29 @@ const HEADER_HEIGHT: f32 = 44.;
 const PINNED_KEY_WIDTH: f32 = 132.;
 const MIN_ANSWER_WIDTH: f32 = 96.;
 const MAX_PINNED_ANSWER_WIDTH: f32 = 136.;
-const MAX_VALUE_WIDTH: f32 = 188.;
+const MAX_VALUE_WIDTH: f32 = 194.;
 const MAX_HEADING_WIDTH: f32 = 112.;
 const CELL_GAP: f32 = 4.;
 const CHANGED_PADDING: f32 = 4.;
+
+// Match the shared cell renderer's 6 px marks and 1 px gaps.
+fn space_marks_width(raw: &str) -> f32 {
+    let before = raw
+        .chars()
+        .take(4)
+        .take_while(|ch| ch.is_whitespace())
+        .count();
+    let after = if raw.trim().is_empty() {
+        0
+    } else {
+        raw.chars()
+            .rev()
+            .take(4)
+            .take_while(|ch| ch.is_whitespace())
+            .count()
+    };
+    (before + after) as f32 * 7.
+}
 
 fn text_width(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
     let run = TextRun {
@@ -49,6 +68,8 @@ pub(super) struct CompareGrid {
     last_width: f32,
     pinned_keys: usize,
     pinned_answer: bool,
+    change_mark: f32,
+    ellipsis: Pixels,
     theme: Theme,
 }
 
@@ -172,13 +193,21 @@ impl TableDelegate for CompareGrid {
             .w_full()
             .min_w_0()
             .when(!raw.is_empty(), |cell| {
-                cell.tooltip(commands::tip(self.theme, &cell_words(raw, self.locale)))
+                let table = Arc::clone(&self.table);
+                let theme = self.theme;
+                cell.hoverable_tooltip(move |window, cx| {
+                    let text = run_results::readable(&table.rows()[row].cells()[column]);
+                    rail::status_tip(theme, &text)(window, cx)
+                })
             })
-            .child(CompareCell {
-                full: Some(full.into_any_element()),
+            .child(clipped_value(
+                full.into_any_element(),
                 edge,
-                height: window.line_height().max(px(15.)),
-            })
+                window.line_height().max(px(15.)),
+                self.ellipsis
+                    + px(space_marks_width(raw) + if changed { self.change_mark } else { 0. }),
+                self.ellipsis,
+            ))
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
@@ -209,82 +238,45 @@ fn shorten(raw: &str) -> std::borrow::Cow<'_, str> {
 
 // The table clips scrollable columns after their text has been laid out.
 // A clipped slice gets a marker of its own so it cannot display half a value.
-struct CompareCell {
-    full: Option<AnyElement>,
+fn clipped_value(
+    full: AnyElement,
     edge: Option<AnyElement>,
     height: Pixels,
-}
-
-impl Element for CompareCell {
-    type RequestLayoutState = ();
-    type PrepaintState = Option<AnyElement>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = gpui::Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = self.height.into();
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let clip = window.content_mask().bounds;
-        let visible = bounds.intersect(&clip);
-        let (cell, left, width) = if visible.size.width == bounds.size.width {
-            (&mut self.full, bounds.left(), bounds.size.width)
-        } else if visible.size.width >= px(metrics::BODY + 2.) {
-            (&mut self.edge, visible.left(), visible.size.width)
-        } else {
-            return None;
-        };
-        let mut cell = cell.take()?;
-        cell.layout_as_root(
-            size(
-                AvailableSpace::Definite(width),
-                AvailableSpace::Definite(bounds.size.height),
-            ),
-            window,
-            cx,
-        );
-        cell.prepaint_at(point(left, bounds.top()), window, cx);
-        Some(cell)
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        cell: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(cell) = cell {
-            cell.paint(window, cx);
-        }
-    }
+    min_value_width: Pixels,
+    ellipsis: Pixels,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let clip = window.content_mask().bounds;
+            let visible = bounds.intersect(&clip);
+            let fully_visible = bounds.left() >= clip.left() && bounds.right() <= clip.right();
+            let (mut cell, area) =
+                if fully_visible && (bounds.size.width >= min_value_width || edge.is_none()) {
+                    (full, bounds)
+                } else if visible.size.width >= ellipsis {
+                    (edge?, visible)
+                } else {
+                    return None;
+                };
+            cell.prepaint_as_root(
+                point(area.left(), bounds.top()),
+                size(
+                    AvailableSpace::Definite(area.size.width),
+                    AvailableSpace::Definite(height),
+                ),
+                window,
+                cx,
+            );
+            Some(cell)
+        },
+        |_, cell, window, cx| {
+            if let Some(mut cell) = cell {
+                cell.paint(window, cx);
+            }
+        },
+    )
+    .w_full()
+    .h(height)
 }
 
 pub(super) struct CompareRowsView {
@@ -410,6 +402,10 @@ impl CompareRowsView {
         };
         let change_mark =
             measure("≠", metrics::BODY, FontWeight::SEMIBOLD) + CELL_GAP + 2. * CHANGED_PADDING;
+        let ellipsis = [FontWeight::NORMAL, FontWeight::SEMIBOLD]
+            .into_iter()
+            .map(|weight| measure("…", metrics::BODY, weight))
+            .fold(0., f32::max);
         let widths: Vec<_> = headers
             .iter()
             .enumerate()
@@ -440,17 +436,7 @@ impl CompareRowsView {
                                 FontWeight::NORMAL
                             },
                         );
-                        // The shared cell uses a 6 px mark and 1 px gap per space.
-                        let spaces = |from: &mut dyn Iterator<Item = char>| {
-                            from.take(4).take_while(|ch| ch.is_whitespace()).count() as f32
-                        };
-                        let before = spaces(&mut raw.chars());
-                        let after = if raw.trim().is_empty() {
-                            0.
-                        } else {
-                            spaces(&mut raw.chars().rev())
-                        };
-                        text + (before + after) * 7. + if changed { change_mark } else { 0. }
+                        text + space_marks_width(raw) + if changed { change_mark } else { 0. }
                     })
                     .fold(0., f32::max);
                 (heading.max(cells).ceil() + padding).clamp(
@@ -477,6 +463,8 @@ impl CompareRowsView {
             last_width,
             pinned_keys: 0,
             pinned_answer: false,
+            change_mark,
+            ellipsis: px(ellipsis.ceil() + 1.),
             theme,
         };
         Self {
