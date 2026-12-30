@@ -30,7 +30,7 @@ run=$(mktemp -d "$cache/runs/check.XXXXXXXX")
 free_kib() { df -Pk "$cache" | awk 'END {print $4}'; }
 clean_status() {
     local status
-    [[ -d $1/.git ]] || { printf 'unavailable'; return; }
+    [[ -n $1 && -e $1/.git ]] || { printf 'unavailable'; return; }
     status=$(git -C "$1" status --porcelain --untracked-files=all) ||
         { printf 'unavailable'; return; }
     if [[ -z $status ]]; then printf 'yes'; else printf 'no'; fi
@@ -189,11 +189,26 @@ APT
     mv -T "$run/sysroot" "$sysroot"
 fi
 multiarch=$(cc -print-multiarch)
+# A staged development package may link to a runtime library already installed
+# by the base image. Complete that relative link inside the owned sysroot.
+library_dir=$sysroot/usr/lib/$multiarch
+for linker_name in "$library_dir"/*.so; do
+    [[ -L $linker_name && ! -e $linker_name ]] || continue
+    soname=$(readlink "$linker_name")
+    [[ $soname =~ ^lib[^/]+\.so\.[0-9]+(\.[0-9]+)*$ ]] || continue
+    system_library=/usr/lib/$multiarch/$soname
+    [[ -f $system_library ]] || system_library=/lib/$multiarch/$soname
+    [[ -f $system_library && ! -L $library_dir/$soname ]] || continue
+    ln -s -- "$system_library" "$library_dir/$soname"
+done
 export PKG_CONFIG_PATH="$sysroot/usr/lib/$multiarch/pkgconfig:$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
 export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export LIBRARY_PATH="$sysroot/usr/lib/$multiarch:$sysroot/lib/$multiarch"
 export LD_LIBRARY_PATH="$LIBRARY_PATH"
 export C_INCLUDE_PATH="$sysroot/usr/include/$multiarch:$sysroot/usr/include"
+printf 'int main(void) { return 0; }\n' |
+    cc -x c -o "$run/link-check" - -lfontconfig -lxcb -lxkbcommon -lxkbcommon-x11 ||
+    fail "Studio native libraries failed the link preflight"
 
 step=toolchain
 export CARGO_HOME="$cache/cargo" RUSTUP_HOME="$cache/rustup"
