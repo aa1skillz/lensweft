@@ -452,7 +452,7 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
         crate::studio::bind_keys(c);
         crate::input::bind_keys(c);
     });
-    for (width, height) in [(1440., 900.), (1280., 720.)] {
+    for (width, height) in [(1440., 900.), (1366., 768.), (1280., 720.)] {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(width), px(height)));
         let (before, extract) = studio.update_in(cx, |s, w, c| {
@@ -496,11 +496,36 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
             });
         }
 
-        edit_url(cx, "navigate");
+        studio.update_in(cx, |s, w, c| {
+            s.document
+                .editable_mut()
+                .unwrap()
+                .select_steps(&id("navigate"), false, false);
+            s.show_properties_dock(w, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "file-edit-1");
+        assert!(cx.debug_bounds("field-inline-1").is_some());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(PAYMENTS_URL);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         let changed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(s.picker.is_none());
             assert_eq!(draft.node(&id("extract")), Some(&extract));
+            let Some(Node::Action {
+                action: Action::Catalog(navigate),
+                ..
+            }) = draft.node(&id("navigate"))
+            else {
+                panic!("expected the saved Navigate step");
+            };
+            assert_eq!(
+                navigate.bindings().inputs["url"],
+                Input::Text(PAYMENTS_URL.into())
+            );
             assert_eq!(draft.editor().undo_depth(), 1);
             assert_eq!(given(s, "other"), ["Total"]);
             draft.workflow_bytes()
