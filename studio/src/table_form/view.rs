@@ -442,7 +442,7 @@ impl Studio {
         let notes = shown.notes.iter().cloned();
         let notes = notes.chain(open.and_then(|open| open.note).map(SharedString::from));
         div()
-            .flex_1()
+            .when(shown.compare.is_none(), |body| body.flex_1())
             .min_h_0()
             .flex()
             .flex_col()
@@ -495,10 +495,10 @@ impl Studio {
                     .map(|rows| {
                         div()
                             .debug_selector(|| "table-form-table".into())
-                            .flex_1()
                             .min_h(px(0.))
-                            .when_some(shown.compare.as_ref(), |frame, rows| {
-                                frame.max_h(rows.height())
+                            .map(|frame| match &shown.compare {
+                                Some(rows) => frame.h(rows.height()),
+                                None => frame.flex_1(),
                             })
                             .rounded(px(metrics::CONTROL_RADIUS))
                             .border_1()
@@ -887,6 +887,8 @@ impl Studio {
     ) -> Dropdown {
         let open = form.open == Some(choices.place);
         let selector = choices.id.to_string();
+        let compact_pair = matches!(choices.place, Open::Pair(_, PairPart::Column(_)))
+            && form.join().is_some_and(|join| join.comparison.is_some());
         let trigger = parts
             .choice_field(
                 choices.id.clone(),
@@ -896,6 +898,7 @@ impl Studio {
             )
             .debug_selector(move || selector)
             .track_focus(focus)
+            .when(compact_pair, |field| field.gap_1().px_2())
             // The whole value, where the field is too narrow for it.
             .when(!open, |field| {
                 field.tooltip(commands::tip(self.theme(), &choices.words))

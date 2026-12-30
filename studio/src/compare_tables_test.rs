@@ -184,8 +184,8 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
         std::fs::read_to_string(&exported).unwrap(),
         "\u{feff}invoice,amount_minor (Unpaid),amount_minor (Ledger),Difference\r\n\
          0002,25000,24999,amount_minor\r\n\
-         0003,30000,,Only in Unpaid\r\n\
-         0005,,7200,Only in Ledger\r\n"
+         0003,30000,\"\",Only in Unpaid\r\n\
+         0005,\"\",7200,Only in Ledger\r\n"
     );
 }
 
