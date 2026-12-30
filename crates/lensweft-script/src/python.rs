@@ -14,6 +14,19 @@ pub const MAX_JOB_BYTES: usize = 512 * 1024 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Uncertain;
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The launcher refused the interpreter before any code could run.
+    Refused(StartupError),
+    Uncertain,
+}
+
+impl From<Uncertain> for RunError {
+    fn from(_: Uncertain) -> Self {
+        Self::Uncertain
+    }
+}
+
 pub struct Runner {
     program: PathBuf,
     version: Option<[u8; 3]>,
@@ -48,7 +61,7 @@ impl Runner {
     }
 
     /// Call off the UI thread. All logs and error fields are untrusted local data. Never send them to telemetry.
-    pub fn run(&self, script: &Script, stop: impl Fn() -> bool) -> Result<Report, Uncertain> {
+    pub fn run(&self, script: &Script, stop: impl Fn() -> bool) -> Result<Report, RunError> {
         #[cfg(any(windows, test))]
         if self.program.is_absolute() {
             return host::run(self, script, stop);
@@ -68,24 +81,59 @@ pub const VIRTUAL_ENV_EN: &str =
 pub const VIRTUAL_ENV_VI: &str =
     "Python này thuộc một môi trường ảo. Hãy chọn bản Python đã dùng để tạo môi trường đó.";
 
-#[derive(Debug, PartialEq, Eq)]
+pub const SHORTCUT_EN: &str =
+    "This is a shortcut to Python. Choose python.exe in the folder where Python is installed.";
+pub const SHORTCUT_VI: &str =
+    "Đây là lối tắt đến Python. Hãy chọn python.exe trong thư mục cài đặt Python.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupError {
     VirtualEnvironment,
+    Shortcut,
     Unverified,
+}
+
+#[cfg(any(windows, test))]
+fn check_venv(path: &std::path::Path) -> Result<(), StartupError> {
+    #[cfg(windows)]
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use StartupError::{Unverified, VirtualEnvironment};
+
+    let dir = path
+        .parent()
+        .filter(|_| path.is_absolute())
+        .ok_or(Unverified)?;
+    for folder in [Some(dir), dir.parent()].into_iter().flatten() {
+        // Even an empty file, directory or dangling link at this name
+        // disqualifies the installation.
+        match std::fs::symlink_metadata(folder.join("pyvenv.cfg")) {
+            Ok(_) => return Err(VirtualEnvironment),
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => continue,
+            #[cfg(not(windows))]
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(Unverified),
+        }
+    }
+    Ok(())
 }
 
 /// Check at selection and again on the bounded launcher thread. Never try to
 /// predict which executable a redirector will choose by parsing its config.
 #[cfg(any(windows, test))]
 fn check_site(path: &std::path::Path) -> Result<(), StartupError> {
+    check_venv(path)?;
+    check_pth(path)
+}
+
+#[cfg(any(windows, test))]
+fn check_pth(path: &std::path::Path) -> Result<(), StartupError> {
     use std::{
         fs,
         io::{self, Read},
         path::Path,
     };
-    #[cfg(windows)]
-    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use StartupError::{Unverified, VirtualEnvironment};
+    use StartupError::Unverified;
 
     fn config(path: &Path) -> io::Result<String> {
         let mut text = String::new();
@@ -128,18 +176,6 @@ fn check_site(path: &std::path::Path) -> Result<(), StartupError> {
         .parent()
         .filter(|_| path.is_absolute())
         .ok_or(Unverified)?;
-    for folder in [Some(dir), dir.parent()].into_iter().flatten() {
-        // Let the filesystem compare names. Even an empty file, directory
-        // or dangling link at this name disqualifies the installation.
-        match fs::symlink_metadata(folder.join("pyvenv.cfg")) {
-            Ok(_) => return Err(VirtualEnvironment),
-            #[cfg(windows)]
-            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => continue,
-            #[cfg(not(windows))]
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => return Err(Unverified),
-        }
-    }
     inspect(dir).map_err(|_| Unverified)
 }
 
@@ -698,7 +734,7 @@ mod host {
         runner: &Runner,
         script: &Script,
         stop: impl Fn() -> bool,
-    ) -> Result<Report, Uncertain> {
+    ) -> Result<Report, RunError> {
         let mut report = Report {
             logs: vec![],
             logs_cut: false,
@@ -730,7 +766,7 @@ mod host {
             return Ok(report);
         }
         #[cfg(windows)]
-        let started = Process::launch(runner, deadline, &stop, &mut report.logs)?;
+        let started = Process::launch(runner, deadline, &stop)?;
         #[cfg(not(windows))]
         let started = Process::start(&runner.program).map_err(|_| Problem::CannotStart);
         let (mut process, input, output, logs) = match started {
@@ -808,7 +844,7 @@ mod host {
             }
             if Instant::now() >= end + Duration::from_millis(500) {
                 PENDING.lock().map_err(|_| Uncertain)?.extend(threads);
-                return Err(Uncertain);
+                return Err(RunError::Uncertain);
             }
             thread::sleep(Duration::from_millis(1));
         }
@@ -817,7 +853,7 @@ mod host {
         }
         cleanup?;
         if cancelled {
-            return Err(Uncertain);
+            return Err(RunError::Uncertain);
         }
         if let Ok(rx) = events {
             for event in rx.try_iter() {

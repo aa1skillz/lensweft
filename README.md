@@ -31,7 +31,8 @@ It is **in development**. There is no release yet, and the builds are for trying
 - **One workflow, two views.** Flowchart and Steps show the same document. Every edit is one Undo, whichever view it came from.
 - **Steps for everyday files.** Read CSV and Excel, filter, sort, group and join tables, and work with text, numbers, dates and JSON. Conditions and loops can hold other steps.
 - **A run you can follow.** The step at work is marked on the canvas. When a run fails, you see which step it was and why.
-- **Your files stay yours.** A path in a workflow is only a request: you confirm each file or folder for that run. A workflow cannot write files, use the network or drive other programs. Only you can save a result table as CSV.
+- **Your files stay yours.** Confirm each file or folder the built-in steps request for a run. You can also save a result table as CSV.
+- **Python runs with your permissions.** On Windows, choose a base 64-bit CPython 3.11 or later and review the Python steps before each run. Python code can read or change files, use the network and start other programs. Stop cannot undo those effects.
 - **Nothing is guessed.** Lensweft checks the whole workflow before the first step. A file whose columns do not match is refused, and the message names the missing column.
 
 ## Try it

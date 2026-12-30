@@ -25,6 +25,7 @@ enum What {
     CannotAsk(String),
     /// The run would not begin, for this reason.
     Refused(Failure),
+    Python(PythonSetup),
     MissingCompareColumn {
         file: String,
         column: String,
@@ -35,6 +36,13 @@ enum What {
     EmptyIf,
     EmptyLoop,
     EmptyTry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PythonSetup {
+    WindowsOnly,
+    Interpreter,
+    Consent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +73,7 @@ impl Finding {
                 | What::EmptyLoop
                 | What::EmptyTry
                 | What::MissingCompareColumn { .. }
+                | What::Python(PythonSetup::Consent)
         )
     }
 
@@ -97,6 +106,17 @@ impl Finding {
                 Locale::Vi => format!("Lượt chạy chưa hỏi được {name}"),
             },
             What::Refused(failure) => refused_title(*failure, locale),
+            What::Python(setup) => match setup {
+                PythonSetup::WindowsOnly => locale.label(python_choice::WINDOWS_ONLY).to_owned(),
+                PythonSetup::Interpreter => say(
+                    "Choose a Python interpreter",
+                    "Chọn trình thông dịch Python",
+                ),
+                PythonSetup::Consent => say(
+                    "Python needs your agreement for each run",
+                    "Python cần bạn đồng ý cho từng lượt chạy",
+                ),
+            },
             What::MissingCompareColumn { file, column } => {
                 let file = run_results::excerpt(file, false);
                 let column = run_results::excerpt(column, false);
@@ -122,6 +142,10 @@ impl Finding {
     fn reason(&self, locale: Locale) -> Option<String> {
         let say = |en, vi| Some(locale.label(Msg::Source(en, vi)).to_owned());
         match &self.what {
+            What::Python(PythonSetup::Interpreter) => {
+                Some(locale.label(python_choice::CHOOSE_BASE).to_owned())
+            }
+            What::Python(_) => None,
             What::NothingToFind => say(
                 "Type what the step has to look for.",
                 "Hãy nhập đoạn mà bước này cần tìm.",
@@ -414,8 +438,20 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
             inside: false,
         });
     }
+    let reached = subflow_steps::reached(draft);
+    let python: std::collections::HashSet<_> = reached
+        .iter()
+        .filter_map(|node| match node {
+            Node::Action { id, action }
+                if runtime_v1::needs_python(action.id(), action.version()) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        })
+        .collect();
     // Studio has no window yet in which the user allows an address.
-    for node in subflow_steps::reached(draft) {
+    for node in &reached {
         if let Node::Action { id, action } = node
             && runtime_v1::needs_web(action.id(), action.version())
         {
@@ -428,7 +464,12 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
     let known = found.len();
     // Studio has no window yet in which a step can ask a person.
     for finding in runtime_v1::check(draft.document(), columns, false) {
-        let refused = refused_at(draft, &finding);
+        let mut refused = refused_at(draft, &finding);
+        if finding.failure == Failure::UnsupportedAction
+            && finding.node.as_ref().is_some_and(|id| python.contains(id))
+        {
+            refused.what = What::Python(PythonSetup::Interpreter);
+        }
         // The list has said it already, with the input that has to change.
         let same = |one: &Finding| {
             one.step == refused.step
@@ -459,6 +500,7 @@ fn order_findings(draft: &Draft, found: &mut [Finding]) {
 pub(super) struct Check {
     pin: Option<DraftPin>,
     columns: usize,
+    python: PythonSetup,
     schema: Option<Rc<()>>,
     found: Vec<Finding>,
     /// "Open the step" of each entry.
@@ -478,6 +520,7 @@ impl Check {
             brought_panel: false,
             pressed: None,
             columns: 0,
+            python: PythonSetup::WindowsOnly,
             schema: None,
             found: Vec::new(),
             open: Vec::new(),
@@ -528,10 +571,26 @@ impl Studio {
             (None, None) => true,
             _ => false,
         };
-        if same && same_schema && self.check.columns == self.known_column_count() {
+        let python = if !self.python_available() {
+            PythonSetup::WindowsOnly
+        } else if self.python_choice.selected.is_some() && self.python_choice.problem.is_none() {
+            PythonSetup::Consent
+        } else {
+            PythonSetup::Interpreter
+        };
+        if same
+            && same_schema
+            && self.check.python == python
+            && self.check.columns == self.known_column_count()
+        {
             return;
         }
         let mut found = look(draft, &self.run_columns());
+        for finding in &mut found {
+            if matches!(finding.what, What::Python(_)) {
+                finding.what = What::Python(python);
+            }
+        }
         if schema.is_some() {
             for node in subflow_steps::reached(draft) {
                 let Node::Action {
@@ -549,11 +608,12 @@ impl Studio {
                     }
                 }
             }
-            order_findings(draft, &mut found);
         }
+        order_findings(draft, &mut found);
         self.check.pin = DraftPin::current(self);
         self.check.schema = schema.cloned();
         self.check.columns = self.known_column_count();
+        self.check.python = python;
         self.check.found = found;
         let len = self.check.found.len().min(LIMIT);
         let open = &mut self.check.open;

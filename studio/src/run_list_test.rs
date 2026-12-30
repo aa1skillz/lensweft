@@ -9,6 +9,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 fn run(workflow: &str, ago: Duration, end: End) -> Run {
     let failed = matches!(end, End::Failed);
     Run {
+        pending: None,
         workflow: workflow.into(),
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),

@@ -146,6 +146,9 @@ impl<'a> ScriptStep<'a> {
             match data(name, value) {
                 Ok(Some(data)) => inputs.push((name.clone(), data)),
                 Ok(None) => return Err(Failure::InvalidBinding),
+                Err(Problem::InexactNumber(name)) if self.python => {
+                    return Ok(Err(Problem::PythonInexactNumber(name)));
+                }
                 Err(problem) => return Ok(Err(problem)),
             }
         }

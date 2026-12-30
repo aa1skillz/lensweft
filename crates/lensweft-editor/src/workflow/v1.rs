@@ -62,6 +62,10 @@ struct DeletedNodeMetadata {
 const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
 
 impl Metadata {
+    pub(super) fn same_wire_fields(&self, other: &Self) -> bool {
+        self.name == other.name && self.layout == other.layout && self.nodes == other.nodes
+    }
+
     pub fn new(name: String) -> Self {
         Self {
             name,

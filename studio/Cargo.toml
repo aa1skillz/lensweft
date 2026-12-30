@@ -36,6 +36,9 @@ unicode-segmentation = "1.12"
 rustix = { version = "=1.1.7", features = ["fs", "process"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+
 [build-dependencies]
 serde_json = "1"
 
@@ -43,6 +46,9 @@ serde_json = "1"
 ctor = "=1.0.14"
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "=3.0.9"
