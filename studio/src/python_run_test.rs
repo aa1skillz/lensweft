@@ -118,6 +118,7 @@ struct Fake {
     interpreter: PythonInterpreter,
     answer: Answer,
     started: Mutex<Vec<Started>>,
+    release: Mutex<()>,
 }
 
 impl Fake {
@@ -130,6 +131,7 @@ impl Fake {
             },
             answer,
             started: Mutex::default(),
+            release: Mutex::default(),
         })
     }
 }
@@ -153,6 +155,7 @@ impl PythonHost for Fake {
             seconds: request.script.time.as_secs(),
             generation: request.run.generation,
         });
+        let _release = self.release.lock().unwrap();
         let outcome = match self.answer {
             Answer::Success => Ok(vec![Data::Whole(5)]),
             Answer::Stop => {
@@ -526,4 +529,51 @@ fn python_studio_capture_native() {
         }
     }
     assert!(host.started.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn python_history_survives_stop_then_escape(app: &mut TestAppContext) {
+    use crate::run_log::{End, Keeper};
+    let (studio, test) = mounted(app);
+    for answer in [Answer::Stop, Answer::Uncertain] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Rc::new(Keeper::open(dir.path().into()));
+        let host = Fake::new(answer);
+        let hold = host.release.lock().unwrap();
+        studio.update_in(test, |s, w, c| {
+            configure(s, &host, Locale::En, false, w, c);
+            s.run_log = Some(log.clone());
+        });
+        draw(test);
+        prompt(test);
+        test.simulate_keystrokes("tab enter");
+        wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+        test.simulate_keystrokes("shift-f5 escape");
+        draw(test);
+        studio.read_with(test, |s, _| assert!(s.in_memory.is_none()));
+        assert!(log.flush(Duration::from_secs(3)));
+        let runs = log.snapshot().runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].end, End::Failed);
+        assert!(runs[0].error.is_some());
+        drop(hold);
+        wait_for(test, |_| {
+            let runs = log.snapshot().runs;
+            matches!(runs.as_slice(),[run] if run.end == if matches!(answer, Answer::Stop) { End::Stopped } else { End::Failed } && run.duration > Duration::ZERO)
+        });
+    }
+}
+
+#[test]
+fn python_integer_range_message_names_the_correct_language() {
+    let problem = Problem::InexactNumber("count".into());
+    for locale in [Locale::En, Locale::Vi] {
+        let detail = python_run::Outcome::ScriptError
+            .detail(Some(&problem), locale)
+            .unwrap();
+        assert!(
+            detail.contains("count") && detail.contains("Python") && !detail.contains("JavaScript")
+        );
+        assert!(crate::script::words(&problem, locale).contains("JavaScript"));
+    }
 }
