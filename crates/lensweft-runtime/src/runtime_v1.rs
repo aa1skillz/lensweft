@@ -420,7 +420,7 @@ pub struct KeyCells {
 
 /// Counts for the latest completed comparison, including unchanged rows
 /// omitted by the step. Each output row has one bit per differing value.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct CompareSummary {
     pub same: usize,
     pub different: usize,
@@ -436,6 +436,36 @@ pub struct CompareSummary {
     /// One for each compared column with cells that could not be read, in the
     /// order of the pairs, the first table before the second.
     pub unread: Vec<UnreadCells>,
+}
+
+impl CompareSummary {
+    fn kept_pairs(&self) -> usize {
+        self.pairs.as_ref().map_or(0, |pairs| pairs.len())
+    }
+}
+
+/// The pairs only as a number: there can be a million of them.
+impl std::fmt::Debug for CompareSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            same,
+            different,
+            only_left,
+            only_right,
+            changed,
+            pairs,
+            unread,
+        } = self;
+        f.debug_struct("CompareSummary")
+            .field("same", same)
+            .field("different", different)
+            .field("only_left", only_left)
+            .field("only_right", only_right)
+            .field("changed", &changed.len())
+            .field("pairs", &pairs.as_ref().map(|pairs| pairs.len()))
+            .field("unread", unread)
+            .finish()
+    }
 }
 
 /// Two rows with the same key, or one row without a partner. By their places
@@ -531,24 +561,29 @@ pub struct StepCells {
     pub keys: Vec<KeyCells>,
     /// Only for Compare tables. Like the table itself, this is the latest round.
     pub compare: Option<CompareSummary>,
+    /// Which of all the runs of these steps was the latest of this one.
+    latest: usize,
 }
 
 impl StepCells {
     fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>, compare: Option<CompareSummary>) {
-        let kept = |summary: &Option<CompareSummary>| {
-            let pairs = summary.as_ref().and_then(|summary| summary.pairs.as_ref());
-            pairs.map_or(0, |pairs| pairs.len())
-        };
-        // The latest comparison is the one to be looked at, so the first one
-        // gives up its pairs first.
-        let mut total = kept(&compare);
-        for step in steps.iter_mut().rev().filter(|step| &step.node != node) {
-            total += kept(&step.compare);
-            if total > ComparedRows::MOST {
-                total -= kept(&step.compare);
-                if let Some(summary) = &mut step.compare {
-                    summary.pairs = None;
-                }
+        let latest = steps.iter().map(|step| step.runs).sum::<usize>() + 1;
+        // The comparison that ran last is the one to be looked at, so the one
+        // that ran longest ago gives up its pairs first.
+        let kept = |step: &Self| step.compare.as_ref().map_or(0, CompareSummary::kept_pairs);
+        let new = compare.as_ref().map_or(0, CompareSummary::kept_pairs);
+        let mut others: Vec<_> = { steps.iter_mut() }
+            .filter(|step| step.node != *node && kept(step) > 0)
+            .collect();
+        others.sort_by_key(|step| step.latest);
+        let mut total = new + others.iter().map(|step| kept(step)).sum::<usize>();
+        for step in others {
+            if total <= ComparedRows::MOST {
+                break;
+            }
+            total -= kept(step);
+            if let Some(summary) = &mut step.compare {
+                summary.pairs = None;
             }
         }
         let Some(step) = steps.iter_mut().find(|step| &step.node == node) else {
@@ -557,9 +592,11 @@ impl StepCells {
                 runs: 1,
                 keys,
                 compare,
+                latest,
             });
             return;
         };
+        step.latest = latest;
         step.compare = compare;
         step.runs += 1;
         for (total, key) in step.keys.iter_mut().zip(keys) {

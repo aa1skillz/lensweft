@@ -476,28 +476,62 @@ mod tests {
                 ..CompareSummary::default()
             })
         };
-        let part = ComparedRows::MOST / 2;
-        let mut steps = Vec::new();
-        for (node, rows, left) in [
-            ("one", part, vec![true]),
-            ("two", part, vec![true, true]),
-            // Again in the next round of a loop: it takes its own place.
-            ("two", part, vec![true, true]),
-            ("three", 1, vec![false, true, true]),
-            ("three", ComparedRows::MOST, vec![false, false, true]),
-        ] {
-            StepCells::add(
-                &mut steps,
-                &Id::new(node).unwrap(),
-                Vec::new(),
-                summary(rows),
-            );
-            let kept = steps.iter().map(|step| {
-                let summary = step.compare.as_ref().unwrap();
-                summary.pairs.is_some()
-            });
-            assert_eq!(kept.collect::<Vec<_>>(), left, "{node} {rows}");
+        let part = |tenths: usize| ComparedRows::MOST / 10 * tenths;
+        // Each run: the step, its rows, and which steps have their pairs then.
+        type Runs = Vec<(&'static str, usize, Vec<bool>)>;
+        let cases: [Runs; 3] = [
+            vec![
+                ("one", part(5), vec![true]),
+                ("two", part(5), vec![true, true]),
+                // Again in the next round of a loop: it takes its own place.
+                ("two", part(5), vec![true, true]),
+                ("three", 1, vec![false, true, true]),
+                ("three", part(10), vec![false, false, true]),
+            ],
+            // The oldest goes first, also when a newer one would do alone.
+            vec![
+                ("one", part(4), vec![true]),
+                ("two", part(5), vec![true, true]),
+                ("three", part(6), vec![false, false, true]),
+            ],
+            // The first step ran again, so the second one is the oldest now.
+            vec![
+                ("one", part(5), vec![true]),
+                ("two", part(5), vec![true, true]),
+                ("one", part(5), vec![true, true]),
+                ("three", 1, vec![true, false, true]),
+            ],
+        ];
+        for runs in cases {
+            let mut steps = Vec::new();
+            for (node, rows, left) in runs {
+                StepCells::add(
+                    &mut steps,
+                    &Id::new(node).unwrap(),
+                    Vec::new(),
+                    summary(rows),
+                );
+                let kept = steps.iter().map(|step| {
+                    let summary = step.compare.as_ref().unwrap();
+                    summary.pairs.is_some()
+                });
+                assert_eq!(kept.collect::<Vec<_>>(), left, "{node} {rows}");
+            }
         }
+    }
+
+    #[test]
+    fn a_summary_says_how_many_pairs_it_has_and_not_which() {
+        let pair = ComparedRows::new(Some(7), Some(9), true);
+        let summary = CompareSummary {
+            different: 1_000,
+            changed: vec![1; 1_000],
+            pairs: Some(vec![pair; 1_000].into()),
+            ..CompareSummary::default()
+        };
+        let words = format!("{summary:?}");
+        assert!(words.contains("pairs: Some(1000)"), "{words}");
+        assert!(words.len() < 200, "{words}");
     }
 
     #[test]
