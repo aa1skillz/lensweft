@@ -108,6 +108,7 @@ pub(super) struct Table {
     pub columns: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(super) enum Question {
     Separator(usize),
     Sheet(usize, Vec<String>),

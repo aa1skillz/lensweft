@@ -44,15 +44,20 @@ impl Page {
         question: Question,
         sources: &[Source],
         locale: Locale,
+        error: Option<Msg>,
         cx: &mut Context<Studio>,
     ) -> Self {
+        let detail = |at: usize| match error {
+            Some(error) => format!("{}\n\n{}", sources[at].name, locale.label(error)),
+            None => sources[at].name.clone(),
+        };
         match question {
             Question::Separator(at) => {
                 let choices = Delimiter::ALL
                     .map(|d| (separator(d, locale).to_owned(), Pick::Separator(at, d)));
                 Self::new(
                     locale.label(Msg::Source("Choose the separator", "Chọn dấu phân cách")),
-                    &sources[at].name,
+                    detail(at),
                     choices,
                     locale,
                     cx,
@@ -64,7 +69,7 @@ impl Page {
                     .map(|name| (run_results::readable(&name), Pick::Sheet(at, name)));
                 Self::new(
                     locale.label(Msg::Source("Choose the sheet", "Chọn trang tính")),
-                    &sources[at].name,
+                    detail(at),
                     choices,
                     locale,
                     cx,
@@ -246,7 +251,17 @@ impl Studio {
                     if precise {
                         return;
                     }
-                    let hint = (home, event.drag(cx).paths().len());
+                    let paths = event.drag(cx).paths();
+                    let message = match kinds(paths, false) {
+                        Ok(_) if paths.len() == 1 => {
+                            Msg::Source("Drop to add a read step", "Thả để thêm bước đọc tệp")
+                        }
+                        Ok(_) => {
+                            Msg::Source("Drop to compare both files", "Thả để so sánh hai tệp")
+                        }
+                        Err(message) => message,
+                    };
+                    let hint = (home, message);
                     if event.bounds.contains(&event.event.position)
                         && studio.drop_hint != Some(hint)
                         && studio.intake_destination(None, cx).is_some()
@@ -269,15 +284,11 @@ impl Studio {
     }
 
     pub(in crate::studio) fn drop_message(&self, home: bool) -> Option<Stateful<Div>> {
-        let (in_home, count) = self.drop_hint?;
+        let (in_home, message) = self.drop_hint?;
         if in_home != home {
             return None;
         }
-        let words = self.locale.label(match count {
-            1 => Msg::Source("Drop to add a read step", "Thả để thêm bước đọc tệp"),
-            2 => Msg::Source("Drop to compare both files", "Thả để so sánh hai tệp"),
-            _ => COUNT,
-        });
+        let words = self.locale.label(message);
         let theme = self.theme();
         Some(
             div()

@@ -264,15 +264,10 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
         studio
     });
     mounted_frame(cx);
-    let gap = studio.read_with(cx, |studio, _| {
-        studio.document.editable().unwrap().root().target(0).key()
-    });
-    let bounds = cx
-        .debug_bounds(&gap)
-        .or_else(|| cx.debug_bounds("designer-scroll"))
-        .unwrap();
+    let bounds = cx.debug_bounds("designer-scroll").unwrap();
     let position = bounds.center();
     cx.update(|window, cx| {
+        window.activate_window();
         window.dispatch_event(
             FileDropEvent::Entered {
                 position,

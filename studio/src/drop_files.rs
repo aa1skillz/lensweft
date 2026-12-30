@@ -90,6 +90,7 @@ pub(super) struct Visit {
     sources: Vec<Source>,
     tables: Vec<Table>,
     advice: Option<Advice>,
+    question: Option<Question>,
     manual_left: Option<String>,
     page: view::Page,
 }
@@ -216,6 +217,7 @@ impl Studio {
             sources,
             tables: vec![],
             advice: None,
+            question: None,
             manual_left: None,
             page: view::Page::reading(self.locale, cx),
         });
@@ -248,10 +250,17 @@ impl Studio {
                     visit.sources = sources;
                     match outcome {
                         Ok(Outcome::Ask(question)) => {
-                            visit.page =
-                                view::Page::question(question, &visit.sources, studio.locale, cx);
+                            visit.question = Some(question.clone());
+                            visit.page = view::Page::question(
+                                question,
+                                &visit.sources,
+                                studio.locale,
+                                None,
+                                cx,
+                            );
                         }
                         Ok(Outcome::Ready { tables, advice }) => {
+                            visit.question = None;
                             visit.tables = tables;
                             visit.advice = advice;
                             if visit.tables.len() == 1 {
@@ -259,6 +268,15 @@ impl Studio {
                                 return;
                             }
                             visit.page = view::Page::review(visit, studio.locale, cx);
+                        }
+                        Err(UNREADABLE) if visit.question.is_some() => {
+                            visit.page = view::Page::question(
+                                visit.question.clone().unwrap(),
+                                &visit.sources,
+                                studio.locale,
+                                Some(UNREADABLE),
+                                cx,
+                            );
                         }
                         Err(words) => return studio.end_intake(words, window, cx),
                     }

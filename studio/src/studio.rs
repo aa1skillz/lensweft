@@ -615,7 +615,7 @@ pub struct Studio {
     /// The program has just started: there is no workflow to go back to.
     nothing_open: bool,
     drop_visit: Option<drop_files::Visit>,
-    drop_hint: Option<(bool, usize)>,
+    drop_hint: Option<(bool, Msg)>,
     drop_chooser: Option<Rc<()>>,
     compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
