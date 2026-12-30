@@ -268,10 +268,13 @@ fn run_with(
                 click(cx, browse);
                 select_comparison_file(cx, files[at]);
             }
-            None => click(cx, confirm),
+            // A file chosen in its form is ready without a second question.
+            None if cx.debug_bounds(confirm).is_some() => click(cx, confirm),
+            None => {}
         }
         comparison_pause(cx);
     }
+    wait_for_ready_files(studio, cx, 2);
     click(cx, "runtime-v1-submit");
     wait_until(cx, "the run ends", |cx| {
         studio.read_with(cx, |s, _| s.in_memory.is_none())
