@@ -13,11 +13,12 @@ use lensweft_editor::{
     workflow::{DraftEditError, typed_table::RuleValue},
 };
 use lensweft_runtime::{
-    ReadError,
-    csv::{CsvPreview, EncodingReason, check_selected},
+    ReadError, SelectedFile,
+    csv::{CsvPreview, EncodingReason, check_held, check_selected},
+    limits::MAX_TABLE_FILE_BYTES,
 };
 use lensweft_wait::{Deadline, StopSignal};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 use view::{Choices, Named, Pick, problem_line};
 
 pub(super) const ID: &str = "csv.read";
@@ -69,6 +70,8 @@ struct Look {
     stop: StopSignal,
     /// None while it is on the way.
     found: Option<Option<CsvPreview>>,
+    /// Only a native file dialog can leave an open file for Apply.
+    picked: Option<Arc<SelectedFile>>,
 }
 
 impl Drop for Look {
@@ -596,7 +599,7 @@ impl Studio {
             form.preview.selection += 1;
         }
         self.name_read_table(window, cx);
-        self.look_at_read_file(cx);
+        self.inspect_read_file(true, cx);
         self.table_form_changed(cx);
     }
 
@@ -629,6 +632,10 @@ impl Studio {
 
     /// The user has allowed this path: find out how the file is written.
     pub(super) fn look_at_read_file(&mut self, cx: &mut Context<Self>) {
+        self.inspect_read_file(false, cx);
+    }
+
+    fn inspect_read_file(&mut self, picked: bool, cx: &mut Context<Self>) {
         let allowed = self.given_columns.chosen_files().clone();
         let Some((read, ..)) = self.read_form() else {
             return;
@@ -638,23 +645,39 @@ impl Studio {
         };
         // A file that could not be read is looked at again.
         let same = read.look.as_ref().filter(|look| look.path == path);
-        if same.is_some_and(|look| !matches!(look.found, Some(None))) {
+        if same.is_some_and(|look| look.picked.is_some() || !matches!(look.found, Some(None))) {
             return;
         }
         let stop = StopSignal::default();
-        let (token, control) = (Rc::new(()), std::sync::Arc::new(stop.control()));
+        let (token, control) = (Rc::new(()), Arc::new(stop.control()));
         read.look = Some(Look {
             path: path.clone(),
             token: token.clone(),
             stop,
             found: None,
+            picked: None,
         });
         let work = cx.background_spawn(async move {
-            let deadline = Deadline::after(std::time::Duration::from_secs(5)).ok()?;
-            check_selected(path, control, deadline).ok()
+            let deadline =
+                Deadline::after(std::time::Duration::from_secs(5)).expect("valid fixed duration");
+            if picked {
+                let held = SelectedFile::hold_up_to(
+                    path,
+                    MAX_TABLE_FILE_BYTES as u64,
+                    Arc::clone(&control),
+                    deadline,
+                )
+                .ok();
+                let found = held
+                    .as_ref()
+                    .and_then(|file| check_held(file, &control, deadline).ok());
+                (found, held.map(Arc::new))
+            } else {
+                (check_selected(path, control, deadline).ok(), None)
+            }
         });
         cx.spawn(async move |this, cx| {
-            let found = work.await;
+            let (found, picked) = work.await;
             let _ = this.update(cx, |studio, cx| {
                 let Some((read, ..)) = studio.read_form() else {
                     return;
@@ -663,10 +686,33 @@ impl Studio {
                     return;
                 };
                 look.found = Some(found);
+                look.picked = picked;
                 studio.table_form_settled(cx);
             });
         })
         .detach();
+    }
+
+    fn remember_read_file(&mut self, step: &Id, cx: &App) {
+        let Some((read, ..)) = self.read_form() else {
+            return;
+        };
+        let path = read.typed_path(cx);
+        let picked = read
+            .look
+            .as_ref()
+            .and_then(|look| look.picked.as_ref())
+            .filter(|file| Some(file.scope()) == path.as_deref())
+            .cloned();
+        if let Some(picked) = picked {
+            self.read_file_choices.insert(step.clone(), picked);
+        } else if self
+            .read_file_choices
+            .get(step)
+            .is_some_and(|file| Some(file.scope()) != path.as_deref())
+        {
+            self.read_file_choices.remove(step);
+        }
     }
 
     /// The step in a workflow of its own, to see its rows. A path in the step
@@ -816,6 +862,9 @@ impl Studio {
             draft
                 .set_saved_step(&step, lensweft_editor::Binding::Catalog(node))
                 .map_err(|words| Problem::form(words, locale))?;
+            if let Some(step) = &saved {
+                self.remember_read_file(step, cx);
+            }
             self.close_picker(window, cx);
             if let Some(step) = saved {
                 self.learn_file_columns(&step, None, cx);
@@ -834,6 +883,9 @@ impl Studio {
             None => draft.insert_action(&target, action).map_err(|_| stale()),
         }?;
         let step = draft.selected.clone();
+        if let Some(step) = &step {
+            self.remember_read_file(step, cx);
+        }
         self.close_picker(window, cx);
         if let Some(step) = step {
             self.learn_file_columns(&step, None, cx);

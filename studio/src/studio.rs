@@ -623,6 +623,8 @@ pub struct Studio {
     runtime_run_trigger: FocusHandle,
     run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
+    /// Native Read CSV choices attached to steps in this open workflow.
+    read_file_choices: HashMap<Id, std::sync::Arc<lensweft_runtime::SelectedFile>>,
     /// The last run that ended, until the next one starts.
     results: Option<results::Results>,
     /// The view Results shows in place of the flowchart or the steps.
@@ -1071,6 +1073,7 @@ impl Studio {
             in_memory_generation: 0,
             run_list: None,
             last_answers: HashMap::new(),
+            read_file_choices: HashMap::new(),
             own_runs: Default::default(),
             run_left: None,
             run_key: None,
@@ -1591,6 +1594,7 @@ impl Studio {
         self.known_columns = Default::default();
         self.looked = None;
         self.given_columns = Default::default();
+        self.read_file_choices.clear();
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;

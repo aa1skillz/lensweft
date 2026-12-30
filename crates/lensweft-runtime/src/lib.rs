@@ -216,6 +216,16 @@ impl SelectedFile {
         self.len
     }
 
+    /// Check the held identity and its path again without reading any bytes.
+    pub fn verify_current(
+        &self,
+        control: &WaitControl,
+        deadline: Deadline,
+    ) -> Result<(), ReadError> {
+        self.modified(&|| check_budget(control, deadline))
+            .map(|_| ())
+    }
+
     /// The same open file for another step that asks for the same path. The
     /// name is not looked up again, so both steps hold one identity.
     pub fn share(&self) -> Result<Self, ReadError> {
