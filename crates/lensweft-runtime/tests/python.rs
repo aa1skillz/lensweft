@@ -298,6 +298,23 @@ fn no_data_and_two_distinct_calls_of_one_step() {
             )
         })
     };
+    let mode = PythonMode::UpTo(id("first"));
+    let consent = ConfirmedPython::for_mode(run_key(&wire), mode.clone(), vec![list[0].clone()]);
+    let part = request(&wire, |r| {
+        run_python(
+            Request {
+                inputs: &HashMap::new(),
+                ..r
+            },
+            Host::default(),
+            mode,
+            consent,
+            &fake,
+            &|_| {},
+        )
+    });
+    assert!(part.part.unwrap().reached);
+    assert_eq!(fake.calls.replace(0), 1);
     let done = run_empty(vec![list.remove(0)]);
     assert_eq!(done.failure, Some(PythonFailure::Refused));
     assert_eq!(done.report.rejected_node, Some(id("py")));
@@ -678,4 +695,118 @@ fn returned_column_never_enters_the_error() {
             column: "<undeclared>".into()
         })
     );
+}
+
+fn bounded(bytes: &[u8], mode: PythonMode, grant: PythonMode, fake: &Fake) -> PythonRun {
+    let OpenedWorkflow::Editable(draft) = decode(bytes).unwrap() else {
+        panic!("editable")
+    };
+    let list = grant
+        .needs(draft.editor().document(), &interpreter())
+        .unwrap();
+    let consent = ConfirmedPython::for_mode(run_key(bytes), grant, list);
+    request(bytes, |r| {
+        let empty = HashMap::new();
+        let r = if matches!(mode, PythonMode::Try(_)) {
+            Request {
+                inputs: &empty,
+                ..r
+            }
+        } else {
+            r
+        };
+        run_python(r, Host::default(), mode, consent, fake, &|_| {})
+    })
+}
+
+#[test]
+fn identical_needs_do_not_authorize_another_mode_or_target() {
+    let bytes = tried(1);
+    let fake = Fake::default();
+    for grant in [
+        PythonMode::Whole,
+        PythonMode::UpTo(id("attempt")),
+        PythonMode::Try(id("py")),
+    ] {
+        let done = bounded(&bytes, PythonMode::UpTo(id("py")), grant, &fake);
+        assert_eq!(done.failure, Some(PythonFailure::Refused));
+        assert!(done.report.events.is_empty());
+    }
+    assert_eq!(fake.calls.get(), 0);
+    let mode = PythonMode::UpTo(id("attempt"));
+    let fake = Fake {
+        answer: |_| Err(PythonFailure::Uncertain),
+        ..Fake::default()
+    };
+    let done = bounded(&bytes, mode.clone(), mode.clone(), &fake);
+    assert_eq!(done.failure, Some(PythonFailure::Uncertain));
+    assert!(done.report.caught.is_empty() && !done.part.unwrap().reached);
+    let done = bounded(&tried(2), mode.clone(), mode, &fake);
+    assert_eq!(
+        done.report.terminal,
+        Terminal::Rejected(Failure::NotRepeatable)
+    );
+    assert_eq!(fake.calls.get(), 1);
+}
+
+#[test]
+fn bounded_branch_in_loop_runs_only_the_first_round_and_trial_uses_examples() {
+    let split = step(
+        "split",
+        "text.split",
+        json!({"text":literal("Text",json!("a,b")),
+        "delimiter":literal("Text",json!(","))}),
+        json!({"parts":"parts"}),
+    );
+    let other = |name: &str| {
+        let mut node = python();
+        node["id"] = json!(name);
+        node
+    };
+    let branch = json!({"id":"choice","kind":"if","version":2,"condition":literal("Boolean",json!(true)),
+        "then":[python(),other("later")],"else":[other("skipped")]});
+    let bytes = wire(
+        &[
+            ("source", "Text", "input"),
+            ("result", "Text", "output"),
+            ("parts", "List", "local"),
+            ("word", "Text", "local"),
+        ],
+        vec![
+            split,
+            each("loop", "parts", "word", vec![branch, other("tail")]),
+            other("outside"),
+        ],
+    );
+    let all = needs(&bytes);
+    assert_eq!(all.len(), 5);
+    assert!(all[..4].iter().all(|need| need.may_run) && !all[4].may_run);
+    let fake = Fake::default();
+    let mode = PythonMode::UpTo(id("py"));
+    let done = bounded(&bytes, mode.clone(), mode, &fake);
+    let part = done.part.unwrap();
+    assert_eq!(done.report.terminal, Terminal::Succeeded);
+    assert!(part.reached);
+    assert_eq!(part.rounds, [(id("loop"), 2)]);
+    assert_eq!(fake.calls.get(), 1);
+    let fake = Fake {
+        answer: |read| {
+            assert_eq!(read.node, &id("skipped"));
+            assert_eq!(
+                read.script.inputs,
+                [("value".into(), Data::Text("Sample".into()))]
+            );
+            Ok(report(Ok(vec![Data::Text("SAMPLE".into())])))
+        },
+        ..Fake::default()
+    };
+    let mode = PythonMode::Try(id("skipped"));
+    let done = bounded(&bytes, mode.clone(), mode, &fake);
+    assert_eq!(done.report.terminal, Terminal::Succeeded);
+    assert!(done
+        .report
+        .events
+        .iter()
+        .all(|event| event.node == id("skipped")));
+    assert_eq!(fake.calls.get(), 1);
 }

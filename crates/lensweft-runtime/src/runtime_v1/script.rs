@@ -64,8 +64,12 @@ impl<'a> ScriptStep<'a> {
         notes: &mut StepNotes,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let time = Duration::from_secs(self.setting.seconds.into());
-        let inputs = self.inputs(host, values)?;
-        let inputs = inputs.map_err(|problem| notes.refuse(problem))?;
+        let inputs = if self.python && budget.python.is_some_and(super::python::Session::trial) {
+            super::python_examples(&self.setting)?
+        } else {
+            self.inputs(host, values)?
+                .map_err(|problem| notes.refuse(problem))?
+        };
         let results = self.setting.results.iter();
         let script = Script {
             code: self.setting.code.clone(),

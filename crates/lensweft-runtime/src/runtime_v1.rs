@@ -17,8 +17,9 @@ pub use lensweft_script::python::{VIRTUAL_ENV_EN, VIRTUAL_ENV_VI};
 #[cfg(windows)]
 pub use python::PinnedPython;
 pub use python::{
-    python_needs, run_with_python, ConfirmedPython, PythonDispatch, PythonFailure, PythonHost,
-    PythonInterpreter, PythonLimits, PythonNeed, PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
+    python_examples, python_needs, run_python, run_with_python, ConfirmedPython, PythonDispatch,
+    PythonFailure, PythonHost, PythonInterpreter, PythonLimits, PythonMode, PythonNeed, PythonPart,
+    PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
 };
 mod regex_sample;
 mod script;
@@ -1055,7 +1056,13 @@ impl<'a> Planner<'a, '_> {
                         if outputs.iter().any(|(id, _)| *id == source) {
                             self.pass(Err(Failure::InvalidBinding), Some(source))?;
                         }
-                        self.source(source, kind, known)?;
+                        // A trial contains only one Python action. Its typed examples
+                        // come from the setting, never from the surrounding workflow.
+                        if !(needs_python(action.id(), action.version())
+                            && self.budget.python.is_some_and(python::Session::trial))
+                        {
+                            self.source(source, kind, known)?;
+                        }
                     }
                     known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
                     plan.push(Step::Action { id, operation });
@@ -2547,9 +2554,12 @@ fn run_session(
         };
         let draft = decode_pinned(&request, &budget)?;
         let whole = draft.editor().document();
-        let cut = until
-            .map(|until| whole.up_to(until).ok_or(Failure::StaleRevision))
-            .transpose()?;
+        let cut = match python {
+            Some(session) => session.projection(whole)?,
+            None => until
+                .map(|until| whole.up_to(until).ok_or(Failure::StaleRevision))
+                .transpose()?,
+        };
         let document = cut.as_ref().unwrap_or(whole);
         let around = until.map_or_else(Vec::new, |until| around(document, until));
         if let Extent::UpTo(_, loops) | Extent::Preview { around: loops, .. } = extent {
