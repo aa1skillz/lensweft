@@ -591,6 +591,6 @@ fn copied_compare_rebinds_keys_and_values_without_changing_labels() {
     }
     assert_eq!(options["values"][0]["label"], "temp");
     d.dispatch(Command::Undo).unwrap();
-    d.dispatch(Command::Redo).unwrap();
+    d.redo().unwrap();
     assert_eq!(wire(&d), after);
 }

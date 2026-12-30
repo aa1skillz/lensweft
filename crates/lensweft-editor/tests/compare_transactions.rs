@@ -244,8 +244,8 @@ fn preview_apply_recall_and_replace_both_sources() {
     assert_eq!(form.graph(), first);
     form.draft.dispatch(Command::Undo).unwrap();
     assert_eq!(form.graph(), json!([]));
-    form.draft.dispatch(Command::Redo).unwrap();
-    form.draft.dispatch(Command::Redo).unwrap();
+    form.draft.redo().unwrap();
+    form.draft.redo().unwrap();
     assert_eq!(form.graph(), second);
     form.draft
         .dispatch(Command::RenameVariable {
