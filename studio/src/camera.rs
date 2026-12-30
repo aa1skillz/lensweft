@@ -3402,7 +3402,7 @@ mod selection_fit_tests {
         for (width, height, place) in [
             (1600., 820., "flowchart-overview-inset"),
             (800., 620., "flowchart-overview-map"),
-            (420., 560., "flowchart-overview-inset"),
+            (420., 560., "flowchart-overview-bottom-strip"),
             (420., 400., "flowchart-overview-bottom-strip"),
         ] {
             let (studio, cx) = mount_block(cx, false);
@@ -5551,6 +5551,72 @@ mod r3_aperture_producer_witness {
                     .is_none()
             );
         }
+    }
+
+    /// The way to go on with the workflow stays in sight while the map is open,
+    /// at every width, and the buttons beside it stay under the pointer.
+    #[gpui::test]
+    fn the_map_never_lies_over_add_a_step(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test, _) = open_real_fit_floor(cx, Locale::Vi, false);
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        let mut seen = [false; 2];
+        for width in (0..12).map(|at| 640. + 40. * at as f32) {
+            test.simulate_resize(size(px(width), px(720.)));
+            settle(test);
+            test.simulate_keystrokes("alt-1 ctrl-0");
+            settle(test);
+            let before = ["flowchart-overview-toggle", "zoom-reset"]
+                .map(|name| test.debug_bounds(name).expect(name));
+            test.simulate_click(before[0].center(), Default::default());
+            settle(test);
+            studio.update_in(test, |s, w, _| {
+                let max = s.scroll.max_offset();
+                s.scroll_to(point(px(0.), -max.y), w);
+            });
+            settle(test);
+            let after = ["flowchart-overview-toggle", "zoom-reset"]
+                .map(|name| test.debug_bounds(name).expect(name));
+            let stands = test.update(|w, c| {
+                let s = studio.read(c);
+                s.measure_shell(w, c.text_scale_factor()).controls_stand()
+            });
+            let strip = test.debug_bounds("flowchart-overview-bottom-strip");
+            let map = strip
+                .or_else(|| test.debug_bounds("flowchart-overview-inset"))
+                .expect("the map is open");
+            seen[usize::from(strip.is_none())] |= stands;
+            let add = studio.read_with(test, |s, _| {
+                let all = s.canvas_controls.borrow();
+                let adds = all.iter().filter(|(key, _)| key.starts_with("insert/"));
+                adds.map(|(_, control)| control.bounds.get())
+                    .filter(|place| place.size.width > px(40.))
+                    .max_by_key(|place| f32::from(place.top()) as i32)
+                    .expect("Add a step at the end")
+            });
+            let pane = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
+            assert!(pane.contains(&add.center()), "{width}: {add:?} {pane:?}");
+            assert!(!map.intersects(&add), "{width}: {map:?} over {add:?}");
+            if stands {
+                assert_eq!(before, after, "{width}");
+                let column = test.debug_bounds("designer-camera-strip").unwrap();
+                assert!(!map.intersects(&column), "{width}: {map:?} {column:?}");
+            }
+            test.simulate_click(after[0].center(), Default::default());
+            settle(test);
+        }
+        assert_eq!(seen, [true; 2], "both places of the map beside the column");
     }
 
     #[gpui::test]

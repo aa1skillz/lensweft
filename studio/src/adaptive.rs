@@ -342,10 +342,11 @@ impl Studio {
                 window.focus(self.trigger(panel.side(), window), cx);
             } else if panel.is_some()
                 || previous.is_rendered(window)
-                // Focus hides the panel edges. Their one control, on the strip
-                // or in the open header, returns with the ordinary shell.
+                // Focus hides the panel edges. Their controls, in the corner of
+                // the canvas or in the open header, return with the shell.
                 || previous == self.library_trigger
                 || previous == self.properties_trigger
+                || self.dock_stops().contains(&&previous)
             {
                 window.focus(&previous, cx);
             } else {
@@ -1800,6 +1801,7 @@ mod tests {
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
             assert!(at.iter().all(|one| one.top() >= bar.bottom()));
             assert!(at[0].right() <= canvas.left() && at[1].left() >= canvas.right());
+            assert!(test.debug_bounds("r4-properties-selected-dot").is_none());
             click(test, "toggle-actions");
             click(test, "toggle-properties");
             // The buttons stay where they are, so a second press undoes the first,
@@ -1807,6 +1809,13 @@ mod tests {
             assert_eq!(places.map(|name| test.debug_bounds(name).unwrap()), at);
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
             assert!(at.iter().all(|one| canvas.contains(&one.center())));
+            let chosen = studio.read_with(test, |s, _| {
+                s.document.editable().unwrap().selected.is_some()
+            });
+            let dot = test.debug_bounds("r4-properties-selected-dot");
+            assert_eq!(dot.is_some(), chosen);
+            let tab = test.debug_bounds("right-properties-tab").unwrap();
+            assert!(dot.is_none_or(|dot| tab.contains(&dot.center())));
             assert!(
                 studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(400.)
             );
@@ -1828,6 +1837,17 @@ mod tests {
                     assert!(names.contains(&name));
                 }
             });
+            // Focus takes the icons away and gives the keyboard back to them.
+            for at in 0..3 {
+                test.update(|w, c| w.focus(&studio.read(c).dock_stops()[at].clone(), c));
+                draw_condition_designer(test);
+                test.simulate_keystrokes("ctrl-alt-f");
+                draw_condition_designer(test);
+                assert!(test.debug_bounds("closed-panel-tabs").is_none());
+                test.simulate_keystrokes("ctrl-alt-f");
+                draw_condition_designer(test);
+                test.update(|w, c| assert!(studio.read(c).dock_stops()[at].is_focused(w), "{at}"));
+            }
             click(test, "toggle-properties");
             click(test, "toggle-actions");
             studio.read_with(test, |s, _| assert_eq!(s.workbench.prefs, before.2));

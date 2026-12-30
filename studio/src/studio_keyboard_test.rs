@@ -2197,6 +2197,9 @@ fn only_the_keyboard_brings_the_focus_ring(cx: &mut gpui::TestAppContext) {
             w.draw(c).clear(c);
             let (focus, pointer) = studio.read(c).focus_seen.clone();
             assert_eq!(focus, w.focused(c));
+            // What the control with the focus got as its style in this frame.
+            let style = crate::style::Theme::LIGHT.focus_ring(Default::default());
+            assert_eq!(style.box_shadow.is_none(), pointer);
             pointer
         })
     };

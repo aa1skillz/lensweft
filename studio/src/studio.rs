@@ -5104,7 +5104,8 @@ impl Studio {
         // The controls stand in the lower right corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
-        let (right, under) = if draft.view == View::Flowchart && strip == 0. {
+        let row_in_strip = strip > 0. && !shell.controls_stand();
+        let (right, under) = if draft.view == View::Flowchart && !row_in_strip {
             shell.control_edges()
         } else {
             (0., 0.)
@@ -5271,9 +5272,9 @@ impl Studio {
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
-                let bar = shell.canvas_bar();
+                let (_, bar) = shell.control_edges();
                 designer.child(
-                    self.overview_bottom_strip(bar, theme, cx)
+                    self.overview_bottom_strip(shell, theme, cx)
                         .unwrap_or_else(|| {
                             div()
                                 .id("overview-strip-reserved")
