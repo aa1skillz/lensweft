@@ -1158,6 +1158,9 @@ mod tests {
                 assert_eq!(path, super::icons::glyph(row.id).unwrap().asset());
             } else if row.id == crate::catalog::LOOP_ID {
                 assert_eq!(path, "refresh.svg");
+            } else if row.compares_tables() {
+                // It shares its Action with Join, but not its picture.
+                assert_eq!(path, "equal.svg");
             } else if let Some(own) = super::icons::glyph(row.id) {
                 // The catalog names "validate" for sums, lists and comparisons.
                 assert_eq!(path, own.asset(), "{}", row.id);
