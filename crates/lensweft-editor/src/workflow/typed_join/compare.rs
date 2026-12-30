@@ -104,8 +104,10 @@ impl CompareTables {
 
     fn check_names<'a>(&'a self, keys: impl Iterator<Item = &'a str>) -> Checked<()> {
         let mut taken = HashSet::new();
-        let keys_end = self.pairs.len();
-        for (i, name) in self.result_names(keys).enumerate() {
+        // Not every key has a name here, so count those that have one.
+        let keys: Vec<_> = keys.collect();
+        let keys_end = keys.len();
+        for (i, name) in self.result_names(keys.into_iter()).enumerate() {
             // The name of a key comes from the source, which limits its length.
             let fits = if i < keys_end {
                 !name.trim().is_empty() && !name.chars().any(char::is_control)

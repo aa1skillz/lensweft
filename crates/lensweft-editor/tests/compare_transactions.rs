@@ -365,6 +365,21 @@ fn options_are_closed_and_names_unique() {
 }
 
 #[test]
+fn a_key_without_a_saved_name_lends_its_limits_to_no_other_name() {
+    let compare = Form::new().stage(["a", "b"]).2.compare;
+    assert_eq!(compare.pairs[0].left.saved_name(), None);
+    assert!(compare.check().is_ok());
+    let long = "n".repeat(129);
+    let mut value = compare.clone();
+    value.values[0].left_name = long.clone();
+    assert!(value.check().is_err());
+    let mut status = compare;
+    status.values.clear();
+    status.status.name = long;
+    assert!(status.check().is_err());
+}
+
+#[test]
 fn redo_restores_the_new_local_and_only_the_recorded_comparison() {
     let mut form = Form::new();
     let (visit, lease, mut request) = form.stage(["a", "b"]);
