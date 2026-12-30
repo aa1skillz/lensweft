@@ -77,6 +77,12 @@ impl Lab {
     }
     /// Admit, claim, save, verify, then seal with `fault` on the rotation.
     fn seal(&mut self, q: &str, fault: Fault) -> Result<(), DError> {
+        self.finish(q);
+        self.c.rotate(&mut self.db, 1000, fault).map(|r| {
+            assert!(r.is_some());
+        })
+    }
+    fn finish(&mut self, q: &str) {
         assert!(matches!(self.admit(q, 1), BatchOutcome::Admitted(_)));
         let claim = self
             .c
@@ -94,9 +100,6 @@ impl Lab {
                 .unwrap(),
             SaveOutcome::Verified { .. }
         ));
-        self.c.rotate(&mut self.db, 1000, fault).map(|r| {
-            assert!(r.is_some());
-        })
     }
     fn close(&mut self) {
         drop(std::mem::replace(
@@ -307,4 +310,57 @@ fn an_epoch_start_is_confirmed_through_the_intent() {
     l.roll_back_to(&snap);
     let e = rollback(l.restart());
     eprintln!("E1 rollback of an acknowledged start: {e}");
+}
+
+#[test]
+fn dispatch_settles_an_open_intent_before_spending_the_permit() {
+    let _env = env_lock();
+    for missing in [true, false] {
+        let mut l = lab(0);
+        l.finish("A00");
+        assert!(matches!(l.admit("B00", 1), BatchOutcome::Admitted(_)));
+        let claim =
+            l.c.claim_next(&mut l.db, "B00", "w", 600_000)
+                .unwrap()
+                .unwrap();
+        let permit =
+            l.c.prepare_employee_save(&mut l.db, &claim.lease, &l.target)
+                .unwrap();
+
+        // Another batch rotates while this worker holds the permit.
+        l.c.rotate(&mut l.db, 1000, Fault::AfterCommit).unwrap_err();
+        assert_eq!(l.flag(), 1);
+        let (_, pending) = l.anchor().read_record().unwrap().unwrap();
+        let pending = pending.unwrap();
+        if missing {
+            fs::remove_file(&l.anchor().path).unwrap();
+        }
+        let result = permit.dispatch(&l.c, &mut l.db, &l.target);
+        if missing {
+            let records: i64 = Connection::open(&l.target)
+                .unwrap()
+                .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(records, 1, "only A00 should have reached the target");
+            let spent: bool =
+                l.db.query_row(
+                    "SELECT permit_spent_at IS NOT NULL FROM employee_save_v1 WHERE item_id=?1",
+                    [claim.lease.item_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!spent);
+            assert!(matches!(result, Err(ClaimError::Storage(_))));
+            assert_eq!(l.flag(), 1);
+        } else {
+            result.unwrap();
+            assert_eq!(l.flag(), 0);
+            assert_eq!(l.anchor().read_record().unwrap(), Some((pending, None)));
+            assert!(matches!(
+                l.c.verify_employee_save(&mut l.db, &claim.lease, &l.target)
+                    .unwrap(),
+                SaveOutcome::Verified { .. }
+            ));
+        }
+    }
 }
