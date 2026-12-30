@@ -125,6 +125,18 @@ fn web_fixture(held: bool) -> Draft {
     }];
     if !held {
         body.push(Node::Action {
+            id: web_id("record_path"),
+            action: Action::catalog(
+                "system.log",
+                1,
+                Bindings {
+                    inputs: [("message".into(), Input::Variable(web_id("response_path")))].into(),
+                    ..Bindings::default()
+                },
+            )
+            .unwrap(),
+        });
+        body.push(Node::Action {
             id: web_id("read_stock"),
             action: http_action(
                 WEB_OTHER_SERVER,
@@ -134,16 +146,31 @@ fn web_fixture(held: bool) -> Draft {
             ),
         });
     }
+    if !held {
+        body.push(Node::Action {
+            id: web_id("parse_stock"),
+            action: Action::catalog(
+                "data.parse_json",
+                1,
+                Bindings {
+                    inputs: [("text".into(), Input::Variable(web_id("response_text")))].into(),
+                    outputs: [("value".into(), web_id("response_json"))].into(),
+                },
+            )
+            .unwrap(),
+        });
+    }
     let vars = [
-        ("response_path", "Request path"),
-        ("response_text", "Response text"),
+        ("response_path", "Request path", Scalar::Text),
+        ("response_text", "Response text", Scalar::Text),
+        ("response_json", "Response JSON", Scalar::Json),
     ]
     .into_iter()
-    .map(|(id, name)| Variable {
+    .map(|(id, name, ty)| Variable {
         id: web_id(id),
         name: name.into(),
         scope: Scope::Output,
-        ty: Scalar::Text,
+        ty,
     })
     .collect();
     let workflow =
@@ -217,6 +244,41 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
         web_draw(test);
         let before = studio.read_with(test, |s, _| s.document.editable().unwrap().workflow_bytes());
         studio.update_in(test, |s, w, c| s.refresh_check(w, c));
+        studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let wire = draft.portable_test_wire().unwrap();
+            let key = RunKey {
+                workflow_id: draft.document().id().clone(),
+                revision: draft.document().revision(),
+                revision_hash: Sha256::digest(&wire).into(),
+                generation: 1,
+            };
+            let (confirmed, _) =
+                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(draft.document())).unwrap();
+            let confirmed = confirmed.host(&|| false).unwrap();
+            let request = Request {
+                workflow: &wire,
+                workflow_id: draft.document().id(),
+                revision: draft.document().revision(),
+                revision_hash: Sha256::digest(&wire).into(),
+                generation: 1,
+                inputs: &HashMap::new(),
+                control: &lensweft_wait::StopSignal::default().control(),
+                deadline: Deadline::after(Duration::from_secs(1)).unwrap(),
+            };
+            let preview = runtime_v1::preview_step(
+                request,
+                Host {
+                    web: Some(&confirmed),
+                    ..Host::default()
+                },
+                &web_id("read_orders"),
+                1,
+                &mut runtime_v1::StepPreview::default(),
+                &|_| {},
+            );
+            assert!(!preview.reached);
+        });
         assert!(requests().is_empty());
         test.simulate_keystrokes("ctrl-f5");
         web_draw(test);
@@ -256,7 +318,11 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
             let s = studio.read(cx);
             let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
-            assert!(!format!("{report:?}").contains(fake_sign_in().as_str()));
+            assert_eq!(report.log.entries.len(), 1);
+            assert!(!report.log.entries[0].text.contains(fake_sign_in().as_str()));
+            assert!(report.outputs.iter().any(
+                |(id, value)| id == &web_id("response_json") && matches!(value, Value::Json(_))
+            ));
             let tree = w.debug_a11y_tree_json().unwrap();
             assert!(!tree.contains(fake_sign_in().as_str()));
             let wire = s.document.editable().unwrap().workflow_bytes();
@@ -314,7 +380,8 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
     web_draw(test);
     test.simulate_keystrokes("tab enter");
     web_wait(test, |_| !requests().is_empty());
-    studio.update_in(test, |s, w, cx| s.stop_in_memory(w, cx));
+    let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
+    test.simulate_click(stop.center(), Modifiers::default());
     web_wait(test, |test| {
         test.debug_bounds("run-results-status").is_some()
     });
