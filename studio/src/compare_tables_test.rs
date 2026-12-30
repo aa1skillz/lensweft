@@ -426,7 +426,7 @@ fn compare_tables_read_csv_preview_names_the_column_with_a_long_header(app: &mut
     click(cx, "read-browse");
     select_comparison_file(cx, &file);
     wait_for_comparison(cx, "The name of column 2 is too long.");
-    assert!(says(cx, "512 bytes or less"));
+    assert!(says(cx, "Shorten it in the header row."));
 }
 
 #[gpui::test]
