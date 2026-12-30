@@ -266,19 +266,22 @@ fn clipped_value(
         move |bounds, window, cx| {
             let clip = window.content_mask().bounds;
             let visible = bounds.intersect(&clip);
-            let fully_visible = bounds.left() >= clip.left() && bounds.right() <= clip.right();
-            let (mut cell, area) =
-                if fully_visible && (bounds.size.width >= min_value_width || edge.is_none()) {
-                    (full, bounds)
+            // At the panel edge a column can lose a few pixels of padding.
+            // Fit the text into the visible width so the regular truncation
+            // still applies. A smaller slice gets just the edge marker.
+            let nearly_full = visible.size.width + px(CELL_PADDING) >= bounds.size.width;
+            let mut cell =
+                if nearly_full && (visible.size.width >= min_value_width || edge.is_none()) {
+                    full
                 } else if visible.size.width >= ellipsis {
-                    (edge?, visible)
+                    edge?
                 } else {
                     return None;
                 };
             cell.prepaint_as_root(
-                point(area.left(), bounds.top()),
+                point(visible.left(), bounds.top()),
                 size(
-                    AvailableSpace::Definite(area.size.width),
+                    AvailableSpace::Definite(visible.size.width),
                     AvailableSpace::Definite(height),
                 ),
                 window,

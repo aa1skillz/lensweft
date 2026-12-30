@@ -308,6 +308,9 @@ fn compare_tables_shows_the_first_shop_pair_at_compact_widths(app: &mut TestAppC
             );
         }
     }
+    resize(cx, (1920., 1080.));
+    assert!(cx.debug_bounds("compare-preview-cell-0-5").is_some());
+    assert!(cx.debug_bounds("compare-preview-cell-0-5-edge").is_none());
 }
 
 #[gpui::test]
