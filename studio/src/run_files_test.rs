@@ -1059,6 +1059,9 @@ mod run_files_journey {
     include!("file_sizes_test.rs");
     include!("unpaid_orders_test.rs");
     include!("compare_tables_test.rs");
+    mod reconciliation {
+        include!("reconciliation_test.rs");
+    }
     include!("subflow_run_test.rs");
     include!("next_month_test.rs");
 }
