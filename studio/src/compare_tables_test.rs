@@ -69,6 +69,31 @@ fn wait_for_comparison(cx: &mut VisualTestContext, words: &str) {
     panic!("preview should say {words}, got {tree}");
 }
 
+fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Vec<String>> {
+    let before = bytes(studio, cx);
+    setup(cx);
+    for confirm in ["run-file-confirm-0", "run-file-confirm-1"] {
+        if cx.debug_bounds(confirm).is_some() {
+            click(cx, confirm);
+            comparison_pause(cx);
+        }
+    }
+    click(cx, "runtime-v1-submit");
+    assert_eq!(terminal(studio, cx), runtime_v1::Terminal::Succeeded);
+    assert_eq!(bytes(studio, cx), before);
+    studio.read_with(cx, |s, _| {
+        let report = s.last_report().unwrap();
+        let (_, Value::Table(table)) = report.outputs.last().expect("comparison result") else {
+            panic!("comparison returns a table");
+        };
+        table
+            .rows()
+            .iter()
+            .map(|row| row.cells().to_vec())
+            .collect()
+    })
+}
+
 #[gpui::test]
 fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     let directory = folder();
@@ -95,30 +120,8 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     assert!(!says(cx, "Status column"));
     click(cx, "table-form-apply");
 
-    let before = bytes(&studio, cx);
-    setup(cx);
-    for confirm in ["run-file-confirm-0", "run-file-confirm-1"] {
-        if cx.debug_bounds(confirm).is_some() {
-            click(cx, confirm);
-            comparison_pause(cx);
-        }
-    }
-    click(cx, "runtime-v1-submit");
-    assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
-    assert_eq!(bytes(&studio, cx), before);
-    let rows = studio.read_with(cx, |s, _| {
-        let report = s.last_report().unwrap();
-        let (_, Value::Table(table)) = report.outputs.last().expect("comparison result") else {
-            panic!("comparison returns a table");
-        };
-        table
-            .rows()
-            .iter()
-            .map(|row| row.cells().to_vec())
-            .collect::<Vec<_>>()
-    });
     assert_eq!(
-        rows,
+        run_comparison(&studio, cx),
         [
             ["0002", "25000", "24999", "amount_minor"],
             ["0003", "30000", "", "Only in Unpaid"],
@@ -242,6 +245,47 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
     click(cx, "saved-table-edit");
     assert!(says(cx, "Unpaid") && says(cx, "Ledger") && says(cx, "amount_minor"));
     assert!(cx.debug_bounds("compare-all").is_some());
+    keys(cx, "escape");
+
+    for (step, name, data, visible) in [
+        (
+            "#1",
+            "unpaid-revised.csv",
+            COMPARE_INVOICES[0].replace("30000", "31000"),
+            "31000",
+        ),
+        (
+            "#2",
+            "ledger-revised.csv",
+            COMPARE_INVOICES[1].replace("24999", "25000"),
+            "25000",
+        ),
+    ] {
+        let path = directory.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        keys(cx, "ctrl-f");
+        cx.simulate_input(step);
+        keys(cx, "enter");
+        give_read_file(cx, &path, visible);
+        click(cx, "table-form-apply");
+        for _ in 0..200 {
+            if !studio.read_with(cx, |s, _| s.reads_file_columns()) {
+                break;
+            }
+            comparison_pause(cx);
+        }
+    }
+    assert_eq!(saved(&studio, cx), modified);
+    assert_eq!(
+        run_comparison(&studio, cx),
+        [
+            ["0001", "12000", "12000", "Same"],
+            ["0002", "25000", "25000", "Same"],
+            ["0003", "31000", "", "Only in Unpaid"],
+            ["0004", "10", "10", "Same"],
+            ["0005", "", "7200", "Only in Ledger"],
+        ]
+    );
 }
 
 #[gpui::test]
