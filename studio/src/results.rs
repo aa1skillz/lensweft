@@ -1324,7 +1324,7 @@ impl Studio {
         rows.map(|rows| rows.all(cx)).unwrap_or_default()
     }
 
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(super) fn last_report(&self) -> Option<&RunReport> {
         Some(&self.results.as_ref()?.report)
     }
