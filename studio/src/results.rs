@@ -117,6 +117,7 @@ pub(super) struct Results {
     pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
     item: Option<Item>,
+    has_final_table: bool,
     show_items: bool,
     show_export_options: bool,
     rows: Option<RowsView>,
@@ -143,6 +144,7 @@ struct ResultsFocus {
     caught: Vec<FocusHandle>,
     save: FocusHandle,
     items: FocusHandle,
+    log: FocusHandle,
     export_options: FocusHandle,
     /// What stands between two values in a saved table.
     separators: [FocusHandle; Separator::ALL.len()],
@@ -295,24 +297,22 @@ impl Results {
                 writers.insert(&table.output, &table.node);
             }
         }
-        let final_table = || {
-            report
-                .outputs
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, value))| matches!(value, Value::Table(_)))
-                .max_by_key(|(at, (id, _))| {
-                    let step = writers.get(id).map(|node| step_positions[node]);
-                    // Fall back to output order when there is no table provenance.
-                    let order = if step.is_some() {
-                        report.outputs.len() - at
-                    } else {
-                        *at
-                    };
-                    (step, explicit.contains(id), order)
-                })
-                .map(|(at, _)| Item::Output(at))
-        };
+        let final_table = report
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, value))| matches!(value, Value::Table(_)))
+            .max_by_key(|(at, (id, _))| {
+                let step = writers.get(id).map(|node| step_positions[node]);
+                // Fall back to output order when there is no table provenance.
+                let order = if step.is_some() {
+                    report.outputs.len() - at
+                } else {
+                    *at
+                };
+                (step, explicit.contains(id), order)
+            })
+            .map(|(at, _)| Item::Output(at));
         // The user asked for this step.
         let chosen = until.as_ref().and_then(|until| {
             let at = { report.tables.iter() }.rposition(|table| table.node == until.step)?;
@@ -322,7 +322,7 @@ impl Results {
         let item = problem
             .then_some(Item::Problem)
             .or(chosen.copied())
-            .or_else(final_table)
+            .or(final_table)
             .or_else(|| {
                 items
                     .iter()
@@ -331,7 +331,8 @@ impl Results {
                     .find(|item| matches!(item, Item::Output(_)))
             })
             .or_else(|| items.first().copied());
-        if let Some(item @ Item::Output(_)) = item
+        if final_table.is_some()
+            && let Some(item @ Item::Output(_)) = item
             && let Some(at) = items.iter().position(|other| *other == item)
         {
             items[..=at].rotate_right(1);
@@ -354,6 +355,7 @@ impl Results {
             page: Page::Results,
             items: items.into_iter().map(|item| (item, stop())).collect(),
             item,
+            has_final_table: final_table.is_some(),
             show_items: previous.is_some(),
             show_export_options: false,
             rows: None,
@@ -370,6 +372,7 @@ impl Results {
                 caught,
                 save: stop(),
                 items: stop(),
+                log: stop(),
                 export_options: stop(),
                 separators: std::array::from_fn(|_| stop()),
                 copy: stop(),
@@ -451,9 +454,17 @@ impl Results {
         items.find(|(item, _)| *item == wanted).map(|(_, f)| f)
     }
 
-    /// Focus the answer itself while the other results are folded.
+    fn shows_item_list(&self, full: bool) -> bool {
+        if self.has_final_table {
+            self.show_items && self.items.len() > 1
+        } else {
+            (full || self.items.len() > 1) && !self.items.is_empty()
+        }
+    }
+
+    /// Focus the selected row when the list is visible, or the reader otherwise.
     fn first_focus(&self, sheet: &results_sheet::Sheet, cx: &App) -> FocusHandle {
-        if self.show_items
+        if self.shows_item_list(sheet.full || sheet.low)
             && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
         {
             return focus.clone();
@@ -463,10 +474,6 @@ impl Results {
             None if self.item.is_some() => self.focus.reading.clone(),
             None => sheet.tabs[1].clone(),
         }
-    }
-
-    fn other_items(&self) -> usize {
-        self.items.len() - usize::from(self.item.is_some())
     }
 
     /// Another page than the output of the run is open.
@@ -933,7 +940,7 @@ impl Studio {
         self.sheet.follow[lower_panel::Tab::Results as usize] = false;
         results.show(item, locale, window, cx);
         results.show_item();
-        let focus = if results.show_items {
+        let focus = if results.shows_item_list(self.sheet.full || self.sheet.low) {
             focus
         } else {
             results.first_focus(&self.sheet, cx)
