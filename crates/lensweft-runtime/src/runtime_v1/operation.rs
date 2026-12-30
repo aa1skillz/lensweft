@@ -516,7 +516,10 @@ impl<'a> Operation<'a> {
         }
     }
 
-    pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<&str> {
+    pub(super) fn missing_column(
+        &self,
+        values: &HashMap<Id, Value>,
+    ) -> Option<(&str, Option<&Id>)> {
         match self {
             Self::Table(table) => table.missing_column(values),
             _ => None,

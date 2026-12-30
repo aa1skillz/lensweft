@@ -1062,6 +1062,9 @@ mod run_files_journey {
     mod reconciliation {
         include!("reconciliation_test.rs");
     }
+    mod compare_review {
+        include!("compare_review_test.rs");
+    }
     include!("subflow_run_test.rs");
     include!("next_month_test.rs");
 }

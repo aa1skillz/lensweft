@@ -335,6 +335,44 @@ fn compare_tables_reruns_keep_the_results_list_choice(app: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn compare_tables_search_explains_why_an_empty_canvas_is_not_ready(app: &mut TestAppContext) {
+    for (locale, query, advice) in [
+        (Locale::En, "Compare tables", "Add two tables first"),
+        (Locale::Vi, "So sánh bảng", "Thêm hai bảng trước"),
+    ] {
+        let (studio, cx) = mount(app, &flow(json!([]), json!([])), locale, false);
+        resize(cx, (640., 430.));
+        let before = bytes(&studio, cx);
+        keys(cx, "a");
+        cx.simulate_input(query);
+        settle(cx);
+        assert!(cx.debug_bounds("picker-compare-unavailable").is_some());
+        assert!(says(cx, advice));
+        assert!(cx.debug_bounds("picker-compare-authorized").is_none());
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("table-form").is_none());
+        assert_eq!(bytes(&studio, cx), before);
+    }
+}
+
+#[gpui::test]
+fn compare_tables_read_csv_preview_names_the_column_with_a_long_header(app: &mut TestAppContext) {
+    let directory = folder();
+    let file = directory.path().join("ledger.csv");
+    // A name can exceed the byte limit even with fewer than 512 letters.
+    std::fs::write(&file, format!("invoice,{}\n0001,42\n", "á".repeat(257))).unwrap();
+    let (_, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    keys(cx, "a");
+    cx.simulate_input("Read CSV");
+    keys(cx, "enter");
+    click(cx, "read-browse");
+    select_comparison_file(cx, &file);
+    wait_for_comparison(cx, "The name of column 2 is too long.");
+    assert!(says(cx, "512 bytes or less"));
+}
+
+#[gpui::test]
 fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);

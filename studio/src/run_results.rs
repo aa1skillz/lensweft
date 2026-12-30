@@ -1,6 +1,6 @@
 //! The words for a run that ended and what the user gave it. `results` shows
 //! them.
-use super::run_rows;
+use super::{file_form, run_rows};
 use crate::{
     catalog::{Locale, Msg},
     style::{Theme, metrics},
@@ -300,6 +300,15 @@ pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str
 
 /// What to do about it, where that is known.
 pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
+    if matches!(
+        report.terminal,
+        NativeTerminal::Failed(Failure::MissingColumn)
+    ) && let Some(column) = &report.refused_column
+        && let Some((table, duplicate)) = report.first_rows.missing_column_table()
+    {
+        let table = file_form::variable_label_with_duplicate(table, duplicate);
+        return Some(missing_compare_column_words(&table, column, locale));
+    }
     advice(report.terminal, locale)
 }
 
@@ -630,6 +639,26 @@ pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> Stri
     }
 }
 
+pub(super) fn missing_compare_column(table: &str, column: &str, locale: Locale) -> String {
+    let table = excerpt(table, false);
+    let column = excerpt(column, false);
+    match locale {
+        Locale::En => format!("“{table}” has no column named “{column}”."),
+        Locale::Vi => format!("Bảng “{table}” không có cột “{column}”."),
+    }
+}
+
+pub(super) const FIX_COMPARE_COLUMN: Msg = Msg::Source(
+    "Correct the file header or choose another column in the step.",
+    "Sửa dòng tiêu đề của tệp hoặc chọn cột khác trong bước này.",
+);
+
+fn missing_compare_column_words(table: &str, column: &str, locale: Locale) -> String {
+    let reason = missing_compare_column(table, column, locale);
+    let fix = locale.label(FIX_COMPARE_COLUMN);
+    format!("{reason} {fix}")
+}
+
 /// What to change after a file or table step refused its data.
 pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
@@ -647,8 +676,8 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::MissingColumn => label(
             locale,
-            "The table has no text column with exactly the name this step uses. Choose the right file, correct its header, or change the column in the step.",
-            "Bảng không có cột văn bản mang đúng tên mà bước này dùng. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
+            "The table has no matching column. Choose the right file, correct its header, or change the column in the step.",
+            "Bảng không có cột phù hợp. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
         ),
         Failure::UnfitCell => label(
             locale,

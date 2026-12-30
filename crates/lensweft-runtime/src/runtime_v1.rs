@@ -1231,6 +1231,8 @@ struct Trace<'a> {
     failed_step: Option<Id>,
     refused_file: Option<String>,
     refused_column: Option<String>,
+    /// The exact input table when Compare tables could not find a column.
+    refused_column_table: Option<Id>,
     refused_variable: Option<Id>,
     script_problem: Option<ScriptProblem>,
     caught: &'a mut Vec<Caught>,
@@ -1281,6 +1283,7 @@ impl Trace<'_> {
         self.cells.clone_from(&before.cells);
         self.tables.truncate(before.tables);
         self.first_rows.truncate(before.first_rows);
+        self.refused_column_table = None;
         self.expired_writers.clone_from(&before.expired_writers);
         let last = self.events.iter().rev();
         let step = last.clone().find(|event| event.phase == Phase::Started);
@@ -1466,7 +1469,9 @@ fn execute(
                         trace.first_rows.set_duplicate(id, right, key);
                     }
                     if *error == Failure::MissingColumn {
-                        trace.refused_column = operation.missing_column(values).map(str::to_owned);
+                        let missing = operation.missing_column(values);
+                        trace.refused_column = missing.map(|(column, _)| column.to_owned());
+                        trace.refused_column_table = missing.and_then(|(_, table)| table.cloned());
                     }
                     if *error == Failure::UnfitCell {
                         let unfit = |key: &&KeyCells| key.unfit > 0;
@@ -2543,6 +2548,7 @@ fn run_inner(
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_column_table: None,
             refused_variable: None,
             script_problem: None,
             caught: &mut report.caught,
@@ -2587,6 +2593,10 @@ fn run_inner(
             }
             Ok((Flow::Jump(_), _)) => return Err(Failure::InvalidWorkflow),
             Err(err) => {
+                let table = trace.refused_column_table.as_ref();
+                if let Some(table) = table.filter(|_| err == Failure::MissingColumn) {
+                    trace.first_rows.set_missing_column_table(document, table);
+                }
                 report.refused_file = trace.refused_file;
                 report.refused_column = trace.refused_column;
                 report.refused_variable = trace.refused_variable;
@@ -2785,6 +2795,7 @@ mod tests {
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_column_table: None,
             refused_variable: None,
             script_problem: None,
             caught: &mut Vec::new(),

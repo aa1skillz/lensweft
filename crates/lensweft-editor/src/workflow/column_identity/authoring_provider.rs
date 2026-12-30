@@ -51,7 +51,8 @@ pub use sort_visit::{
 
 const MAX_SCHEMAS: usize = 256;
 const MAX_COLUMNS: usize = 512;
-const MAX_CAPTION_BYTES: usize = 512;
+/// Maximum UTF-8 byte length of an authoring column name.
+pub const MAX_CAPTION_BYTES: usize = 512;
 
 macro_rules! opaque_id {
     ($name:ident, $prefix:literal) => {

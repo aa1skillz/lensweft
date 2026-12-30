@@ -69,12 +69,13 @@ impl Compare {
     pub(in crate::runtime_v1::table) fn missing_column(
         &self,
         tables: [Option<&DataTable>; 2],
-    ) -> Option<&str> {
-        for (side, table) in tables.into_iter().enumerate() {
-            let Some(table) = table else { continue };
-            for pair in &self.pairs {
-                if position(table, &pair.names[side], pair.compare.sides()[side]).is_err() {
-                    return Some(&pair.names[side]);
+    ) -> Option<(&str, usize)> {
+        for pair in &self.pairs {
+            for (side, table) in tables.into_iter().enumerate() {
+                if table.is_some_and(|table| {
+                    position(table, &pair.names[side], pair.compare.sides()[side]).is_err()
+                }) {
+                    return Some((&pair.names[side], side));
                 }
             }
         }
