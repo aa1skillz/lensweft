@@ -6,11 +6,15 @@ use lensweft_editor::{InsertionSlot, workflow::typed_join::JoinCompare};
 use std::sync::Arc;
 use table_form::matching::{Advice, Choice};
 
+#[path = "drop_files/author.rs"]
 mod author;
+#[path = "drop_files/inspect.rs"]
 mod inspect;
+#[path = "drop_files/view.rs"]
 mod view;
 
 #[cfg(test)]
+#[path = "drop_files/tests.rs"]
 mod tests;
 
 pub(super) const COMPARE: Msg = Msg::Source("Compare two files", "So sánh hai tệp");
