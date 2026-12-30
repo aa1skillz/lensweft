@@ -129,7 +129,8 @@ pub(super) fn matches(
     query: &str,
     stop: &AtomicBool,
 ) -> Vec<Cell> {
-    let query = query.to_lowercase();
+    let normalizer = icu_normalizer::ComposingNormalizer::new_nfc();
+    let query = normalizer.normalize(&query.to_lowercase()).into_owned();
     if query.is_empty() {
         return Vec::new();
     }
@@ -146,7 +147,7 @@ pub(super) fn matches(
                 .bytes()
                 .any(|c| c.is_ascii_uppercase() || !c.is_ascii())
             {
-                text.to_lowercase().contains(&query)
+                normalizer.normalize(&text.to_lowercase()).contains(&query)
             } else {
                 text.contains(&query)
             };
@@ -185,10 +186,19 @@ pub(super) fn copy(
 ) -> io::Result<(String, usize)> {
     let mut out = Clipboard::default();
     let mut formulas = 0;
-    for row in selection.rows() {
-        let row = source_row(order, row);
-        let fields = selection.cols().map(|col| source.cell(row, col));
-        formulas += write_record(fields, Delimiter::Tab, &mut out, &|| Ok(()))?;
+    if selection.count() == 1 {
+        let text = source.cell(
+            source_row(order, selection.active.row),
+            selection.active.col,
+        );
+        out.write_all(text.as_bytes())?;
+        formulas = write_record([text], Delimiter::Tab, &mut io::sink(), &|| Ok(()))?;
+    } else {
+        for row in selection.rows() {
+            let row = source_row(order, row);
+            let fields = selection.cols().map(|col| source.cell(row, col));
+            formulas += write_record(fields, Delimiter::Tab, &mut out, &|| Ok(()))?;
+        }
     }
     Ok((String::from_utf8(out.0).expect("UTF-8 cells"), formulas))
 }

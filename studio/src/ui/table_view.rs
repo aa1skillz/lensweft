@@ -35,6 +35,10 @@ pub(crate) trait Source: Send + Sync + 'static {
     fn row_count(&self) -> usize;
     fn cell(&self, row: usize, column: usize) -> &str;
 
+    fn column_cut(&self, _column: usize) -> bool {
+        false
+    }
+
     fn cell_cut(&self, _row: usize, _column: usize) -> bool {
         false
     }
@@ -79,6 +83,7 @@ pub(crate) struct TableView {
     geometry: std::cell::Cell<Geometry>,
     offset: Point<Pixels>,
     pinned: usize,
+    pin_limit: Option<usize>,
     pointer: Option<Pointer>,
     selection: Option<Selection>,
     sum: Option<String>,
@@ -129,6 +134,7 @@ impl TableView {
         });
         Self {
             pinned: pinned.min(source.column_count()),
+            pin_limit: None,
             source,
             locale,
             theme,
@@ -155,6 +161,36 @@ impl TableView {
             searching: false,
             notice: None,
         }
+    }
+
+    pub(crate) fn set_appearance(&mut self, locale: Locale, theme: Theme, cx: &mut Context<Self>) {
+        if self.locale != locale
+            || self.theme.workspace != theme.workspace
+            || self.theme.ink != theme.ink
+        {
+            self.locale = locale;
+            self.theme = theme;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn change_locale(&mut self, locale: Locale, w: &mut Window, cx: &mut Context<Self>) {
+        self.locale = locale;
+        self.search.update(cx, |search, cx| {
+            search.set_placeholder(locale.label(Msg::TableViewFind), w, cx)
+        });
+        cx.notify();
+    }
+
+    /// Escape belongs to Find before its containing screen.
+    pub(crate) fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.finding {
+            return false;
+        }
+        self.finding = false;
+        self.find(w, cx);
+        w.focus(&self.focus, cx);
+        true
     }
 
     pub(crate) fn dimensions(&self) -> String {
@@ -348,7 +384,14 @@ impl TableView {
         } else {
             0
         };
-        self.offset.x = px(0.);
+        let geometry = self.geometry.get().repin(self);
+        let limited = geometry.pinned() < self.pinned;
+        self.pinned = geometry.pinned();
+        self.offset = self
+            .selection
+            .map_or(self.offset, |s| geometry.reveal(&self.columns, s.active));
+        self.geometry.set(geometry);
+        self.pin_limit = limited.then_some(self.pinned);
         cx.notify();
     }
 
@@ -357,11 +400,11 @@ impl TableView {
     }
 
     pub(crate) fn tab_stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let mut stops = vec![
-            self.value.focus_handle(cx),
-            self.tools[0].clone(),
-            self.tools[1].clone(),
-        ];
+        let mut stops = Vec::new();
+        if self.source.allows_copy() {
+            stops.push(self.value.focus_handle(cx));
+        }
+        stops.extend([self.tools[0].clone(), self.tools[1].clone()]);
         if self.finding {
             stops.push(self.search.focus_handle(cx));
             if !self.hits.is_empty() {
@@ -418,6 +461,9 @@ impl TableView {
             return;
         }
         match (key.key.as_str(), control, alt) {
+            ("escape", false, false) if !shift && self.finding => {
+                self.close_find(w, cx);
+            }
             ("f", true, false) if !shift => {
                 self.open_find(w, cx);
             }
@@ -636,7 +682,7 @@ impl Render for TableView {
                             .child(position),
                     )
                     .child(
-                        div().min_w_0().flex_1().child(
+                        div().min_w_0().flex_1().when_else(self.source.allows_copy(), |field| field.child(
                             Textarea::new(&self.value)
                                 .h(px(metrics::FIELD))
                                 .appearance(false)
@@ -646,7 +692,13 @@ impl Render for TableView {
                                 .readonly(true)
                                 .aria_label(label(Msg::TableViewCellValue))
                                 .accessibility_id("table-view-value"),
-                        ),
+                        ), |field| field.child(
+                            div().id("table-view-value-readonly")
+                                .role(Role::Label)
+                                .aria_label(format!("{} · {} · {}", label(Msg::TableViewCellValue), self.value.read(cx).value(), label(Msg::TableViewCopyUnavailable)))
+                                .h(px(metrics::FIELD)).overflow_hidden()
+                                .child(self.value.read(cx).value().to_string()),
+                        )),
                     )
                     .child(
                         toolbar_button(
@@ -672,6 +724,10 @@ impl Render for TableView {
                     )
                     .child(
                         toolbar_button(parts, "table-view-pin", label(pin), Icon::Pin, None, theme)
+                            .aria_description(label(Msg::Source(
+                                "Freeze through the active column. The number of frozen columns is limited to leave room for scrolling.",
+                                "Cố định đến cột đang chọn. Giới hạn số cột cố định để còn chỗ cuộn.",
+                            )))
                             .track_focus(&self.tools[1])
                             .aria_toggled(if self.pinned == 0 {
                                 Toggled::False
@@ -751,6 +807,14 @@ impl Render for TableView {
                             "table-view-sum",
                             format!("{} {sum}", label(Msg::TableViewSum)),
                         )
+                    }))
+                    .children(self.pin_limit.map(|count| {
+                        let count = locale.quantity(count);
+                        let words = match locale {
+                            Locale::En => format!("Freeze limited to {count} columns to leave room for scrolling."),
+                            Locale::Vi => format!("Giới hạn cố định {count} cột để còn chỗ cuộn."),
+                        };
+                        status(parts, "table-view-pin-limit", words)
                     }))
                     .children(
                         self.notice

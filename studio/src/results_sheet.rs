@@ -90,8 +90,10 @@ impl Studio {
         &self,
         shell: &adaptive::Shell,
         theme: Theme,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let appearance = self.results.as_ref()?.table_view.as_ref()?.view.clone();
+        appearance.update(cx, |view, cx| view.set_appearance(self.locale, theme, cx));
         let results = self.results.as_ref()?;
         let table = results.table_view.as_ref()?;
         let locale = self.locale;
@@ -130,7 +132,10 @@ impl Studio {
                 .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                     let key = &event.keystroke;
                     if key.modifiers == gpui::Modifiers::default() && key.key == "escape" {
-                        s.close_results_table(w, cx);
+                        let closed_find = focus_view.update(cx, |view, cx| view.close_find(w, cx));
+                        if !closed_find {
+                            s.close_results_table(w, cx);
+                        }
                     } else if key.modifiers.control
                         && !key.modifiers.alt
                         && !key.modifiers.shift
@@ -220,7 +225,7 @@ impl Studio {
                                         )
                                         .child(part.caption(dimensions))
                                         .children(
-                                            table.detail.clone().map(|detail| part.caption(detail)),
+                                            table.detail.clone().map(|detail| part.note(detail)),
                                         ),
                                 )
                                 .children(save)
@@ -253,10 +258,10 @@ mod tests {
     use super::{most, natural};
 
     #[cfg(all(target_os = "linux", debug_assertions))]
-    #[gpui::test]
-    fn full_table_background_cannot_receive_focus_or_run(app: &mut gpui::TestAppContext) {
+    fn table_result(
+        app: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<super::Studio>, &mut gpui::VisualTestContext) {
         use super::*;
-        use gpui::Modifiers;
         use lensweft_editor::{
             Bindings, EditorSession, Input, Scalar, Scope, Variable, WorkflowDocument,
             workflow::WorkflowDraft,
@@ -321,6 +326,15 @@ mod tests {
                 Value::Table(result_export::tests::read_table(b"Item\nTea\n")),
             )],
         );
+        (studio, test)
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn full_table_background_cannot_receive_focus_or_run(app: &mut gpui::TestAppContext) {
+        use super::*;
+        use gpui::Modifiers;
+        let (studio, test) = table_result(app);
         studio.update_in(test, |s, _, c| {
             s.document.editable_mut().unwrap().selected = Some(Id::new("trim").unwrap());
             s.camera = Camera::Manual(1.25);
@@ -413,6 +427,67 @@ mod tests {
         });
         assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
         studio.read_with(test, |s, _| s.let_run_end());
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn full_table_escape_closes_find_before_view_and_restores_real_opener(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let (studio, test) = table_result(app);
+        let opener = studio.read_with(test, |s, c| {
+            s.results
+                .as_ref()
+                .unwrap()
+                .rows
+                .as_ref()
+                .unwrap()
+                .focus_handle(c)
+        });
+        test.update(|w, c| w.focus(&opener, c));
+        test.simulate_keystrokes("ctrl-enter");
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        assert!(test.debug_bounds("result-full-table").is_some());
+        test.simulate_keystrokes("ctrl-f");
+        test.simulate_input("Tea");
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        // Appearance changes retain the visit and current selection.
+        studio.update_in(test, |s, w, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+            s.results_change_language(w, c);
+            c.notify();
+        });
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        test.update(|w, _| assert!(w.debug_a11y_tree_json().unwrap().contains("1 hàng")));
+        test.simulate_keystrokes("escape");
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        assert!(test.debug_bounds("result-full-table").is_some());
+        test.simulate_keystrokes("escape");
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        assert!(test.debug_bounds("result-full-table").is_none());
+        assert!(test.update(|w, _| opener.is_focused(w)));
     }
 
     #[test]
