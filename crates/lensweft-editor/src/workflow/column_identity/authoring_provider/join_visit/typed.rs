@@ -13,7 +13,7 @@ use crate::{
         typed_join::{
             CompareTables, TypedJoin, TypedJoinError, COMPARE_VERSION, TYPED_JOIN_VERSION,
         },
-        DraftEditError, WorkflowDraft,
+        CompareEdit, DraftEditError, RecordedEdit, WorkflowDraft,
     },
     Action, EditError, Id, Input, Node, Variable,
 };
@@ -267,11 +267,55 @@ impl NativeSortSchemaAttachment {
             return Err(TypedJoinApplyIssue::TargetChanged);
         }
         let (target, incumbent) = (staged.target, staged.incumbent);
-        if put_table_step(draft, target, incumbent, action, &staged.declare)
-            .map_err(TypedJoinApplyIssue::Edit)?
-        {
+        let changed = match staged.operation {
+            Operation::Compare(..) => CompareEdit {
+                target,
+                incumbent,
+                action,
+                declare: staged.declare,
+            }
+            .apply(draft),
+            Operation::Join(..) => {
+                put_table_step(draft, target, incumbent, action, &staged.declare)
+            }
+        }
+        .map_err(TypedJoinApplyIssue::Edit)?;
+        if changed {
             self.finish_tabular_edit(draft);
         }
         Ok(())
+    }
+}
+
+impl CompareEdit {
+    fn apply(self, draft: &mut WorkflowDraft) -> Result<bool, DraftEditError> {
+        let changed = put_table_step(
+            draft,
+            self.target.clone(),
+            self.incumbent.clone(),
+            self.action.clone(),
+            &self.declare,
+        )?;
+        if changed {
+            draft.history.redo_edits.clear();
+            draft.history.redo_base = None;
+            draft.history.applied_edits.push((
+                draft.editor.history_state(),
+                RecordedEdit::Compare(Box::new(self)),
+            ));
+        }
+        Ok(changed)
+    }
+
+    pub(in crate::workflow) fn replay(
+        mut self,
+        draft: &mut WorkflowDraft,
+    ) -> Result<(), DraftEditError> {
+        let revision = draft.editor.document().revision();
+        match &mut self.target {
+            TypedTableTarget::Insert { slot, .. } => slot.revision = revision,
+            TypedTableTarget::Saved(target) => target.revision = revision,
+        }
+        self.apply(draft).map(|_| ())
     }
 }

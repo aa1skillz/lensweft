@@ -319,3 +319,56 @@ fn options_are_closed_and_names_unique() {
     reject(&|o| o["pairs"] = json!([]));
     reject(&|o| o["values"] = json!(vec![o["values"][0].clone(); 17]));
 }
+
+#[test]
+fn redo_restores_the_new_local_and_only_the_recorded_comparison() {
+    let mut form = Form::new();
+    let (visit, lease, mut request) = form.stage(["a", "b"]);
+    let target = request.target.clone();
+    request.destination = id("differences");
+    request.declare.push(Variable {
+        id: id("differences"),
+        name: "Differences".into(),
+        scope: Scope::Local,
+        ty: Scalar::DataTable,
+    });
+    let staged = form
+        .columns
+        .stage_compare(&form.draft, &form.session, &visit, &lease, request)
+        .unwrap();
+    form.columns
+        .apply_compare(
+            &mut form.draft,
+            &form.session,
+            &visit,
+            &lease,
+            &target,
+            staged,
+        )
+        .unwrap();
+    let graph = form.graph();
+    let declared = |draft: &WorkflowDraft| {
+        draft
+            .editor()
+            .document()
+            .variables()
+            .iter()
+            .any(|var| var.id == id("differences"))
+    };
+    assert!(declared(&form.draft));
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert!(!declared(&form.draft));
+    form.draft.redo().unwrap();
+    assert!(declared(&form.draft));
+    assert_eq!(form.graph(), graph);
+    form.draft.dispatch(Command::Undo).unwrap();
+    form.draft
+        .dispatch(Command::RenameVariable {
+            workflow: id("flow"),
+            revision: form.slot().revision,
+            variable: id("a"),
+            name: "Invoices".into(),
+        })
+        .unwrap();
+    assert!(!form.draft.can_redo());
+}
