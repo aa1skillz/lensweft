@@ -496,6 +496,52 @@ mod tests {
         assert!(test.update(|w, _| opener.is_focused(w)));
     }
 
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn full_table_held_escape_preserves_results_and_restores_opener(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let (studio, test) = table_result(app);
+        for full in [false, true] {
+            studio.update_in(test, |s, w, c| {
+                if full {
+                    s.open_results_over(w, c);
+                }
+                assert_eq!(s.lower_is_full(), full);
+            });
+            let opener = test.update(|w, c| w.focused(c).expect("result reader focus"));
+            test.simulate_keystrokes("ctrl-enter");
+            test.run_until_parked();
+            assert!(studio.read_with(test, |s, _| {
+                s.results.as_ref().unwrap().table_view.is_some()
+            }));
+
+            let keystroke = gpui::Keystroke::parse("escape").unwrap();
+            for is_held in [false, true] {
+                test.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                test.run_until_parked();
+                studio.read_with(test, |s, _| {
+                    assert!(s.results.as_ref().unwrap().table_view.is_none());
+                    assert_eq!(s.lower_tab(), Some(lower_panel::Tab::Results));
+                    assert_eq!(s.lower_is_full(), full);
+                });
+                assert!(test.update(|w, _| opener.is_focused(w)));
+            }
+            test.simulate_event(gpui::KeyUpEvent { keystroke });
+            test.simulate_keystrokes("escape");
+            test.run_until_parked();
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.lower_tab(), full.then_some(lower_panel::Tab::Results));
+                assert!(!s.lower_is_full());
+            });
+        }
+    }
+
     #[test]
     fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
         assert_eq!(natural(1, 0, 1000.), 208.);
