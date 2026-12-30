@@ -27,6 +27,10 @@ const WITH_TIME: f32 = 800.;
 const WITH_COUNTS: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
 const WITH_SEPARATE_TIMESTAMP: f32 = 380.;
+const ONLY_BY_NAME: Msg = Msg::Source(
+    "Found by the name of the workflow. Another one with this name can have made this run.",
+    "Tìm theo tên quy trình. Một quy trình khác trùng tên cũng có thể đã tạo lượt chạy này.",
+);
 /// Another window can add a run at any time.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
@@ -703,10 +707,24 @@ impl Studio {
         }
     }
 
-    /// Every new workflow has the same name until it is saved, so the runs of
-    /// others that never were are not taken for its own.
+    /// Two files can have one name, so the ID in the file has to be the same
+    /// too. Every new workflow has the same name until it is saved, so the runs
+    /// of others that never were are not taken for its own.
     fn is_own(&self, run: &Run, name: &str) -> bool {
-        self.own_runs.has(run) || (self.document.path().is_some() && run.workflow == name)
+        let same_file = || {
+            let id = self.document.editable().map(|draft| draft.document().id());
+            self.document.path().is_some()
+                && run.workflow == name
+                && (run.flow.is_none() || run.flow.as_ref() == id)
+        };
+        self.own_runs.has(run) || same_file()
+    }
+
+    /// The entry has no ID that belongs to one workflow only, so this can also
+    /// be a run of another one with the same name. The list says so.
+    fn only_by_name(&self, run: &Run) -> bool {
+        let shared = onboarding::is_shared_id;
+        !self.own_runs.has(run) && run.flow.as_ref().is_none_or(shared)
     }
 
     pub(in crate::studio) fn run_list_view(
@@ -1087,6 +1105,7 @@ impl Studio {
                     }),
             );
         let (runs, chosen) = (list.runs.clone(), list.chosen);
+        let by_name: Vec<bool> = runs.iter().map(|run| self.only_by_name(run)).collect();
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
             let clock = Clock::now();
@@ -1094,6 +1113,7 @@ impl Studio {
             range
                 .map(|at| {
                     let run = &runs[shown[at]];
+                    let by_name = by_name[shown[at]];
                     let (day, time) = clock.words(run.started, locale);
                     let (icon, tone, words) = ended(run, locale, theme);
                     let took = took_words(run.duration, locale);
@@ -1113,6 +1133,10 @@ impl Studio {
                     for fact in facts.into_iter().flatten() {
                         name.push_str(". ");
                         name.push_str(&fact);
+                    }
+                    if by_name {
+                        name.push_str(". ");
+                        name.push_str(locale.label(ONLY_BY_NAME));
                     }
                     // A day is said once, above its runs.
                     let first = at == 0 || day_of(at - 1) != day;
@@ -1179,7 +1203,22 @@ impl Studio {
                                             )
                                         })
                                         .child(div().truncate().child(words)),
-                                ),
+                                )
+                                .when(by_name, |ended| {
+                                    ended.child(
+                                        div()
+                                            .id(("run-list-by-name", at))
+                                            .debug_selector(move || {
+                                                format!("run-list-by-name-{at}")
+                                            })
+                                            .flex_none()
+                                            .tooltip(rail::status_tip(
+                                                theme,
+                                                locale.label(ONLY_BY_NAME),
+                                            ))
+                                            .child(Icon::Info.glyph(theme.muted)),
+                                    )
+                                }),
                         )
                         .when(files, |row| row.child(cell(200.).child(file)))
                         .when(counts, |row| {
@@ -1536,6 +1575,8 @@ impl Studio {
             spoken.push(format!("{title}: {rows}"));
             spoken.extend(change.clone());
         }
+        let by_name = self.only_by_name(run).then(|| locale.label(ONLY_BY_NAME));
+        spoken.extend(by_name.map(str::to_owned));
         let name = spoken[0].clone();
         div()
             .id("run-details")
@@ -1598,6 +1639,12 @@ impl Studio {
             .children(counts.into_iter().map(|(title, rows, change)| {
                 let change = change.map(|change| small(change.into()));
                 block(title).child(line(rows)).children(change)
+            }))
+            .children(by_name.map(|words| {
+                small(words.into())
+                    .flex_none()
+                    .whitespace_normal()
+                    .debug_selector(|| "run-details-by-name".into())
             }))
     }
 }

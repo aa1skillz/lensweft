@@ -1,6 +1,9 @@
 use super::*;
 use RowState::{Different, OnlyFirst, OnlySecond, Same};
 
+/// Halfway between the two tables.
+const MIDDLE: f32 = HEIGHT / 2.;
+
 fn weave(states: Vec<RowState>, omitted: bool) -> Weave {
     Weave::new(Strands::Rows(states.into()), omitted)
 }
@@ -58,10 +61,13 @@ fn a_press_finds_the_thread_under_it() {
     // Ten threads stand 40 px apart, each in the middle of its place.
     assert_eq!(few.grouped(400.), 1);
     for at in 0..10 {
-        assert_eq!(few.at(at as f32 * 40. + 20., 400.), Some(at));
+        assert_eq!(
+            few.at((at as f32 * 40. + 20., MIDDLE), (400., HEIGHT)),
+            Some(at)
+        );
     }
     // A short cloth ends before the band does.
-    assert_eq!(few.at(900., 1000.), None);
+    assert_eq!(few.at((900., MIDDLE), (1000., HEIGHT)), None);
 }
 
 #[test]
@@ -82,7 +88,10 @@ fn forty_thousand_rows_are_all_in_a_group() {
     let marked = groups.iter().filter(|group| group.counts[0] > 0);
     let marked: Vec<_> = marked.map(|group| (group.counts[0], group.leads)).collect();
     assert_eq!(marked, [(1, 0), (2, 12_345), (1, 39_999)]);
-    assert_eq!(cloth.at(12_346. * gap, width), Some(12_345));
+    assert_eq!(
+        cloth.at((12_346. * gap, MIDDLE), (width, HEIGHT)),
+        Some(12_345)
+    );
     // The same width asks for no new work.
     assert!(Rc::ptr_eq(&groups, &cloth.groups(width, gap)));
 }

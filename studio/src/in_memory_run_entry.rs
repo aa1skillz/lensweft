@@ -69,6 +69,7 @@ pub(super) struct Entry {
     log: Option<Rc<Keeper>>,
     receipt: Option<Receipt>,
     workflow: String,
+    flow: Option<Id>,
     files: FileNames,
     started: SystemTime,
     clock: Instant,
@@ -222,6 +223,7 @@ impl Entry {
             log: None,
             receipt: None,
             workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
+            flow: { document.editable() }.map(|draft| draft.document().id().clone()),
             files: FileNames::of(files.names(), files.any_folder()),
             started: SystemTime::now(),
             clock: Instant::now(),
@@ -247,6 +249,7 @@ impl Entry {
         let run = Run {
             pending: None,
             workflow: self.workflow.clone(),
+            flow: self.flow.clone(),
             started: self.started,
             duration: Default::default(),
             end: End::Failed,
@@ -320,6 +323,7 @@ impl Entry {
         let run = Run {
             pending: None,
             workflow: std::mem::take(&mut self.workflow),
+            flow: self.flow.take(),
             started: self.started,
             duration: self.clock.elapsed(),
             end,

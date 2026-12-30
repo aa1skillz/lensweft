@@ -728,7 +728,7 @@ impl Results {
     fn open_differences(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
         self.differences = self.open_table().and_then(|at| {
             let report = Arc::clone(&self.report);
-            let compare = self.comparison()?;
+            let compare = self.compared()?;
             results_differences::Differences::new(report, at, compare, locale, window, cx)
         });
     }
@@ -1130,7 +1130,11 @@ impl Studio {
                     }
                 }
             } else {
+                let looked = results.differences().map(|shown| shown.looked(cx));
                 results.open_rows(locale, window, cx);
+                if let Some((shown, looked)) = results.differences().zip(looked) {
+                    shown.look_again(looked, cx);
+                }
             }
             if let Some(peek) = results.peek.take() {
                 results.open_peek(&peek.step, locale, window, cx);

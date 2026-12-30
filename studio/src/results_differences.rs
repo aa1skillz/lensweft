@@ -62,14 +62,57 @@ fn only_in(locale: Locale, table: &str) -> String {
     format!("{} {table}", locale.label(ONLY_IN))
 }
 
-/// One line, with no sign that could turn it around.
+/// The beginning of a very long text, in whole characters as people see them.
+fn looked_at(text: &str) -> &str {
+    let Some((end, _)) = text.char_indices().nth(LOOKED_AT) else {
+        return text;
+    };
+    let ends = { text.grapheme_indices(true) }.map(|(at, one)| at + one.len());
+    match ends.take_while(|to| *to <= end).last() {
+        Some(end) => &text[..end],
+        // One character of thousands of signs is no character that is read.
+        None => &text[..end],
+    }
+}
+
+/// One line, with no sign that could turn it around. A text that goes on says so.
 fn clean(text: &str) -> String {
-    let shown = text.chars().take(LOOKED_AT).map(|c| match c {
+    let looked = looked_at(text);
+    let shown = looked.chars().map(|c| match c {
         '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
         c if c.is_control() => ' ',
         c => c,
     });
-    shown.collect()
+    let more = (looked.len() < text.len()).then_some('…');
+    shown.chain(more).collect()
+}
+
+/// Two values that are compared, from shortly before the place where they part
+/// when that is far inside a long text.
+fn clean_pair(first: &str, second: &str) -> [String; 2] {
+    let both = [first, second];
+    if both.iter().all(|text| looked_at(text).len() == text.len()) {
+        return both.map(clean);
+    }
+    // Whole blocks first: a cell can hold megabytes.
+    let blocks = first
+        .as_bytes()
+        .chunks(4096)
+        .zip(second.as_bytes().chunks(4096));
+    let same = 4096 * blocks.take_while(|(a, b)| a == b).count();
+    let rest = { first.bytes().skip(same) }.zip(second.bytes().skip(same));
+    let same = first.len().min(same) + rest.take_while(|(a, b)| a == b).count();
+    if same < LOOKED_AT / 2 {
+        return both.map(clean);
+    }
+    // Back to a whole sign, and then over whole characters.
+    let same = (0..=same).rev().find(|at| first.is_char_boundary(*at));
+    let before = &first[..same.unwrap_or(0)];
+    let start = before.grapheme_indices(true).rev().nth(2 * BEFORE);
+    match start.map_or(0, |(at, _)| at) {
+        0 => both.map(clean),
+        start => both.map(|text| format!("…{}", clean(&text[start..]))),
+    }
 }
 
 /// The part of each text that makes the two differ, in whole characters as
@@ -157,6 +200,8 @@ struct Facts {
     keys: Vec<(usize, SharedString)>,
     pairs: Vec<Pair>,
     rows: Vec<CompareRow>,
+    /// Which one of its kind each row is, from 1.
+    nth: Vec<u32>,
     /// Different, only first, only second, same.
     counts: [usize; 4],
     /// Equal rows are a number only: the step left them out.
@@ -211,14 +256,23 @@ impl Facts {
         // everywhere follow, both in their own order.
         let mut pairs: Vec<_> = pairs.collect();
         pairs.sort_by_key(|pair| pair.differ == 0);
+        let rows: Vec<_> = (0..table.rows().len())
+            .map_while(|row| compare.row(row))
+            .collect();
+        // Every frame asks this of the chosen row, which can be the last one.
+        let mut seen = [0; STATES.len()];
+        let nth = rows.iter().map(|row| {
+            let kind = &mut seen[results_weave::kind(row.state)];
+            *kind += 1;
+            *kind
+        });
         Self {
             step: compare.step.clone(),
             tables: compare.tables.each_ref().map(|name| clean(name).into()),
             keys: compare.keys.iter().map(|&at| (at, name(at))).collect(),
             pairs,
-            rows: (0..table.rows().len())
-                .map_while(|row| compare.row(row))
-                .collect(),
+            nth: nth.collect(),
+            rows,
             counts: [
                 compare.different,
                 compare.only_first,
@@ -322,13 +376,22 @@ impl Grid {
         }
     }
 
-    fn value(&self, place: usize, column: usize, apart: Apart) -> String {
-        let text = clean(self.cell(place, column));
+    fn written(&self, text: String, apart: Apart) -> String {
         match apart {
             Apart::Written => self.locale.grouped(&text),
             Apart::Gap => gaps(text),
             Apart::No => text,
         }
+    }
+
+    fn value(&self, place: usize, column: usize, apart: Apart) -> String {
+        self.written(clean(self.cell(place, column)), apart)
+    }
+
+    /// Only a part of the text is shown, which a screen reader says in words.
+    fn is_cut(&self, place: usize, column: usize) -> bool {
+        let text = self.cell(place, column);
+        looked_at(text).len() < text.len()
     }
 
     /// `room` is how many letters the column holds. None: the values as the
@@ -339,14 +402,14 @@ impl Grid {
             return Drawn::One(String::new());
         };
         let apart = room.map_or(Apart::No, |_| pair.apart);
-        let first = || self.value(place, pair.first, apart);
-        let second = || self.value(place, pair.second, apart);
         match fact.state {
-            RowState::OnlyFirst => return Drawn::One(first()),
-            RowState::OnlySecond => return Drawn::One(second()),
+            RowState::OnlyFirst => return Drawn::One(self.value(place, pair.first, apart)),
+            RowState::OnlySecond => return Drawn::One(self.value(place, pair.second, apart)),
             _ => {}
         }
-        let (first, second) = (first(), second());
+        let both = [pair.first, pair.second].map(|column| self.cell(place, column));
+        let both = clean_pair(both[0], both[1]);
+        let [first, second] = both.map(|text| self.written(text, apart));
         if fact.changed & (1 << pair.at) == 0 {
             // Equal for the engine, also where the letters are not: 1.0 and 1.
             return if first == second {
@@ -388,7 +451,14 @@ impl Grid {
                 let Some(pair) = self.facts.pairs.get(at) else {
                     return String::new();
                 };
-                let name = &pair.name;
+                let cut = [pair.first, pair.second]
+                    .iter()
+                    .any(|at| self.is_cut(place, *at));
+                let name = match (cut, self.locale) {
+                    (false, _) => pair.name.to_string(),
+                    (true, Locale::En) => format!("{}, a part of a long text", pair.name),
+                    (true, Locale::Vi) => format!("{}, một phần của văn bản dài", pair.name),
+                };
                 let differs = fact.changed & (1 << pair.at) != 0;
                 match self.drawn(place, at, None) {
                     Drawn::One(text) if fact.state == RowState::Different => {
@@ -782,6 +852,27 @@ impl Differences {
         }
     }
 
+    /// Which kind is chosen, and which row.
+    pub(super) fn looked(&self, cx: &App) -> (Option<RowState>, Option<usize>) {
+        let table = self.table.read(cx);
+        let only = { table.delegate().only.as_ref() }.map(|(state, _)| *state);
+        let row = { table.selected_cell().map(|(row, _)| row) }.or_else(|| table.selected_row());
+        (only, row)
+    }
+
+    /// The same in a table that was made again, as for another language.
+    pub(super) fn look_again(&self, (only, row): (Option<RowState>, Option<usize>), cx: &mut App) {
+        if only.is_some() {
+            self.choose(only, cx);
+        }
+        if let Some(row) = row {
+            self.table.update(cx, |table, cx| {
+                table.set_selected_row(row, cx);
+                table.scroll_to_row(row, cx);
+            });
+        }
+    }
+
     fn choose(&self, only: Option<RowState>, cx: &mut App) {
         self.table.update(cx, |table, cx| {
             let grid = table.delegate_mut();
@@ -866,11 +957,10 @@ impl Differences {
             }
         });
         let keys = keys.collect::<Vec<_>>().join(", ");
-        let rows = facts.rows.get(..=place)?;
-        let nth = rows.iter().filter(|row| row.state == strand.state).count();
+        let nth = *facts.nth.get(place)? as usize;
         let all = facts.counts[STATES.iter().position(|state| *state == strand.state)?];
         let [nth, all] = [nth, all].map(|n| locale.quantity(n));
-        let columns = rows.last()?.changed.count_ones() as usize;
+        let columns = facts.rows.get(place)?.changed.count_ones() as usize;
         Some(match (strand.state, locale) {
             (RowState::Different, Locale::En) => {
                 let columns = match columns {
@@ -952,9 +1042,11 @@ impl Differences {
         };
         let place = {
             let (weave, wide) = (Rc::clone(&self.weave), Rc::clone(&wide));
-            move |x: Pixels| {
+            move |at: gpui::Point<Pixels>| {
                 let bounds = wide.get();
-                weave.at(f32::from(x - bounds.left()), f32::from(bounds.size.width))
+                let at = at - bounds.origin;
+                let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                weave.at((f32::from(at.x), f32::from(at.y)), size)
             }
         };
         let hovered = self.weave.hovered.get().filter(|_| !whole);
@@ -1059,7 +1151,7 @@ impl Differences {
                     .cursor_pointer()
                     .child(cloth)
                     .on_mouse_move(cx.listener(move |_, e: &gpui::MouseMoveEvent, _, cx| {
-                        let at = move_at(e.position.x);
+                        let at = move_at(e.position);
                         moved.told.set(false);
                         if moved.hovered.replace(at) != at {
                             cx.notify();
@@ -1071,7 +1163,7 @@ impl Differences {
                         }
                     }))
                     .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
-                        let at = press_at(e.position().x);
+                        let at = press_at(e.position());
                         if let Some(shown) = s.results.as_ref().and_then(|r| r.differences())
                             && let Some(at) = at
                         {

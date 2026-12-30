@@ -282,13 +282,15 @@ pub(super) fn capture(draft: &Draft, report: &RunReport) -> HashMap<usize, Resul
 impl Results {
     /// Facts for the currently displayed full output of this run.
     pub(super) fn comparison(&self) -> Option<&ResultsCompare> {
-        if self.older || self.page != Page::Results {
-            return None;
+        self.compared().filter(|_| self.page == Page::Results)
+    }
+
+    /// The same, also while another page lies in front of it.
+    pub(super) fn compared(&self) -> Option<&ResultsCompare> {
+        match self.item? {
+            Item::Output(at) if !self.older => self.comparisons.get(&at),
+            _ => None,
         }
-        let Item::Output(at) = self.item? else {
-            return None;
-        };
-        self.comparisons.get(&at)
     }
 }
 

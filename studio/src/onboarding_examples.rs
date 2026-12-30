@@ -100,10 +100,22 @@ impl Example {
     // New is a distinct action, not another template.
     pub(crate) const ALL: &[Self] = &[Self::Review, Self::OrderCode, Self::Trace];
 
+    /// Those that come with an ID of their own.
+    const EXAMPLES: &[Self] = &[
+        Self::Review,
+        Self::OrderCode,
+        Self::Trace,
+        Self::CleanCode,
+        Self::DueDate,
+        Self::EachItem,
+        Self::Bill,
+        Self::ReadJson,
+    ];
+
     pub(crate) fn draft(self) -> Result<WorkflowDraft, WorkflowError> {
         let bytes: &[u8] = match self {
             Self::Blank => {
-                let doc = Id::new("untitled")
+                let doc = Id::new(&fresh_id())
                     .and_then(|id| WorkflowDocument::new(id, 0, Vec::new()))
                     .map_err(|_| WorkflowError::Invalid("blank workflow"))?;
                 return Ok(WorkflowDraft::new(
@@ -125,6 +137,29 @@ impl Example {
             OpenedWorkflow::ReadOnly(_) => Err(WorkflowError::Invalid("read-only example")),
         }
     }
+}
+
+/// Every new workflow has an ID of its own, so its runs can be told from those
+/// of another one with the same name.
+fn fresh_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let part = || RandomState::new().hash_one(std::time::SystemTime::now());
+    format!("workflow-{:016x}{:016x}", part(), part())
+}
+
+/// Many workflows can have this ID: new ones had it before each got its own,
+/// and what starts from an example keeps the ID of the example.
+pub(crate) fn is_shared_id(id: &Id) -> bool {
+    static SHARED: std::sync::OnceLock<Vec<Id>> = std::sync::OnceLock::new();
+    id.as_str() == "untitled"
+        || SHARED
+            .get_or_init(|| {
+                let drafts = Example::EXAMPLES.iter().filter_map(|one| one.draft().ok());
+                drafts
+                    .map(|draft| draft.editor().document().id().clone())
+                    .collect()
+            })
+            .contains(id)
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use super::{
 
 #[path = "onboarding_examples.rs"]
 mod examples;
-pub(super) use examples::Example;
+pub(super) use examples::{Example, is_shared_id};
 
 impl Example {
     pub(super) fn title(self, locale: Locale) -> &'static str {

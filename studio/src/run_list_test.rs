@@ -11,6 +11,7 @@ fn run(workflow: &str, ago: Duration, end: End) -> Run {
     Run {
         pending: None,
         workflow: workflow.into(),
+        flow: Some(Id::new("flow").unwrap()),
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,
@@ -860,4 +861,74 @@ fn a_run_that_went_on_after_an_error_is_a_problem_in_the_list(app: &mut TestAppC
     press(cx, "run-list-problems");
     assert!(cx.debug_bounds("run-list-row-0").is_some());
     assert!(cx.debug_bounds("run-list-row-1").is_none());
+}
+
+#[gpui::test]
+fn two_files_with_one_name_have_separate_runs(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![]);
+    studio.update_in(cx, |s, w, c| {
+        let log = s.run_log.clone().unwrap();
+        let mut other = run(FLOW, HOUR, End::Finished);
+        other.files = Files::of(vec!["only-in-first-workflow.csv".into()], false);
+        log.record(other);
+        assert!(log.flush(Duration::from_secs(10)));
+
+        let other_dir = kept.path().join("other-folder");
+        std::fs::create_dir(&other_dir).unwrap();
+        let doc = WorkflowDocument::with_variables(
+            Id::new("distinct-workflow").unwrap(),
+            0,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc));
+        s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+        s.document
+            .editable_mut()
+            .unwrap()
+            .save_as(&other_dir.join(format!("{FLOW}.lwflow")))
+            .unwrap();
+    });
+    open(&studio, cx);
+    let other_file = says(cx, "only-in-first-workflow.csv");
+    assert!(
+        cx.debug_bounds("run-list-row-0").is_none(),
+        "the second workflow shows the first one's row, including its filename: {other_file}"
+    );
+}
+
+/// An entry from before the list kept the ID, and one of a workflow that has an
+/// ID like many others: the list shows them and says how it found them.
+#[gpui::test]
+fn a_run_that_is_found_only_by_its_name_says_so(app: &mut TestAppContext) {
+    let older = |ago, flow: Option<&str>| Run {
+        flow: flow.map(|id| Id::new(id).unwrap()),
+        ..run(FLOW, HOUR * ago, End::Finished)
+    };
+    let runs = vec![older(1, Some("flow")), older(2, None)];
+    let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
+    open(&studio, cx);
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    let row = cx.debug_bounds("run-list-row-1").unwrap();
+    let mark = cx.debug_bounds("run-list-by-name-1").unwrap();
+    assert_eq!(row.intersect(&mark), mark);
+    assert!(says(cx, Locale::En.label(ONLY_BY_NAME)));
+    press(cx, "run-list-row-0");
+    press(cx, "run-list-details");
+    assert!(cx.debug_bounds("run-details-by-name").is_none());
+    press(cx, "run-details-back");
+    press(cx, "run-list-row-1");
+    press(cx, "run-list-details");
+    assert!(cx.debug_bounds("run-details-by-name").is_some());
+}
+
+#[test]
+fn a_new_workflow_has_an_id_of_its_own() {
+    use onboarding::{Example, is_shared_id};
+    let id = |one: Example| one.draft().unwrap().editor().document().id().clone();
+    let (first, second) = (id(Example::Blank), id(Example::Blank));
+    assert_ne!(first, second);
+    assert!(!is_shared_id(&first));
+    assert!(is_shared_id(&id(Example::Review)) && is_shared_id(&Id::new("untitled").unwrap()));
 }

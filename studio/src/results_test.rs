@@ -1677,3 +1677,23 @@ fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppC
     click(cx, "table-view-sort-0");
     assert!(says(cx, "Sort this view"));
 }
+
+#[gpui::test]
+fn the_step_log_from_the_menu_leaves_the_keyboard_where_one_sees_it(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    settle(cx);
+    studio.update_in(cx, |s, w, c| {
+        w.focus(&s.sheet.menus[results_menu::SheetMenu::View as usize], c);
+    });
+    cx.simulate_keystrokes("enter down enter");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.results.as_ref().unwrap().page, Page::Steps)
+    });
+    cx.update(|w, c| {
+        assert!(
+            w.focused(c).is_some_and(|focus| focus.is_rendered(w)),
+            "choosing Step log sent focus to an unrendered control"
+        );
+    });
+}

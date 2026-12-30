@@ -158,6 +158,9 @@ pub(crate) struct Run {
     /// Random correlation ID only while a Python report is outstanding.
     pub(crate) pending: Option<u64>,
     pub(crate) workflow: String,
+    /// The ID in the file of the workflow. Two files can have one name. None in
+    /// an entry from before the list kept it.
+    pub(crate) flow: Option<Id>,
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
     pub(crate) end: End,
@@ -467,6 +470,7 @@ impl Run {
         Self {
             pending: self.pending,
             workflow: tidy(&self.workflow),
+            flow: self.flow,
             started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
             end: self.end,
@@ -505,6 +509,9 @@ impl Run {
             "rows_read": self.rows_read,
             "rows_made": self.rows_made,
         });
+        if let Some(id) = &self.flow {
+            value["workflow_id"] = json!(id.as_str());
+        }
         // Keep the original provisional field name so earlier rows still load.
         if let Some(id) = self.pending {
             value["pending_python"] = json!(id);
@@ -525,9 +532,11 @@ impl Run {
         {
             return Err(Problem::Damaged);
         }
+        let flow = value.get("workflow_id");
+        let extra = [authored, pending.is_some(), flow.is_some()];
         fields(
             value,
-            11 + usize::from(authored) + usize::from(pending.is_some()),
+            11 + extra.into_iter().map(usize::from).sum::<usize>(),
         )?;
         // Every field is there, also one without a value.
         let given = |key: &str| match value.get(key) {
@@ -551,6 +560,9 @@ impl Run {
         Ok(Self {
             pending,
             workflow: text(&value["workflow"])?.into(),
+            flow: flow
+                .map(|id| Id::new(text(id)?).map_err(|_| Problem::Damaged))
+                .transpose()?,
             started: UNIX_EPOCH
                 .checked_add(Duration::from_millis(number(&value["started"])?))
                 .ok_or(Problem::Damaged)?,
@@ -1008,6 +1020,7 @@ mod tests {
         Run {
             pending: None,
             workflow: workflow.into(),
+            flow: None,
             started: UNIX_EPOCH + Duration::from_millis(started),
             // Real entries arrive after their end, never before it.
             duration: Duration::ZERO,

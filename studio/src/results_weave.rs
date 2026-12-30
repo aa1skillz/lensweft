@@ -46,7 +46,7 @@ pub(super) struct Weave {
     groups: RefCell<(u32, Rc<[Group]>)>,
 }
 
-fn kind(state: RowState) -> usize {
+pub(super) fn kind(state: RowState) -> usize {
     match state {
         RowState::Different => 0,
         RowState::OnlyFirst => 1,
@@ -127,22 +127,40 @@ impl Weave {
     }
 
     /// The thread under the pointer, or the first of note in its group.
-    pub(super) fn at(&self, x: f32, width: f32) -> Option<usize> {
+    pub(super) fn at(&self, (x, y): (f32, f32), (width, height): (f32, f32)) -> Option<usize> {
         let gap = self.gap(width);
         if gap < CLOSEST {
             let groups = self.groups(width, gap);
             let group = groups.get((x / GROUP).max(0.) as usize)?;
             return (group.counts != [0; 4]).then_some(group.leads);
         }
-        let far = |strand: Strand| {
-            let [first, second] = self.ends(&strand, gap);
-            ((first + second) / 2. - x).abs()
+        let (top, bottom) = (EDGE, height - EDGE);
+        let far = |strand: &Strand| {
+            let ends = self.ends(strand, gap);
+            let along = ((y - top) / (bottom - top)).clamp(0., 1.);
+            // A loose thread ends on its way. Beyond its end nothing else is
+            // in its place, unless a whole thread passes there.
+            let hangs = |x_of: f32, along: f32, sway: f32| {
+                let beyond = (along / LOOSE - 1.).max(0.);
+                let there = x_of + swing((along / LOOSE).min(1.), sway);
+                (there - x).abs() + beyond * gap * 0.25
+            };
+            match strand.state {
+                RowState::OnlyFirst => hangs(ends[0], along, sway(gap)),
+                RowState::OnlySecond => hangs(ends[1], 1. - along, -sway(gap)),
+                _ => (ends[0] + (ends[1] - ends[0]) * soft(along) - x).abs(),
+            }
         };
+        let layer = |state| LAYERS.iter().position(|of| *of == state);
         let near = { self.strands.iter().enumerate() }
-            .map(|(at, strand)| (at, far(strand)))
-            // A loose thread is thin. It wins over the one that passes by.
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
-        (near.1 <= gap).then_some(near.0)
+            .map(|(at, strand)| (far(&strand), layer(strand.state), at))
+            // Where threads meet, the one that is drawn on top.
+            .min_by(|a, b| {
+                let above = (b.1, b.2).cmp(&(a.1, a.2));
+                let tie = (a.0 - b.0).abs() < 0.01;
+                if tie { above } else { a.0.total_cmp(&b.0) }
+            })?;
+        (near.0 <= gap).then_some(near.2)
     }
 
     pub(super) fn strand(&self, at: usize) -> Option<Strand> {
@@ -254,6 +272,28 @@ impl Brush<'_> {
     }
 }
 
+/// The order in which the threads are drawn. The last one is on top.
+const LAYERS: [RowState; 4] = [
+    RowState::Same,
+    RowState::Different,
+    RowState::OnlyFirst,
+    RowState::OnlySecond,
+];
+
+/// How far a thread that moves has come to the side, for its way down.
+fn soft(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
+}
+
+/// How far a loose thread swings to the side, for its way to its end.
+fn swing(t: f32, sway: f32) -> f32 {
+    (t * std::f32::consts::PI * 1.25).sin() * sway * t
+}
+
+fn sway(gap: f32) -> f32 {
+    (gap * 0.22).min(5.)
+}
+
 /// From one edge to the other, softly where the row moved.
 fn between(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
     if (from.0 - to.0).abs() < 0.5 {
@@ -261,9 +301,8 @@ fn between(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
     }
     let points = (0..=12).map(|step| {
         let t = step as f32 / 12.;
-        let soft = t * t * (3. - 2. * t);
         (
-            from.0 + (to.0 - from.0) * soft,
+            from.0 + (to.0 - from.0) * soft(t),
             from.1 + (to.1 - from.1) * t,
         )
     });
@@ -274,8 +313,7 @@ fn between(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
 fn loose(x: f32, from: f32, to: f32, sway: f32) -> Vec<(f32, f32)> {
     let points = (0..=8).map(|step| {
         let t = step as f32 / 8.;
-        let swing = (t * std::f32::consts::PI * 1.25).sin() * sway * t;
-        (x + swing, from + (to - from) * t)
+        (x + swing(t, sway), from + (to - from) * t)
     });
     points.collect()
 }
@@ -322,12 +360,7 @@ impl Weave {
         } else {
             let mid = f32::midpoint(top, bottom);
             let reach = (bottom - top) * LOOSE;
-            for state in [
-                RowState::Same,
-                RowState::Different,
-                RowState::OnlyFirst,
-                RowState::OnlySecond,
-            ] {
+            for state in LAYERS {
                 let mut lines = Vec::new();
                 let mut strong = Vec::new();
                 let mut knots = Vec::new();
@@ -340,7 +373,7 @@ impl Weave {
                     if first > width * shown.part {
                         continue;
                     }
-                    let sway = (gap * 0.22).min(5.);
+                    let sway = sway(gap);
                     let line = match state {
                         RowState::OnlyFirst => loose(first, top, top + reach, sway),
                         RowState::OnlySecond => loose(second, bottom, bottom - reach, -sway),

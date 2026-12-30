@@ -57,6 +57,7 @@ fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
         keys: Vec::new(),
         pairs: Vec::new(),
         rows: Vec::new(),
+        nth: Vec::new(),
         counts: [3, 0, 2, 5],
         left_out: true,
     };
@@ -91,4 +92,32 @@ fn thousands_stand_apart_only_in_numbers() {
     ] {
         assert_eq!(gaps(text.to_owned()), shown, "{text}");
     }
+}
+
+#[test]
+fn a_long_value_says_that_it_goes_on_and_shows_where_it_differs() {
+    // Every letter has a mark of its own, so it is two signs and one character.
+    let same = "e\u{301}".repeat(LOOKED_AT);
+    let [first, second] = clean_pair(&format!("{same}A tail"), &format!("{same}B tail"));
+    assert_ne!(first, second);
+    for (text, end) in [(&first, "A tail"), (&second, "B tail")] {
+        assert!(
+            text.starts_with("…e\u{301}") && text.ends_with(end),
+            "{text}"
+        );
+        assert!(text.chars().count() < 60);
+    }
+    let [mark, _] = marks(&first, &second);
+    assert_eq!(&first[mark], "A");
+    // Alone it is cut between two characters, and says so.
+    let alone = clean(&format!("a{same}"));
+    assert!(alone.ends_with("e\u{301}…") && alone.chars().count() == LOOKED_AT);
+    // What goes on after the difference says so too, and what fits is whole.
+    let [first, second] = clean_pair(&format!("A{same}"), &format!("B{same}"));
+    assert!(first.starts_with('A') && second.starts_with('B'));
+    assert!(first.ends_with('…') && second.ends_with('…'));
+    assert_eq!(clean_pair("1.0", "1"), ["1.0", "1"]);
+    // One text is the beginning of the other.
+    let [first, second] = clean_pair(&same, &format!("{same}!"));
+    assert_eq!(format!("{first}!"), second);
 }
