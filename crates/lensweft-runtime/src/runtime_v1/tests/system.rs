@@ -351,6 +351,7 @@ fn time_inside_a_wait_is_not_working_time_when_the_host_allows_waits() {
         person: None,
         web: None,
         script: None,
+        python: None,
         stepper: None,
         calls: Vec::new(),
     };

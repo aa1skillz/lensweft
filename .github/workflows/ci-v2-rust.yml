@@ -38,7 +38,9 @@ jobs:
       - name: Enumerate and run Cargo test harnesses
         env:
           DEPENDENCY_CACHE_HIT: ${{ steps.deps.outputs.cache-hit }}
-        run: python -I ci/v2/run_tests.py "$env:GROUP" coverage.json
+        run: |
+          $env:LENSWEFT_TEST_PYTHON = python -I -c "import sys; print(sys.executable)"
+          & $env:LENSWEFT_TEST_PYTHON -I ci/v2/run_tests.py "$env:GROUP" coverage.json
       - name: Record dependency cache result
         if: always()
         shell: bash

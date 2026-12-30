@@ -337,10 +337,12 @@ fn columns_that_differ_from_the_step_are_refused() {
         failed(&table("return { t: [{ A: 1 }] }", &["A", "B"])),
         &ScriptProblem::MissingColumn { result, column }
     );
-    let (result, column) = named("C");
     assert_eq!(
         failed(&table("return { t: [{ A: 1, C: 2 }] }", &["A"])),
-        &ScriptProblem::UnknownColumn { result, column }
+        &ScriptProblem::UnknownColumn {
+            result: "t".into(),
+            column: "<undeclared>".into()
+        }
     );
 }
 
