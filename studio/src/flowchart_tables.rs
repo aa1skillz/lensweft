@@ -1,13 +1,44 @@
 //! The tables that a step gives, beside the line that leaves its card, with the
 //! rows each one had in the last run.
 use super::*;
+use crate::ui::parts::{Density, Parts};
 
-/// From the middle of the line, past the place for a new step.
-const BESIDE: f32 = 24.;
+/// Leave the insertion point beside the two groups of badges.
+const BESIDE: f32 = 18.;
 const HEIGHT: f32 = 20.;
 /// In a lane beside another one there is only the rest of the card's width.
 const LANE: f32 = 118.;
-const OPEN: f32 = 420.;
+const OPEN: f32 = 132.;
+
+#[derive(IntoElement)]
+struct BadgeFocusTip {
+    control: CanvasControl,
+    label: String,
+    theme: Theme,
+}
+
+impl RenderOnce for BadgeFocusTip {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        div().absolute().size_0().when(
+            self.control.focus.is_focused(window) && window.last_input_was_keyboard(),
+            |anchor| {
+                anchor.child(deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::TopLeft)
+                        .attach(self.control.bounds.get(), gpui::Anchor::BottomLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(
+                            Parts::new(self.theme, Density::Compact)
+                                .tooltip("flowchart-table-focus-tip", self.label)
+                                .debug_selector(|| "flowchart-table-focus-tip".into())
+                                .max_w(px(320.))
+                                .whitespace_normal(),
+                        ),
+                ))
+            },
+        )
+    }
+}
 
 /// The tables in the order of the form.
 fn tables(draft: &Draft, node: &Node) -> Vec<(Id, String)> {
@@ -72,11 +103,24 @@ impl Studio {
             .any(|one| one.id() == node.id());
         let selector = format!("flowchart-tables-{}", node.id().as_str());
         let caption = px(flowchart_paint::caption_size(metrics::CAPTION, zoom));
-        let named = tables.iter().map(|(id, name)| {
-            let rows = rows(id);
+        let width = px((if alone { OPEN } else { LANE }) * zoom);
+        let gap = px(BESIDE * zoom);
+        let multiple = tables.len() > 1;
+        let split = if multiple {
+            tables.len().div_ceil(2)
+        } else {
+            0
+        };
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (at, (id, name)) in tables.into_iter().enumerate() {
+            let rows = rows(&id);
             let selector = format!("flowchart-table-{}-{}", node.id().as_str(), id.as_str());
-            let kept = rows.is_some();
-            let tip = if kept {
+            let spoken = match &rows {
+                Some(rows) => format!("{name}. {rows}"),
+                None => name.clone(),
+            };
+            let hint = if rows.is_some() {
                 Msg::Source(
                     "Show the rows of the last run",
                     "Xem các dòng của lần chạy cuối",
@@ -87,60 +131,92 @@ impl Studio {
                     "Chạy xong sẽ xem được các dòng",
                 )
             };
-            let (step, table) = (node.id().clone(), id.clone());
-            div()
-                .id(selector.clone())
-                .debug_selector(move || selector)
-                .role(Role::Button)
-                .aria_label(match &rows {
-                    Some(rows) => format!("{name}. {rows}"),
-                    None => name.clone(),
+            let tip = format!("{spoken} · {}", self.locale.label(hint));
+            let (step, table) = (node.id().clone(), id);
+            let item = button_base(theme, selector.clone())
+                .debug_selector({
+                    let selector = selector.clone();
+                    move || selector
                 })
-                .flex()
-                .flex_none()
-                .items_center()
+                .aria_label(spoken.clone())
+                .flex_shrink(1.)
+                .min_w_0()
+                .max_w(width)
                 .h_full()
-                .px(px(6. * zoom))
+                .px(px(5. * zoom))
                 .rounded(px(HEIGHT / 2. * zoom))
-                // The dots of the canvas do not show through the words.
                 .bg(rgb(theme.canvas))
-                .cursor_pointer()
                 .hover(move |style| style.bg(rgb(theme.hover)))
-                .tooltip(rail::status_tip(theme, self.locale.label(tip)))
-                // The canvas would start to move.
+                .tooltip(rail::status_tip(theme, &tip))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |s, _, window, cx| {
-                    cx.stop_propagation();
-                    s.choose_table(&step, &table, window, cx);
-                }))
-                .gap(px(5. * zoom))
-                .child(Icon::Table.glyph(theme.muted).size(px(12. * zoom)))
+                .gap(px(4. * zoom))
+                .child(
+                    Icon::Table
+                        .glyph(theme.muted)
+                        .size(px(12. * zoom))
+                        .flex_none(),
+                )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.ink))
-                        .child(name.clone()),
+                        .child(name),
                 )
-                .children(rows.map(|rows| div().child(rows)))
-        });
+                .when(!multiple, |item| {
+                    item.children(rows.map(|rows| div().flex_none().child(rows)))
+                });
+            let (item, control) = self.canvas_control_on(item, selector, Some(node.id()), cx);
+            let item = in_memory_run::pressed(item, cx, move |s, window, cx| {
+                cx.stop_propagation();
+                s.choose_table(&step, &table, window, cx);
+            })
+            .child(BadgeFocusTip {
+                control,
+                label: tip,
+                theme,
+            });
+            if at < split {
+                before.push(item);
+            } else {
+                after.push(item);
+            }
+        }
         Some(
             div()
                 .debug_selector(move || selector)
                 .absolute()
-                .left(px(line.0 + (BESIDE - 6.) * zoom))
+                .left(px(line.0) - width - gap)
                 .top(px(
                     line.1 + (crate::graph::Graph::MIDDLE - HEIGHT / 2.) * zoom
                 ))
                 .h(px(HEIGHT * zoom))
-                .max_w(px((if alone { OPEN } else { LANE }) * zoom))
-                .overflow_hidden()
                 .flex()
                 .items_center()
-                .gap(px(4. * zoom))
+                .gap(gap * 2.)
                 .whitespace_nowrap()
                 .text_size(caption)
                 .text_color(rgb(theme.muted))
-                .children(named)
+                .child(
+                    div()
+                        .w(width)
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .gap(px(2. * zoom))
+                        .children(before),
+                )
+                .child(
+                    div()
+                        .w(width)
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .gap(px(2. * zoom))
+                        .children(after),
+                )
                 .into_any_element(),
         )
     }
