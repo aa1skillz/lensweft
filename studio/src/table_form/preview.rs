@@ -845,15 +845,16 @@ fn comparison_rows(
     window: &mut Window,
     cx: &mut Context<Studio>,
 ) -> Shown {
+    let [left, right] = join
+        .sides
+        .each_ref()
+        .map(|side| run_results::readable(&side.name));
+    let notes = compare_key_notes(&made.cells, [&left, &right], locale);
     let summary = made
         .cells
         .into_iter()
         .find_map(|cells| cells.compare)
         .unwrap_or_default();
-    let [left, right] = join
-        .sides
-        .each_ref()
-        .map(|side| run_results::readable(&side.name));
     let count = |number| locale.quantity(number);
     let (same, different, only_left, only_right) = (
         count(summary.same),
@@ -876,8 +877,42 @@ fn comparison_rows(
         every: None,
         compare: table
             .map(|table| CompareRowsView::new(table, join, summary.changed, locale, window, cx)),
-        notes: Vec::new(),
+        notes,
     }
+}
+
+fn compare_key_notes(cells: &[StepCells], tables: [&str; 2], locale: Locale) -> Vec<SharedString> {
+    // The engine alternates the two sides of every match pair. Count cells
+    // rather than rows because a row may have more than one bad key cell.
+    let mut totals = [[0, 0]; 2];
+    for step in cells {
+        for (at, key) in step.keys.iter().enumerate() {
+            totals[at % 2][0] += key.empty;
+            totals[at % 2][1] += key.unfit;
+        }
+    }
+    totals
+        .into_iter()
+        .zip(tables)
+        .filter(|([empty, unreadable], _)| *empty > 0 || *unreadable > 0)
+        .map(|([empty, unreadable], table)| {
+            let mut counts = Vec::with_capacity(2);
+            let say = |en, vi| locale.label(Msg::Source(en, vi));
+            for (count, words) in [
+                (empty, say("empty", "trống")),
+                (unreadable, say("unreadable", "không đọc được")),
+            ] {
+                if count > 0 {
+                    counts.push(format!("{} {words}", locale.quantity(count as usize)));
+                }
+            }
+            let next = say(
+                "Rows with these match cells appear without a match.",
+                "Các hàng có những ô ghép này được hiển thị là không có hàng khớp.",
+            );
+            format!("{table} · {}. {next}", counts.join(" · ")).into()
+        })
+        .collect()
 }
 
 const COMPARE_BLOCKED: Msg = Msg::Source(
@@ -1383,10 +1418,10 @@ impl Studio {
                 let table = run_results::readable(&join.sides[side].name);
                 let words = match locale {
                     Locale::En => format!(
-                        "{table} has more than one row with key “{key}”. Add another match column or fix the table."
+                        "{table} has more than one row with key “{key}”. Add another match column or make the key unique in this table."
                     ),
                     Locale::Vi => format!(
-                        "{table} có nhiều hàng với khóa “{key}”. Hãy thêm cột ghép hoặc sửa bảng."
+                        "{table} có nhiều hàng với khóa “{key}”. Hãy thêm cột ghép hoặc sửa để khóa là duy nhất trong bảng này."
                     ),
                 };
                 preview.duplicate = Some((side, words));

@@ -55,6 +55,10 @@ const STATUS_TWICE: Msg = Msg::Source(
     "Use different text for each outcome.",
     "Dùng nội dung khác nhau cho từng kết quả.",
 );
+const LABEL_TWICE: Msg = Msg::Source(
+    "Use a label that differs from the other labels and status text.",
+    "Dùng nhãn khác các nhãn và nội dung trạng thái còn lại.",
+);
 
 const VALUE_NAMES: [Msg; 3] = [
     Msg::Source("Difference label", "Nhãn chênh lệch"),
@@ -153,6 +157,21 @@ fn default_pairs(sides: &[Side; 2]) -> Vec<[usize; 2]> {
 
 fn short(text: &str, bytes: usize) -> &str {
     &text[..text.floor_char_boundary(bytes.min(text.len()))]
+}
+
+fn unique_label(mut label: String, taken: &mut HashSet<String>) -> String {
+    if taken.insert(label.to_lowercase()) {
+        return label;
+    }
+    let original = label.clone();
+    for number in 2.. {
+        let suffix = format!(" {number}");
+        label = format!("{}{suffix}", short(&original, 128 - suffix.len()));
+        if taken.insert(label.to_lowercase()) {
+            break;
+        }
+    }
+    label
 }
 
 fn default_column(column: &str, table: &str, suffix: &str) -> String {
@@ -356,7 +375,14 @@ impl CompareForm {
             field.suggest(&text, label, locale, cx);
         }
         taken.insert(self.names[0].text(cx).to_owned());
+        let mut labels: HashSet<_> = self.names[1..]
+            .iter()
+            .map(|field| field.text(cx).to_lowercase())
+            .collect();
         for value in &self.values {
+            if value.names[0].edited.get() {
+                labels.insert(value.names[0].text(cx).to_lowercase());
+            }
             taken.extend(
                 value.names[1..]
                     .iter()
@@ -365,8 +391,17 @@ impl CompareForm {
             );
         }
         for (index, value) in self.values.iter_mut().enumerate() {
-            let suggestions = value_names(&value.pair, sides, index + 1, &mut taken, locale);
-            for ((field, text), label) in value.names.iter_mut().zip(suggestions).zip(VALUE_NAMES) {
+            let [mut label, left, right] =
+                value_names(&value.pair, sides, index + 1, &mut taken, locale);
+            if !value.names[0].edited.get() {
+                label = unique_label(label, &mut labels);
+            }
+            for ((field, text), label) in value
+                .names
+                .iter_mut()
+                .zip([label, left, right])
+                .zip(VALUE_NAMES)
+            {
                 field.suggest(&text, label, locale, cx);
             }
         }
@@ -477,6 +512,11 @@ impl CompareForm {
                 ));
             }
         }
+        for (at, value) in self.values.iter().enumerate() {
+            if !outcomes.insert(value.names[0].text(cx)) {
+                return Err(issue(Spot::CompareName(at * 3), LABEL_TWICE));
+            }
+        }
         let values = self
             .values
             .iter()
@@ -525,6 +565,10 @@ impl CompareForm {
         };
         match error.issue {
             E::Destination => issue(Spot::Result(0), RESULT_GONE),
+            E::Repeated => match error.at.filter(|&at| at < self.values.len()) {
+                Some(at) => issue(Spot::CompareName(at * 3), LABEL_TWICE),
+                None => Problem::form(STALE, locale),
+            },
             E::Left(_) | E::Right(_) => {
                 let side = usize::from(matches!(error.issue, E::Right(_)));
                 join.all_pairs()

@@ -441,6 +441,7 @@ impl Studio {
             )
             .children(notes.enumerate().map(|(at, words)| {
                 caption(words.clone())
+                    .when(shown.compare.is_some(), |line| line.whitespace_normal())
                     .id(("table-form-note", at))
                     .role(Role::Note)
                     .aria_label(words)

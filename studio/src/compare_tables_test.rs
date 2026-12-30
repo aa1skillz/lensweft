@@ -267,6 +267,38 @@ fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn compare_tables_keeps_labels_distinct_from_status_and_each_other(app: &mut TestAppContext) {
+    let directory = folder();
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        [
+            "invoice,same,Same\n0001,a,b\n",
+            "invoice,same,Same\n0001,c,d\n",
+        ],
+    );
+    wait_for_comparison(cx, "same 2, Same 3");
+    presses::press(cx, "compare-names");
+    keys(cx, "tab ctrl-a");
+    cx.simulate_input("Same");
+    settle(cx);
+    presses::press(cx, "compare-names");
+    assert!(!says(cx, "Status column"));
+    let before = bytes(&studio, cx);
+    click(cx, "table-form-apply");
+    assert_eq!(bytes(&studio, cx), before);
+    assert!(says(
+        cx,
+        "Use a label that differs from the other labels and status text."
+    ));
+    assert!(says(cx, "Status column"));
+}
+
+#[gpui::test]
 fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContext) {
     let directory = folder();
     app.update(gpui_component::init);
@@ -306,7 +338,7 @@ fn compare_tables_matches_different_columns_and_number_formats(app: &mut TestApp
         cx,
         directory.path(),
         [
-            "Invoice;Due\n2026-12-30;12.50\n2026-12-31;10.01\n",
+            "Invoice;Due\n2026-12-30;12.50\n2026-12-31;10.01\n;19.40\nUnknown;21.41\n",
             "Ledger date;Paid\n30/12/2026;12,50\n31/12/2026;10,00\n",
         ],
     );
@@ -328,9 +360,10 @@ fn compare_tables_matches_different_columns_and_number_formats(app: &mut TestApp
     presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(1)), 2);
     wait_for_comparison(
         cx,
-        "1 same · 1 different · 0 only in Unpaid · 0 only in Ledger",
+        "1 same · 1 different · 2 only in Unpaid · 0 only in Ledger",
     );
     assert!(says(cx, "Different, 10.01") && says(cx, "Different, 10,00"));
+    assert!(says(cx, "Unpaid · 1 empty · 1 unreadable"));
 }
 
 #[gpui::test]
