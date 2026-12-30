@@ -451,3 +451,6 @@ pub fn saved_typed_join(node: &CatalogAction) -> Option<TypedJoin> {
         _ => None,
     }
 }
+
+mod compare;
+pub use compare::*;

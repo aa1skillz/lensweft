@@ -10,11 +10,20 @@ use crate::{
             MetadataError, StagedWire, TypedTableTarget,
         },
         group_join::join::ID,
-        typed_join::{TypedJoin, TypedJoinError, TYPED_JOIN_VERSION},
+        typed_join::{
+            CompareTables, TypedJoin, TypedJoinError, COMPARE_VERSION, TYPED_JOIN_VERSION,
+        },
         DraftEditError, WorkflowDraft,
     },
     Action, EditError, Id, Input, Node, Variable,
 };
+
+pub struct CompareStage {
+    pub target: TypedTableTarget,
+    pub destination: Id,
+    pub declare: Vec<Variable>,
+    pub compare: CompareTables,
+}
 
 pub struct TypedJoinStage {
     /// A saved step must have the two tables of the visit, in the same order.
@@ -55,15 +64,21 @@ impl From<EditError> for TypedJoinApplyIssue {
 }
 
 /// A checked edit that is used once and keeps no form alive.
+pub struct StagedCompare(StagedTypedJoin);
+
+enum Operation {
+    Join(TypedJoin, [Id; 2]),
+    Compare(CompareTables, Id),
+}
+
 pub struct StagedTypedJoin {
     visit: Weak<()>,
     lease: Weak<()>,
     target: TypedTableTarget,
     /// The step that a saved target had when this was staged.
     incumbent: Option<Action>,
-    destinations: [Id; 2],
     declare: Vec<Variable>,
-    join: TypedJoin,
+    operation: Operation,
 }
 
 /// The step an edit would replace; none for an insertion that still fits.
@@ -71,6 +86,7 @@ fn incumbent(
     draft: &WorkflowDraft,
     target: &TypedTableTarget,
     sources: &[Id; 2],
+    compare: bool,
 ) -> Result<Option<Action>, TypedJoinApplyIssue> {
     use TypedJoinApplyIssue::TargetChanged;
 
@@ -96,7 +112,12 @@ fn incumbent(
     let same_sources = ["left", "right"].iter().zip(sources).all(|(field, source)| {
         matches!(catalog.bindings.inputs.get(*field), Some(Input::Variable(id)) if id == source)
     });
-    let replaceable = catalog.id == ID && matches!(catalog.version, 1 | TYPED_JOIN_VERSION);
+    let replaceable = catalog.id == ID
+        && if compare {
+            catalog.version == COMPARE_VERSION
+        } else {
+            matches!(catalog.version, 1 | TYPED_JOIN_VERSION)
+        };
     if !same_sources || !replaceable {
         return Err(TargetChanged);
     }
@@ -113,15 +134,15 @@ impl NativeSortSchemaAttachment {
         lease: &JoinSourceLease,
         request: TypedJoinStage,
     ) -> Result<StagedTypedJoin, TypedJoinApplyIssue> {
-        let incumbent = incumbent(draft, &request.target, &visit.sources)?;
+        let incumbent = incumbent(draft, &request.target, &visit.sources, false)?;
         let staged = StagedTypedJoin {
             visit: Rc::downgrade(&visit.live),
             lease: Rc::downgrade(&lease.identity),
             target: request.target,
             incumbent,
-            destinations: request.destinations,
+
             declare: request.declare,
-            join: request.join,
+            operation: Operation::Join(request.join, request.destinations),
         };
         self.typed_join_action(draft, session, visit, lease, &staged)?;
         Ok(staged)
@@ -141,19 +162,75 @@ impl NativeSortSchemaAttachment {
         {
             return Err(MetadataError::ForeignSession.into());
         }
-        if incumbent(draft, &staged.target, &visit.sources)? != staged.incumbent {
+        if incumbent(
+            draft,
+            &staged.target,
+            &visit.sources,
+            matches!(staged.operation, Operation::Compare(..)),
+        )? != staged.incumbent
+        {
             return Err(TypedJoinApplyIssue::TargetChanged);
         }
         let [left, right] = self.join_schemas(draft, session, visit, lease)?;
-        let (destinations, declare) = (staged.destinations.each_ref(), &staged.declare);
-        check_new_tables(draft, &staged.target, &destinations, declare)?;
-        Ok(staged.join.action(
-            draft.editor.document(),
-            visit.sources.each_ref(),
-            destinations,
-            declare,
-            [&left, &right],
-        )?)
+        let document = draft.editor.document();
+        let sources = visit.sources.each_ref();
+        let schemas = [&left, &right];
+        let declare = &staged.declare;
+        Ok(match &staged.operation {
+            Operation::Join(join, destinations) => {
+                let destinations = destinations.each_ref();
+                check_new_tables(draft, &staged.target, &destinations, declare)?;
+                join.action(document, sources, destinations, declare, schemas)?
+            }
+            Operation::Compare(compare, table) => {
+                check_new_tables(draft, &staged.target, &[table], declare)?;
+                compare.action(document, sources, table, declare, schemas)?
+            }
+        })
+    }
+
+    pub fn stage_compare(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        request: CompareStage,
+    ) -> Result<StagedCompare, TypedJoinApplyIssue> {
+        let incumbent = incumbent(draft, &request.target, &visit.sources, true)?;
+        let staged = StagedTypedJoin {
+            visit: Rc::downgrade(&visit.live),
+            lease: Rc::downgrade(&lease.identity),
+            target: request.target,
+            incumbent,
+            declare: request.declare,
+            operation: Operation::Compare(request.compare, request.destination),
+        };
+        self.typed_join_action(draft, session, visit, lease, &staged)?;
+        Ok(StagedCompare(staged))
+    }
+
+    pub fn compare_wire(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        staged: &StagedCompare,
+    ) -> Result<StagedWire, TypedJoinApplyIssue> {
+        self.typed_join_wire(draft, session, visit, lease, &staged.0)
+    }
+
+    pub fn apply_compare(
+        &mut self,
+        draft: &mut WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        expected_target: &TypedTableTarget,
+        staged: StagedCompare,
+    ) -> Result<(), TypedJoinApplyIssue> {
+        self.apply_typed_join(draft, session, visit, lease, expected_target, staged.0)
     }
 
     /// The workflow with the staged step in it, for a preview. This changes
