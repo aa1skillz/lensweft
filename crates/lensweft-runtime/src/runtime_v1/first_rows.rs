@@ -85,7 +85,7 @@ impl StepRows {
 #[derive(Default)]
 pub struct FirstRows {
     rows: Vec<StepRows>,
-    duplicate: Option<(Id, bool, Vec<String>)>,
+    duplicate: Option<(Id, bool, [Vec<String>; 2])>,
     compare_column_problem: Option<(Variable, bool, CompareColumnProblem)>,
 }
 
@@ -130,15 +130,21 @@ impl FirstRows {
     /// A duplicate key for display only, with each cell shortened to 100
     /// characters. True for the second table. Never included in events or logs.
     pub fn duplicate_key(&self, node: &Id) -> Option<(bool, &[String])> {
+        self.duplicate_keys(node)
+            .map(|(right, [_, second])| (right, second))
+    }
+
+    /// The original spellings of both conflicting keys, in source order.
+    pub fn duplicate_keys(&self, node: &Id) -> Option<(bool, [&[String]; 2])> {
         let (step, right, cells) = self.duplicate.as_ref()?;
-        (node == step).then_some((*right, cells))
+        (node == step).then_some((*right, cells.each_ref().map(Vec::as_slice)))
     }
 
     pub(super) fn clear_duplicate(&mut self) {
         self.duplicate = None;
     }
 
-    pub(super) fn set_duplicate(&mut self, node: &Id, right: bool, key: Vec<String>) {
+    pub(super) fn set_duplicate(&mut self, node: &Id, right: bool, key: [Vec<String>; 2]) {
         self.duplicate = Some((node.clone(), right, key));
     }
 

@@ -1128,7 +1128,9 @@ fn match_suggest_key_rule_values_and_undo(app: &mut TestAppContext) {
             compare.pairs[0].compare,
             JoinCompare::Text {
                 ignore_case: true,
-                ignore_spaces: false
+                ignore_spaces: false,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             }
         ));
         assert!(matches!(
@@ -1166,6 +1168,44 @@ fn match_suggest_adding_case_keeps_rows_matched_by_spaces(app: &mut TestAppConte
 }
 
 #[gpui::test]
+fn compare_tables_previews_and_saves_both_new_key_switches(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::typed_join::{JoinCompare, saved_compare};
+
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        ["id\nsame\nNguyễn\n0042\n", "id\nsame\nNguye\u{302}\u{303}n\n42\n"],
+    );
+    wait_for_comparison(cx, "1 same · 0 different");
+    let before = bytes(&studio, cx);
+    presses::press(cx, "pair-0-options");
+    presses::press(cx, "pair-0-normalize-nfc");
+    wait_for_comparison(cx, "2 same · 0 different");
+    presses::press(cx, "pair-0-leading-zeros");
+    wait_for_comparison(cx, "3 same · 0 different");
+    assert_eq!(bytes(&studio, cx), before);
+    click(cx, "table-form-apply");
+    studio.read_with(cx, |s, _| {
+        let Node::Action {
+            action: Action::Catalog(step),
+            ..
+        } = &s.document.editable().unwrap().document().body()[2]
+        else {
+            panic!()
+        };
+        let compare = saved_compare(step).unwrap();
+        assert!(matches!(
+            compare.pairs[0].compare,
+            JoinCompare::Text { normalize_nfc: true, ignore_leading_zeros: true, .. }
+        ));
+    });
+}
+
+#[gpui::test]
 fn match_suggest_number_cancel_and_late_preview(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
@@ -1174,11 +1214,11 @@ fn match_suggest_number_cancel_and_late_preview(app: &mut TestAppContext) {
         &studio,
         cx,
         directory.path(),
-        ["Order\n001\n002\n", "Code\n1\n2\n"],
+        ["Order\n1.0\n2.0\n", "Code\n1\n2\n"],
     );
     let before = bytes(&studio, cx);
     wait_for_comparison(cx, "Compare as numbers");
-    assert!(says(cx, "001 = 1"));
+    assert!(says(cx, "1.0 = 1"));
     assert!(cx.debug_bounds("match-use-key").is_none());
     presses::press(cx, "match-use-rule");
     keys(cx, "escape");

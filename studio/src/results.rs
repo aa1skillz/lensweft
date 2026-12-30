@@ -845,7 +845,7 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
 /// Only for the step that failed. Its tables are named as on the canvas.
 fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<(String, String)> {
     let step = step?;
-    let (second, key) = report.first_rows.duplicate_key(step)?;
+    let (second, key) = report.first_rows.duplicate_keys(step)?;
     let Node::Action {
         action: Action::Catalog(node),
         ..
@@ -857,7 +857,10 @@ fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<
     let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
         return None;
     };
-    Some((names(draft).remove(table)?, run_results::quoted_key(key)))
+    Some((
+        names(draft).remove(table)?,
+        run_results::duplicate_keys(key),
+    ))
 }
 
 fn preview_limits(

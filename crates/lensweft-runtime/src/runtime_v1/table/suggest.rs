@@ -2,7 +2,7 @@
 //! and refer only to the supplied snapshots. Never persist them as identities.
 use super::{
     typed::Reader,
-    typed_join::{self, text_part},
+    typed_join::{self, text_key, text_part},
     DataTable,
 };
 use crate::runtime_v1::KeyCells;
@@ -30,6 +30,8 @@ const SAMPLE: usize = 256;
 const EXACT: JoinCompare = JoinCompare::Text {
     ignore_case: false,
     ignore_spaces: false,
+    normalize_nfc: false,
+    ignore_leading_zeros: false,
 };
 
 /// Left and right column positions.
@@ -72,8 +74,7 @@ pub enum Reason {
 pub struct Hint {
     pub columns: Pair,
     pub reason: Reason,
-    /// None means a missing rule (NFC or digits-only zero stripping).
-    /// Number also ignores leading zeros but can merge other spellings.
+    /// Number also ignores leading zeros and can merge other spellings.
     pub compare: Option<JoinCompare>,
     /// New unique pairs. Subtract lost for the net change.
     pub added: usize,
@@ -431,6 +432,9 @@ impl<'a> Search<'a> {
                     return;
                 }
                 let lost = key.matched.saturating_sub(total - added.len());
+                if lost != 0 && matches!(reason, Reason::Unicode | Reason::LeadingZeros) {
+                    return;
+                }
                 let gain = added.len();
                 if gain > 3 {
                     added.select_nth_unstable(3);
@@ -496,33 +500,29 @@ impl<'a> Search<'a> {
                     Reason::LeadingZeros if !zeros => continue,
                     _ => {}
                 }
-                let ignore_case = reason == Reason::Case;
-                let ignore_spaces = reason == Reason::Spaces;
+                let compare = JoinCompare::Text {
+                    ignore_case: reason == Reason::Case,
+                    ignore_spaces: reason == Reason::Spaces,
+                    normalize_nfc: reason == Reason::Unicode,
+                    ignore_leading_zeros: reason == Reason::LeadingZeros,
+                };
                 let counts = self.count(|s, i| {
-                    let t = self.cell(s, i, p[s]);
-                    let part = match reason {
-                        Reason::Unicode if !t.is_ascii() => {
-                            std::borrow::Cow::Owned(t.nfc().collect())
-                        }
-                        Reason::LeadingZeros
-                            if t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty() =>
-                        {
-                            let digits = t.trim_start_matches('0');
-                            if digits.is_empty() { "0" } else { digits }.into()
-                        }
-                        _ => text_part(t, ignore_case, ignore_spaces),
-                    };
-                    if part.is_empty() {
-                        None
-                    } else {
-                        Some((part, rest(s, i)?))
-                    }
+                    let part = text_key(self.cell(s, i, p[s]), compare);
+                    (!part.is_empty()).then_some((part, rest(s, i)?))
                 })?;
-                let compare = (ignore_case || ignore_spaces).then_some(JoinCompare::Text {
-                    ignore_case,
-                    ignore_spaces,
-                });
-                record(reason, compare, counts);
+                if matches!(reason, Reason::Unicode | Reason::LeadingZeros) {
+                    if counts.duplicates != [0, 0] {
+                        continue;
+                    }
+                    if self.tables.map(|t| t.rows.len()) != self.rows {
+                        let modes: Vec<_> = key.columns.iter().map(|&p| (p, EXACT)).collect();
+                        let at = key.columns.iter().position(|&pair| pair == p).unwrap();
+                        if rule_gain(self.tables, &modes, at, compare, self.cancel).is_none() {
+                            continue;
+                        }
+                    }
+                }
+                record(reason, Some(compare), counts);
             }
             let formats = if separators {
                 numbers().to_vec()

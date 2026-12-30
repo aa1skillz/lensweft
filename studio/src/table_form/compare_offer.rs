@@ -50,7 +50,9 @@ impl Join {
                 rule,
                 JoinCompare::Text {
                     ignore_case: false,
-                    ignore_spaces: false
+                    ignore_spaces: false,
+                    normalize_nfc: false,
+                    ignore_leading_zeros: false,
                 }
             )
         };

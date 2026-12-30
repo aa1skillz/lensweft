@@ -250,7 +250,7 @@ enum Ending {
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
     CompareColumn(String, String, CompareColumnProblem),
-    Duplicate(bool, Vec<String>),
+    Duplicate(bool, String),
     Stopped,
 }
 
@@ -351,9 +351,9 @@ impl Job {
                 }
                 Terminal::Rejected(failure) | Terminal::Failed(failure) => {
                     if here
-                        && let Some((right, key)) = run.report.first_rows.duplicate_key(&self.step)
+                        && let Some((right, key)) = run.report.first_rows.duplicate_keys(&self.step)
                     {
-                        return Ending::Duplicate(right, key.to_vec());
+                        return Ending::Duplicate(right, run_results::duplicate_keys(key));
                     }
                     if let Some((table, shared, problem)) =
                         run.report.first_rows.compare_column_problem()
@@ -1610,7 +1610,6 @@ impl Studio {
             Ending::Incomplete(words) => (State::None(words.into()), None),
             Ending::Duplicate(right, key) => {
                 let side = usize::from(right);
-                let key = run_results::quoted_key(&key);
                 let Kind::Join(join) = &form.kind else { return };
                 let table = run_results::readable(&join.sides[side].name);
                 let reason = match locale {

@@ -88,10 +88,7 @@ fn reasons_are_independent_and_examples_are_bounded() {
     ] {
         let hint = s.hints.iter().find(|h| h.reason == reason).unwrap();
         assert_eq!(hint.added, if reason == Reason::Number { 2 } else { 1 });
-        assert_eq!(
-            hint.compare.is_none(),
-            matches!(reason, Reason::Unicode | Reason::LeadingZeros)
-        );
+        assert!(hint.compare.is_some());
     }
     let a = table(["id"], &[["A"], ["B"], ["C"], ["D"]]);
     let b = table(["id"], &[["a"], ["b"], ["c"], ["d"]]);
@@ -273,12 +270,16 @@ fn added_rule_rejects_duplicate_keys_after_the_sample() {
                 JoinCompare::Text {
                     ignore_case: false,
                     ignore_spaces: true,
+                    normalize_nfc: false,
+                    ignore_leading_zeros: false,
                 },
             )],
             0,
             JoinCompare::Text {
                 ignore_case: true,
                 ignore_spaces: true,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             },
             &AtomicBool::new(false),
         )
@@ -293,4 +294,34 @@ fn added_rule_rejects_duplicate_keys_after_the_sample() {
         });
     }
     assert_eq!(apply(&left, &right), None);
+}
+
+#[test]
+fn new_rules_check_duplicates_beyond_the_suggestion_prefix() {
+    for (reason, original, partner) in [
+        (Reason::Unicode, "Nguyễn", "Nguye\u{302}\u{303}n"),
+        (Reason::LeadingZeros, "0042", "42"),
+    ] {
+        let mut left = table(["id"], &[[original]]);
+        let mut right = table(["id"], &[[partner]]);
+        for line in 1..ROWS {
+            let row = Row {
+                line,
+                cells: vec![format!("id-{line}")].into(),
+            };
+            left.rows.push(row.clone());
+            right.rows.push(row);
+        }
+        let found = inspect(&left, &right);
+        let hint = found.hints.iter().find(|h| h.reason == reason).unwrap();
+        assert_eq!((hint.added, hint.lost, hint.duplicates), (1, 0, [0, 0]));
+        left.rows.push(Row {
+            line: ROWS,
+            cells: vec![partner.into()].into(),
+        });
+        assert!(inspect(&left, &right)
+            .hints
+            .iter()
+            .all(|h| h.reason != reason));
+    }
 }

@@ -163,24 +163,28 @@ impl Compare {
             plan.push(line);
             Ok(())
         };
-        // A present key maps to its right row until a left row claims it.
-        // None means a left row has already used that key, even if unpaired.
+        enum Seen {
+            Right(usize),
+            Left(usize),
+        }
         let mut index = HashMap::new();
         let mut matched = vec![false; right.rows.len()];
         let mut examples = vec![[None, None]; self.pairs.len()];
-        let duplicate = |side: usize, row: &Row, notes: &mut StepNotes| {
-            let cells = reads[side][..n]
-                .iter()
-                .map(|&(at, _)| shortened(&row.cells[at]))
-                .collect();
-            notes.duplicate = Some((side == 1, cells));
+        let duplicate = |side: usize, first: usize, second: usize, notes: &mut StepNotes| {
+            let keys = [first, second].map(|row| {
+                reads[side][..n]
+                    .iter()
+                    .map(|&(at, _)| shortened(&tables[side].rows[row].cells[at]))
+                    .collect()
+            });
+            notes.duplicate = Some((side == 1, keys));
             Failure::DuplicateKey
         };
         for (at, row) in right.rows.iter().enumerate() {
             check()?;
             if let Some(k) = key(row, &reads[1][..n], &mut counts[1][..n]) {
-                if index.insert(k, Some(at)).is_some() {
-                    return Err(duplicate(1, row, notes));
+                if let Some(Seen::Right(first)) = index.insert(k, Seen::Right(at)) {
+                    return Err(duplicate(1, first, at, notes));
                 }
             }
         }
@@ -188,9 +192,9 @@ impl Compare {
             check()?;
             let partner = match key(row, &reads[0][..n], &mut counts[0][..n]) {
                 None => None,
-                Some(k) => match index.insert(k, None) {
-                    Some(None) => return Err(duplicate(0, row, notes)),
-                    Some(partner) => partner,
+                Some(k) => match index.insert(k, Seen::Left(at)) {
+                    Some(Seen::Left(first)) => return Err(duplicate(0, first, at, notes)),
+                    Some(Seen::Right(partner)) => Some(partner),
                     None => None,
                 },
             };
@@ -381,6 +385,8 @@ mod tests {
         let compare = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: false,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
         let step = CompareTables {
             pairs: vec![JoinPair {

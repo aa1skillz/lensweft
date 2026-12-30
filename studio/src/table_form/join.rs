@@ -33,6 +33,8 @@ const OLDER: Msg = Msg::Source(
 const TEXT: JoinCompare = JoinCompare::Text {
     ignore_case: false,
     ignore_spaces: true,
+    normalize_nfc: false,
+    ignore_leading_zeros: false,
 };
 
 pub(super) const NAME: Msg = Msg::Source("Join tables", "Nối bảng");
@@ -93,8 +95,8 @@ pub(super) struct PairRow {
     pub(super) compare: JoinCompare,
     /// Why these two columns stand here before the user chose any.
     pub(super) found: Option<pairs::Found>,
-    /// The two columns, their readings, the spaces and Remove.
-    focus: [FocusHandle; 6],
+    /// Columns, readings, spaces, Remove, NFC and leading zeros.
+    focus: [FocusHandle; 8],
     details: Option<(bool, FocusHandle)>,
 }
 
@@ -198,14 +200,16 @@ impl PairRow {
                     self.compare,
                     JoinCompare::Text {
                         ignore_case: false,
-                        ignore_spaces: false
+                        ignore_spaces: false,
+                        normalize_nfc: false,
+                        ignore_leading_zeros: false,
                     }
                 ),
             new_stop(cx),
         ));
     }
 
-    fn comparison_stops(&self, remove: bool) -> Vec<FocusHandle> {
+    fn comparison_stops(&self, remove: bool, key: bool) -> Vec<FocusHandle> {
         let mut stops = self.focus[..2].to_vec();
         if let Some((open, focus)) = &self.details {
             stops.push(focus.clone());
@@ -215,6 +219,9 @@ impl PairRow {
             if *open {
                 let second = if self.reads_text() { 4 } else { 3 };
                 stops.extend([self.focus[2].clone(), self.focus[second].clone()]);
+                if key && self.reads_text() {
+                    stops.extend_from_slice(&self.focus[6..]);
+                }
             }
         }
         stops
@@ -270,10 +277,22 @@ impl PairRow {
             (CellCompare::Date(left), CellCompare::Date(right)) => {
                 JoinCompare::Date { left, right }
             }
-            (CellCompare::Text { ignore_case }, _) => JoinCompare::Text {
-                ignore_case,
-                ignore_spaces: spaces,
-            },
+            (CellCompare::Text { ignore_case }, _) => {
+                let (normalize_nfc, ignore_leading_zeros) = match self.compare {
+                    JoinCompare::Text {
+                        normalize_nfc,
+                        ignore_leading_zeros,
+                        ..
+                    } => (normalize_nfc, ignore_leading_zeros),
+                    _ => (false, false),
+                };
+                JoinCompare::Text {
+                    ignore_case,
+                    ignore_spaces: spaces,
+                    normalize_nfc,
+                    ignore_leading_zeros,
+                }
+            }
             _ => return,
         };
     }
@@ -300,7 +319,7 @@ impl PairRow {
 
     /// Everything of this pair that takes the keyboard, in the order it shows.
     fn stops(&self) -> Vec<FocusHandle> {
-        let [left, right, first, second, spaces, remove] = self.focus.clone();
+        let [left, right, first, second, spaces, remove, ..] = self.focus.clone();
         let last = if self.reads_text() { spaces } else { second };
         vec![left, right, remove, first, last]
     }
@@ -704,6 +723,8 @@ pub(super) fn saved_join(node: &CatalogAction) -> Option<(TypedJoin, bool)> {
         compare: JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: false,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         },
     });
     let join = TypedJoin {
@@ -1299,6 +1320,57 @@ impl Studio {
             }
             _ => reading(1),
         };
+        let key_rules = match pair.compare {
+            JoinCompare::Text {
+                normalize_nfc,
+                ignore_leading_zeros,
+                ..
+            } if comparing && at < join.pairs.len() => Some(
+                [
+                    (
+                        "normalize-nfc",
+                        say("Normalize Unicode (NFC)", "Chuẩn hóa Unicode (NFC)"),
+                        normalize_nfc,
+                    ),
+                    (
+                        "leading-zeros",
+                        say("Ignore leading zeros", "Bỏ số 0 ở đầu"),
+                        ignore_leading_zeros,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (part, label, enabled))| {
+                    compact
+                        .check(id(part), label, enabled)
+                        .debug_selector(move || format!("pair-{key}-{part}"))
+                        .track_focus(&pair.focus[6 + i])
+                        .on_click(cx.listener(move |studio, _, window, cx| {
+                            studio.change_table_form(window, cx, |form, _, _| {
+                                let Some(join) = form.join_mut() else { return };
+                                let Some(pair) = join.pair_mut(key) else {
+                                    return;
+                                };
+                                if let JoinCompare::Text {
+                                    normalize_nfc,
+                                    ignore_leading_zeros,
+                                    ..
+                                } = &mut pair.compare
+                                {
+                                    let rule = if i == 0 {
+                                        normalize_nfc
+                                    } else {
+                                        ignore_leading_zeros
+                                    };
+                                    *rule = !*rule;
+                                    join.pair_edited = true;
+                                }
+                            });
+                        }))
+                }),
+            ),
+            _ => None,
+        };
         let can_remove = !comparing || at >= join.pairs.len() || join.pairs.len() > 1;
         let remove = can_remove.then(|| {
             self.item_button(
@@ -1384,6 +1456,11 @@ impl Studio {
                 .child(second)
                 .children((!comparing).then(gap))
         }))
+        .children(
+            key_rules
+                .filter(|_| reading_open)
+                .map(|checks| line().flex_wrap().children(checks)),
+        )
         .children(pair.found.as_ref().map(|found| {
             let [left, right] = found
                 .names

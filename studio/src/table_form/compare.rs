@@ -707,6 +707,8 @@ impl Join {
             pair.compare = JoinCompare::Text {
                 ignore_case: false,
                 ignore_spaces: false,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             };
         }
         pair
@@ -764,7 +766,7 @@ impl Join {
         compare: &CompareForm,
         cx: &App,
     ) -> Vec<Vec<FocusHandle>> {
-        let key = |pair: &PairRow| pair.comparison_stops(self.pairs.len() > 1);
+        let key = |pair: &PairRow| pair.comparison_stops(self.pairs.len() > 1, true);
         [self.source_focus.to_vec(), compare.match_stops(self)]
             .into_iter()
             .chain(self.pairs.iter().map(key))
@@ -776,7 +778,7 @@ impl Join {
                 compare
                     .values
                     .iter()
-                    .map(|one| one.pair.comparison_stops(true)),
+                    .map(|one| one.pair.comparison_stops(true, false)),
             )
             .chain([
                 vec![compare.add_value_focus.clone()],

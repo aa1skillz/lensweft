@@ -62,54 +62,66 @@ pub(super) fn with_current_rules(
         || modes
             .iter()
             .any(|(_, rule)| !matches!(rule, JoinCompare::Text { .. }))
-        || !modes.iter().any(|(_, rule)| {
-            matches!(
-                rule,
-                JoinCompare::Text {
-                    ignore_case: true,
-                    ..
-                } | JoinCompare::Text {
-                    ignore_spaces: true,
-                    ..
-                }
-            )
-        })
     {
         return Some(advice);
     }
-    let mut best: Option<(usize, usize, JoinCompare, bool)> = None;
+    if !modes.iter().any(|(_, rule)| {
+        matches!(
+            rule,
+            JoinCompare::Text {
+                ignore_case: true,
+                ..
+            } | JoinCompare::Text {
+                ignore_spaces: true,
+                ..
+            } | JoinCompare::Text {
+                normalize_nfc: true,
+                ..
+            } | JoinCompare::Text {
+                ignore_leading_zeros: true,
+                ..
+            }
+        )
+    }) {
+        return Some(advice);
+    }
+    let mut best: Option<(usize, usize, JoinCompare, Reason)> = None;
     for (at, (_, rule)) in modes.iter().enumerate() {
         let JoinCompare::Text {
             ignore_case,
             ignore_spaces,
+            normalize_nfc,
+            ignore_leading_zeros,
         } = *rule
         else {
             continue;
         };
-        for (add_case, enabled) in [(true, ignore_case), (false, ignore_spaces)] {
+        for (reason, enabled) in [
+            (Reason::Case, ignore_case),
+            (Reason::Spaces, ignore_spaces),
+            (Reason::Unicode, normalize_nfc),
+            (Reason::LeadingZeros, ignore_leading_zeros),
+        ] {
             if enabled {
                 continue;
             }
             let rule = JoinCompare::Text {
-                ignore_case: ignore_case || add_case,
-                ignore_spaces: ignore_spaces || !add_case,
+                ignore_case: ignore_case || reason == Reason::Case,
+                ignore_spaces: ignore_spaces || reason == Reason::Spaces,
+                normalize_nfc: normalize_nfc || reason == Reason::Unicode,
+                ignore_leading_zeros: ignore_leading_zeros || reason == Reason::LeadingZeros,
             };
-            if let Some((before, after)) = suggest::text_rule_gain(tables, &modes, at, rule, cancel)
+            if let Some((before, after)) = suggest::rule_gain(tables, &modes, at, rule, cancel)
                 && best
                     .as_ref()
                     .is_none_or(|&(gain, ..)| after - before > gain)
             {
-                best = Some((after - before, at, rule, add_case));
+                best = Some((after - before, at, rule, reason));
             }
         }
     }
-    if let Some((gain, at, rule, add_case)) = best {
-        let action = match (locale, add_case) {
-            (Locale::En, true) => "Ignore case",
-            (Locale::En, false) => "Ignore spaces",
-            (Locale::Vi, true) => "Không phân biệt hoa thường",
-            (Locale::Vi, false) => "Bỏ qua khoảng trắng",
-        };
+    if let Some((gain, at, rule, reason)) = best {
+        let action = text_rule_words(reason, locale)?;
         let n = locale.quantity(gain);
         let label = match locale {
             Locale::En => format!("{action} · {n} more"),
@@ -122,6 +134,17 @@ pub(super) fn with_current_rules(
         advice.after = None;
     }
     Some(advice)
+}
+
+fn text_rule_words(reason: Reason, locale: Locale) -> Option<&'static str> {
+    let (en, vi) = match reason {
+        Reason::Case => ("Ignore case", "Không phân biệt hoa thường"),
+        Reason::Spaces => ("Ignore spaces", "Bỏ qua khoảng trắng"),
+        Reason::Unicode => ("Normalize Unicode (NFC)", "Chuẩn hóa Unicode (NFC)"),
+        Reason::LeadingZeros => ("Ignore leading zeros", "Bỏ số 0 ở đầu"),
+        _ => return None,
+    };
+    Some(if locale == Locale::En { en } else { vi })
 }
 
 /// For a finished run, prefer full outputs. Intermediate tables may only
@@ -236,6 +259,8 @@ fn describe(
     let exact = JoinCompare::Text {
         ignore_case: false,
         ignore_spaces: false,
+        normalize_nfc: false,
+        ignore_leading_zeros: false,
     };
     let keys = best
         .columns
@@ -248,7 +273,12 @@ fn describe(
         .iter()
         .filter(safe)
         .filter(|h| h.compare.is_some())
-        .max_by_key(|h| h.added);
+        .max_by_key(|h| {
+            (
+                h.added,
+                matches!(h.reason, Reason::Unicode | Reason::LeadingZeros),
+            )
+        });
     let verified = hint
         .filter(|_| tables.map(|table| table.rows().len()) == total)
         .and_then(|h| {
@@ -273,18 +303,6 @@ fn describe(
             format!("Ghép theo {title}: {n}/{checked} hàng khớp")
         });
         let action = match h.reason {
-            Reason::Case => if en {
-                "Ignore case"
-            } else {
-                "Không phân biệt hoa thường"
-            }
-            .to_owned(),
-            Reason::Spaces => if en {
-                "Ignore spaces"
-            } else {
-                "Bỏ qua khoảng trắng"
-            }
-            .to_owned(),
             Reason::Number => {
                 let [i, j] = *h.examples.first()?;
                 let first = &left.rows()[i].cells()[h.columns[0]];
@@ -306,7 +324,7 @@ fn describe(
                 "So sánh dạng ngày"
             }
             .to_owned(),
-            Reason::LeadingZeros | Reason::Unicode => return None,
+            reason => text_rule_words(reason, locale)?.to_owned(),
         };
         advice.rule_base = keys.clone();
         let mut changed = keys;
@@ -376,10 +394,9 @@ mod tests {
         let collision = advice("id\n001\n1\n002\n", "id\n1\n2\n", Locale::En);
         assert!(collision.rule.is_none());
         let loss = advice("id\nA\n001\n", "id\nA\n1\n", Locale::En);
-        assert!(loss.rule.is_none());
+        assert!(loss.rule.unwrap().0.contains("Ignore leading zeros"));
         let unicode = advice("id\nế\n", "id\ne\u{302}\u{301}\n", Locale::Vi);
-        assert!(unicode.info.as_deref().unwrap().contains("Unicode"));
-        assert!(unicode.rule.is_none());
+        assert!(unicode.rule.unwrap().0.contains("Chuẩn hóa Unicode (NFC)"));
         let space = advice("id\nA  B\nX\n", "id\nA B\nX\n", Locale::Vi);
         assert!(space.rule.unwrap().0.contains("khoảng trắng"));
     }
@@ -391,6 +408,8 @@ mod tests {
         let spaces = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: true,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
         let current = [(["id".into(), "id".into()], spaces)];
         let adjust = |right| {
@@ -410,7 +429,9 @@ mod tests {
             choices[0].1,
             JoinCompare::Text {
                 ignore_case: true,
-                ignore_spaces: true
+                ignore_spaces: true,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             }
         );
 

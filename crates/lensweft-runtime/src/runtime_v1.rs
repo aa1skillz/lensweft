@@ -538,7 +538,7 @@ pub struct UnreadCells {
 #[derive(Default)]
 struct StepNotes {
     compare: Option<CompareSummary>,
-    duplicate: Option<(bool, Vec<String>)>,
+    duplicate: Option<(bool, [Vec<String>; 2])>,
     /// One for each key or rule that compares typed values.
     cells: Vec<KeyCells>,
     /// `StepTable::right_alone`.

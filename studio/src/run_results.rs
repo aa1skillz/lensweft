@@ -627,7 +627,16 @@ pub(super) fn quoted_key(parts: &[String]) -> String {
     quoted.join(" + ")
 }
 
-/// Why a comparison stopped, with the row to look for.
+pub(super) fn duplicate_keys([first, second]: [&[String]; 2]) -> String {
+    let newest = quoted_key(second);
+    if first == second {
+        newest
+    } else {
+        format!("{} / {newest}", quoted_key(first))
+    }
+}
+
+/// Why a comparison stopped, with the rows to look for.
 pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> String {
     match locale {
         Locale::En => format!(
