@@ -204,6 +204,8 @@ mod portable_split_test;
 pub(crate) mod preferences;
 #[path = "properties_scope.rs"]
 mod properties_scope;
+#[path = "python_choice.rs"]
+mod python_choice;
 #[path = "rail.rs"]
 mod rail;
 #[path = "reorder.rs"]
@@ -634,6 +636,7 @@ pub struct Studio {
     runtime_run_trigger: FocusHandle,
     run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
+    python_choice: python_choice::Choice,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
@@ -1083,6 +1086,7 @@ impl Studio {
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             run_menu_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
+            python_choice: python_choice::Choice::new(cx),
             results: None,
             in_memory_generation: 0,
             run_list: None,
