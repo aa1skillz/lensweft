@@ -134,6 +134,10 @@ fn wait_for_comparison(cx: &mut VisualTestContext, words: &str) {
 fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Vec<String>> {
     let before = bytes(studio, cx);
     let prior_run = studio.read_with(cx, |s, _| s.last_run().map(|(_, identity)| identity));
+    if prior_run.is_some() {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+    }
     setup(cx);
     for confirm in ["run-file-confirm-0", "run-file-confirm-1"] {
         if cx.debug_bounds(confirm).is_some() {
