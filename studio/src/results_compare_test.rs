@@ -28,8 +28,9 @@ impl FileHost for Files {
 }
 
 fn comparison(rows: &str) -> Json {
-    let pair = |name| {
-        let column = |table| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":format!("column_p_0000000000000001:{name}")});
+    let pair = |name: &str| {
+        let serial = if name == "key" { 1 } else { 2 };
+        let column = |table| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":format!("column_p_{serial:016x}:{name}")});
         json!({"left":column("a"),"right":column("b"),"compare":{"left":json!({"kind":"text","ignore_case":false}),"right":json!({"kind":"text","ignore_case":false}),"ignore_spaces":false}})
     };
     let mut value = pair("value");
