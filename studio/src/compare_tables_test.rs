@@ -230,6 +230,7 @@ fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestA
         "1 same · 1 different · 1 only in Unpaid · 1 only in Ledger",
     );
     let first = "compare-preview-cell-0-0";
+    let first_value = "compare-preview-cell-0-1";
     let last_value = "compare-preview-cell-0-24";
     let difference = "compare-preview-cell-0-25";
     let visible = |cx: &mut VisualTestContext, selector| {
@@ -237,12 +238,22 @@ fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestA
         cx.debug_bounds(selector)
             .is_some_and(|cell| cell.size.width > px(0.) && grid.intersect(&cell) == cell)
     };
+    let value_visible = |cx: &mut VisualTestContext, selector| {
+        let key = cx.debug_bounds(first).unwrap();
+        let status = cx.debug_bounds(difference).unwrap();
+        cx.debug_bounds(selector)
+            .is_some_and(|cell| cell.left() >= key.right() && cell.right() <= status.left())
+    };
     assert!(visible(cx, first) && visible(cx, difference) && !visible(cx, last_value));
+    assert!(
+        value_visible(cx, first_value),
+        "the first amount fits between the pinned columns"
+    );
     click(cx, first);
     // The two end columns stay in view while the keyboard reveals the value pairs.
     keys(cx, "right end left");
     assert!(
-        visible(cx, first) && visible(cx, difference) && visible(cx, last_value),
+        visible(cx, first) && visible(cx, difference) && value_visible(cx, last_value),
         "the keyboard reaches the last value beside the pinned answer"
     );
     keys(cx, "home right");

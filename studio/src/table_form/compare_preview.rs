@@ -9,8 +9,9 @@ use lensweft_runtime::csv::DataTable;
 use std::sync::Arc;
 
 const HEADER_HEIGHT: f32 = 44.;
-const PINNED_ANSWER_WIDTH: f32 = 144.;
-const SCROLLABLE_WIDTH: f32 = 100.;
+const PINNED_KEY_WIDTH: f32 = 132.;
+const PINNED_ANSWER_WIDTH: f32 = 136.;
+const VALUE_COLUMN_WIDTH: f32 = 176.;
 
 pub(super) struct CompareGrid {
     table: Arc<DataTable>,
@@ -62,6 +63,8 @@ impl TableDelegate for CompareGrid {
             .map_or_else(|| heading.clone(), |source| format!("{heading} ({source})"));
         let width = if column + 1 == self.headers.len() {
             self.last_width
+        } else if column < self.pinned_keys {
+            self.widths[column].min(PINNED_KEY_WIDTH)
         } else {
             self.widths[column]
         };
@@ -111,6 +114,8 @@ impl TableDelegate for CompareGrid {
         let changed = self.changed(row, column);
         let warning = cx.theme().warning;
         let id = format!("compare-preview-cell-{row}-{column}");
+        let raw = self.raw(row, column);
+        let pinned_or_status = column < self.pinned_keys || column + 1 == self.headers.len();
         div()
             .id(id.clone())
             .debug_selector(move || id)
@@ -119,8 +124,8 @@ impl TableDelegate for CompareGrid {
             .flex()
             .items_center()
             .gap_1()
-            .when(column + 1 == self.headers.len(), |cell| {
-                cell.tooltip(commands::tip(self.theme, self.raw(row, column)))
+            .when(pinned_or_status && !raw.is_empty(), |cell| {
+                cell.tooltip(commands::tip(self.theme, &cell_words(raw, self.locale)))
             })
             .when(changed, |cell| {
                 cell.bg(rgb(self.theme.warning).opacity(0.13))
@@ -135,11 +140,7 @@ impl TableDelegate for CompareGrid {
                             .child("≠"),
                     )
             })
-            .child(cell_text(
-                self.raw(row, column),
-                self.numbers[column],
-                warning,
-            ))
+            .child(cell_text(raw, self.numbers[column], warning))
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
@@ -178,13 +179,16 @@ impl RenderOnce for CompareSurface {
             };
             let width = f32::from(self.width);
             let natural_width = leading.iter().sum::<f32>();
-            let mut remaining = width - PINNED_ANSWER_WIDTH - SCROLLABLE_WIDTH;
+            // Keep enough room to reveal one complete value column between the
+            // pinned edges, so a partially visible number cannot be mistaken
+            // for the value it contains.
+            let mut remaining = width - PINNED_ANSWER_WIDTH - VALUE_COLUMN_WIDTH;
             let pinned = if natural_width + last > width && leading.len() > grid.keys {
                 leading
                     .iter()
                     .take(grid.keys)
                     .take_while(|&&key| {
-                        remaining -= key;
+                        remaining -= key.min(PINNED_KEY_WIDTH);
                         remaining >= 0.
                     })
                     .count()
@@ -259,8 +263,14 @@ impl CompareRowsView {
                     .map(|row| row.cells()[at].chars().take(30).count())
                     .max()
                     .unwrap_or_default();
-                (f32::max(heading as f32 * 8. + 20., cells as f32 * 7. + 22.))
-                    .clamp(82., if at + 1 == headers.len() { 260. } else { 176. })
+                (f32::max(heading as f32 * 8. + 20., cells as f32 * 7. + 22.)).clamp(
+                    82.,
+                    if at + 1 == headers.len() {
+                        260.
+                    } else {
+                        VALUE_COLUMN_WIDTH
+                    },
+                )
             })
             .collect();
         let height =
