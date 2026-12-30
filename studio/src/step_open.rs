@@ -22,6 +22,10 @@ impl Studio {
 
     /// The same form that added the step, or its fields in Properties.
     pub(super) fn edit_step(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.open_step_editor(true, w, c);
+    }
+
+    fn open_step_editor(&mut self, edit_message: bool, w: &mut Window, c: &mut Context<Self>) {
         if self.blocked(c) || !self.can_edit_step() {
             return;
         }
@@ -100,7 +104,7 @@ impl Studio {
             self.toggle_panel(Panel::Properties, w, c);
             self.drawer_from = Some(card);
         }
-        if is_log {
+        if is_log && edit_message {
             self.edit_message(w, c);
         } else {
             self.focus_properties_entry(w, c);
@@ -123,9 +127,9 @@ impl Studio {
         draft.select_steps(id, false, false);
         self.retire_branch_caller();
         self.follow_step(id, w, c);
-        self.show_chosen_step(w, c);
-        self.edit_step(w, c);
-        if self.picker.is_none() && self.property.is_none() {
+        self.open_step_editor(false, w, c);
+        if self.picker.is_none() {
+            self.show_chosen_step(w, c);
             self.show_properties_dock(w, c);
             self.show_properties_tab();
             if !self.show_panel(Panel::Properties, w) {

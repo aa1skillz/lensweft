@@ -153,6 +153,13 @@ impl Studio {
                         .cursor(gpui::CursorStyle::Arrow)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(|studio, event: &gpui::ClickEvent, window, cx| {
+                            if let gpui::ClickEvent::Mouse(mouse) = event {
+                                let travel = mouse.up.position - mouse.down.position;
+                                let slop = px(metrics::SPACE_8);
+                                if travel.x.abs() > slop || travel.y.abs() > slop {
+                                    return;
+                                }
+                            }
                             studio.press_beside_table_form(event.position(), window, cx);
                         })),
                 )
@@ -1033,6 +1040,13 @@ impl Studio {
         let apply = locale.label(Msg::Apply);
         let notice = form.leaving.blocked_press;
         let note = if pending && !notice { "" } else { note };
+        let cancel_form = move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if pending {
+                studio.keep_table_form(window, cx);
+            } else {
+                studio.cancel_picker(window, cx);
+            }
+        };
         div()
             .flex()
             .flex_col()
@@ -1058,24 +1072,40 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().map(|side| {
-                        if let Some(problem) = problem {
-                            side.child(problem_line("table-form-problem", problem.words, theme))
-                        } else if notice {
-                            side.child(
-                                div()
-                                    .id("table-form-blocked")
-                                    .role(Role::Alert)
-                                    .debug_selector(|| "table-form-blocked".into())
-                                    .aria_label(note)
-                                    .text_size(px(metrics::CAPTION))
-                                    .child(note),
-                            )
-                        } else {
-                            side.text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(note)
-                        }
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .when(notice, |side| {
+                                side.child(
+                                    div()
+                                        .id("table-form-blocked")
+                                        .role(Role::Alert)
+                                        .debug_selector(|| "table-form-blocked".into())
+                                        .aria_label(note)
+                                        .child(note),
+                                )
+                            })
+                            .when(!notice && problem.is_none(), |side| side.child(note))
+                            .children(problem.map(|problem| {
+                                problem_line("table-form-problem", problem.words, theme)
+                            })),
+                    )
+                    .children(form.leaving.discard.as_ref().map(|focus| {
+                        let discard = locale.label(Msg::TableFormDiscard);
+                        Parts::new(theme, Density::Comfortable)
+                            .button("table-form-discard", Button::Secondary, discard, None)
+                            .debug_selector(|| "table-form-discard".into())
+                            .track_focus(focus)
+                            .key_context("ActivateChoice")
+                            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
+                                studio.discard_table_form(window, cx);
+                            }))
+                            .on_click(cx.listener(|studio, _, window, cx| {
+                                studio.discard_table_form(window, cx);
+                            }))
                     }))
                     .child(
                         ui::dialog::secondary(theme, button(theme, "cancel-insert"))
@@ -1093,35 +1123,13 @@ impl Studio {
                             .child(cancel)
                             .on_action(cx.listener(
                                 move |studio, _: &ActivateChoice, window, cx| {
-                                    if pending {
-                                        studio.keep_table_form(window, cx);
-                                    } else {
-                                        studio.cancel_picker(window, cx);
-                                    }
+                                    cancel_form(studio, window, cx);
                                 },
                             ))
                             .on_click(cx.listener(move |studio, _, window, cx| {
-                                if pending {
-                                    studio.keep_table_form(window, cx);
-                                } else {
-                                    studio.cancel_picker(window, cx);
-                                }
+                                cancel_form(studio, window, cx);
                             })),
                     )
-                    .children(form.leaving.discard.as_ref().map(|focus| {
-                        let discard = locale.label(Msg::TableFormDiscard);
-                        Parts::new(theme, Density::Comfortable)
-                            .button("table-form-discard", Button::Secondary, discard, None)
-                            .debug_selector(|| "table-form-discard".into())
-                            .track_focus(focus)
-                            .key_context("ActivateChoice")
-                            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
-                                studio.discard_table_form(window, cx);
-                            }))
-                            .on_click(cx.listener(|studio, _, window, cx| {
-                                studio.discard_table_form(window, cx);
-                            }))
-                    }))
                     .child(
                         ui::dialog::primary(theme, button_base(theme, "table-form-apply"))
                             .debug_selector(|| "table-form-apply".into())

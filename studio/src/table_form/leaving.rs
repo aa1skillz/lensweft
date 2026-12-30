@@ -13,22 +13,15 @@ pub(super) enum Destination {
 #[derive(PartialEq)]
 struct Settings {
     config: Config,
-    sources: Vec<String>,
+    sources: Vec<Id>,
 }
 
 impl Settings {
     fn of(form: &TableForm, cx: &App) -> Option<Self> {
         let sources = if let Some(join) = form.join() {
-            join.sources()
-                .into_iter()
-                .map(|id| id.as_str().to_owned())
-                .collect()
+            join.sources().into_iter().cloned().collect()
         } else {
-            form.place
-                .known
-                .iter()
-                .map(|(id, _)| id.as_str().to_owned())
-                .collect()
+            form.place.known.iter().map(|(id, _)| id.clone()).collect()
         };
         Some(Self {
             config: form.kind.config(form.place.locale, cx).ok()?,
@@ -117,17 +110,11 @@ impl Studio {
                     && control.focus.is_rendered(window)
                     && control.bounds.get().contains(&position)
             };
-            let step = controls
-                .values()
-                .filter(hit)
-                .find_map(|control| control.node.clone());
-            if let Some(step) = step {
-                Some(Destination::Step(step))
-            } else if !steps && controls.values().find(hit).is_none() {
-                Some(Destination::Canvas)
-            } else {
-                None
-            }
+            let mut hits = controls.values().filter(hit).peekable();
+            let empty = hits.peek().is_none();
+            hits.find_map(|control| control.node.clone())
+                .map(Destination::Step)
+                .or_else(|| (!steps && empty).then_some(Destination::Canvas))
         } else {
             None
         };

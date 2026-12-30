@@ -814,6 +814,7 @@ fn read_switch_fixture(
 ) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = fixture(app, locale);
+    cx.simulate_accessibility_activation();
     exit(cx);
     let steps = ["read-one", "read-two"].map(|id| {
         let label = if id == "read-one" {
@@ -823,13 +824,13 @@ fn read_switch_fixture(
         };
         json!({"id":id,"kind":"action","label":label,"action":"csv.read","version":1,
             "inputs":{"path":{"kind":"variable","id":"path"}},
-            "outputs":{"table":id}})
+            "outputs":{"table":format!("{id}-rows")}})
     });
     let wire = json!({"schema_version":1,"workflow_id":"switch-steps","name":"Orders","revision":1,
         "resources":[],"subflows":[],"layout":{"positions":{}},
         "variables":[{"id":"path","name":"CSV path","type":"FilePath","scope":"input"},
-                     {"id":"read-one","name":"First rows","type":"DataTable","scope":"local"},
-                     {"id":"read-two","name":"Second rows","type":"DataTable","scope":"local"}],
+                     {"id":"read-one-rows","name":"First rows","type":"DataTable","scope":"local"},
+                     {"id":"read-two-rows","name":"Second rows","type":"DataTable","scope":"local"}],
         "body":[&steps[0],&steps[1],&json!({"id":"finish","kind":"stop","version":1})]});
     cx.simulate_resize(size(px(bounds.0), px(bounds.1)));
     studio.update_in(cx, |s, w, c| {
