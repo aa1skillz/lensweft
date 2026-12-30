@@ -1371,10 +1371,10 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
               "cardinality":literal("Text",json!("one_to_one"))},
             "outputs":{"table":"joined","unmatched":"unmatched"}}]
     });
-    let lensweft_editor::workflow::OpenedWorkflow::Editable(workflow) =
-        lensweft_editor::workflow::decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
-    else {
-        panic!("editable fixture");
+    use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
+    let workflow = match decode_for_run(&serde_json::to_vec(&wire).unwrap()).unwrap() {
+        OpenedWorkflow::Editable(workflow) => workflow,
+        OpenedWorkflow::ReadOnly(readonly) => panic!("editable fixture: {:?}", readonly.reason()),
     };
     studio.update_in(cx, |s, w, c| {
         let ended = Ended {
