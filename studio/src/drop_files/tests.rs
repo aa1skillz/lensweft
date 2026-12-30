@@ -102,8 +102,7 @@ fn mixed_files_and_same_file_twice_make_one_undoable_edit_in_order() {
         } else {
             "Hóa đơn"
         }));
-        let findings =
-            lensweft_runtime::runtime_v1::check(draft.document(), &Default::default(), true);
+        let findings = lensweft_runtime::runtime_v1::check(draft.document(), &[], true);
         assert!(findings.is_empty(), "{findings:?}");
         assert_eq!(draft.editor().undo_depth(), depth + 1);
         let inserted = body.to_vec();
