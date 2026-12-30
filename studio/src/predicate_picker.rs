@@ -736,7 +736,18 @@ impl Studio {
             return;
         }
         let for_sort = Offered::Sort.found_by(offer.query.trim(), offer.locale);
-        self.open_picker_columns(&offer.table, &offer.pin, for_sort, w, cx);
+        let current_sort_source = for_sort
+            .then(|| self.predicate_offer(Offered::Sort, picker, cx))
+            .flatten()
+            .map(|current| current.table.clone());
+        self.open_picker_columns(
+            &offer.table,
+            &offer.pin,
+            for_sort,
+            current_sort_source,
+            w,
+            cx,
+        );
     }
 
     fn table_offer(
