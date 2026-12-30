@@ -310,6 +310,7 @@ struct FormatRecordReview {
 struct PickerColumnsReturn {
     picker: Picker,
     pin: DraftPin,
+    sort_source: Option<Id>,
 }
 
 pub(super) struct Variables {
@@ -611,6 +612,8 @@ impl Studio {
         &mut self,
         table: &Id,
         pin: &DraftPin,
+        for_sort: bool,
+        current_sort_source: Option<Id>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -620,7 +623,7 @@ impl Studio {
         }) else {
             return;
         };
-        let Some(picker) = self.picker.take() else {
+        let Some(mut picker) = self.picker.take() else {
             return;
         };
         self.open_variables(window, cx);
@@ -632,10 +635,16 @@ impl Studio {
         picker.columns_offer_epoch.take();
         picker.predicate_offer_epoch.take();
         picker.grouping_offer_epoch.take();
+        // Publishing an unsuitable schema should not change the source of an
+        // existing Sort offer when that new schema precedes it in the list.
+        if let Some(source) = current_sort_source {
+            picker.table_choice = Some(source);
+        }
         form.scope = Scope::Output;
         form.picker_columns_return = Some(PickerColumnsReturn {
             picker,
             pin: pin.clone(),
+            sort_source: for_sort.then(|| table.clone()),
         });
         let trigger = form.schema_trigger.clone();
         self.open_schema_columns(index, table, &trigger, window, cx);

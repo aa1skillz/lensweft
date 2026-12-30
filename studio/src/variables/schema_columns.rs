@@ -524,6 +524,23 @@ impl Studio {
                         cx.notify();
                     }
                 } else {
+                    if matches!(action, SchemaAction::Apply)
+                        && let Some(table) = self
+                            .variables
+                            .as_ref()
+                            .and_then(|form| form.picker_columns_return.as_ref())
+                            .and_then(|continuation| continuation.sort_source.as_ref())
+                            .filter(|table| self.sort_source_ready(table))
+                            .cloned()
+                        && let Some(continuation) = self
+                            .variables
+                            .as_mut()
+                            .and_then(|form| form.picker_columns_return.as_mut())
+                    {
+                        // The applied definition identifies the table to sort.
+                        // Keep all other readable sources in the table switcher.
+                        continuation.picker.table_choice = Some(table);
+                    }
                     self.close_schema_columns(token, window, cx);
                 }
                 return;
