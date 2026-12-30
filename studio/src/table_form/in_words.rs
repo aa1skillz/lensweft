@@ -163,7 +163,6 @@ pub(in crate::studio) fn in_words(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lensweft_editor::workflow::typed_join::{CompareRows, saved_compare};
 
     #[test]
     fn a_number_is_written_like_its_column() {
