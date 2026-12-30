@@ -1549,3 +1549,113 @@ fn an_empty_table_still_has_columns_and_can_be_saved(app: &mut TestAppContext) {
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
 }
+
+#[gpui::test]
+fn full_table_view_opens_by_keyboard_and_returns_to_the_same_result(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1280., 720.));
+    give(&studio, cx, vec![("first", table(12, 12))]);
+    let panel = cx.debug_bounds("result-rows").unwrap();
+    let (results_tab, opener) = studio.read_with(cx, |s, _| {
+        (
+            s.sheet.tabs[1].clone(),
+            s.results.as_ref().unwrap().focus.full_table.clone(),
+        )
+    });
+    assert!(cx.update(|w, _| opener.is_rendered(w)));
+    cx.update(|w, c| w.focus(&results_tab, c));
+    for _ in 0..12 {
+        if cx.update(|w, _| opener.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| opener.is_focused(w)));
+    cx.simulate_keystrokes("ctrl-enter");
+    settle(cx);
+    let full = cx.debug_bounds("result-full-table").unwrap();
+    assert!(full.size.width > panel.size.width);
+    assert!(full.size.height > panel.size.height);
+    assert!(says(cx, "12 rows · 12 columns"));
+    assert!(says(cx, "Table grid"));
+    let focus = studio.read_with(cx, |s, c| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .table_view
+            .as_ref()
+            .unwrap()
+            .view
+            .read(c)
+            .focus_handle()
+    });
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    cx.simulate_keystrokes("ctrl-end");
+    settle(cx);
+    assert!(says(cx, "L12 · r11c11"));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.update(|w, _| opener.is_focused(w)));
+    assert_eq!(cx.debug_bounds("result-rows"), Some(panel));
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+
+    cx.simulate_keystrokes("space");
+    settle(cx);
+    click(cx, "result-close-full-view");
+    assert!(cx.update(|w, _| opener.is_focused(w)));
+    assert!(cx.debug_bounds("result-full-table").is_none());
+}
+
+#[gpui::test]
+fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let csv = b"Amount,Customer\n9.20,Nguyen\n1.10,Tran\n2.30,Pham\n";
+    give(
+        &studio,
+        cx,
+        vec![("first", Value::Table(result_export::tests::read_table(csv)))],
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let before = folder.path().join("before.csv");
+    let after = folder.path().join("after.csv");
+    let finish = |cx: &mut VisualTestContext, path: &Path| {
+        cx.simulate_new_path_selection(|_| Some(path.to_owned()));
+        settle(cx);
+        for _ in 0..40 {
+            if path.is_file() {
+                break;
+            }
+            cx.executor().advance_clock(Duration::from_millis(100));
+            settle(cx);
+        }
+        assert!(path.is_file());
+    };
+    click(cx, "run-export-save");
+    finish(cx, &before);
+    click(cx, "result-open-full-view");
+    click(cx, "table-view-sort-0");
+    settle(cx);
+    assert!(says(cx, "Ascending in this view"));
+    assert!(says(cx, "A1 · 1.10"));
+    click(cx, "table-view-sort-0");
+    settle(cx);
+    assert!(says(cx, "Descending in this view"));
+    assert!(says(cx, "A1 · 9.20"));
+    click(cx, "run-export-save");
+    finish(cx, &after);
+    assert_eq!(
+        std::fs::read(&before).unwrap(),
+        std::fs::read(&after).unwrap()
+    );
+    assert_eq!(
+        studio.read_with(cx, |s, _| {
+            match &s.results.as_ref().unwrap().report.outputs[0].1 {
+                Value::Table(table) => table.rows()[0].cells()[0].clone(),
+                _ => panic!("table output"),
+            }
+        }),
+        "9.20"
+    );
+    click(cx, "table-view-sort-0");
+    assert!(says(cx, "Sort this view"));
+}

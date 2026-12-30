@@ -242,6 +242,8 @@ mod steps_indent;
 mod steps_place;
 #[path = "steps_projection.rs"]
 mod steps_projection;
+#[path = "ui/table_view.rs"]
+mod table_view;
 #[path = "tabular_authoring.rs"]
 mod tabular_authoring;
 #[path = "typed_json_binding.rs"]
@@ -331,6 +333,7 @@ const SAVE: Msg = Msg::Source("Save", "Lưu");
 const DISCARD: Msg = Msg::Source("Discard changes", "Bỏ thay đổi");
 
 pub fn bind_keys(cx: &mut App) {
+    results::bind_table_view_keys(cx);
     let context = Some("Studio");
     let canvas_keys = Some(
         "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !StepMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !RunMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !TypedConditionSearch && !StepName",
@@ -5919,6 +5922,11 @@ impl Studio {
         // The bar stays as it is when the lens takes a part of the workbench.
         let lens_width = self.docked_lens_width(window);
         let bar_shell = lens_width.map(|_| self.measure_shell(window, scale));
+        if let Some(view) =
+            self.results_table_screen(bar_shell.as_ref().unwrap_or(&shell), theme, cx)
+        {
+            return view;
+        }
         use palette::Command as Cmd;
         let root = div()
             .id("lensweft-studio")
