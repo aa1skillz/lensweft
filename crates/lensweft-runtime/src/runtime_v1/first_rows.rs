@@ -217,8 +217,8 @@ mod tests {
         assert!(kept.bytes() <= MAX_FIRST_ROWS_BYTES);
         assert!(kept.get(&id("n511"), &id("t")).is_none());
         // The first ones have a screen of rows, the later ones a few.
-        assert_eq!(kept.0[0].rows.len(), ROWS);
-        assert_eq!(kept.0[held - 1].rows.len(), FEW_ROWS);
+        assert_eq!(kept.rows[0].rows.len(), ROWS);
+        assert_eq!(kept.rows[held - 1].rows.len(), FEW_ROWS);
         // A new round frees its place.
         kept.truncate(held - 1);
         kept.add(&id("again"), &id("t"), &wide);
