@@ -405,3 +405,133 @@ impl Studio {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+    #[gpui::test]
+    fn http_form_adds_and_edits_as_single_undoable_changes(app: &mut gpui::TestAppContext) {
+        app.update(|cx| {
+            crate::ui::init_studio_kit(cx);
+            bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let entry = crate::catalog::registered_entry(
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_GET_VERSION,
+        )
+        .unwrap();
+        let response = Id::new("response").unwrap();
+        let workflow = WorkflowDocument::with_variables(
+            Id::new("web_form").unwrap(),
+            0,
+            vec![],
+            vec![Variable {
+                id: response.clone(),
+                name: "Response".into(),
+                ty: Scalar::Text,
+                scope: Scope::Output,
+            }],
+        )
+        .unwrap();
+        let draft = Draft::new(WorkflowDraft::new(
+            "HTTP form",
+            EditorSession::new(workflow),
+        ));
+        let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+        test.simulate_resize(size(px(1440.), px(900.)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, cx| {
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, cx);
+            w.activate_window();
+            let target = s.document.editable().unwrap().target_after_selection();
+            s.open_picker(target, None, true, w, cx);
+            s.configure_bindings(entry, FormMode::Insert, w, cx);
+        });
+        let focus = |index: usize, literal: bool, test: &mut gpui::VisualTestContext| {
+            studio.update_in(test, |s, w, cx| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!("HTTP form missing")
+                };
+                form.reveal_row(index);
+                let row = &form.rows[index];
+                let focus = if literal {
+                    row.literal().unwrap().focus_handle(cx)
+                } else {
+                    row.focus.clone()
+                };
+                w.focus(&focus, cx);
+                cx.notify();
+            });
+            test.run_until_parked();
+            test.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+        };
+        focus(0, true, test);
+        test.simulate_input("orders.example.invalid");
+        focus(1, true, test);
+        test.simulate_input("/orders?limit=20");
+        focus(3, true, test);
+        test.simulate_input("45");
+        focus(4, false, test);
+        test.simulate_keystrokes("enter");
+        studio.update_in(test, |s, w, cx| s.submit(w, cx));
+        let (node, after_insert) = studio.read_with(test, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Some(Node::Action {
+                id,
+                action: Action::Catalog(node),
+            }) = draft.selected_node()
+            else {
+                panic!("HTTP step missing")
+            };
+            assert_eq!(
+                node.bindings().inputs.get("timeout"),
+                Some(&Input::Integer(45))
+            );
+            assert_eq!(node.bindings().outputs.get("text"), Some(&response));
+            (id.clone(), node.bindings().clone())
+        });
+        studio.update_in(test, |s, w, cx| {
+            let restore = s.focus.clone();
+            s.edit_every_field(entry, restore, w, cx);
+        });
+        focus(1, true, test);
+        test.simulate_keystrokes("ctrl-a");
+        test.simulate_input("/orders?limit=50");
+        studio.update_in(test, |s, w, cx| {
+            s.submit(w, cx);
+            assert!(s.picker.is_none());
+            let draft = s.document.editable_mut().unwrap();
+            let Some(Node::Action {
+                id,
+                action: Action::Catalog(edited),
+            }) = draft.selected_node()
+            else {
+                panic!("HTTP step missing")
+            };
+            assert_eq!(id, &node);
+            assert_eq!(
+                edited.bindings().inputs.get("path"),
+                Some(&Input::Text("/orders?limit=50".into()))
+            );
+            draft.undo().unwrap();
+            let Some(Node::Action {
+                id,
+                action: Action::Catalog(restored),
+            }) = draft.document().body().first()
+            else {
+                panic!("HTTP step missing after Undo")
+            };
+            assert_eq!(id, &node);
+            assert_eq!(restored.bindings(), &after_insert);
+            draft.undo().unwrap();
+            assert!(draft.document().body().is_empty());
+        });
+    }
+}

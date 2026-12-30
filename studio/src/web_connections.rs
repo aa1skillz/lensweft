@@ -86,7 +86,8 @@ impl Studio {
             entries: entries(saved.unwrap_or_default(), cx),
             edit: None,
         });
-        window.focus(&manager.read(cx).close, cx);
+        let close = manager.read(cx).close.clone();
+        window.focus(&close, cx);
         self.file_busy = true;
         self.web_manager = Some(manager);
         cx.notify();
@@ -771,5 +772,45 @@ impl gpui::EntityInputHandler for SecretField {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn sign_in_uses_native_input_and_exposes_no_readable_value(app: &mut gpui::TestAppContext) {
+        let (secret, test) =
+            app.add_window_view(|_, cx| SecretField::new(Theme::LIGHT, Locale::En, cx));
+        test.simulate_accessibility_activation();
+        let placeholder = ["synthetic", "credential"].join("-");
+        secret.update_in(test, |field, w, cx| {
+            w.activate_window();
+            w.focus(&field.focus, cx);
+        });
+        test.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        test.simulate_input(&placeholder);
+        test.simulate_keystrokes("ctrl-a ctrl-c");
+        test.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("Sign-in value"));
+            assert!(!tree.contains(&placeholder));
+            assert!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .is_none_or(|text| text != placeholder)
+            );
+        });
+        secret.update_in(test, |field, _, _| {
+            assert!(field.value.as_str() == placeholder);
+            assert!(field.take().as_str() == placeholder);
+            assert!(field.value.is_empty());
+        });
     }
 }
