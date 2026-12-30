@@ -127,3 +127,8 @@ fn compare_takes_every_key_that_join_takes() {
     let refused = apply(LONG, true);
     assert!(refused.is_ok(), "{refused:?}");
 }
+
+#[test]
+fn a_key_still_needs_a_readable_name() {
+    assert!(apply("  ", true).is_err());
+}

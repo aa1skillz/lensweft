@@ -452,6 +452,25 @@ fn compare_tables_never_leaves_out_a_shared_column_unasked(app: &mut TestAppCont
 }
 
 #[gpui::test]
+fn compare_tables_matches_rows_by_a_column_with_a_long_name(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let key = "k".repeat(129);
+    let files = [
+        format!("{key},amount\n0001,5\n0002,7\n"),
+        format!("{key},amount\n0002,8\n0001,5\n"),
+    ];
+    compare_fresh(&studio, cx, directory.path(), files.each_ref().map(|f| &**f));
+    wait_for_comparison(cx, "1 same · 1 different");
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
+    let rows = run_comparison(&studio, cx);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][..3], ["0002", "7", "8"]);
+}
+
+#[gpui::test]
 fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);

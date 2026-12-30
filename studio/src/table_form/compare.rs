@@ -40,8 +40,8 @@ const SOURCE_TYPE: Msg = Msg::Source(
     "Nguồn này không còn là bảng. Hãy chọn bảng khác.",
 );
 const BAD_KEY_NAME: Msg = Msg::Source(
-    "Choose a match column with a shorter name, or rename the column in Data.",
-    "Chọn cột ghép có tên ngắn hơn hoặc đổi tên cột trong Dữ liệu.",
+    "Choose a match column that has a name, or name the column in Data.",
+    "Chọn cột ghép đã có tên hoặc đặt tên cột trong Dữ liệu.",
 );
 const BAD_NAME: Msg = Msg::Source(
     "Enter a short, non-empty name on one line.",
@@ -490,7 +490,8 @@ impl CompareForm {
         let mut taken = HashSet::new();
         for (at, pair) in join.pairs.iter().enumerate() {
             let name = column_name(pair, &join.sides, 0);
-            if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            // The table limits how long the name of a column can be.
+            if name.trim().is_empty() || name.chars().any(char::is_control) {
                 return Err(issue(Spot::Item(at), BAD_KEY_NAME));
             }
             if !taken.insert(name) {

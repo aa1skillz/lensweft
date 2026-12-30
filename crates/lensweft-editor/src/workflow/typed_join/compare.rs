@@ -106,8 +106,13 @@ impl CompareTables {
         let mut taken = HashSet::new();
         let keys_end = self.pairs.len();
         for (i, name) in self.result_names(keys).enumerate() {
-            // The name of a key comes from the source, which has its own limit.
-            if i >= keys_end && !exact_label_token(name) {
+            // The name of a key comes from the source, which limits its length.
+            let fits = if i < keys_end {
+                !name.trim().is_empty() && !name.chars().any(char::is_control)
+            } else {
+                exact_label_token(name)
+            };
+            if !fits {
                 return Err(at(TypedJoinIssue::Shape, i));
             }
             if !taken.insert(name) {
