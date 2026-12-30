@@ -316,6 +316,54 @@ fn keyboard_reaches_the_last_column_of_a_wide_result_and_returns(app: &mut TestA
 }
 
 #[gpui::test]
+fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let names = [
+        "first", "second", "third", "r3", "r4", "r5", "r6", "r7", "r8",
+    ];
+    let outputs = names.into_iter().enumerate().map(|(at, name)| {
+        let value = if at == 5 {
+            table(3, 40)
+        } else {
+            Value::Text(name.into())
+        };
+        (name, value)
+    });
+    give(&studio, cx, outputs.collect());
+    let selected = "run-results-output-r5";
+    let focus = studio.read_with(cx, |s, _| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .item_focus(Item::Output(5))
+            .unwrap()
+            .clone()
+    });
+    let focused = |cx: &mut VisualTestContext| cx.update(|w, _| focus.is_focused(w));
+    let list = cx.debug_bounds("results-list").unwrap();
+    let row = cx.debug_bounds(selected).unwrap();
+    assert_eq!(item(&studio, cx), Some(Item::Output(5)));
+    assert_eq!(list.intersect(&row), row);
+    assert!(focused(cx));
+
+    cx.simulate_resize(size(px(1440.), px(720.)));
+    settle(cx);
+    let shorter = cx.debug_bounds("results-list").unwrap();
+    assert_eq!(shorter.size.width, list.size.width);
+    assert!(
+        shorter.bottom() < row.bottom(),
+        "the old position would now clip the row"
+    );
+    let row = cx.debug_bounds(selected).unwrap();
+    assert_eq!(
+        shorter.intersect(&row),
+        row,
+        "height-only resize reveals the focused result"
+    );
+    assert!(focused(cx));
+}
+
+#[gpui::test]
 fn medium_results_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
     give(
