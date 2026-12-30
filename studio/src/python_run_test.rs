@@ -682,7 +682,10 @@ fn press(test: &mut VisualTestContext, name: &'static str) {
         .debug_bounds(name)
         .unwrap_or_else(|| panic!("missing {name}"));
     test.simulate_click(button.center(), Modifiers::default());
-    draw(test);
+    for _ in 0..3 {
+        draw(test);
+        test.update(|w, c| w.simulate_next_frame(c));
+    }
 }
 
 fn open_trial(studio: &Entity<Studio>, test: &mut VisualTestContext, host: &Arc<Fake>) {
@@ -706,12 +709,19 @@ fn python_try_discloses_samples_and_needs_fresh_consent(app: &mut TestAppContext
         assert!(tree.contains("item ← \\\"Sample\\\""));
         assert!(tree.contains(PYTHON_NOTICE_EN));
     });
-    test.simulate_keystrokes("enter");
-    draw(test);
+    press(test, "prompt-answer-0");
+    assert!(test.debug_bounds("prompt-card").is_none());
     assert!(host.started.lock().unwrap().is_empty());
     for generation in 1..=2 {
         press(test, "script-try");
-        test.simulate_keystrokes("tab enter");
+        press(test, "prompt-answer-1");
+        assert!(test.debug_bounds("prompt-card").is_none());
+        studio.read_with(test, |s, _| {
+            assert_eq!(
+                s.in_memory_generation, generation as u64,
+                "a confirmed trial starts"
+            )
+        });
         wait_for(test, |test| {
             test.debug_bounds("script-answer").is_some()
                 && host.started.lock().unwrap().len() == generation
@@ -733,7 +743,11 @@ fn python_try_stop_keeps_late_uncertain(app: &mut TestAppContext) {
     let host = Fake::new(Answer::Uncertain);
     let hold = host.release.lock().unwrap();
     open_trial(&studio, test, &host);
-    test.simulate_keystrokes("tab enter");
+    press(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    studio.read_with(test, |s, _| {
+        assert!(s.in_memory_generation > 0, "a confirmed trial starts")
+    });
     wait_for(test, |_| !host.started.lock().unwrap().is_empty());
     press(test, "table-form-rows-stop");
     drop(hold);
@@ -819,7 +833,8 @@ fn python_try_refuses_a_changed_interpreter_before_dispatch(app: &mut TestAppCon
     studio.update(test, |s, _| {
         s.python_choice.selected.as_mut().unwrap().file_id = [9; 24]
     });
-    test.simulate_keystrokes("tab enter");
+    press(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
     draw(test);
     assert!(host.started.lock().unwrap().is_empty());
     test.update(|w, _| {
@@ -836,7 +851,11 @@ fn python_try_stop_reaches_the_bound_host(app: &mut TestAppContext) {
     let (studio, test) = mounted(app);
     let host = Fake::new(Answer::Stop);
     open_trial(&studio, test, &host);
-    test.simulate_keystrokes("tab enter");
+    press(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    studio.read_with(test, |s, _| {
+        assert!(s.in_memory_generation > 0, "a confirmed trial starts")
+    });
     wait_for(test, |_| !host.started.lock().unwrap().is_empty());
     press(test, "table-form-rows-stop");
     wait_for(test, |test| {
