@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::DIALOG_SCRIM;
 use crate::ui::parts::{Button, Density, Parts, Surface};
 use lensweft_runtime::{csv::Delimiter, table_intake::Format};
 
@@ -338,7 +339,7 @@ impl Studio {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(gpui::rgba(0x00000066))
+                .bg(gpui::rgba(DIALOG_SCRIM))
                 .flex()
                 .items_center()
                 .justify_center()
