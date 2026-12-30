@@ -11,6 +11,13 @@ fn comparison_pause(cx: &mut VisualTestContext) {
     settle(cx);
 }
 
+fn select_comparison_file(cx: &mut VisualTestContext, path: &std::path::Path) {
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
+    cx.executor().allow_parking();
+    settle(cx);
+}
+
 fn compare_fresh(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
@@ -27,7 +34,7 @@ fn compare_fresh(
         cx.simulate_input("Read CSV");
         keys(cx, "enter");
         click(cx, "read-browse");
-        answer(cx, &file);
+        select_comparison_file(cx, &file);
         for _ in 0..200 {
             if cx.debug_bounds("table-form-total").is_some() {
                 break;
@@ -227,7 +234,7 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, &empty, Locale::En, false);
     resize(cx, (1440., 900.));
     keys(cx, "ctrl-o");
-    answer(cx, &file);
+    select_comparison_file(cx, &file);
     assert_eq!(saved(&studio, cx), modified);
     keys(cx, "ctrl-f");
     cx.simulate_input("#3");
@@ -307,16 +314,16 @@ fn compare_tables_matches_different_columns_and_number_formats(app: &mut TestApp
     for side in [0, 1] {
         presses::choose(&studio, cx, Open::Pair(0, PairPart::Column(side)), 0);
     }
-    click(cx, "pair-0-options");
+    presses::press(cx, "pair-0-options");
     presses::choose(&studio, cx, Open::Pair(0, PairPart::Reading(0)), 6);
     presses::choose(&studio, cx, Open::Pair(0, PairPart::Reading(1)), 1);
-    click(cx, "pair-0-options");
+    presses::press(cx, "pair-0-options");
 
-    click(cx, "compare-add-value");
+    presses::press(cx, "compare-add-value");
     for side in [0, 1] {
         presses::choose(&studio, cx, Open::Pair(1, PairPart::Column(side)), 1);
     }
-    click(cx, "pair-1-options");
+    presses::press(cx, "pair-1-options");
     presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 2);
     presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(1)), 2);
     wait_for_comparison(
