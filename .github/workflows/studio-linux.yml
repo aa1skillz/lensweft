@@ -1,8 +1,6 @@
 name: Full Studio Linux
 
 on:
-  push:
-    branches: [ci/studio-linux-shards, ci/studio-linux-shards-proof]
   pull_request:
     paths:
       - 'studio/**'
@@ -28,8 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The profile experiment tests the same SHA as the preceding proof push.
-  STUDIO_REF: ${{ github.event.before }}
+  STUDIO_REF: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
@@ -37,9 +34,7 @@ env:
 
 jobs:
   build:
-    name: Build Studio test binary (opt-level 1)
-    env:
-      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+    name: Build Studio test binary
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -82,7 +77,7 @@ jobs:
           name: studio-linux-inventory-${{ github.run_attempt }}
           path: inventory/inventory.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: binary
         with:
@@ -177,7 +172,7 @@ jobs:
           name: studio-linux-results-${{ github.run_attempt }}-${{ matrix.shard }}
           path: receipt/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
   verify:
     name: Studio Linux completeness

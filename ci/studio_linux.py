@@ -81,6 +81,7 @@ def build(source, out, binaries):
     if not set(ignored) <= set(listed) or len(ignored) >= len(listed):
         raise ValueError("Invalid ignored inventory or zero selected tests")
     selected = sorted(set(listed) - set(ignored))
+    # Rounded seconds from a full isolated debug run. Tests below 2s use the fallback.
     timings = read_json(Path(__file__).with_name("studio_linux_timings.json"))
     shards = schedule(selected, timings)
     out.mkdir(parents=True, exist_ok=True)
@@ -119,7 +120,8 @@ def run_case(binary, cwd, name, logs):
         log = logs / (hashlib.sha256(name.encode()).hexdigest() + ".log")
         log.write_text(text, encoding="utf-8")
         index = text.find("panicked at")
-        excerpt = text[max(0, index - 120):][:4000] if index >= 0 else text[-4000:]
+        start = text.rfind("\n", 0, index) + 1 if index >= 0 else max(0, len(text) - 4000)
+        excerpt = text[start:start + 4000]
         record["failure"] = f"{status}\n{excerpt}"
         print(f"FAIL {name}\n{record['failure']}", flush=True)
     return record
