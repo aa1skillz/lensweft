@@ -1,0 +1,216 @@
+use super::*;
+use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
+use lensweft_runtime::{ReadError, runtime_v1::*};
+use lensweft_wait::StopSignal;
+use serde_json::{Value as Json, json};
+
+#[allow(dead_code, reason = "Shared runtime fixture builders")]
+#[path = "../../crates/lensweft-runtime/tests/support/tables.rs"]
+mod tables;
+#[allow(dead_code, reason = "Shared typed comparison fixture builders")]
+#[path = "../../crates/lensweft-runtime/tests/support/typed.rs"]
+mod typed;
+use tables::*;
+
+struct Files([String; 2]);
+impl FileHost for Files {
+    fn grants(&self, _: &RunKey, _: FileClaim<'_>) -> bool {
+        true
+    }
+    fn content(
+        &self,
+        read: FileRead<'_>,
+        _: usize,
+        _: &ReadCheck<'_>,
+    ) -> Result<Vec<u8>, ReadError> {
+        Ok(self.0[usize::from(read.path == "b.csv")]
+            .as_bytes()
+            .to_vec())
+    }
+}
+
+fn comparison(rows: &str) -> Json {
+    let pair = |name| {
+        let column = |table| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":typed::token(name)});
+        json!({"left":column("a"),"right":column("b"),"compare":{"left":typed::text(false),"right":typed::text(false),"ignore_spaces":false}})
+    };
+    let mut value = pair("value");
+    value["label"] = json!("Value");
+    value["left_name"] = json!("first");
+    value["right_name"] = json!("second");
+    let mut node = step(
+        "compare",
+        "data.join",
+        json!({"left":from("a"),"right":from("b"),"options":literal("JSON",json!({
+            "pairs":[pair("key")],"values":[value],"rows":rows,
+            "status":{"name":"status","same":"same","only_left":"only first","only_right":"only second"}
+        }))}),
+        json!({"table":"out"}),
+    );
+    node["version"] = json!(3);
+    node
+}
+
+fn fixture(a: &str, b: &str, steps: Vec<Json>) -> (Draft, RunReport) {
+    let mut body = vec![read("read_a", "a.csv", "a"), read("read_b", "b.csv", "b")];
+    body.extend(steps);
+    let wire = wire(
+        &[
+            ("a", "DataTable", "local"),
+            ("b", "DataTable", "local"),
+            ("out", "DataTable", "output"),
+            ("item", "Text", "local"),
+        ],
+        body,
+    );
+    let report = Run {
+        wire: &wire,
+        columns: &[],
+        files: &Files([a.into(), b.into()]),
+        stop: &StopSignal::default(),
+        inputs: HashMap::new(),
+    }
+    .report();
+    let OpenedWorkflow::Editable(editor) = decode_for_run(&wire).unwrap() else {
+        panic!("editable fixture")
+    };
+    (Draft::new(editor), report)
+}
+
+#[test]
+fn states_counts_and_explicit_output_indices_with_equal_rows_included_or_omitted() {
+    for mode in ["all", "different"] {
+        let (draft, report) = fixture(
+            "key,value\n1,a\n2,b\n3,c\n",
+            "key,value\n1,z\n2,b\n4,d\n",
+            vec![comparison(mode)],
+        );
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let facts = capture(&draft, &report);
+        let facts = &facts[&0];
+        assert_eq!(facts.tables, ["a", "b"]);
+        assert_eq!(facts.keys, [0]);
+        assert_eq!(
+            (facts.pairs[0].first, facts.pairs[0].second, facts.status),
+            (1, 2, Some(3))
+        );
+        assert_eq!(facts.pairs[0].name, "Value");
+        assert!(matches!(facts.pairs[0].compare, JoinCompare::Text { .. }));
+        assert_eq!(
+            (
+                facts.same,
+                facts.different,
+                facts.only_first,
+                facts.only_second
+            ),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(facts.equal_rows_omitted, mode == "different");
+        let mut expected = vec![RowState::Different];
+        if mode == "all" {
+            expected.push(RowState::Same);
+        }
+        expected.extend([RowState::OnlyFirst, RowState::OnlySecond]);
+        assert_eq!(
+            facts.rows.iter().map(|row| row.state).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(facts.row(0).unwrap().changed, 1);
+        assert_eq!(facts.row(99), None);
+        assert_eq!(facts.differing_rows(0), Some(1));
+        assert_eq!(facts.differing_rows(1), None);
+    }
+}
+
+#[test]
+fn all_different_and_empty_outputs() {
+    for (a, b, count) in [
+        ("key,value\n1,a\n2,b", "key,value\n1,c\n2,d", 2),
+        ("key,value\n", "key,value\n", 0),
+    ] {
+        let (draft, report) = fixture(a, b, vec![comparison("different")]);
+        let facts = capture(&draft, &report);
+        assert_eq!(facts[&0].different, count);
+        assert_eq!(facts[&0].differing_rows(0), Some(count));
+    }
+}
+
+#[test]
+fn later_writer_missing_facts_stale_revision_and_lengths_fall_back() {
+    let source = "key,value\n1,a\n";
+    let (draft, report) = fixture(
+        source,
+        source,
+        vec![comparison("all"), read("replace", "b.csv", "out")],
+    );
+    assert!(capture(&draft, &report).is_empty());
+    let (draft, mut report) = fixture(source, source, vec![comparison("all")]);
+    report.cells[0].compare.as_mut().unwrap().changed.clear();
+    assert!(capture(&draft, &report).is_empty());
+    report.cells.clear();
+    assert!(capture(&draft, &report).is_empty());
+    let (draft, mut report) = fixture(source, source, vec![comparison("all")]);
+    report.revision += 1;
+    assert!(capture(&draft, &report).is_empty());
+}
+
+#[test]
+fn duplicate_swapped_and_renamed_output_columns_are_refused() {
+    let (draft, mut report) = fixture("key,value\n1,a", "key,value\n1,b", vec![comparison("all")]);
+    for header in [
+        "key,first,first,status",
+        "key,second,first,status",
+        "key,renamed,second,status",
+    ] {
+        report.outputs[0].1 = Value::Table(super::super::result_export::tests::read_table(
+            format!("{header}\n1,a,b,Value\n").as_bytes(),
+        ));
+        assert!(capture(&draft, &report).is_empty());
+    }
+}
+
+#[test]
+fn latest_completed_loop_comparison_owns_its_summary() {
+    let mut compare = comparison("different");
+    // Re-read the first input using each loop item's CSV path. The second round
+    // has an extra one-sided row, so the retained summary cannot be round one.
+    compare["id"] = json!("compare_loop");
+    let read_loop = read_from("round_input", "csv.read", from("item"), "a");
+    let loop_node = json!({"id":"loop","kind":"for_each","items":literal("List",json!([{"type":"Text","value":"a.csv"},{"type":"Text","value":"b.csv"}])),"item":"item","body":[read_loop,compare]});
+    let (draft, report) = fixture("key,value\n1,a", "key,value\n1,b\n2,c", vec![loop_node]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let cells = report
+        .cells
+        .iter()
+        .find(|cells| cells.node.as_str() == "compare_loop")
+        .unwrap();
+    assert_eq!(cells.runs, 2);
+    let facts = capture(&draft, &report);
+    assert_eq!(facts[&0].same, 2);
+    assert_eq!(facts[&0].different, 0);
+    assert_eq!(facts[&0].row(0), None);
+}
+
+#[test]
+fn fifty_thousand_rows_keep_only_small_row_facts_and_constant_time_accessors() {
+    let a = (0..50_000).fold(String::from("key,value\n"), |mut csv, i| {
+        csv.push_str(&format!("{i},a\n"));
+        csv
+    });
+    let b = a.replace(",a\n", ",b\n");
+    let (draft, report) = fixture(&a, &b, vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let facts = capture(&draft, &report);
+    let facts = &facts[&0];
+    assert_eq!(facts.differing_rows(0), Some(50_000));
+    assert!(std::mem::size_of::<CompareRow>() <= 4);
+    for i in 0..50_000 {
+        assert_eq!(
+            facts.row(i),
+            Some(CompareRow {
+                state: RowState::Different,
+                changed: 1
+            })
+        );
+    }
+}
