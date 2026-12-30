@@ -565,7 +565,8 @@ pub struct RunLog {
 }
 
 impl RunLog {
-    fn record(&mut self, node: &Id, iteration: Option<usize>, text: &str) {
+    /// Append a local diagnostic within the same bounds as script output.
+    pub fn record(&mut self, node: &Id, iteration: Option<usize>, text: &str) {
         let end = text.floor_char_boundary(text.len().min(MAX_LOG_ENTRY_BYTES));
         // The report has one count for all that is missing, after the last
         // entry. A shorter entry after an omitted one would hide the gap.

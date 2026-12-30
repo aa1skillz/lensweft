@@ -33,6 +33,7 @@ fn production_requires_windows() {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use lensweft_script::python::{RunError, StartupError};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::{
         Foundation::{
@@ -83,20 +84,16 @@ mod windows {
             script("import os, sys\nassert os.path.samefile('.', os.path.dirname(sys.executable))");
         assert_eq!(runner.run(&step, || false).unwrap().outcome, Ok(vec![]));
         fs::write(&pth, "import site\r\n").unwrap();
-        let refused = runner.run(&step, || false).unwrap();
-        assert_eq!(refused.outcome, Err(Problem::CannotStart));
-        assert!(refused.logs[0].contains("._pth"));
+        assert_eq!(
+            runner.run(&step, || false),
+            Err(RunError::Refused(StartupError::Unverified))
+        );
         fs::remove_file(pth).unwrap();
         let cfg = root.join("PyVeNv.CfG");
         fs::write(&cfg, format!("home = {}\r\n", install.display())).unwrap();
-        let refused = runner.run(&step, || false).unwrap();
-        assert_eq!(refused.outcome, Err(Problem::CannotStart));
         assert_eq!(
-            refused.logs,
-            [
-                lensweft_script::python::VIRTUAL_ENV_EN,
-                lensweft_script::python::VIRTUAL_ENV_VI,
-            ]
+            runner.run(&step, || false),
+            Err(RunError::Refused(StartupError::VirtualEnvironment))
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -106,10 +103,8 @@ mod windows {
         let source = std::env::var_os("LENSWEFT_TEST_PYTHON").unwrap();
         let refused = Runner::new(source.into())
             .with_file_id([0; 24])
-            .run(&script("print('ran')"), || false)
-            .unwrap();
-        assert_eq!(refused.outcome, Err(Problem::CannotStart));
-        assert!(refused.logs.is_empty());
+            .run(&script("print('ran')"), || false);
+        assert_eq!(refused, Err(RunError::Refused(StartupError::Unverified)));
     }
 
     #[test]

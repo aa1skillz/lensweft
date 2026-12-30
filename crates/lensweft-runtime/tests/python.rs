@@ -398,6 +398,7 @@ fn selected_windows_image_runs_the_confirmed_workflow_under_the_job() {
 #[test]
 fn selection_and_confirmed_launch_both_refuse_virtual_environments() {
     use std::fs;
+    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
     let source = std::path::PathBuf::from(std::env::var_os("LENSWEFT_TEST_PYTHON").unwrap());
     let version = release(&source);
     let install = source.parent().unwrap();
@@ -407,10 +408,13 @@ fn selection_and_confirmed_launch_both_refuse_virtual_environments() {
     let scripts = root.join("Scripts");
     fs::create_dir(&scripts).unwrap();
     let path = scripts.join("python.exe");
-    // A renamed non-interpreter must fail even under the expected name.
-    fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    fs::write(&path, "This fixture is not a Windows executable.").unwrap();
     let select = || PinnedPython::select(path.clone(), version, &|| false);
     assert!(matches!(select(), Err(PythonFailure::Refused)));
+    assert!(matches!(
+        PinnedPython::select(scripts.join("py.exe"), version, &|| false),
+        Err(PythonFailure::Shortcut)
+    ));
     fs::copy(&source, &path).unwrap();
     for entry in fs::read_dir(install).unwrap() {
         let entry = entry.unwrap();
@@ -432,17 +436,31 @@ fn selection_and_confirmed_launch_both_refuse_virtual_environments() {
         let done = request(&bytes, |r| {
             run_with_python(r, Host::default(), consent, &host, &|_| {})
         });
-        assert_eq!(done.failure, Some(PythonFailure::Refused));
+        assert_eq!(done.failure, Some(PythonFailure::VirtualEnvironment));
         assert_eq!(done.report.terminal, Terminal::Failed(Failure::NoScripts));
         assert!(done.report.caught.is_empty() && done.report.outputs.is_empty());
-        let logs = done
-            .report
-            .log
-            .entries
-            .iter()
-            .map(|entry| entry.text.as_str());
-        assert!(logs.eq([VIRTUAL_ENV_EN, VIRTUAL_ENV_VI]));
+        assert!(done.report.log.entries.is_empty());
         fs::remove_file(cfg).unwrap();
+    }
+
+    let library = path.with_file_name(lensweft_script::python::check_base(&path).unwrap());
+    let moved = scripts.join("renamed.dll");
+    let host = select().unwrap();
+    assert!(fs::OpenOptions::new().write(true).open(&library).is_err());
+    assert!(fs::rename(&library, &moved).is_err());
+    drop(host);
+    assert!(fs::OpenOptions::new().write(true).open(&library).is_ok());
+    fs::rename(&library, &moved).unwrap();
+
+    fs::remove_file(&path).unwrap();
+    let cfg = root.join("pyvenv.cfg");
+    fs::write(&cfg, "").unwrap();
+    match std::os::windows::fs::symlink_file(&source, &path) {
+        Ok(()) => assert!(matches!(select(), Err(PythonFailure::VirtualEnvironment))),
+        Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32) => {
+            eprintln!("Creating a symbolic link requires a Windows privilege this test user lacks");
+        }
+        Err(e) => panic!("Cannot create synthetic Python symlink: {e}"),
     }
 }
 
@@ -504,19 +522,29 @@ fn linux_protocol_fixture_runs_the_selected_code_and_returns_a_typed_value() {
 
 #[test]
 fn dispatch_refusals_are_never_caught() {
-    for refused in [false, true] {
+    type Dispatch = fn(PythonDispatch<'_>) -> Result<Report, PythonFailure>;
+    let attempts: [(Dispatch, PythonFailure); 4] = [
+        (
+            |_| Ok(report(Err(Problem::CannotStart))),
+            PythonFailure::Refused,
+        ),
+        (|_| Err(PythonFailure::Refused), PythonFailure::Refused),
+        (|_| Err(PythonFailure::Shortcut), PythonFailure::Shortcut),
+        (
+            |_| Err(PythonFailure::VirtualEnvironment),
+            PythonFailure::VirtualEnvironment,
+        ),
+    ];
+    for (answer, failure) in attempts {
         let fake = Fake {
-            answer: if refused {
-                |_| Err(PythonFailure::Refused)
-            } else {
-                |_| Ok(report(Err(Problem::CannotStart)))
-            },
+            answer,
             ..Fake::default()
         };
         let done = confirmed(&tried(1), &fake);
-        assert_eq!(done.failure, Some(PythonFailure::Refused));
+        assert_eq!(done.failure, Some(failure));
         assert_eq!(done.report.terminal, Terminal::Failed(Failure::NoScripts));
         assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
+        assert!(done.report.log.entries.is_empty());
         assert_eq!(fake.calls.get(), 1);
     }
 }
@@ -649,5 +677,34 @@ fn returned_column_never_enters_the_error() {
             result: "out".into(),
             column: "<undeclared>".into()
         })
+    );
+}
+
+#[test]
+fn python_integer_range_survives_catch_without_dispatch() {
+    let mut node = python();
+    node["inputs"]["script"]["value"]["value"]["inputs"][0]["type"] = json!("Integer");
+    let bytes = wire(
+        &[("source", "Integer", "input"), ("result", "Text", "output")],
+        vec![inside_try(node)],
+    );
+    let fake = Fake::default();
+    let consent = ConfirmedPython::after_consent(run_key(&bytes), needs(&bytes));
+    let done = request(&bytes, |r| {
+        run_with_python(
+            Request {
+                inputs: &HashMap::from([(id("source"), Value::Integer(i64::MAX))]),
+                ..r
+            },
+            Host::default(),
+            consent,
+            &fake,
+            &|_| {},
+        )
+    });
+    assert_eq!(fake.calls.get(), 0);
+    assert_eq!(
+        done.report.caught[0].script_problem,
+        Some(Problem::PythonInexactNumber("value".into()))
     );
 }
