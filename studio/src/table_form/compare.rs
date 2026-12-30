@@ -339,7 +339,7 @@ impl CompareForm {
             .collect();
         let [mut name, only_left, only_right, same] = status_names(sides, locale);
         if taken.contains(&name) {
-            let base = name;
+            let base = name.clone();
             for ordinal in 2.. {
                 name = format!("{base} {ordinal}");
                 if !taken.contains(&name) {
