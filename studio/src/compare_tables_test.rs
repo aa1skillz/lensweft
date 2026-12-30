@@ -323,21 +323,18 @@ fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppCo
     }
     let stops = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
         studio.read_with(cx, |s, c| {
-            s.picker
-                .as_ref()
-                .unwrap()
-                .table_form
-                .as_ref()
-                .unwrap()
-                .stops(c)
+            let picker = s.picker.as_ref().unwrap();
+            let stops = picker.table_form.as_ref().unwrap().stops(c);
+            (stops, [picker.cancel.clone(), picker.submit.clone()])
         })
     };
     // Start at the first stop, and let Tab reach each visible field and both
     // footer buttons, including the scrolled part of the settings.
-    let mut stops = stops(&studio, cx);
+    let (mut stops, footer) = stops(&studio, cx);
     cx.update(|w, c| {
         stops.retain(|stop| stop.is_rendered(w));
-        assert!(stops.len() >= 22);
+        stops.extend(footer);
+        assert!(stops.len() >= 24);
         w.focus(&stops[0], c);
     });
     settle(cx);
