@@ -102,14 +102,45 @@ sysroot=$cache/sysroot
 if [[ ! -f $sysroot/.ready ]]; then
     apt_state=$run/apt
     mkdir -p "$apt_state/lists/partial" "$apt_state/archives/partial" "$run/sysroot"
+    distro=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')
+    suite=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release | tr -d '"')
+    [[ $suite =~ ^[a-z][a-z0-9-]*$ ]] || fail "Unsupported APT distribution codename"
+    # The runtime can ship a snapshot source that is unreachable from its own proxy.
+    # Use the distribution's normal public HTTPS mirrors and its installed keyring.
+    case "$distro" in
+        debian)
+            keyring=/usr/share/keyrings/debian-archive-keyring.gpg
+            printf 'deb [signed-by=%s] https://deb.debian.org/debian %s main\n' \
+                "$keyring" "$suite" "$keyring" "$suite-updates" >"$apt_state/sources.list"
+            printf 'deb [signed-by=%s] https://deb.debian.org/debian-security %s-security main\n' \
+                "$keyring" "$suite" >>"$apt_state/sources.list"
+            ;;
+        ubuntu)
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+            if [[ $arch == x86_64 ]]; then
+                mirror_url=https://archive.ubuntu.com/ubuntu
+                security_url=https://security.ubuntu.com/ubuntu
+            else
+                mirror_url=https://ports.ubuntu.com/ubuntu-ports
+                security_url=$mirror_url
+            fi
+            printf 'deb [signed-by=%s] %s %s main universe\n' \
+                "$keyring" "$mirror_url" "$suite" "$keyring" "$mirror_url" "$suite-updates" \
+                "$keyring" "$security_url" "$suite-security" >"$apt_state/sources.list"
+            ;;
+        *) fail "Expected a Debian or Ubuntu container with its archive keyring" ;;
+    esac
+    [[ -r $keyring ]] || fail "Missing distribution archive keyring"
     cat > "$apt_state/config" <<'APT'
 #clear APT::Update::Post-Invoke;
 #clear APT::Update::Post-Invoke-Success;
 #clear DPkg::Post-Invoke;
 APT
     apt_options=(-c "$apt_state/config" -o "Dir::State::lists=$apt_state/lists"
+        -o "Dir::Etc::sourcelist=$apt_state/sources.list" -o Dir::Etc::sourceparts=-
         -o "Dir::State::status=/var/lib/dpkg/status"
         -o "Dir::Cache=$apt_state" -o "Dir::Cache::archives=$apt_state/archives"
+        -o Debug::NoLocking=true -o APT::Update::Error-Mode=any
         -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false
         -o Acquire::AllowDowngradeToInsecureRepositories=false
         -o Acquire::https::Verify-Peer=true -o Acquire::https::Verify-Host=true
@@ -117,7 +148,7 @@ APT
     if ! {
         apt-get "${apt_options[@]}" update &&
         apt-get "${apt_options[@]}" install -y --download-only --no-install-recommends \
-            libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
     } >"$run/apt.log" 2>&1; then
         tail -30 "$run/apt.log" >&2
         fail "Signed package setup failed"
