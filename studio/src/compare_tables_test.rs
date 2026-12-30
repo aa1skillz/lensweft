@@ -1038,3 +1038,45 @@ fn compare_tables_shows_where_each_value_of_a_repeated_key_ends() {
     assert_eq!(shown(&["A, B", "C"]), "“A, B” + “C”");
     assert_eq!(shown(&["A", "B, C"]), "“A” + “B, C”");
 }
+
+#[gpui::test]
+fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
+    let directory = folder();
+    let empty = flow(json!([]), json!([]));
+    let (studio, cx) = mount(app, &empty, Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    let (first, depth) = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        (
+            draft.document().body()[0].id().clone(),
+            draft.editor().undo_depth(),
+        )
+    });
+    studio.update_in(cx, |s, _, c| {
+        s.document.editable_mut().unwrap().view = View::Steps;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "saved-table-edit");
+    click(cx, "compare-all");
+    let at = studio.read_with(cx, |s, _| {
+        s.canvas_controls.borrow()[&format!("node-{}", first.as_str())]
+            .bounds
+            .get()
+            .center()
+    });
+    cx.simulate_click(at, gpui::Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("read-path").is_some());
+    assert!(cx.update(|w, c| w.focused(c).is_some_and(|f| f.is_rendered(w))));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(&first));
+        assert_eq!(draft.editor().undo_depth(), depth + 1);
+    });
+}

@@ -22,6 +22,10 @@ impl Studio {
 
     /// The same form that added the step, or its fields in Properties.
     pub(super) fn edit_step(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.open_step_editor(true, w, c);
+    }
+
+    fn open_step_editor(&mut self, edit_message: bool, w: &mut Window, c: &mut Context<Self>) {
         if self.blocked(c) || !self.can_edit_step() {
             return;
         }
@@ -100,9 +104,37 @@ impl Studio {
             self.toggle_panel(Panel::Properties, w, c);
             self.drawer_from = Some(card);
         }
-        if is_log {
+        if is_log && edit_message {
             self.edit_message(w, c);
         } else {
+            self.focus_properties_entry(w, c);
+        }
+        c.notify();
+    }
+
+    /// A form switch always chooses exactly one step before opening its editor.
+    pub(super) fn switch_to_step_form(&mut self, id: &Id, w: &mut Window, c: &mut Context<Self>) {
+        if self.blocked(c) || !w.is_window_active() {
+            return;
+        }
+        let Some(draft) = self
+            .document
+            .editable_mut()
+            .filter(|draft| draft.node(id).is_some())
+        else {
+            return;
+        };
+        draft.select_steps(id, false, false);
+        self.retire_branch_caller();
+        self.follow_step(id, w, c);
+        self.open_step_editor(false, w, c);
+        if self.picker.is_none() {
+            self.show_chosen_step(w, c);
+            self.show_properties_dock(w, c);
+            self.show_properties_tab();
+            if !self.show_panel(Panel::Properties, w) {
+                self.toggle_panel(Panel::Properties, w, c);
+            }
             self.focus_properties_entry(w, c);
         }
         c.notify();

@@ -43,7 +43,8 @@ fn an_empty_canvas_offers_the_first_step_until_there_is_one(app: &mut TestAppCon
         assert!(hint.left() >= px(0.) && hint.right() <= viewport.width);
         if view == View::Flowchart {
             let bar = cx.debug_bounds("designer-camera-strip").unwrap();
-            assert!(hint.bottom() <= bar.top(), "{hint:?} over {bar:?}");
+            // Beside the controls where they stand, above them where they lie.
+            assert!(!hint.intersects(&bar), "{hint:?} over {bar:?}");
         }
         // A file first, in its own form. Escape goes back and adds nothing.
         for id in ["csv.read", crate::catalog::EXCEL_READ_FILE_ID] {

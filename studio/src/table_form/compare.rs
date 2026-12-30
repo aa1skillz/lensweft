@@ -130,6 +130,14 @@ pub(in crate::studio::table_form) struct CompareForm {
     pub(super) unavailable: [Option<Msg>; 2],
 }
 
+#[derive(PartialEq)]
+pub(in crate::studio::table_form) struct DraftInputs {
+    rows: CompareRows,
+    columns: Vec<([Option<ColumnRef>; 2], JoinCompare)>,
+    names: Vec<String>,
+    accepts_columns: bool,
+}
+
 fn unique_columns(columns: &[Column]) -> HashMap<&str, Option<usize>> {
     let mut names = HashMap::with_capacity(columns.len());
     for (index, column) in columns.iter().enumerate() {
@@ -460,6 +468,19 @@ impl CompareForm {
         let names =
             std::array::from_fn(|at| Name::new(&names[at], VALUE_NAMES[at], saved, locale, cx));
         self.values.push(ValuePair { pair, names });
+    }
+
+    pub(in crate::studio::table_form) fn draft_inputs(&self, cx: &App) -> DraftInputs {
+        DraftInputs {
+            rows: self.rows,
+            columns: self
+                .values
+                .iter()
+                .map(|value| (value.pair.columns.clone(), value.pair.compare))
+                .collect(),
+            names: self.names().map(|name| name.text(cx).to_owned()).collect(),
+            accepts_columns: self.too_many.is_none(),
+        }
     }
 
     pub(in crate::studio::table_form) fn draft(

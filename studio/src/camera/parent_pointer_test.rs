@@ -122,8 +122,9 @@ fn camera_footer_pointer_can_return_through_both_exact_authored_ancestors(
         exact_focus(&studio, cx, "inner");
         let a = cx.debug_bounds("view.flow-parent-if").unwrap();
         let b = cx.debug_bounds("view.flow-branch-return").unwrap();
-        assert!(a.right() <= b.left());
-        assert!(a.size.width + b.size.width <= budget);
+        // Both stand in the column, each as wide as every other button there.
+        assert!(a.bottom() <= b.top());
+        assert!(a.size.width <= budget && b.size.width <= budget);
         click(
             cx,
             "view.flow-branch-return",

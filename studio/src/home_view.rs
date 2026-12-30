@@ -616,7 +616,7 @@ impl Studio {
                 .px(px(10.))
                 .gap(px(6.))
                 .bg(rgb(theme.workspace))
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .aria_label(format!("{text} {name}"))
                 .child(text)
         };

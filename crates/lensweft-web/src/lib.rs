@@ -2,7 +2,7 @@
 //!
 //! It follows no redirect, keeps no cookie, signs in nowhere by itself and says
 //! nothing about the computer or its user. Whoever calls it has the consent for
-//! the host. Nothing in Lensweft calls it yet.
+//! the host. The runtime binds that consent to a single run.
 
 mod address;
 #[cfg(windows)]
@@ -41,8 +41,12 @@ pub enum WebError {
     /// No server has this name.
     NoSuchHost,
     NoConnection,
+    /// Too many requests are still ending.
+    TooManyRequestsEnding,
     /// The certificate is missing, too old, or for another name.
     Certificate,
+    /// The service requires mutual TLS, which this host does not offer.
+    ClientCertificate,
     TimedOut,
     TooLarge,
     /// The server does not say where its answer ends, so nobody can know whether
@@ -53,4 +57,48 @@ pub enum WebError {
     Stopped,
     /// The number is the one of the system.
     System(u32),
+}
+
+/// Untrusted wire data has no Debug or accessor. Even the live transport must
+/// pass through strict text decoding before looking for credential echoes.
+pub struct WireAnswer<'a> {
+    answer: Answer,
+    credentials: Option<(
+        &'a lensweft_connections::Connection,
+        &'a lensweft_connections::Secret,
+    )>,
+}
+
+impl<'a> WireAnswer<'a> {
+    pub fn new(
+        answer: Answer,
+        credentials: Option<(
+            &'a lensweft_connections::Connection,
+            &'a lensweft_connections::Secret,
+        )>,
+    ) -> Self {
+        Self {
+            answer,
+            credentials,
+        }
+    }
+
+    pub fn finish<E>(
+        self,
+        decode: impl FnOnce(&Answer) -> Result<String, E>,
+        check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Answer, E> {
+        let mut answer = self.answer;
+        if let Some((connection, secret)) = self.credentials {
+            answer.redirect = None;
+            if (200..300).contains(&answer.status) {
+                let text = decode(&answer)?;
+                answer.bytes = connection.hide_checked(secret, text.into_bytes(), check)?;
+            } else {
+                answer.bytes.clear();
+            }
+            answer.content_type = None;
+        }
+        Ok(answer)
+    }
 }

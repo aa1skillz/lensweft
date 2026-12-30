@@ -256,7 +256,7 @@ impl Studio {
                             form_label(form.entry, row.field, locale)
                         ))
                         .px_2()
-                        .child(pick.icon().glyph(theme.accent))
+                        .child(pick.icon().glyph(theme.ink))
                         .child(title)
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                             this.browse_path(index, &keyboard, w, c);

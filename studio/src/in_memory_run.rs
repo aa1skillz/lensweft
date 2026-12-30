@@ -199,8 +199,8 @@ impl ExecutionStatus {
             | Self::Stopping
             | Self::Disconnected
             | Self::BusinessException => theme.warning,
-            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
-            Self::Paused => theme.accent,
+            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.ink,
+            Self::Paused => theme.ink,
             Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
@@ -353,8 +353,8 @@ impl RunningMark {
 
     pub(super) fn glyph(self, theme: Theme) -> (Icon, u32) {
         match self {
-            Self::Next => (Icon::Pause, theme.accent),
-            Self::Now => (Icon::Start, theme.accent),
+            Self::Next => (Icon::Pause, theme.ink),
+            Self::Now => (Icon::Start, theme.ink),
             Self::Done => (Icon::Check, theme.success),
             Self::Failed => (Icon::Warning, theme.warning),
         }

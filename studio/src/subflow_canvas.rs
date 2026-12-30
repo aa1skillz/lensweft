@@ -121,7 +121,7 @@ impl Studio {
             .track_focus(&self.open_subflow_focus)
             // Resolve edits on activation before focus-out can advance the pinned revision.
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .child(Icon::Canvas.glyph(self.theme().accent))
+            .child(Icon::Canvas.glyph(self.theme().ink))
             .child(title);
         in_memory_run::pressed(button, cx, move |studio, w, c| {
             if studio.blocked(c)

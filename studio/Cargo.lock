@@ -3817,6 +3817,7 @@ dependencies = [
  "gpui_platform",
  "herogpui-components",
  "herogpui-theme",
+ "icu_normalizer",
  "jiff 0.2.46",
  "lensweft-catalog",
  "lensweft-editor",

@@ -5,6 +5,9 @@
 //!
 //! The name of the server and the connection are written in the step itself.
 //! Only the path can come from data, so data never chooses where it is sent.
+mod confirmed;
+pub use confirmed::{ConfirmedWeb, WebGet};
+
 use super::{operation::Binding, Budget, Failure, RunKey, Value, MAX_NODES};
 use lensweft_connections::{ConnectionId, Host as Server};
 use lensweft_editor::{CatalogAction, Id, Input, Node, WorkflowDocument};
@@ -33,6 +36,9 @@ pub struct WebNeed {
 /// What one step asks for before the run.
 #[derive(Clone, Copy)]
 pub struct WebClaim<'a> {
+    /// Bound grant checks by the same absolute deadline as the run.
+    pub deadline: lensweft_wait::Deadline,
+    pub stopped: &'a dyn Fn() -> bool,
     pub calls: &'a [Id],
     pub node: &'a Id,
     pub server: &'a Server,
@@ -57,6 +63,8 @@ pub enum WebRefusal {
     NotConfirmed,
     /// This computer has no connection with this ID, or no secret for it.
     NoConnection,
+    /// Too many requests are still ending.
+    TooManyRequestsEnding,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,7 +84,10 @@ impl WebProblem {
     pub(super) fn can_be_caught(self) -> bool {
         !matches!(
             self,
-            Self::Refused(_) | Self::Failed(WebError::Refused(_) | WebError::Stopped)
+            Self::Refused(_)
+                | Self::Failed(
+                    WebError::Refused(_) | WebError::Stopped | WebError::TooManyRequestsEnding
+                )
         )
     }
 }
@@ -167,8 +178,16 @@ impl<'a> WebStep<'a> {
         }
     }
 
-    pub(super) fn claim<'v>(&'v self, calls: &'v [Id], node: &'v Id) -> WebClaim<'v> {
+    pub(super) fn claim<'v>(
+        &'v self,
+        calls: &'v [Id],
+        node: &'v Id,
+        deadline: lensweft_wait::Deadline,
+        stopped: &'v dyn Fn() -> bool,
+    ) -> WebClaim<'v> {
         WebClaim {
+            deadline,
+            stopped,
             calls,
             node,
             server: &self.server,
@@ -251,23 +270,72 @@ fn address(server: &Server, path: &str) -> Option<Address> {
 /// Nothing is replaced: a letter that does not fit makes it no text.
 fn decode(answer: &Answer) -> Option<String> {
     let bytes = &answer.bytes[..];
+    let mut declared = None;
+    let mut utf16 = false;
+    for part in answer
+        .content_type
+        .as_deref()
+        .unwrap_or_default()
+        .split(';')
+        .skip(1)
+    {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if !key.trim().eq_ignore_ascii_case("charset") {
+            continue;
+        }
+        if declared.is_some() {
+            return None;
+        }
+        let name = value.trim();
+        let name = match name.strip_prefix('"') {
+            Some(rest) => rest.strip_suffix('"')?,
+            None => name,
+        };
+        if name.eq_ignore_ascii_case("us-ascii") && !bytes.is_ascii() {
+            return None;
+        }
+        utf16 = name.eq_ignore_ascii_case("utf-16");
+        declared = Some(encoding_rs::Encoding::for_label_no_replacement(
+            name.as_bytes(),
+        )?);
+    }
     let (encoding, bytes) = match encoding_rs::Encoding::for_bom(bytes) {
-        Some((encoding, mark)) => (encoding, &bytes[mark..]),
-        None => match answer.content_type.as_deref().and_then(charset) {
-            Some(name) => (encoding_rs::Encoding::for_label(name.as_bytes())?, bytes),
-            None => (encoding_rs::UTF_8, bytes),
-        },
+        Some((encoding, mark))
+            if declared.is_none_or(|name| name == encoding)
+                || (utf16
+                    && (encoding == encoding_rs::UTF_16LE
+                        || encoding == encoding_rs::UTF_16BE)) =>
+        {
+            (encoding, &bytes[mark..])
+        }
+        Some(_) => return None,
+        None => (declared.unwrap_or(encoding_rs::UTF_8), bytes),
     };
     let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
     (!text.contains('\0')).then(|| text.into_owned())
 }
 
-fn charset(content_type: &str) -> Option<&str> {
-    content_type.split(';').skip(1).find_map(|part| {
-        let (key, value) = part.split_once('=')?;
-        let found = key.trim().eq_ignore_ascii_case("charset");
-        found.then(|| value.trim().trim_matches('"'))
-    })
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn a_generic_utf16_label_takes_its_endianness_from_the_bom() {
+        let mut answer = Answer {
+            status: 200,
+            bytes: vec![0xfe, 0xff, 0, b'a'],
+            content_type: Some(r#"text/plain; charset="UTF-16""#.into()),
+            redirect: None,
+        };
+        assert_eq!(decode(&answer).as_deref(), Some("a"));
+        answer.content_type = Some("text/plain; charset=utf-16le".into());
+        assert_eq!(decode(&answer), None);
+        answer.content_type = Some("text/plain; charset=utf-16".into());
+        answer.bytes = vec![0xff, 0xfe, b'a', 0];
+        assert_eq!(decode(&answer).as_deref(), Some("a"));
+        answer.bytes = vec![0xef, 0xbb, 0xbf, b'a'];
+        assert_eq!(decode(&answer), None);
+    }
 }
 
 /// Every step that would ask a server, in document order, once for each call of a
@@ -394,6 +462,10 @@ mod tests {
         for (kind, bytes) in [
             (json, &b"caf\xE9"[..]),
             (Some("text/plain; charset=klingon"), b"a"),
+            (Some("text/plain; charset=utf-8"), b"\xff\xfea\0"),
+            (Some("text/plain; charset=us-ascii"), b"\xe9"),
+            (Some("text/plain; charset=utf-8; charset=utf-16"), b"a"),
+            (Some("text/plain; charset"), b"a"),
             (Some("application/pdf"), b"%PDF\0"),
         ] {
             assert_eq!(read(kind, bytes), None);

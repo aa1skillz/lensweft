@@ -171,7 +171,7 @@ impl Results {
         format!("{status}, {}", took_words(self.took, locale))
     }
 
-    fn item_words(&self, item: Item, locale: Locale) -> (Icon, String, String) {
+    pub(super) fn item_words(&self, item: Item, locale: Locale) -> (Icon, String, String) {
         let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
         match item {
             Item::Problem => (
@@ -1007,6 +1007,11 @@ impl Studio {
             .aria_label(format!("{name}, {caption}"))
             .flex()
             .flex_col()
+            .when(results.table_source(item).is_some(), |viewer| {
+                viewer.key_context("ResultTable").on_action(
+                    cx.listener(|s, _: &OpenFullTable, w, cx| s.open_results_table(w, cx)),
+                )
+            })
             .when(output, |viewer| {
                 viewer.child(self.viewer_bar(results, item, (name, caption), room, theme, cx))
             })
@@ -1056,41 +1061,23 @@ impl Studio {
         let saving = self.result_export.active.is_some();
         let note =
             table.and_then(|table| self.result_export.feedback_for((results.identity, table)));
-        let save = table.map(|_| {
-            let (id, words) = if saving {
-                ("run-export-cancel", say("Cancel CSV save", "Hủy lưu CSV"))
+        let save = table.map(|_| self.result_csv_button(results, theme, cx));
+        let full_view = results.table_source(item).filter(|_| !running).map(|_| {
+            let label = locale.label(if matches!(item, Item::Rows(_)) {
+                Msg::Source("Open step preview", "Mở xem trước bước")
             } else {
-                ("run-export-save", say("Save as CSV…", "Lưu thành CSV…"))
-            };
-            let act = move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
-                if saving {
-                    s.cancel_result_save(c);
-                } else {
-                    s.save_open_result(w, c);
-                }
-            };
-            parts
-                .button(
-                    id,
-                    if saving { Button::Secondary } else { Button::Primary },
-                    words,
-                    Some(if saving { Icon::Close } else { Icon::Save }),
-                )
-                .debug_selector(move || id.into())
-                .flex_none()
-                .key_context("ActivateChoice")
-                .track_focus(&results.focus.save)
-                .when(!running && !saving, |save| {
-                    save.tooltip(rail::status_tip(
-                        theme,
-                        say(
-                            "Save the whole table. Spreadsheet apps may run formula-like values.",
-                            "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
-                        ),
-                    ))
-                })
-                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
-                .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
+                Msg::TableViewOpen
+            });
+            let button = table_view::toolbar_button(
+                Parts::new(theme, Density::Compact),
+                "result-open-full-view",
+                label,
+                Icon::Enlarge,
+                Some("Ctrl+Enter"),
+                theme,
+            )
+            .track_focus(&results.focus.full_table);
+            in_memory_run::pressed(button, cx, Self::open_results_table)
         });
         let options = table.filter(|_| !saving).map(|_| {
             let name = say("CSV options", "Tùy chọn CSV");
@@ -1282,7 +1269,8 @@ impl Studio {
                                     }))
                                     .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
                                 )
-                            }),
+                            })
+                            .children(full_view),
                     ),
             )
             .when_some(separators, |bar, options| bar.child(options.mt_2()))
@@ -1299,6 +1287,71 @@ impl Studio {
                         .child(text),
                 )
             })
+    }
+
+    pub(in crate::studio) fn result_csv_button(
+        &self,
+        results: &Results,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let say = |en, vi| self.locale.label(Msg::Source(en, vi));
+        let running = self.in_memory.is_some();
+        let saving = self.result_export.active.is_some();
+        let parts = Parts::new(theme, Density::Compact);
+        if running {
+            return parts
+                .state(State::Disabled(say(
+                    "Wait for the new results",
+                    "Chờ kết quả mới",
+                )))
+                .button(
+                    "run-export-save",
+                    Button::Primary,
+                    say("Save as CSV…", "Lưu thành CSV…"),
+                    Some(Icon::Save),
+                )
+                .debug_selector(|| "run-export-save".into())
+                .flex_none();
+        }
+        let (id, words) = if saving {
+            ("run-export-cancel", say("Cancel CSV save", "Hủy lưu CSV"))
+        } else {
+            ("run-export-save", say("Save as CSV…", "Lưu thành CSV…"))
+        };
+        let act = move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+            if saving {
+                s.cancel_result_save(c);
+            } else {
+                s.save_open_result(w, c);
+            }
+        };
+        parts
+            .button(
+                id,
+                if saving {
+                    Button::Secondary
+                } else {
+                    Button::Primary
+                },
+                words,
+                Some(if saving { Icon::Close } else { Icon::Save }),
+            )
+            .debug_selector(move || id.into())
+            .flex_none()
+            .key_context("ActivateChoice")
+            .track_focus(&results.focus.save)
+            .when(!running && !saving, |save| {
+                save.tooltip(rail::status_tip(
+                    theme,
+                    say(
+                        "Save the whole table in the original order. Spreadsheet apps may run formula-like values.",
+                        "Lưu toàn bộ bảng theo thứ tự gốc. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                    ),
+                ))
+            })
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
+            .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
     }
 
     /// Room for words that can be longer than the window. It takes the keyboard

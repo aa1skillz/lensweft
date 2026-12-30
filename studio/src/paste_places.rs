@@ -536,7 +536,7 @@ impl Studio {
                 .w(px(room))
                 .bottom(px(shell.layout.chrome.status as f32
                     + reserve
-                    + shell.canvas_bar()
+                    + shell.control_edges().1
                     + inset))
                 .flex()
                 .justify_center()

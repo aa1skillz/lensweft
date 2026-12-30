@@ -106,7 +106,7 @@ impl Studio {
                 .role(on_action_role)
                 .track_focus(&settings.controls[index])
                 .aria_label(label)
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .hover(move |style| {
                     style.bg(rgb(if primary { PRIMARY_HOVER } else { theme.hover }))
                 })

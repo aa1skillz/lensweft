@@ -20,8 +20,6 @@ use zeroize::Zeroizing;
 
 /// The longest ID, and the longest name of a user or a header.
 const MAX_NAME_BYTES: usize = 128;
-/// The shortest secret that is taken out of an answer.
-pub const MIN_HIDDEN_BYTES: usize = 6;
 
 /// Names a connection in a workflow and its secret in the store.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -158,41 +156,85 @@ impl Connection {
         })
     }
 
-    /// `answer` with `***` in place of the secret, for services that repeat what
-    /// they were sent. It finds the secret as it is in UTF-8, inside JSON, and in the
-    /// form in which `Basic` sends it, and no other form. One of less than
-    /// `MIN_HIDDEN_BYTES` stays: it would also be found in words of the answer.
+    /// Replace every credential length, even when this masks ordinary words.
+    /// Pass decoded UTF-8 before exposing text to a workflow. Matches literal
+    /// and JSON- or URL-escaped text, including mixed escapes for ASCII. Also
+    /// matches standard Base64 of the secret and standard or URL-safe Basic
+    /// payloads with or without padding.
+    /// JSON nested inside JSON text, HTML escapes, repeated URL escaping and
+    /// text decoded with the wrong charset are outside this masking contract.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
+        self.hide_checked(secret, answer, || Ok::<_, std::convert::Infallible>(()))
+            .unwrap()
+    }
+
+    /// Poll Stop and the caller's deadline during long scans, including
+    /// responses with many near matches. Never return a partial result.
+    pub fn hide_checked<E>(
+        &self,
+        secret: &Secret,
+        answer: Vec<u8>,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<u8>, E> {
         let secret = secret.reveal();
         let coded = match &self.method {
             Method::Basic { user } => Some(joined(&[user, ":", secret])),
             Method::BasicKey => Some(joined(&[secret, ":"])),
             Method::Bearer | Method::Header { .. } => None,
         };
-        let coded = coded.map(|pair| base64(pair.as_bytes()));
-        let mut forms: Vec<&str> = [Some(secret), coded.as_ref().map(|coded| coded.as_str())]
-            .into_iter()
-            .flatten()
-            .filter(|form| form.len() >= MIN_HIDDEN_BYTES)
-            .collect();
+        let basic = coded.as_ref().map(|pair| base64(pair.as_bytes()));
+        let basic_url = coded.as_ref().map(|pair| {
+            base64_with(
+                pair.as_bytes(),
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+            )
+        });
+        let encoded = base64(secret.as_bytes());
+        let mut forms: Vec<&str> = [
+            Some(secret),
+            Some(encoded.as_str()),
+            basic.as_deref().map(String::as_str),
+            basic.as_deref().map(|text| text.trim_end_matches('=')),
+            basic_url.as_deref().map(String::as_str),
+            basic_url.as_deref().map(|text| text.trim_end_matches('=')),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         // Where one form is the start of the other, the longer one goes.
         forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-        let found = |rest: &[u8]| forms.iter().find_map(|form| length_at(rest, form));
-        let Some(first) = (0..answer.len()).find(|at| found(&answer[*at..]).is_some()) else {
-            return answer;
+        forms.dedup();
+        let found = |rest: &[u8]| {
+            forms.iter().find_map(|form| {
+                // In plain text a literal backslash can look like a JSON escape.
+                length_at(rest, form)
+                    .or_else(|| url_length(rest, form))
+                    .or_else(|| rest.starts_with(form.as_bytes()).then_some(form.len()))
+            })
         };
-        let mut hidden = answer[..first].to_vec();
-        let mut at = first;
-        while let Some(byte) = answer.get(at) {
+        let mut hidden = Vec::new();
+        let mut copied = 0;
+        let mut at = 0;
+        let mut next_check = 0;
+        while at < answer.len() {
+            if at >= next_check {
+                check()?;
+                next_check = at + 256;
+            }
             if let Some(length) = found(&answer[at..]) {
+                hidden.extend_from_slice(&answer[copied..at]);
                 hidden.extend_from_slice(b"***");
                 at += length;
+                copied = at;
             } else {
-                hidden.push(*byte);
                 at += 1;
             }
         }
-        hidden
+        if copied == 0 {
+            return Ok(answer);
+        }
+        hidden.extend_from_slice(&answer[copied..]);
+        Ok(hidden)
     }
 }
 
@@ -218,6 +260,28 @@ fn length_at(rest: &[u8], text: &str) -> Option<usize> {
             };
             // A `\` that nothing escapes is only one outside of JSON.
             short.or_else(long).or_else(|| left.strip_prefix(plain))?
+        };
+    }
+    Some(rest.len() - left.len())
+}
+
+/// Percent escapes name UTF-8 bytes. In form data a space can also be '+'.
+/// Also recognize ASCII JSON escapes around URL text embedded in JSON.
+fn url_length(rest: &[u8], text: &str) -> Option<usize> {
+    let mut left = rest;
+    for byte in text.bytes() {
+        left = match left {
+            [b'%', a, b, tail @ ..]
+                if char::from(*a).to_digit(16) == Some(u32::from(byte >> 4))
+                    && char::from(*b).to_digit(16) == Some(u32::from(byte & 15)) =>
+            {
+                tail
+            }
+            [b'+', tail @ ..] if byte == b' ' => tail,
+            [first, tail @ ..] if *first == byte => tail,
+            [b'\\', b'/', tail @ ..] if byte == b'/' => tail,
+            [b'\\', b'u', ..] if byte.is_ascii() => unit_at(left, u16::from(byte))?,
+            _ => return None,
         };
     }
     Some(rest.len() - left.len())
@@ -272,13 +336,19 @@ fn joined(parts: &[&str]) -> Zeroizing<String> {
 }
 
 fn base64(bytes: &[u8]) -> Zeroizing<String> {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    base64_with(
+        bytes,
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+    )
+}
+
+fn base64_with(bytes: &[u8], letters: &[u8; 64]) -> Zeroizing<String> {
     let mut text = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(3) * 4));
     for three in bytes.chunks(3) {
         let at = |index: usize| u32::from(three.get(index).copied().unwrap_or(0));
         let bits = at(0) << 16 | at(1) << 8 | at(2);
         for place in 0..4 {
-            let letter = LETTERS[(bits >> (18 - 6 * place) & 63) as usize];
+            let letter = letters[(bits >> (18 - 6 * place) & 63) as usize];
             text.push(if place <= three.len() {
                 letter.into()
             } else {

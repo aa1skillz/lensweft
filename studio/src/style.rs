@@ -4,6 +4,18 @@ use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, p
 
 // Studio design tokens. Rules of use: docs/architecture/STUDIO_UI.md, Design rules.
 // Logical dimensions. Text scaling and OS display scaling remain independent.
+//
+// The shared look, in short:
+// - Space: 4 inside a group of icons, 8 between controls, 12 at the edge of a
+//   sheet, 16 to 24 in a dialog, 14 between the groups of a form.
+// - Corners: 5 for a mark, 8 for a control, 10 for a sheet or card, 12 for
+//   what floats. A thing inside another never has the rounder corner.
+// - Text: 12, 13, 16 and 20. Weight before size; no other size on the shell.
+// - One accent, for what is chosen, the keyboard and the insertion point.
+//   Hover changes the tone under a thing, `pressed` is one step further, and
+//   neither moves it or changes its size.
+// - Motion: nothing moves by itself, and a state changes at once. So there is
+//   nothing to turn off for a person who asks for less motion.
 pub mod metrics {
     pub const BAR: f32 = 48.;
     pub const TILE: f32 = 26.;
@@ -23,6 +35,8 @@ pub mod metrics {
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
     pub const FOCUS: f32 = 2.;
+    /// Between a control and its focus outline.
+    pub const FOCUS_GAP: f32 = 1.;
     pub const SPACE_4: f32 = 4.;
     pub const SPACE_8: f32 = 8.;
     pub const SPACE_10: f32 = 10.;
@@ -48,6 +62,16 @@ pub mod metrics {
     pub const HEADING_LINE: f32 = 28.;
 }
 
+thread_local! {
+    static POINTER_HAS_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// GPUI shows the focus outline after any key, also on what a press reached.
+/// Tell it before a frame is built who moved the focus last.
+pub fn focus_came_from_pointer(pointer: bool) {
+    POINTER_HAS_FOCUS.set(pointer);
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub ground: u32,
@@ -61,8 +85,11 @@ pub struct Theme {
     pub border: u32,
     pub ink: u32,
     pub muted: u32,
+    /// What the user chose, where the keyboard is, and the insertion point.
     pub accent: u32,
     pub selection: u32,
+    /// Under the finger, while a control is held down.
+    pub pressed: u32,
     pub danger: u32,
     pub node: u32,
     pub edge: u32,
@@ -73,6 +100,8 @@ pub struct Theme {
     pub warning: u32,
     pub grid: u32,
     pub control_outline: u32,
+    /// The edge of a button that has its words to be known by.
+    pub button_edge: u32,
     pub meaningful_edge: u32,
     /// The wing of the logo, and nothing else.
     pub wing: u32,
@@ -91,18 +120,20 @@ impl Theme {
         border: 0x353b3c,
         ink: 0xeef0ec,
         muted: 0xabb4af,
-        accent: 0xeef0ec,
-        selection: 0x343b3d,
+        accent: 0x74aefc,
+        selection: 0x23364f,
+        pressed: 0x343b3d,
         danger: 0xff899e,
         node: 0x1d2123,
         edge: 0x838d89,
         hover: 0x2c3234,
-        focus: 0xeef0ec,
+        focus: 0x74aefc,
         accent_on: 0x151719,
         success: 0x76d6a0,
         warning: 0xf3b967,
         grid: 0x3a4143,
         control_outline: 0x828e89,
+        button_edge: 0x4b5456,
         meaningful_edge: 0x828e89,
         wing: 0x4fc99b,
     };
@@ -118,18 +149,20 @@ impl Theme {
         border: 0xdcdfd9,
         ink: 0x151719,
         muted: 0x535a57,
-        accent: 0x151719,
-        selection: 0xe4e8e3,
+        accent: 0x1761c6,
+        selection: 0xe3edfc,
+        pressed: 0xe0e4de,
         danger: 0xaa143d,
         node: 0xffffff,
         edge: 0x737b77,
         hover: 0xedefeb,
-        focus: 0x151719,
+        focus: 0x1761c6,
         accent_on: 0xffffff,
         success: 0x106437,
         warning: 0x7a4b0b,
         grid: 0xc4c9c1,
-        control_outline: 0x737b77,
+        control_outline: 0x7f8783,
+        button_edge: 0xc6cbc4,
         meaningful_edge: 0x737b77,
         wing: 0x087f5b,
     };
@@ -146,14 +179,23 @@ impl Theme {
         0x066449
     }
 
-    /// Reserve space outside these parts for a two-pixel gap and outline.
+    /// Where the keyboard is. Leave three DIP around a control for it. A press
+    /// also gives the keyboard to a control, and draws nothing around it.
     pub fn outline(self, style: StyleRefinement) -> StyleRefinement {
+        if POINTER_HAS_FOCUS.get() {
+            return style;
+        }
         style.shadow(vec![
             BoxShadow::new(px(0.), px(0.), rgb(self.focus).into())
-                .spread_radius(px(metrics::FOCUS * 2.)),
+                .spread_radius(px(metrics::FOCUS_GAP + metrics::FOCUS)),
             BoxShadow::new(px(0.), px(0.), rgb(self.workspace).into())
-                .spread_radius(px(metrics::FOCUS)),
+                .spread_radius(px(metrics::FOCUS_GAP)),
         ])
+    }
+
+    /// The edge of a field that takes what is typed, however it was reached.
+    pub fn typing(self, style: StyleRefinement) -> StyleRefinement {
+        style.border_color(rgb(self.accent))
     }
 
     /// What lies over the workbench: a hairline ring and a soft shadow. The
@@ -708,6 +750,7 @@ mod tests {
                 ("node", t.node),
                 ("hover", t.hover),
                 ("selection", t.selection),
+                ("pressed", t.pressed),
             ];
             for family in [
                 Family::Table,
@@ -743,11 +786,14 @@ mod tests {
                     assert!(ratio >= 4.5, "{name}: {role} on {on} is {ratio:.2}");
                 }
             }
+            // White on the accent, and the mark in a chosen box.
+            assert!(contrast(t.accent_on, t.accent) >= 4.5, "{name}: on accent");
             for (on, surface) in &surfaces[..5] {
                 for (role, line) in [
                     ("control outline", t.control_outline),
                     ("connector", t.meaningful_edge),
                     ("focus", t.focus),
+                    ("accent", t.accent),
                 ] {
                     let ratio = contrast(line, *surface);
                     assert!(ratio >= 3., "{name}: {role} on {on} is {ratio:.2}");
@@ -833,7 +879,7 @@ mod tests {
         assert_eq!(layers, normal.box_shadow.unwrap());
         assert!(!layers[1].inset);
         assert_eq!(layers[1].color, rgb(PRIMARY_TEXT).into());
-        assert_eq!(layers[1].spread_radius, px(2.));
+        assert_eq!(layers[1].spread_radius, px(1.));
         assert_eq!(layers[1].blur_radius, px(0.));
         let dark = Theme::DARK.primary_focus_ring(base.clone());
         let normal = Theme::DARK.focus_ring(base);
@@ -858,13 +904,13 @@ mod tests {
         for (theme, focus, roles) in [
             (
                 Theme::DARK,
-                0xeef0ec,
+                0x74aefc,
                 [0x151719, 0x76d6a0, 0xf3b967, 0x3a4143, 0x828e89, 0x828e89],
             ),
             (
                 Theme::LIGHT,
-                0x151719,
-                [0xffffff, 0x106437, 0x7a4b0b, 0xc4c9c1, 0x737b77, 0x737b77],
+                0x1761c6,
+                [0xffffff, 0x106437, 0x7a4b0b, 0xc4c9c1, 0x7f8783, 0x737b77],
             ),
         ] {
             assert_eq!(
@@ -878,7 +924,8 @@ mod tests {
                 ],
                 roles
             );
-            assert_eq!(theme.focus, theme.ink);
+            assert_eq!(theme.focus, theme.accent);
+            assert_ne!(theme.focus, theme.ink);
             let base = StyleRefinement::default()
                 .border_1()
                 .px_2()
@@ -892,9 +939,9 @@ mod tests {
             assert_eq!(ring.len(), 2);
             assert!(!ring[0].inset && !ring[1].inset);
             assert_eq!(ring[1].color, rgb(theme.workspace).into());
-            assert_eq!(ring[1].spread_radius, px(2.));
+            assert_eq!(ring[1].spread_radius, px(1.));
             assert_eq!(ring[0].color, rgb(focus).into());
-            assert_eq!(ring[0].spread_radius, px(4.));
+            assert_eq!(ring[0].spread_radius, px(3.));
             assert_eq!(ring[0].blur_radius, px(0.));
         }
         assert_eq!(PRIMARY_TEXT, 0xffffff);
