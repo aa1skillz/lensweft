@@ -50,6 +50,49 @@ mod windows {
     }
 
     #[test]
+    fn isolated_working_directory_and_launch_time_site_check() {
+        use std::{fs, path::PathBuf};
+        let source = PathBuf::from(std::env::var_os("LENSWEFT_TEST_PYTHON").unwrap());
+        let install = source.parent().unwrap();
+        let root = std::env::temp_dir().join(format!("lw-python-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        // Only copies in this synthetic installation ever receive a ._pth.
+        let exe = root.join("python.exe");
+        fs::copy(&source, &exe).unwrap();
+        for entry in fs::read_dir(install).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.ends_with(".dll")
+                && (name.starts_with("python") || name.starts_with("vcruntime"))
+            {
+                fs::copy(entry.path(), root.join(entry.file_name())).unwrap();
+            }
+        }
+        let pth = root.join("python._pth");
+        fs::write(
+            &pth,
+            format!(
+                "{}\r\n{}\r\n.\r\n#import site\r\n",
+                install.join("Lib").display(),
+                install.join("DLLs").display()
+            ),
+        )
+        .unwrap();
+        let runner = Runner::new(exe.clone());
+        let step =
+            script("import os, sys\nassert os.path.samefile('.', os.path.dirname(sys.executable))");
+        assert_eq!(runner.run(&step, || false).unwrap().outcome, Ok(vec![]));
+        fs::write(&pth, "import site\r\n").unwrap();
+        let refused = runner.run(&step, || false).unwrap();
+        assert_eq!(refused.outcome, Err(Problem::CannotStart));
+        assert_eq!(
+            refused.logs,
+            [lensweft_script::python::check_site(&exe).unwrap_err()]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn normal_exit_timeout_and_stop_end_descendants() {
         for mode in 0..3 {
             let mut s=script("import subprocess,sys\np=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(60)'],close_fds=False)\nprint(p.pid)");
@@ -105,7 +148,7 @@ mod windows {
                 report.outcome,
                 match mode {
                     0 => Ok(vec![]),
-                    1 => Err(Problem::TimeLimit),
+                    1 => Err(Problem::Broken),
                     _ => Err(Problem::Stopped),
                 }
             );

@@ -376,6 +376,22 @@ fn selected_windows_image_runs_the_confirmed_workflow_under_the_job() {
     assert_eq!(done.failure, None);
     assert_eq!(done.report.terminal, Terminal::Succeeded);
     assert!(matches!(&done.report.outputs[..],[(_,Value::Text(s))] if s=="HELLO"));
+
+    let mut step = python();
+    step["inputs"]["script"]["value"]["value"]["code"] =
+        json!("import os\nchunk = b'x' * 65536\nwhile True: os.write(1, chunk)");
+    let wire = source(inside_try(step));
+    let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+        panic!("editable")
+    };
+    let list = python_needs(draft.editor().document(), host.interpreter()).unwrap();
+    let consent = ConfirmedPython::after_consent(run_key(&wire), list);
+    let done = request(&wire, |r| {
+        run_with_python(r, Host::default(), consent, &host, &|_| {})
+    });
+    assert_eq!(done.failure, Some(PythonFailure::Uncertain));
+    assert_eq!(done.report.terminal, Terminal::Failed(Failure::Script));
+    assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -451,4 +467,135 @@ fn dispatch_refusals_are_never_caught() {
         assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
         assert_eq!(fake.calls.get(), 1);
     }
+}
+
+fn one_second() -> Json {
+    let mut step = python();
+    step["inputs"]["script"]["value"]["value"]["seconds"] = json!(1);
+    step
+}
+
+fn inside_try(body: Json) -> Json {
+    json!({"id":"attempt","kind":"try","version":1,"attempts":1,
+        "wait_seconds":0,"body":[body],"catch":[]})
+}
+
+fn late(read: PythonDispatch<'_>) -> Result<Report, PythonFailure> {
+    assert_eq!(read.script.time, Duration::from_secs(1));
+    std::thread::sleep(read.script.time);
+    Ok(report(Ok(vec![Data::Text("late".into())])))
+}
+
+fn check_uncertain(bytes: &[u8], fake: Fake) {
+    let done = confirmed(bytes, &fake);
+    assert_eq!(done.failure, Some(PythonFailure::Uncertain));
+    assert_eq!(done.report.terminal, Terminal::Failed(Failure::Script));
+    assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
+    assert_eq!(fake.calls.get(), 1);
+}
+
+#[test]
+fn late_success_in_try_stops_for_each_before_the_second_item() {
+    let split = step(
+        "split",
+        "text.split",
+        json!({"text":literal("Text",json!("a,b")),
+        "delimiter":literal("Text",json!(","))}),
+        json!({"parts":"parts"}),
+    );
+    let bytes = wire(
+        &[
+            ("source", "Text", "input"),
+            ("result", "Text", "output"),
+            ("parts", "List", "local"),
+            ("word", "Text", "local"),
+        ],
+        vec![
+            split,
+            inside_try(each("loop", "parts", "word", vec![one_second()])),
+        ],
+    );
+    check_uncertain(
+        &bytes,
+        Fake {
+            answer: late,
+            ..Fake::default()
+        },
+    );
+}
+
+#[test]
+fn late_error_in_subflow_escapes_callers_try() {
+    let mut doc: Json = serde_json::from_slice(&source(one_second())).unwrap();
+    let mut inner = one_second();
+    inner["inputs"]["script"]["value"]["value"]["inputs"][0]["id"] = json!("arg");
+    inner["outputs"]["out"] = json!("answer");
+    doc["subflows"] = json!([{"id":"sub","name":"sub","variables":[
+        {"id":"arg","name":"arg","type":"Text","scope":"input"},
+        {"id":"answer","name":"answer","type":"Text","scope":"output"}],
+        "layout":{"positions":{}},"body":[inner]}]);
+    doc["body"] = json!([inside_try(json!({"id":"call","kind":"call","version":1,
+        "subflow":"sub","inputs":{"arg":from("source")},"outputs":{"answer":"result"}}))]);
+    check_uncertain(
+        &serde_json::to_vec(&doc).unwrap(),
+        Fake {
+            answer: |read| {
+                assert_eq!(read.calls, [id("call")]);
+                std::thread::sleep(read.script.time);
+                Ok(report(Err(Problem::NoResults)))
+            },
+            ..Fake::default()
+        },
+    );
+}
+
+#[test]
+fn only_an_in_time_script_error_is_caught() {
+    let fake = Fake {
+        answer: |_| Ok(report(Err(Problem::TooMuchData))),
+        ..Fake::default()
+    };
+    let done = confirmed(&tried(1), &fake);
+    assert_eq!(done.failure, None);
+    assert_eq!(done.report.caught.len(), 1);
+    check_uncertain(
+        &source(inside_try(one_second())),
+        Fake {
+            answer: |read| {
+                std::thread::sleep(read.script.time);
+                Ok(report(Err(Problem::TooMuchData)))
+            },
+            ..Fake::default()
+        },
+    );
+}
+
+#[test]
+fn returned_column_never_enters_the_error() {
+    let mut step = python();
+    step["inputs"]["script"]["value"]["value"]["results"] =
+        json!([{"name":"out","type":"DataTable","columns":["expected"]}]);
+    let bytes = wire(
+        &[
+            ("source", "Text", "input"),
+            ("result", "DataTable", "output"),
+        ],
+        vec![step],
+    );
+    let fake = Fake {
+        answer: |_| {
+            Ok(report(Ok(vec![Data::Table(lensweft_script::Table {
+                columns: vec!["private".into()],
+                rows: vec![vec![lensweft_script::Cell::Whole(1)]],
+            })])))
+        },
+        ..Fake::default()
+    };
+    assert_eq!(
+        confirmed(&bytes, &fake).report.script_problem,
+        Some(Problem::UnknownColumn {
+            result: "out".into(),
+            column: "<undeclared>".into()
+        })
+    );
 }

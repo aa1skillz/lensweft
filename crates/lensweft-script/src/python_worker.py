@@ -55,16 +55,20 @@ def execute(request):
     scope = {"__name__": "__main__", "__file__": "step.py",
              "input": {k: unpack(v) for k, v in request["inputs"]}, "output": {}}
     try:
-        exec(compile(request["code"], "step.py", "exec"), scope)
+        source = compile(request["code"], "step.py", "exec")
     except MemoryError:
         return {"Err": "MemoryLimit"}
     except SyntaxError as error:
         return {"Err": {"Syntax": {"message": "SyntaxError", "line": error.lineno}}}
+    try:
+        exec(source, scope)
+    except MemoryError:
+        return {"Err": "MemoryLimit"}
     except BaseException as error:
         line = None
         frame = error.__traceback__
         while frame:
-            if frame.tb_frame.f_code.co_filename == "step.py":
+            if frame.tb_frame.f_code is source:
                 line = frame.tb_lineno
             frame = frame.tb_next
         # Custom exception names and computed result keys may contain input data.

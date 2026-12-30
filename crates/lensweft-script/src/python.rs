@@ -9,6 +9,8 @@ use std::path::PathBuf;
 pub const MAX_JOB_BYTES: usize = 512 * 1024 * 1024;
 
 /// The host could not verify termination. Reconcile independently.
+/// A verified shutdown without a valid in-time reply returns Problem::Broken
+/// so callers can retain the logs. It requires the same reconciliation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Uncertain;
 
@@ -48,6 +50,107 @@ impl Runner {
             outcome: Err(Problem::CannotStart),
         })
     }
+}
+
+/// Windows CPython can override -S before the worker runs. This checks the
+/// trusted installation at selection and again on the bounded launcher thread.
+#[cfg(any(windows, test))]
+pub fn check_site(path: &std::path::Path) -> Result<(), &'static str> {
+    site_disabled(path).then_some(()).ok_or(
+        "Cannot verify that Python site startup is disabled. Check import site in ._pth files, including the base interpreter.",
+    )
+}
+
+#[cfg(any(windows, test))]
+fn site_disabled(path: &std::path::Path) -> bool {
+    use std::{
+        fs,
+        io::{self, Read},
+        path::Path,
+    };
+
+    fn config(path: &Path) -> io::Result<String> {
+        let mut text = String::new();
+        // Modules/getpath.c reads less than 32 KiB during startup.
+        const MAX: usize = 32 * 1024;
+        fs::File::open(path)?
+            .take(MAX as u64)
+            .read_to_string(&mut text)?;
+        if text.len() >= MAX || text.contains('\0') {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(text)
+    }
+
+    // CPython 3.12+ Modules/getpath.py, DETECT _pth FILE and SET pythonpath:
+    // library, executable, real_executable (replace .dll/.exe with ._pth).
+    // Check all candidate Python DLL names, including free-threaded builds,
+    // without loading a DLL or trusting the version claimed by the caller.
+    fn inspect(dir: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("python") && name.ends_with("._pth") {
+                let text = config(&entry.path())?;
+                if text.lines().any(|line| {
+                    let directive = line.split_once('#').map_or(line, |(code, _)| code);
+                    // str.strip also recognizes the ASCII information separators.
+                    directive
+                        .trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+                        == "import site"
+                }) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit(exe: &Path, depth: usize) -> io::Result<()> {
+        if depth > 4 || !exe.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let dir = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        inspect(dir)?;
+        let real = fs::canonicalize(exe)?;
+        let resolved = real.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        if resolved != dir {
+            inspect(resolved)?;
+        }
+        // PC/venvlauncher.c checks beside the launcher first, getpath.py
+        // checks its parent first. Cover both and follow the base image.
+        for folder in [Some(dir), dir.parent()].into_iter().flatten() {
+            let text = match config(&folder.join("pyvenv.cfg")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            // PC/venvlauncher.c reads at most 8191 bytes. Reject truncated
+            // or ambiguous configurations rather than guessing the base.
+            if text.len() >= 8192 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut home = None;
+            for line in text.lines() {
+                if let Some((_, value)) = line
+                    .split_once('=')
+                    .filter(|(key, _)| key.trim().eq_ignore_ascii_case("home"))
+                {
+                    if home.is_some() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    home = Some(Path::new(value.trim()));
+                }
+            }
+            let base = home.ok_or(io::ErrorKind::InvalidData)?.join("python.exe");
+            #[cfg(windows)]
+            if !windows::allowed(&base) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            visit(&base, depth + 1)?;
+        }
+        Ok(())
+    }
+    visit(path, 0).is_ok()
 }
 
 #[cfg(windows)]
@@ -266,7 +369,7 @@ mod host {
     }
 
     fn reply(script: &Script, bytes: &[u8]) -> Result<Vec<Data>, Problem> {
-        budget(bytes, 8)?;
+        budget(bytes, 8).map_err(|_| Problem::Broken)?;
         let answer: Result<Vec<(String, Data)>, Problem> =
             serde_json::from_slice(bytes).map_err(|_| Problem::Broken)?;
         // Require the exact compact shape, including object fields, even for
@@ -315,8 +418,8 @@ mod host {
                 if name != *expected {
                     return Err(Problem::Broken);
                 }
-                if validate(&name, &v)? != *kind {
-                    return Err(Problem::WrongKind(name));
+                if validate(&name, &v) != Ok(*kind) {
+                    return Err(Problem::Broken);
                 }
                 Ok(v)
             })
@@ -327,7 +430,7 @@ mod host {
         Written,
         Output(Vec<u8>),
         Logs(Logs),
-        Failed(Problem),
+        Failed,
     }
 
     // If the OS does not complete cancellation in time, retain ownership
@@ -432,7 +535,7 @@ mod host {
         let mut lines = Logs::default();
         loop {
             if cancelled.load(Ordering::Acquire) {
-                return Event::Failed(Problem::Broken);
+                return Event::Failed;
             }
             match pipe.read(&mut buf) {
                 Ok(0) => break,
@@ -443,7 +546,7 @@ mod host {
                         })
                         .is_err()
                     {
-                        return Event::Failed(Problem::TooMuchData);
+                        return Event::Failed;
                     }
                     if logs {
                         lines.append(&buf[..n])
@@ -453,7 +556,7 @@ mod host {
                 }
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return Event::Failed(Problem::Broken),
+                Err(_) => return Event::Failed,
             }
         }
         if logs {
@@ -495,7 +598,7 @@ mod host {
             {
                 Event::Written
             } else {
-                Event::Failed(Problem::Broken)
+                Event::Failed
             };
             drop(pipe);
             let _ = tx.send(event);
@@ -580,7 +683,7 @@ mod host {
             return Ok(report);
         }
         #[cfg(windows)]
-        let started = Process::launch(path, deadline, &stop)?;
+        let started = Process::launch(path, deadline, &stop, &mut report.logs)?;
         #[cfg(not(windows))]
         let started = Process::start(path).map_err(|_| Problem::CannotStart);
         let (mut process, input, output, logs) = match started {
@@ -596,7 +699,7 @@ mod host {
         let mut written = false;
         let mut answer = None;
         let mut logged = false;
-        let mut failure = None;
+        let mut failed = false;
         let mut accept = |event| match event {
             Event::Written => written = true,
             Event::Output(bytes) => answer = Some(bytes),
@@ -605,7 +708,7 @@ mod host {
                 report.logs_cut = logs.cut;
                 logged = true
             }
-            Event::Failed(p) => failure = Some(p),
+            Event::Failed => failed = true,
         };
         #[cfg(windows)]
         let resume = || process.resume();
@@ -623,7 +726,7 @@ mod host {
                     break Err(Problem::Stopped);
                 }
                 if Instant::now() >= deadline {
-                    break Err(Problem::TimeLimit);
+                    break Err(Problem::Broken);
                 }
                 match process.status() {
                     Ok(Some(true)) => break Ok(()),
@@ -631,7 +734,7 @@ mod host {
                     Ok(None) => {}
                 }
                 match rx.recv_timeout(POLL) {
-                    Ok(Event::Failed(p)) => break Err(p),
+                    Ok(Event::Failed) => break Err(Problem::Broken),
                     Ok(event) => accept(event),
                     Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(POLL),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -675,10 +778,9 @@ mod host {
             }
         }
         report.outcome = status.and_then(|()| {
-            if let Some(e) = failure {
-                return Err(e);
-            }
-            if !written || !logged {
+            // Past resume a transport error is never a script error. Only a
+            // complete reply can report an ordinary limit such as TooMuchData.
+            if failed || !written || !logged {
                 return Err(Problem::Broken);
             }
             if stop() {
@@ -688,8 +790,8 @@ mod host {
             if stop() {
                 return Err(Problem::Stopped);
             }
-            if result.is_ok() && Instant::now() >= deadline {
-                return Err(Problem::TimeLimit);
+            if Instant::now() >= deadline {
+                return Err(Problem::Broken);
             }
             result
         });
@@ -856,26 +958,34 @@ mod tests {
 
     #[test]
     fn python_types_and_shape() {
-        for (kind, value) in [
-            (Kind::Whole, "True"),
-            (Kind::Whole, "2**53"),
-            (Kind::Date, "'2025-02-29'"),
-            (Kind::List, "('x',)"),
-            (Kind::Json, "float('nan')"),
-            (Kind::Json, "{1:2}"),
-            (Kind::Table, "dict(columns=['x','x'],rows=[])"),
-            (Kind::Table, "dict(columns=['x'],rows=[[]])"),
-            (Kind::Table, "dict(columns=['x'],rows=[[2**53]])"),
+        let wrong = || Problem::WrongKind("x".into());
+        for (kind, value, expected) in [
+            (Kind::Whole, "True", wrong()),
+            (Kind::List, "('x',)", wrong()),
+            (Kind::Json, "float('nan')", wrong()),
+            (Kind::Json, "{1:2}", wrong()),
+            // These arrive as malformed successes, not worker error replies.
+            (Kind::Whole, "2**53", Problem::Broken),
+            (Kind::Date, "'2025-02-29'", Problem::Broken),
+            (
+                Kind::Table,
+                "dict(columns=['x','x'],rows=[])",
+                Problem::Broken,
+            ),
+            (
+                Kind::Table,
+                "dict(columns=['x'],rows=[[]])",
+                Problem::Broken,
+            ),
+            (
+                Kind::Table,
+                "dict(columns=['x'],rows=[[2**53]])",
+                Problem::Broken,
+            ),
         ] {
             let mut s = script(&format!("output['x']={value}"));
             s.results.push(("x".into(), kind));
-            assert!(
-                matches!(
-                    run(&s).outcome,
-                    Err(Problem::WrongKind(_) | Problem::InexactNumber(_) | Problem::ColumnName(_))
-                ),
-                "{value}"
-            );
+            assert_eq!(run(&s).outcome, Err(expected), "{value}");
         }
         let mut s = script("output={'other':1}");
         assert!(matches!(run(&s).outcome, Err(Problem::NoResults)));
@@ -902,10 +1012,7 @@ mod tests {
                 "import os\nos.write(1,b'{wire}')\nos._exit({status})"
             ));
             s.results.push(("x".into(), Kind::Whole));
-            assert!(matches!(
-                run(&s).outcome,
-                Err(Problem::Broken | Problem::WrongKind(_))
-            ));
+            assert_eq!(run(&s).outcome, Err(Problem::Broken));
         }
     }
 
@@ -920,7 +1027,7 @@ mod tests {
     #[test]
     fn overflow_ends_a_worker_without_waiting_for_eof() {
         let s = script("import os\nchunk=b'x'*65536\nwhile True: os.write(1,chunk)");
-        assert_eq!(run(&s).outcome, Err(Problem::TooMuchData));
+        assert_eq!(run(&s).outcome, Err(Problem::Broken));
     }
 
     #[test]
@@ -1029,7 +1136,49 @@ os.write(2,b'\r\nsecond\n')"#,
             .unwrap();
         assert_eq!(r.outcome, Err(Problem::Stopped));
         s.time = Duration::from_millis(100);
-        assert_eq!(run(&s).outcome, Err(Problem::TimeLimit));
+        assert_eq!(run(&s).outcome, Err(Problem::Broken));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
+
+    #[test]
+    fn raised_syntax_error_uses_the_step_frame() {
+        let mut s = script("e = SyntaxError()\ne.lineno = input['secret']\nraise e");
+        s.inputs.push(("secret".into(), Data::Whole(123456)));
+        assert_eq!(
+            run(&s).outcome,
+            Err(Problem::Threw {
+                message: "Exception".into(),
+                line: Some(3)
+            })
+        );
+    }
+}
+
+#[test]
+fn site_configuration_is_checked_again_for_the_base_and_launcher() {
+    let root = std::env::temp_dir().join(format!("lw-site-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let scripts = root.join("env/Scripts");
+    let base = root.join("base");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::create_dir(&base).unwrap();
+    let exe = scripts.join("python.exe");
+    std::fs::write(&exe, []).unwrap();
+    std::fs::write(base.join("python.exe"), []).unwrap();
+    std::fs::write(
+        root.join("env/pyvenv.cfg"),
+        format!("home = {}\r\n", base.display()),
+    )
+    .unwrap();
+    for dir in [&scripts, &base] {
+        for name in ["python._pth", "python312._pth", "python314t._pth"] {
+            let path = dir.join(name);
+            std::fs::write(&path, "python312.zip\r\n.\r\n#import site\r\n").unwrap();
+            assert!(site_disabled(&exe));
+            std::fs::write(&path, "  import site # local\r\n").unwrap();
+            assert!(!site_disabled(&exe), "{name}");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

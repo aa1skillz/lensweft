@@ -86,7 +86,7 @@ impl<'a> ScriptStep<'a> {
                     node,
                     &self.setting,
                     &script,
-                    &stopped,
+                    budget,
                 )?
             } else {
                 budget
@@ -104,6 +104,10 @@ impl<'a> ScriptStep<'a> {
         };
         notes.logs = report.logs;
         notes.logs_cut = report.logs_cut;
+        if self.python && report.outcome == Err(Problem::CannotStart) {
+            budget.last = true;
+            return Err(Failure::NoScripts);
+        }
         waited?;
         let given = report.outcome;
         let given = given.map_err(|problem| notes.refuse(problem))?;
@@ -268,10 +272,11 @@ fn arranged(result: &Returned, table: Table) -> Result<DataTable, Problem> {
         (result.columns.clone(), Vec::new())
     } else {
         let wanted = &result.columns;
-        if let Some(column) = columns.iter().find(|name| !wanted.contains(name)) {
+        // Both languages can derive a column name from private input.
+        if columns.iter().any(|name| !wanted.contains(name)) {
             return Err(Problem::UnknownColumn {
                 result: result.name.clone(),
-                column: column.clone(),
+                column: "<undeclared>".into(),
             });
         }
         let place = |name: &String| {

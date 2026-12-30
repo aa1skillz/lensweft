@@ -107,7 +107,7 @@ pub(super) fn cancel(t: &thread::JoinHandle<()>) {
     }
 }
 
-fn allowed(path: &Path) -> bool {
+pub(super) fn allowed(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     let mut parts = path.components();
     matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
@@ -121,6 +121,7 @@ fn allowed(path: &Path) -> bool {
 }
 
 enum StartFailure {
+    Site(&'static str),
     Refused,
     Unverified,
 }
@@ -186,6 +187,7 @@ impl Process {
         path: &Path,
         deadline: Instant,
         stop: &impl Fn() -> bool,
+        diagnostics: &mut Vec<String>,
     ) -> Result<Result<Started, Problem>, Uncertain> {
         // Even a drive-letter path can block in a filesystem filter. Bound
         // outstanding starts and never give the launcher authority to resume.
@@ -237,6 +239,11 @@ impl Process {
                     task.join().map_err(|_| Uncertain)?;
                     return match rx.try_recv() {
                         Ok(Ok(process)) => Ok(Ok((process, input, output, logs))),
+                        Ok(Err(StartFailure::Site(reason))) => {
+                            // Refused before either suspended process existed.
+                            diagnostics.push(reason.into());
+                            Ok(Err(Problem::CannotStart))
+                        }
                         Ok(Err(StartFailure::Refused)) => {
                             super::host::supervise(
                                 Instant::now() + Duration::from_secs(2),
@@ -292,6 +299,7 @@ impl Process {
         {
             return Err(StartFailure::Refused);
         }
+        super::check_site(path).map_err(StartFailure::Site)?;
         let mut cmd = vec![34];
         cmd.extend_from_slice(&exe);
         exe.push(0);

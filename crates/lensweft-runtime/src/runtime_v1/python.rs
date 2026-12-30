@@ -178,6 +178,9 @@ pub struct PythonDispatch<'a> {
 
 /// Trusted by the runtime. Keep the selected executable pinned from selection
 /// through dispatch. Never search by name or probe by running a process.
+/// Reserve TimeLimit for pre-resume expiry. After resume, report a lost or
+/// invalid reply as Uncertain or Broken. An explicit Stop with verified
+/// cleanup remains Stopped, even after resume. It cannot undo external effects.
 pub trait PythonHost {
     fn interpreter(&self) -> &PythonInterpreter;
     fn execute(
@@ -257,7 +260,7 @@ impl Session<'_> {
         node: &Id,
         setting: &ScriptSetting,
         script: &Script,
-        stopped: &dyn Fn() -> bool,
+        budget: &super::Budget<'_>,
     ) -> Result<Report, Failure> {
         let need = self.consent.needs.iter().find(|n| {
             n.calls == calls
@@ -266,6 +269,7 @@ impl Session<'_> {
                 && n.setting == *setting
                 && n.interpreter == *self.python.interpreter()
         });
+        let began = std::time::Instant::now();
         let result = need.ok_or(PythonFailure::Refused).and_then(|n| {
             self.python.execute(
                 PythonDispatch {
@@ -275,19 +279,35 @@ impl Session<'_> {
                     node,
                     run: &self.consent.run,
                 },
-                stopped,
+                &|| budget.poll().is_err(),
             )
         });
         match result {
             Ok(report) if report.outcome == Err(Problem::CannotStart) => {
-                self.fail(PythonFailure::Refused)
+                // Preserve the fixed launcher diagnostic for Results.
+                self.failure.set(Some(PythonFailure::Refused));
+                Ok(report)
+            }
+            // TimeLimit is reserved for expiry before resume. After resume
+            // a missing or late reply is Broken, including pipe overflow.
+            Ok(report) if report.outcome == Err(Problem::TimeLimit) => Ok(report),
+            Ok(report)
+                if report.outcome == Err(Problem::Stopped)
+                    && matches!(
+                        budget.poll(),
+                        Err(super::WaitError::Stopped | super::WaitError::Cancelled)
+                    ) =>
+            {
+                Ok(report)
             }
             Ok(report)
-                if report.outcome == Err(Problem::Broken)
+                if matches!(report.outcome, Err(Problem::Broken | Problem::Stopped))
                     || report
                         .outcome
                         .as_ref()
-                        .is_ok_and(|values| !complete(script, values)) =>
+                        .is_ok_and(|values| !complete(script, values))
+                    || began.elapsed() >= script.time
+                    || budget.deadline.remaining().is_zero() =>
             {
                 self.fail(PythonFailure::Uncertain)
             }
@@ -376,6 +396,8 @@ impl PinnedPython {
         if !interpreter.valid() || stopped() {
             return Err(denied);
         }
+        script::python::check_site(&interpreter.path).map_err(|_| denied)?;
+        check().map_err(|_| denied)?;
         Ok(Self {
             interpreter,
             _folder: folder,
