@@ -174,7 +174,7 @@ impl Page {
         )
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &App) {
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.buttons[0].2, cx);
     }
 
