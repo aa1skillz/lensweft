@@ -602,6 +602,18 @@ impl Studio {
     }
 
     #[cfg(test)]
+    pub(super) fn hold_answer(&mut self, input: run_results::SentInput) {
+        self.in_memory
+            .as_mut()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .sent_inputs
+            .push(input);
+    }
+
+    #[cfg(test)]
     pub(super) fn terminal_sent(&self) -> bool {
         self.in_memory.as_ref().is_some_and(|panel| {
             panel
@@ -1646,6 +1658,9 @@ impl Studio {
             // A completed Python worker can report success before Stop reaches the UI.
             // Use its authoritative outcome for both the list and Results.
             let stopped = active.requested_stop && !active.python;
+            if active.requested_stop && finished.terminal != runtime_v1::Terminal::Succeeded {
+                active.sent_inputs.clear();
+            }
             let unsaved = record.as_ref().is_some_and(|record| record.unsaved);
             if let Some(record) = record {
                 active.entry.accept(record);
@@ -1725,7 +1740,9 @@ impl Studio {
         {
             active.requested_stop = true;
             active.stopped_at = Some(c.background_executor().now());
-            active.sent_inputs.clear();
+            if !active.python {
+                active.sent_inputs.clear();
+            }
             // The way out shows from now on.
             active.progress.shown = true;
             w.focus(&panel.back, c);

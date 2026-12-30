@@ -699,7 +699,7 @@ impl Pending {
             log.runs.extend(
                 self.runs
                     .iter()
-                    .filter(|(queued, run)| *queued >= switched && run.ended() >= cleared)
+                    .filter(|(queued, run)| *queued > switched && run.ended() >= cleared)
                     .map(|(_, run)| run.clone()),
             );
         }
@@ -742,6 +742,14 @@ impl Writer {
             let mut acknowledge = None;
             match next {
                 Ok(Command::Record(run, queued, done)) => {
+                    // Another window may have enabled recording since this window
+                    // last read the file. Never override a pending local switch.
+                    if self.pending.recording.is_none()
+                        && self.saved.as_ref().is_some_and(|log| !log.recording)
+                        && let Ok((fresh, _)) = read(&self.dir)
+                    {
+                        self.saved = Some(fresh);
+                    }
                     let on = self
                         .pending
                         .recording
@@ -971,6 +979,12 @@ mod tests {
 
     fn now() -> u64 {
         millis(SystemTime::now())
+    }
+
+    // An entry in the same millisecond as a switch is deliberately ambiguous.
+    fn after_switch(log: &RunLog) {
+        settle(log);
+        thread::sleep(Duration::from_millis(2));
     }
 
     fn at(started: u64, workflow: &str) -> Run {
@@ -1247,9 +1261,28 @@ mod tests {
         assert!(names(&b).is_empty());
         assert_eq!(b.snapshot().recording, Some(false), "Clear is not On");
         b.set_recording(true);
+        after_switch(&b);
         b.record(at(now(), "on again"));
         settle(&b);
         assert_eq!(names(&open(dir.path())), ["on again"]);
+        a.record(at(now(), "other window"));
+        settle(&a);
+        assert_eq!(names(&open(dir.path())).len(), 2);
+    }
+
+    #[test]
+    fn a_run_queued_in_the_switch_millisecond_is_not_recorded() {
+        let time = now();
+        let mut log = Log {
+            switched: time,
+            ..Log::default()
+        };
+        Pending {
+            runs: vec![(time, at(time, "ambiguous"))],
+            ..Pending::default()
+        }
+        .apply(&mut log, time);
+        assert!(log.runs.is_empty());
     }
 
     #[test]
@@ -1558,6 +1591,7 @@ mod tests {
             let after = log.snapshot();
             assert_eq!((after.problem, after.recording), (None, Some(false)));
             log.set_recording(true);
+            after_switch(&log);
             log.record(at(now(), "new list"));
             settle(&log);
             assert_eq!(names(&open(dir.path())), ["new list"]);

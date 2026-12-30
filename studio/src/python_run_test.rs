@@ -765,6 +765,14 @@ fn python_history_stop_after_success_keeps_results_and_list_in_sync(app: &mut Te
     wait_for(test, |test| {
         studio.read_with(test, |s, _| s.terminal_sent())
     });
+    studio.update(test, |s, _| {
+        s.hold_answer(run_results::SentInput::capture(
+            id("answer"),
+            "Answer",
+            "Text",
+            "Paper",
+        ))
+    });
     test.simulate_keystrokes("shift-f5");
     draw(test);
     studio.read_with(test, |s, _| s.let_run_end());
@@ -772,6 +780,7 @@ fn python_history_stop_after_success_keeps_results_and_list_in_sync(app: &mut Te
     studio.read_with(test, |s, _| {
         assert!(s.results.as_ref().unwrap().status() == ExecutionStatus::Succeeded);
         assert_eq!(s.last_report().unwrap().outputs.len(), 1);
+        assert_eq!(s.last_answer(&id("answer")), Some("Paper"));
     });
     assert!(log.flush(Duration::from_secs(3)));
     assert!(matches!(log.snapshot().runs.as_slice(), [run] if run.end == End::Finished));
