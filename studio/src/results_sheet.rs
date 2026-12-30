@@ -17,6 +17,8 @@ pub(super) struct Sheet {
     pub(super) full: bool,
     /// The window is too low for both.
     pub(super) low: bool,
+    /// Escape already closed the full table on this key press.
+    pub(super) table_escape_down: bool,
     /// Picking a value by hand pauses following on that tab only.
     pub(super) follow: [bool; 2],
     pub(super) panel: FocusHandle,
@@ -33,6 +35,7 @@ impl Sheet {
             unread: false,
             full: false,
             low: false,
+            table_escape_down: false,
             follow: [true; 2],
             panel: cx.focus_handle(),
             tabs: std::array::from_fn(|_| stop()),
@@ -136,6 +139,7 @@ impl Studio {
                             let closed_find =
                                 focus_view.update(cx, |view, cx| view.close_find(w, cx));
                             if !closed_find {
+                                s.sheet.table_escape_down = true;
                                 s.close_results_table(w, cx);
                             }
                         }
@@ -518,7 +522,7 @@ mod tests {
             }));
 
             let keystroke = gpui::Keystroke::parse("escape").unwrap();
-            for is_held in [false, true] {
+            for is_held in [false, true, true] {
                 test.simulate_event(KeyDownEvent {
                     keystroke: keystroke.clone(),
                     is_held,
@@ -532,7 +536,10 @@ mod tests {
                 });
                 assert!(test.update(|w, _| opener.is_focused(w)));
             }
-            test.simulate_event(gpui::KeyUpEvent { keystroke });
+            // The next physical press must also work if the first key-up was lost.
+            if full {
+                test.simulate_event(gpui::KeyUpEvent { keystroke });
+            }
             test.simulate_keystrokes("escape");
             test.run_until_parked();
             studio.read_with(test, |s, _| {
