@@ -13,7 +13,7 @@ use lensweft_editor::{
     workflow::{DraftEditError, typed_table::RuleValue},
 };
 use lensweft_runtime::{
-    ReadError, SelectedFile,
+    ReadError, RememberedFile, SelectedFile,
     csv::{CsvPreview, EncodingReason, check_held, check_selected},
     limits::MAX_TABLE_FILE_BYTES,
 };
@@ -70,8 +70,9 @@ struct Look {
     stop: StopSignal,
     /// None while it is on the way.
     found: Option<Option<CsvPreview>>,
-    /// Only a native file dialog can leave an open file for Apply.
-    picked: Option<Arc<SelectedFile>>,
+    /// A native choice can supersede a previous choice even if it cannot be remembered.
+    from_picker: bool,
+    picked: Option<RememberedFile>,
 }
 
 impl Drop for Look {
@@ -648,6 +649,7 @@ impl Studio {
         if same.is_some_and(|look| look.picked.is_some() || !matches!(look.found, Some(None))) {
             return;
         }
+        let from_picker = picked || same.is_some_and(|look| look.from_picker);
         let stop = StopSignal::default();
         let (token, control) = (Rc::new(()), Arc::new(stop.control()));
         read.look = Some(Look {
@@ -655,6 +657,7 @@ impl Studio {
             token: token.clone(),
             stop,
             found: None,
+            from_picker,
             picked: None,
         });
         let work = cx.background_spawn(async move {
@@ -671,7 +674,7 @@ impl Studio {
                 let found = held
                     .as_ref()
                     .and_then(|file| check_held(file, &control, deadline).ok());
-                (found, held.map(Arc::new))
+                (found, held.and_then(SelectedFile::remember))
             } else {
                 (check_selected(path, control, deadline).ok(), None)
             }
@@ -698,18 +701,18 @@ impl Studio {
             return;
         };
         let path = read.typed_path(cx);
-        let picked = read
+        let look = read
             .look
             .as_ref()
-            .and_then(|look| look.picked.as_ref())
-            .filter(|file| Some(file.scope()) == path.as_deref())
-            .cloned();
+            .filter(|look| Some(look.path.as_str()) == path.as_deref());
+        let picked = look.and_then(|look| look.picked.clone());
         if let Some(picked) = picked {
             self.read_file_choices.insert(step.clone(), picked);
-        } else if self
-            .read_file_choices
-            .get(step)
-            .is_some_and(|file| Some(file.scope()) != path.as_deref())
+        } else if look.is_some_and(|look| look.from_picker)
+            || self
+                .read_file_choices
+                .get(step)
+                .is_some_and(|file| Some(file.scope()) != path.as_deref())
         {
             self.read_file_choices.remove(step);
         }

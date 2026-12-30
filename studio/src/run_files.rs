@@ -4,7 +4,7 @@
 use super::*;
 use lensweft_editor::WorkflowDocument;
 use lensweft_runtime::{
-    ReadError, SelectedFile,
+    ReadError, RememberedFile, SelectedFile,
     file_grants::FileGrants,
     folder::SelectedFolder,
     runtime_v1::{Access, NeededPath, ReadPlace, RunKey, file_needs},
@@ -217,7 +217,7 @@ type Granted = (FileGrants, Vec<ChosenInput>);
 
 pub(super) struct Restore {
     ticket: Rc<()>,
-    file: Arc<SelectedFile>,
+    file: RememberedFile,
 }
 
 #[derive(Default)]
@@ -242,7 +242,7 @@ impl Files {
         document: &WorkflowDocument,
         locale: Locale,
         c: &App,
-        choices: Option<&HashMap<Id, Arc<SelectedFile>>>,
+        choices: Option<&HashMap<Id, RememberedFile>>,
     ) -> (Self, Vec<Restore>) {
         let names = file_form::name_counts(document.variables());
         let mut rows: Vec<Row> = Vec::new();
@@ -349,7 +349,7 @@ impl Files {
                 let ticket = Rc::new(());
                 restore.push(Restore {
                     ticket: ticket.clone(),
-                    file: Arc::clone(file),
+                    file: file.clone(),
                 });
                 Choice::Opening(ticket)
             });
@@ -548,11 +548,10 @@ impl Studio {
     ) {
         for Restore { ticket, file } in choices {
             let check = c.background_spawn(async move {
-                let control = StopSignal::default().control();
+                let control = Arc::new(StopSignal::default().control());
                 let deadline =
                     Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
-                file.verify_current(&control, deadline)
-                    .and_then(|()| file.share())
+                file.reopen(control, deadline)
             });
             c.spawn_in(w, async move |this, cx| {
                 let choice = check.await.map_or(Choice::Empty, |file| {

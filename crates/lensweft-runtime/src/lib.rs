@@ -141,6 +141,60 @@ pub struct SelectedFile {
     own: Option<(Arc<WaitControl>, Deadline)>,
 }
 
+/// A live choice made by the trusted host, scoped to the exact file it held.
+#[derive(Clone)]
+pub struct RememberedFile {
+    #[cfg(not(windows))]
+    held: Arc<SelectedFile>,
+    #[cfg(windows)]
+    scope: String,
+    #[cfg(windows)]
+    stamp: local::Stamp,
+    #[cfg(windows)]
+    len: usize,
+}
+
+impl RememberedFile {
+    pub fn scope(&self) -> &str {
+        #[cfg(not(windows))]
+        {
+            self.held.scope()
+        }
+        #[cfg(windows)]
+        {
+            &self.scope
+        }
+    }
+
+    /// Recover the choice under a fresh budget, without opening it for content.
+    pub fn reopen(
+        &self,
+        control: Arc<WaitControl>,
+        deadline: Deadline,
+    ) -> Result<SelectedFile, ReadError> {
+        let check = || check_budget(&control, deadline);
+        #[cfg(not(windows))]
+        {
+            self.held.modified(&check)?;
+            self.held.share()
+        }
+        #[cfg(windows)]
+        {
+            let held = SelectedFile::hold_up_to(
+                self.scope.clone(),
+                self.len as u64,
+                Arc::clone(&control),
+                deadline,
+            )?;
+            if held.len != self.len || held.stamp != self.stamp {
+                return Err(ReadError::Changed);
+            }
+            local::verify_rememberable(&held.file, &held.stamp, &check)?;
+            Ok(held)
+        }
+    }
+}
+
 fn check_budget(control: &WaitControl, deadline: Deadline) -> Result<(), ReadError> {
     control.check().map_err(ReadError::Wait)?;
     if deadline.remaining().is_zero() {
@@ -216,14 +270,28 @@ impl SelectedFile {
         self.len
     }
 
-    /// Check the held identity and its path again without reading any bytes.
-    pub fn verify_current(
-        &self,
-        control: &WaitControl,
-        deadline: Deadline,
-    ) -> Result<(), ReadError> {
-        self.modified(&|| check_budget(control, deadline))
-            .map(|_| ())
+    /// Keep only what is needed to recognize this selection in the open workflow.
+    /// On Windows the metadata handle drops here so other apps can replace the file.
+    pub fn remember(self) -> Option<RememberedFile> {
+        #[cfg(not(windows))]
+        {
+            Some(RememberedFile {
+                held: Arc::new(self),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let (control, deadline) = self.own.as_ref()?;
+            local::verify_rememberable(&self.file, &self.stamp, &|| {
+                check_budget(control, *deadline)
+            })
+            .ok()?;
+            Some(RememberedFile {
+                scope: self.scope,
+                stamp: self.stamp,
+                len: self.len,
+            })
+        }
     }
 
     /// The same open file for another step that asks for the same path. The

@@ -624,7 +624,7 @@ pub struct Studio {
     run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
     /// Native Read CSV choices attached to steps in this open workflow.
-    read_file_choices: HashMap<Id, std::sync::Arc<lensweft_runtime::SelectedFile>>,
+    read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
     results: Option<results::Results>,
     /// The view Results shows in place of the flowchart or the steps.

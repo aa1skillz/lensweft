@@ -1001,7 +1001,7 @@ mod run_files_journey {
         assert!(says(cx, "chosen.csv · Bảng: Rows"));
         keys(cx, "escape");
 
-        // Replace at the same path while the selected handle remains open.
+        // Replace at the same path while the workflow remembers the selection.
         std::fs::rename(&chosen, directory.path().join("previous.csv")).unwrap();
         std::fs::write(&chosen, b"Item,Amount\nTea,9753\n").unwrap();
         setup(cx);
@@ -1022,6 +1022,52 @@ mod run_files_journey {
         setup(cx);
         assert!(says(cx, "different.csv · Bảng: Rows") && says(cx, "Chưa chọn"));
         assert!(!run_is_focused(&studio, cx));
+    }
+
+    #[gpui::test]
+    fn csv_dialog_asks_again_if_a_file_is_overwritten_replaced_removed_or_recreated(
+        app: &mut TestAppContext,
+    ) {
+        use std::{fs, path::Path};
+
+        const ORIGINAL: &[u8] = b"Item,Amount\nTea,1357\n";
+        const REPLACEMENT: &[u8] = b"Item,Amount\nInk,2468\n";
+        let overwrite = |path: &Path| fs::write(path, REPLACEMENT).unwrap();
+        let rename_over = |path: &Path| {
+            let replacement = path.with_extension("tmp");
+            fs::write(&replacement, REPLACEMENT).unwrap();
+            fs::rename(replacement, path).unwrap();
+        };
+        let recreate = |path: &Path| {
+            fs::remove_file(path).unwrap();
+            fs::write(path, REPLACEMENT).unwrap();
+        };
+        let remove = |path: &Path| fs::remove_file(path).unwrap();
+        let changes: [fn(&Path); 4] = [overwrite, rename_over, recreate, remove];
+        for change in changes {
+            let directory = folder();
+            let chosen = directory.path().join("chosen.csv");
+            fs::write(&chosen, ORIGINAL).unwrap();
+            let wire = flow(
+                json!([table("Rows", "output")]),
+                json!([read_step("read", literal(&chosen), "Rows")]),
+            );
+            let (studio, cx) = mount(app, &wire, Locale::En, false);
+            keys(cx, "alt-3 home");
+            give_read_file(cx, &chosen, "1357");
+            click(cx, "table-form-apply");
+            setup(cx);
+            wait_for_ready_files(&studio, cx, 1);
+            assert!(run_is_focused(&studio, cx));
+            keys(cx, "escape");
+
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            change(&chosen);
+            setup(cx);
+            wait_for_comparison(cx, "Not chosen yet");
+            assert!(says(cx, "Use this file") && !says(cx, "Ready:"));
+            assert!(!run_is_focused(&studio, cx));
+        }
     }
 
     #[gpui::test]
