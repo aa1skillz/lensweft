@@ -94,8 +94,22 @@ check_disk() {
 }
 check_disk
 jobs=$(nproc)
-(( jobs <= 4 )) || jobs=4
-printf 'Studio preflight jobs=%s memory_KiB=%s\n' "$jobs" "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+jobs=$((jobs < 4 ? jobs : 4))
+cpu_quota=max
+cpu_period=0
+if [[ -r /sys/fs/cgroup/cpu.max ]]; then
+    read -r cpu_quota cpu_period < /sys/fs/cgroup/cpu.max
+elif [[ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us && -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]]; then
+    cpu_quota=$(< /sys/fs/cgroup/cpu/cpu.cfs_quota_us)
+    cpu_period=$(< /sys/fs/cgroup/cpu/cpu.cfs_period_us)
+fi
+if [[ $cpu_quota =~ ^[0-9]+$ ]] && (( cpu_period > 0 )); then
+    cpu_jobs=$((cpu_quota / cpu_period))
+    (( cpu_jobs > 0 )) || cpu_jobs=1
+    (( jobs <= cpu_jobs )) || jobs=$cpu_jobs
+fi
+printf 'Studio preflight jobs=%s cpu_quota=%s/%s memory_KiB=%s\n' \
+    "$jobs" "$cpu_quota" "$cpu_period" "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
 
 step=packages
 sysroot=$cache/sysroot
@@ -147,11 +161,24 @@ APT
         -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
     if ! {
         apt-get "${apt_options[@]}" update &&
-        apt-get "${apt_options[@]}" install -y --download-only --no-install-recommends \
-            libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+        LC_ALL=C apt-get "${apt_options[@]}" --simulate install --no-install-recommends \
+            libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev >"$run/apt-plan"
     } >"$run/apt.log" 2>&1; then
         tail -30 "$run/apt.log" >&2
         fail "Signed package setup failed"
+    fi
+    # The simulation accounts for packages already installed in the base image.
+    mapfile -t packages < <(awk '/^Inst / {
+        for (i = 3; i <= NF; ++i) if ($i ~ /^\(/) {
+            print $2 "=" substr($i, 2); break
+        }
+    }' "$run/apt-plan")
+    if (( ${#packages[@]} )) && ! (
+        cd "$apt_state/archives"
+        apt-get "${apt_options[@]}" download "${packages[@]}"
+    ) >>"$run/apt.log" 2>&1; then
+        tail -30 "$run/apt.log" >&2
+        fail "Signed package download failed"
     fi
     for package in "$apt_state"/archives/*.deb; do
         [[ -f $package ]] || continue
