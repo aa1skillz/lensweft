@@ -422,6 +422,27 @@ fn search(studio: &Entity<Studio>, cx: &mut VisualTestContext, step: &str, query
     cx.run_until_parked();
 }
 
+fn define_invoice_outputs(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("view.variables");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-o");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("local-variables").is_some());
+    for (selector, name) in [
+        ("define-columns-raw", "Invoice number"),
+        ("define-columns-other", "Total"),
+    ] {
+        click(cx, selector);
+        click(cx, "schema-add");
+        cx.simulate_input(name);
+        click(cx, "schema-apply");
+    }
+    click(cx, "cancel-variable");
+}
+
 #[gpui::test]
 fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppContext) {
     use crate::studio::table_form::presses;
@@ -434,28 +455,28 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
     for (width, height) in [(1440., 900.), (1280., 720.)] {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(width), px(height)));
-        let before = studio.update_in(cx, |s, w, c| {
+        let (before, extract) = studio.update_in(cx, |s, w, c| {
             let draft = web_tables("extract");
             let before = draft.workflow_bytes();
+            let extract = draft.node(&id("extract")).unwrap().clone();
             s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
             w.activate_window();
-            before
+            (before, extract)
         });
-        define(&studio, cx, &["Invoice number"]);
-        studio.update_in(cx, |s, w, c| s.close_variables(w, c));
+        define_invoice_outputs(cx);
         studio.read_with(cx, |s, _| {
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
 
-        let assert_invoice_sort = |cx: &mut VisualTestContext| {
+        let assert_sort_columns = |cx: &mut VisualTestContext, name| {
             search(&studio, cx, "extract", "data.sort");
             click(cx, "picker-sort-authorized");
-            assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+            assert_eq!(presses::all_columns(&studio, cx), [name]);
             click(cx, "cancel-insert");
         };
-        assert_invoice_sort(cx);
+        assert_sort_columns(cx, "Invoice number");
 
-        for step in ["other_navigation", "later", "earlier", "navigate"] {
+        for step in ["other_navigation", "later", "earlier"] {
             studio.update(cx, |s, c| {
                 s.document
                     .editable_mut()
@@ -465,23 +486,57 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
                 assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
                 c.notify();
             });
-            if step == "navigate" {
-                search(&studio, cx, "extract", "data.sort");
-                assert!(
-                    cx.debug_bounds("picker-sort-authorized").is_none(),
-                    "Sort offered the invoice columns after changing the preceding page"
-                );
-                cx.simulate_keystrokes("escape");
-                cx.run_until_parked();
-            } else {
-                assert_invoice_sort(cx);
-            }
+            assert_sort_columns(cx, "Invoice number");
             studio.update(cx, |s, c| {
                 undo(s);
                 c.notify();
             });
-            assert_invoice_sort(cx);
         }
+
+        studio.update_in(cx, |s, w, c| {
+            s.document
+                .editable_mut()
+                .unwrap()
+                .select_steps(&id("navigate"), false, false);
+            s.show_properties_dock(w, c);
+        });
+        cx.run_until_parked();
+        click(cx, "file-edit-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(PAYMENTS_URL);
+        cx.run_until_parked();
+        click(cx, "commit-insert");
+        let changed = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(s.picker.is_none());
+            assert_eq!(draft.node(&id("extract")), Some(&extract));
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(given(s, "other"), ["Total"]);
+            draft.workflow_bytes()
+        });
+
+        search(&studio, cx, "extract", "data.sort");
+        assert!(
+            cx.debug_bounds("picker-sort-authorized").is_none(),
+            "Sort offered the invoice columns after changing the preceding page"
+        );
+        click(cx, "picker-define-columns");
+        click(cx, "schema-add");
+        cx.simulate_input("Payment number");
+        click(cx, "schema-apply");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), changed);
+        });
+        click(cx, "picker-sort-authorized");
+        assert_eq!(presses::all_columns(&studio, cx), ["Payment number"]);
+        click(cx, "cancel-insert");
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+        });
+        assert_sort_columns(cx, "Invoice number");
     }
 }
 
@@ -506,24 +561,7 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
             );
             w.activate_window();
         });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-k");
-        cx.simulate_input("view.variables");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("alt-o");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("local-variables").is_some());
-        for (selector, name) in [
-            ("define-columns-raw", "Invoice number"),
-            ("define-columns-other", "Total"),
-        ] {
-            click(cx, selector);
-            click(cx, "schema-add");
-            cx.simulate_input(name);
-            click(cx, "schema-apply");
-        }
-        click(cx, "cancel-variable");
+        define_invoice_outputs(cx);
 
         search(&studio, cx, "extract", "data.sort");
         click(cx, "picker-sort-authorized");
