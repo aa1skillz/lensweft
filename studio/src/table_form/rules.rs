@@ -39,7 +39,7 @@ pub(super) fn readings(kind: Scalar) -> Vec<CellCompare> {
 
 /// "as number, 1,234.5". The example shows the signs, so no word for them is
 /// needed.
-pub(super) fn reading_words(compare: CellCompare, locale: Locale) -> String {
+pub(in crate::studio) fn reading_words(compare: CellCompare, locale: Locale) -> String {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
     match compare {
         CellCompare::Text { ignore_case: false } => say("as text", "dạng văn bản").into(),

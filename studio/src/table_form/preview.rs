@@ -21,8 +21,8 @@ use lensweft_runtime::{
     csv::DataTable,
     file_grants::FileGrants,
     runtime_v1::{
-        ColumnSummary, Failure, Host, Request, RunKey, StepCells, StepPreview, Terminal,
-        UnreadCells, Value, column_summary, preview_step,
+        ColumnSummary, CompareColumnProblem, Failure, Host, Request, RunKey, StepCells,
+        StepPreview, Terminal, UnreadCells, Value, column_summary, preview_step,
     },
 };
 use lensweft_wait::{Deadline, StopSignal, WaitError};
@@ -243,6 +243,7 @@ enum Ending {
     NotReached,
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
+    CompareColumn(String, String, CompareColumnProblem),
     Duplicate(bool, Vec<String>),
     Stopped,
 }
@@ -321,6 +322,13 @@ impl Job {
                         && let Some((right, key)) = run.report.first_rows.duplicate_key(&self.step)
                     {
                         return Ending::Duplicate(right, key.to_vec());
+                    }
+                    if let Some((table, shared, problem)) =
+                        run.report.first_rows.compare_column_problem()
+                        && let Some(column) = run.report.refused_column
+                    {
+                        let table = file_form::variable_label_with_duplicate(table, shared);
+                        return Ending::CompareColumn(table, column, problem);
                     }
                     return Ending::Failed(failure, here);
                 }
@@ -1486,6 +1494,10 @@ impl Studio {
                 let words = form.kind.failure_words(failure, here, locale);
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
                 (state, None)
+            }
+            Ending::CompareColumn(table, column, problem) => {
+                let words = run_results::compare_column_words(&table, &column, problem, locale);
+                (State::None(words.into()), None)
             }
             Ending::Made(made) => {
                 let set = form.kind.config(locale, cx).is_ok();

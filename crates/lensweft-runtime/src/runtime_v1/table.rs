@@ -2,7 +2,7 @@
 //! names are resolved once, before any step runs. Version 1 compares cells as
 //! exact text: no trimming, case folding, number parsing or locale order. Sort
 //! and Filter version 2 say in the step how they compare: see `typed`.
-use super::{Failure, StepNotes, Value};
+use super::{CompareColumnProblem, Failure, StepNotes, Value};
 use crate::csv::{DataTable, Row};
 use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_TEXT};
 use lensweft_editor::workflow::{
@@ -40,6 +40,8 @@ pub use typed::{view_order, ViewOrder, ViewOrderError};
 /// by the host that issued the identities. A name is never guessed from a
 /// position or from another step.
 pub type Columns = [(ColumnRef, String)];
+
+pub(super) type ColumnRefusal<'a> = (&'a str, Option<(&'a Id, CompareColumnProblem)>);
 
 enum Kind {
     Filter(Vec<Rule>),
@@ -233,12 +235,9 @@ impl<'a> TableOperation<'a> {
         !matches!(&self.kind, Kind::Typed(step) if step.lookup().is_some())
     }
 
-    /// The first column this step uses that its table does not have. The name
-    /// comes from the workflow, never from the table.
-    pub(super) fn missing_column(
-        &self,
-        values: &HashMap<Id, Value>,
-    ) -> Option<(&str, Option<&Id>)> {
+    /// The first column this step could not use. The name comes from the
+    /// workflow. Compare also identifies the table and the reason.
+    pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<ColumnRefusal<'_>> {
         let table = |source: usize| match values.get(self.sources[source]) {
             Some(Value::Table(table)) => Some(table),
             _ => None,
@@ -251,7 +250,7 @@ impl<'a> TableOperation<'a> {
             Kind::Compare(step) => {
                 return step
                     .missing_column([table(0), table(1)])
-                    .map(|(name, side)| (name, Some(self.sources[side])));
+                    .map(|(name, side, problem)| (name, Some((self.sources[side], problem))));
             }
             Kind::TypedJoin(step) => {
                 return step

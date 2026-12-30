@@ -240,6 +240,36 @@ fn unread_compared_cells_are_counted_with_one_example() {
 }
 
 #[test]
+fn compare_reports_when_a_present_column_cannot_be_read_in_its_format() {
+    let mut node = compare(&[pair("id", exact())], &[value("amount", exact())], "all");
+    node["inputs"]["left"] = from("counted");
+    for group in ["pairs", "values"] {
+        node["inputs"]["options"]["value"]["value"][group][0]["left"]["table_id"] =
+            json!("counted");
+    }
+    let report = run(
+        "id\n1",
+        "id,amount\n1,1",
+        vec![
+            tables::group("group", "orders", &[&token("id")], "amount", "counted"),
+            node,
+        ],
+    );
+    assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+    assert_eq!(report.rejected_node, Some(id("compare")));
+    assert_eq!(report.refused_column.as_deref(), Some("amount"));
+    let (table, shared, problem) = report.first_rows.compare_column_problem().unwrap();
+    assert_eq!(table.id.as_str(), "counted");
+    assert!(!shared);
+    assert!(matches!(
+        problem,
+        CompareColumnProblem::Format(lensweft_editor::workflow::typed_table::CellCompare::Text {
+            ignore_case: false
+        })
+    ));
+}
+
+#[test]
 fn key_only_and_missing_value_columns() {
     let key = pair("k", exact());
     let keys = std::slice::from_ref(&key);

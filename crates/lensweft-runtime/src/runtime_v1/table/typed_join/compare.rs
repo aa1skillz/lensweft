@@ -3,7 +3,7 @@ use super::{
     caption, fits, key, position, text, Check, Columns, DataTable, Failure, KeyCells, Read, Row,
     Scalar,
 };
-use crate::runtime_v1::{CompareSummary, StepNotes, UnreadCells};
+use crate::runtime_v1::{CompareColumnProblem, CompareSummary, StepNotes, UnreadCells};
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareTables, JoinCompare, LABEL_SEPARATOR,
 };
@@ -78,13 +78,20 @@ impl Compare {
     pub(in crate::runtime_v1::table) fn missing_column(
         &self,
         tables: [Option<&DataTable>; 2],
-    ) -> Option<(&str, usize)> {
+    ) -> Option<(&str, usize, CompareColumnProblem)> {
         for pair in &self.pairs {
             for (side, table) in tables.into_iter().enumerate() {
-                if table.is_some_and(|table| {
-                    position(table, &pair.names[side], pair.compare.sides()[side]).is_err()
-                }) {
-                    return Some((&pair.names[side], side));
+                let Some(table) = table else { continue };
+                let name = &pair.names[side];
+                let format = pair.compare.sides()[side];
+                if position(table, name, format).is_err() {
+                    let mut columns = table.columns.iter().filter(|column| *column == name);
+                    let problem = match (columns.next(), columns.next()) {
+                        (None, _) => CompareColumnProblem::Missing,
+                        (_, Some(_)) => CompareColumnProblem::Ambiguous,
+                        _ => CompareColumnProblem::Format(format),
+                    };
+                    return Some((name, side, problem));
                 }
             }
         }
