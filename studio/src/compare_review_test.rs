@@ -825,3 +825,19 @@ fn finding_unreadable_amounts_are_not_told(app: &mut TestAppContext) {
     counted(cx, [1, 1, 0, 0], ["One", "Two"]);
     assert!(hears(cx, "unreadable") || hears(cx, "cannot be read"));
 }
+
+/// The user unfolded the other results, and runs the same workflow again.
+#[gpui::test]
+fn finding_a_rerun_folds_the_results_list_again(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = blank(app);
+    compare_texts(&studio, cx, dir.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
+    assert!(cx.debug_bounds("results-list").is_none());
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_some());
+    assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
+    assert!(cx.debug_bounds("results-list").is_some());
+}
