@@ -243,6 +243,10 @@ impl Read {
         self.seen(at, cx).unwrap_or_default()
     }
 
+    pub(super) fn explicit_options(&self) -> [Option<usize>; 2] {
+        std::array::from_fn(|at| self.by_user[at].then_some(self.options[at]))
+    }
+
     /// What the file itself shows for this option.
     fn seen(&self, at: usize, cx: &App) -> Option<usize> {
         let sample = self.found(cx)?;

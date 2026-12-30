@@ -452,6 +452,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
+        // GPUI resolves bindings before raw key listeners can see is_held.
+        KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("space", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("enter", Submit, Some("PickerCommit")),
@@ -5968,6 +5970,17 @@ impl Studio {
             return view;
         }
         use palette::Command as Cmd;
+        let mut key_context = gpui::KeyContext::default();
+        key_context.add(if self.settings.is_some() {
+            "Appearance"
+        } else if self.results_have_keys(window, cx) {
+            "Results"
+        } else {
+            "Studio"
+        });
+        if self.sheet.table_escape_down {
+            key_context.add("TableEscape");
+        }
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
@@ -5997,7 +6010,18 @@ impl Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
-            .capture_key_down(cx.listener(|this, event, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.sheet.table_escape_down
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                {
+                    if !event.is_held {
+                        window.dispatch_action(Box::new(Dismiss), cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.results_have_keys(window, cx) {
                     // The keys of the flowchart do nothing outside it.
                 } else if this.binding_lens.is_none() {
@@ -6014,7 +6038,11 @@ impl Studio {
                     cx.stop_propagation();
                 }
             }))
-            .capture_key_up(cx.listener(|this, event, window, cx| {
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
+                if this.sheet.table_escape_down && event.keystroke.key == "escape" {
+                    this.sheet.table_escape_down = false;
+                    cx.notify();
+                }
                 if this.binding_lens.is_none() {
                     // A held Space moves the canvas and has to end first.
                     this.space_up(event, window, cx);
@@ -6039,13 +6067,7 @@ impl Studio {
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
-            .key_context(if self.settings.is_some() {
-                "Appearance"
-            } else if self.results_have_keys(window, cx) {
-                "Results"
-            } else {
-                "Studio"
-            })
+            .key_context(key_context)
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )

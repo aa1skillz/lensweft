@@ -17,6 +17,8 @@ pub(super) struct Sheet {
     pub(super) full: bool,
     /// The window is too low for both.
     pub(super) low: bool,
+    /// Escape already closed the full table on this key press.
+    pub(super) table_escape_down: bool,
     /// Picking a value by hand pauses following on that tab only.
     pub(super) follow: [bool; 2],
     pub(super) panel: FocusHandle,
@@ -33,6 +35,7 @@ impl Sheet {
             unread: false,
             full: false,
             low: false,
+            table_escape_down: false,
             follow: [true; 2],
             panel: cx.focus_handle(),
             tabs: std::array::from_fn(|_| stop()),
@@ -151,10 +154,13 @@ impl Studio {
                 .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                     let key = &event.keystroke;
                     if key.modifiers == gpui::Modifiers::default() && key.key == "escape" {
-                        let closed_find = !shows_pairs
-                            && focus_view.update(cx, |view, cx| view.close_find(w, cx));
-                        if !closed_find {
-                            s.close_results_table(w, cx);
+                        if !event.is_held {
+                            let closed_find = !shows_pairs
+                                && focus_view.update(cx, |view, cx| view.close_find(w, cx));
+                            if !closed_find {
+                                s.sheet.table_escape_down = true;
+                                s.close_results_table(w, cx);
+                            }
                         }
                     } else if key.modifiers.control
                         && !key.modifiers.alt
@@ -474,7 +480,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn full_table_escape_closes_find_before_view_and_restores_real_opener(
+    fn full_table_held_escape_closes_only_find_and_fresh_escape_restores_opener(
         app: &mut gpui::TestAppContext,
     ) {
         use super::*;
@@ -507,13 +513,25 @@ mod tests {
             w.draw(c).clear(c);
         });
         test.update(|w, _| assert!(w.debug_a11y_tree_json().unwrap().contains("1 hàng")));
-        test.simulate_keystrokes("escape");
-        test.run_until_parked();
-        test.update(|w, c| {
-            w.refresh();
-            w.draw(c).clear(c);
-        });
-        assert!(test.debug_bounds("result-full-table").is_some());
+        let keystroke = gpui::Keystroke::parse("escape").unwrap();
+        for is_held in [false, true] {
+            test.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            assert!(
+                test.debug_bounds("result-full-table").is_some(),
+                "one held Escape must leave the table open"
+            );
+            assert!(test.debug_bounds("table-view-next").is_none());
+        }
+        test.simulate_event(gpui::KeyUpEvent { keystroke });
         test.simulate_keystrokes("escape");
         test.run_until_parked();
         test.update(|w, c| {
@@ -522,6 +540,55 @@ mod tests {
         });
         assert!(test.debug_bounds("result-full-table").is_none());
         assert!(test.update(|w, _| opener.is_focused(w)));
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
+    fn full_table_held_escape_preserves_results_and_restores_opener(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let (studio, test) = table_result(app);
+        for full in [false, true] {
+            studio.update_in(test, |s, w, c| {
+                if full {
+                    s.open_results_over(w, c);
+                }
+                assert_eq!(s.lower_is_full(), full);
+            });
+            let opener = test.update(|w, c| w.focused(c).expect("result reader focus"));
+            test.simulate_keystrokes("ctrl-enter");
+            test.run_until_parked();
+            assert!(studio.read_with(test, |s, _| {
+                s.results.as_ref().unwrap().table_view.is_some()
+            }));
+
+            let keystroke = gpui::Keystroke::parse("escape").unwrap();
+            for is_held in [false, true, true] {
+                test.simulate_event(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+                test.run_until_parked();
+                studio.read_with(test, |s, _| {
+                    assert!(s.results.as_ref().unwrap().table_view.is_none());
+                    assert_eq!(s.lower_tab(), Some(lower_panel::Tab::Results));
+                    assert_eq!(s.lower_is_full(), full);
+                });
+                assert!(test.update(|w, _| opener.is_focused(w)));
+            }
+            // The next physical press must also work if the first key-up was lost.
+            if full {
+                test.simulate_event(gpui::KeyUpEvent { keystroke });
+            }
+            test.simulate_keystrokes("escape");
+            test.run_until_parked();
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.lower_tab(), full.then_some(lower_panel::Tab::Results));
+                assert!(!s.lower_is_full());
+            });
+        }
     }
 
     #[test]

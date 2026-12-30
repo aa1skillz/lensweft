@@ -1149,6 +1149,38 @@ impl Studio {
         cx.notify();
     }
 
+    fn reveal_step_after_docking_overview(&self, visit: &Rc<Visit>, window: &mut Window, cx: &App) {
+        let Some(caller) = visit.caller.as_ref() else {
+            return;
+        };
+        let mut aperture = caller.viewport;
+        aperture.size.height -= px(BOTTOM_STRIP_HEIGHT);
+        if self.flow_bounds() != Some(aperture)
+            || self.camera_pose() != caller.pose
+            || self.navigation.extent.get() != caller.extent
+            || !visit.focus.is_focused(window)
+            || !self
+                .navigation
+                .overview
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, visit))
+        {
+            return;
+        }
+        // The caller was visible before the strip was mounted. Only move
+        // up by the newly covered portion, using the measured scroll limit.
+        if let Some(bounds) = self.current_fit_selection_bounds(&caller.source, window, cx)
+            && !bounds.is_empty()
+        {
+            let dy = (bounds.bottom() - aperture.bottom()).min(bounds.top() - aperture.top());
+            if dy > px(0.) {
+                self.scroll_to(self.scroll.offset() - point(px(0.), dy), window);
+            }
+        }
+    }
+
     pub(super) fn overview_hud(
         &self,
         flow: bool,
@@ -1242,7 +1274,7 @@ impl Studio {
                     let focus = cx.focus_handle().tab_stop(true);
                     let caller = this.capture_overview_caller(window, cx);
                     let selection = caller.as_ref().map(|caller| caller.selection.clone());
-                    slot.current.replace(Some(Rc::new(Visit {
+                    let visit = Rc::new(Visit {
                         placement,
                         draft,
                         camera_visit: RefCell::new(camera_visit.clone()),
@@ -1255,8 +1287,17 @@ impl Studio {
                         selection: RefCell::new(selection),
                         caller,
                         revealed_focus: RefCell::new(None),
-                    })));
+                    });
+                    slot.current.replace(Some(visit.clone()));
                     window.focus(&focus, cx);
+                    if placement == OverviewPlacement::Bottom
+                        && !matches!(this.camera, Camera::Fit)
+                        && visit.caller.is_some()
+                    {
+                        after_designer_layout(window, cx, move |s, w, c| {
+                            s.reveal_step_after_docking_overview(&visit, w, c);
+                        });
+                    }
                 }
                 if placement == OverviewPlacement::Bottom {
                     cx.on_next_frame(window, |_, _, c| c.notify());
