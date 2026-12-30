@@ -244,8 +244,8 @@ fn preview_apply_recall_and_replace_both_sources() {
     assert_eq!(form.graph(), first);
     form.draft.dispatch(Command::Undo).unwrap();
     assert_eq!(form.graph(), json!([]));
-    form.draft.dispatch(Command::Redo).unwrap();
-    form.draft.dispatch(Command::Redo).unwrap();
+    form.draft.redo().unwrap();
+    form.draft.redo().unwrap();
     assert_eq!(form.graph(), second);
     form.draft
         .dispatch(Command::RenameVariable {
@@ -315,7 +315,70 @@ fn options_are_closed_and_names_unique() {
     reject(&|o| o["status"]["name"] = json!("invoice"));
     reject(&|o| o["values"][0]["left_name"] = json!("second"));
     reject(&|o| o["values"][0]["label"] = json!(" "));
+    // A difference must not read like another state or another value.
+    for state in ["A", "B", "same"] {
+        reject(&|o| o["values"][0]["label"] = json!(state));
+    }
+    reject(&|o| {
+        let mut second = o["values"][0].clone();
+        second["left_name"] = json!("third");
+        second["right_name"] = json!("fourth");
+        o["values"].as_array_mut().unwrap().push(second);
+    });
     reject(&|o| o["values"][0]["right"]["table_id"] = json!("a"));
     reject(&|o| o["pairs"] = json!([]));
     reject(&|o| o["values"] = json!(vec![o["values"][0].clone(); 17]));
+}
+
+#[test]
+fn redo_restores_the_new_local_and_only_the_recorded_comparison() {
+    let mut form = Form::new();
+    let (visit, lease, mut request) = form.stage(["a", "b"]);
+    let target = request.target.clone();
+    request.destination = id("differences");
+    request.declare.push(Variable {
+        id: id("differences"),
+        name: "Differences".into(),
+        scope: Scope::Local,
+        ty: Scalar::DataTable,
+    });
+    let staged = form
+        .columns
+        .stage_compare(&form.draft, &form.session, &visit, &lease, request)
+        .unwrap();
+    form.columns
+        .apply_compare(
+            &mut form.draft,
+            &form.session,
+            &visit,
+            &lease,
+            &target,
+            staged,
+        )
+        .unwrap();
+    let graph = form.graph();
+    let declared = |draft: &WorkflowDraft| {
+        draft
+            .editor()
+            .document()
+            .variables()
+            .iter()
+            .any(|var| var.id == id("differences"))
+    };
+    assert!(declared(&form.draft));
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert!(!declared(&form.draft));
+    form.draft.redo().unwrap();
+    assert!(declared(&form.draft));
+    assert_eq!(form.graph(), graph);
+    form.draft.dispatch(Command::Undo).unwrap();
+    form.draft
+        .dispatch(Command::RenameVariable {
+            workflow: id("flow"),
+            revision: form.slot().revision,
+            variable: id("a"),
+            name: "Invoices".into(),
+        })
+        .unwrap();
+    assert!(!form.draft.can_redo());
 }

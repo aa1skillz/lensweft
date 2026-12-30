@@ -292,17 +292,33 @@ impl From<DraftEditError> for EditError {
     }
 }
 
+/// A table form has already authenticated its live columns. Only history may
+/// replay that exact edit, with no reusable token or public command for it.
+#[derive(Clone, Debug)]
+struct CompareEdit {
+    target: column_identity::authoring_provider::TypedTableTarget,
+    incumbent: Option<crate::Action>,
+    action: crate::Action,
+    declare: Vec<crate::Variable>,
+}
+
+#[derive(Clone, Debug)]
+enum RecordedEdit {
+    Command(Box<Command>),
+    Compare(Box<CompareEdit>),
+}
+
 /// Dispatched edits that Undo can hand to Redo, newest last.
 #[derive(Clone, Debug, Default)]
 struct EditHistory {
-    applied_edits: Vec<(crate::HistoryStateId, Command)>,
+    applied_edits: Vec<(crate::HistoryStateId, RecordedEdit)>,
     redo_edits: Vec<RedoEdit>,
     redo_base: Option<crate::HistoryStateId>,
 }
 
 #[derive(Clone, Debug)]
 struct RedoEdit {
-    command: Command,
+    command: RecordedEdit,
     // Only this replay can reclaim IDs retired by its own Undo.
     reservations: Vec<Id>,
     declarations: std::collections::HashMap<Id, std::sync::Arc<()>>,
@@ -639,10 +655,12 @@ impl WorkflowDraft {
                 .is_some_and(|(edited, _)| *edited == state)
             {
                 let (_, command) = self.history.applied_edits.pop().expect("matched edit");
-                if let Command::DuplicateIfV2 { nodes, .. } | Command::InsertSteps { nodes, .. } =
-                    &command
-                {
-                    self.metadata.forget_copied_node_fields(nodes);
+                if let RecordedEdit::Command(command) = &command {
+                    if let Command::DuplicateIfV2 { nodes, .. }
+                    | Command::InsertSteps { nodes, .. } = command.as_ref()
+                    {
+                        self.metadata.forget_copied_node_fields(nodes);
+                    }
                 }
                 if self.history.redo_base != Some(before) {
                     self.history.redo_edits.clear();
@@ -668,7 +686,9 @@ impl WorkflowDraft {
             self.history.redo_edits.clear();
             self.history.redo_base = None;
             if let Some(command) = replay {
-                self.history.applied_edits.push((after, command));
+                self.history
+                    .applied_edits
+                    .push((after, RecordedEdit::Command(Box::new(command))));
             }
         }
         if self.editor.orientation() != previous {
@@ -711,8 +731,6 @@ impl WorkflowDraft {
         }
         let mut pending = std::mem::take(&mut self.history.redo_edits);
         let edit = pending.pop().expect("available redo");
-        let mut command = edit.command.clone();
-        command.retarget(self.editor.document().revision());
         // Copy after Undo can reserve another ID while replaying an
         // earlier deletion. Reclaim it only for its recorded declaration.
         let mut released = Vec::new();
@@ -721,7 +739,14 @@ impl WorkflowDraft {
                 released.push(id.clone());
             }
         }
-        if let Err(error) = self.dispatch_edit(command, true, EditOrigin::Redo) {
+        let result = match edit.command.clone() {
+            RecordedEdit::Command(mut command) => {
+                command.retarget(self.editor.document().revision());
+                self.dispatch_edit(*command, true, EditOrigin::Redo)
+            }
+            RecordedEdit::Compare(compare) => compare.replay(self),
+        };
+        if let Err(error) = result {
             self.editor.removed_declarations.extend(released);
             pending.push(edit);
             self.history.redo_edits = pending;
