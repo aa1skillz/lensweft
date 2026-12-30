@@ -96,7 +96,12 @@ sys.stdout = sys.stderr
 if sys.implementation.name != "cpython" or sys.version_info < (3, 11) or sys.maxsize <= 2**32:
     sys.exit(2)
 try:
-    reply = execute(json.load(sys.stdin))
+    version, request = json.load(sys.stdin)
+    if (not sys.flags.isolated or not sys.flags.no_site or "site" in sys.modules
+            or (version is not None and version != list(sys.version_info[:3]))):
+        reply = {"Err": "CannotStart"}
+    else:
+        reply = execute(request)
     payload = json.dumps(reply, ensure_ascii=False, allow_nan=False,
                          separators=(",", ":")).encode("utf-8")
 except MemoryError:

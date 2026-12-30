@@ -11,21 +11,34 @@ pub struct Uncertain;
 
 pub struct Runner {
     program: PathBuf,
+    version: Option<[u8; 3]>,
 }
 
 impl Runner {
     pub fn new(program: PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            version: None,
+        }
+    }
+
+    /// The trusted host pins the executable. The worker must also match
+    /// this CPython release before it compiles or executes the user's code.
+    pub fn for_version(program: PathBuf, version: [u8; 3]) -> Self {
+        Self {
+            program,
+            version: Some(version),
+        }
     }
 
     /// Call off the UI thread. All logs and error fields are untrusted local data. Never send them to telemetry.
     pub fn run(&self, script: &Script, stop: impl Fn() -> bool) -> Result<Report, Uncertain> {
         #[cfg(any(windows, test))]
         if self.program.is_absolute() {
-            return host::run(&self.program, script, stop);
+            return host::run(&self.program, self.version, script, stop);
         }
         #[cfg(not(any(windows, test)))]
-        let _ = (&self.program, script, stop);
+        let _ = (&self.program, self.version, script, stop);
         Ok(Report {
             logs: vec![],
             logs_cut: false,
@@ -192,10 +205,10 @@ mod host {
         }
     }
 
-    fn request(script: &Script) -> Result<Vec<u8>, Problem> {
+    fn request(script: &Script, version: Option<[u8; 3]>) -> Result<Vec<u8>, Problem> {
         crate::runner::check(script)?;
         let mut bytes = Limited(vec![]);
-        serde_json::to_writer(&mut bytes, script).map_err(|_| Problem::TooMuchData)?;
+        serde_json::to_writer(&mut bytes, &(version, script)).map_err(|_| Problem::TooMuchData)?;
         if !distinct(script.inputs.iter().map(|x| &x.0))
             || !distinct(script.results.iter().map(|x| &x.0))
         {
@@ -281,7 +294,8 @@ mod host {
                     p
                 }
                 Problem::WrongKind(n) | Problem::MissingResult(n) if declared(n) => p,
-                Problem::NoResults
+                Problem::CannotStart
+                | Problem::NoResults
                 | Problem::MemoryLimit
                 | Problem::HalfCharacter
                 | Problem::TooMuchData => p,
@@ -528,6 +542,7 @@ mod host {
 
     pub(super) fn run(
         path: &Path,
+        version: Option<[u8; 3]>,
         script: &Script,
         stop: impl Fn() -> bool,
     ) -> Result<Report, Uncertain> {
@@ -546,7 +561,7 @@ mod host {
             report.outcome = Err(Problem::TimeLimit);
             return Ok(report);
         }
-        let bytes = match request(script) {
+        let bytes = match request(script, version) {
             Ok(b) => b,
             Err(e) => {
                 report.outcome = Err(e);
@@ -813,6 +828,15 @@ mod tests {
             run(&script("output['PrivateValue'] = 1")).outcome,
             Err(Problem::NoResults)
         );
+    }
+
+    #[test]
+    fn wrong_release_refuses_before_the_step() {
+        let r = Runner::for_version("/usr/bin/python3".into(), [3, 11, 255])
+            .run(&script("print('ran')"), || false)
+            .unwrap();
+        assert_eq!(r.outcome, Err(Problem::CannotStart));
+        assert!(r.logs.is_empty());
     }
 
     #[test]
