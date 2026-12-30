@@ -394,6 +394,58 @@ fn selected_windows_image_runs_the_confirmed_workflow_under_the_job() {
     assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn selection_and_confirmed_launch_both_refuse_virtual_environments() {
+    use std::fs;
+    let source = std::path::PathBuf::from(std::env::var_os("LENSWEFT_TEST_PYTHON").unwrap());
+    let version = release(&source);
+    let install = source.parent().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let root = std::path::Path::new(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let scripts = root.join("Scripts");
+    fs::create_dir(&scripts).unwrap();
+    let path = scripts.join("python.exe");
+    // A renamed non-interpreter must fail even under the expected name.
+    fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    let select = || PinnedPython::select(path.clone(), version, &|| false);
+    assert!(matches!(select(), Err(PythonFailure::Refused)));
+    fs::copy(&source, &path).unwrap();
+    for entry in fs::read_dir(install).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("python") && name.ends_with(".dll") {
+            fs::copy(entry.path(), scripts.join(entry.file_name())).unwrap();
+        }
+    }
+
+    for folder in [root, &scripts] {
+        let host = select().unwrap();
+        let bytes = self::source(inside_try(python()));
+        let mut list = needs(&bytes);
+        list[0].interpreter = host.interpreter().clone();
+        let consent = ConfirmedPython::after_consent(run_key(&bytes), list);
+        let cfg = folder.join("pyvenv.cfg");
+        fs::write(&cfg, format!("home = {}\r\n", install.display())).unwrap();
+        assert!(matches!(select(), Err(PythonFailure::VirtualEnvironment)));
+        let done = request(&bytes, |r| {
+            run_with_python(r, Host::default(), consent, &host, &|_| {})
+        });
+        assert_eq!(done.failure, Some(PythonFailure::Refused));
+        assert_eq!(done.report.terminal, Terminal::Failed(Failure::NoScripts));
+        assert!(done.report.caught.is_empty() && done.report.outputs.is_empty());
+        let logs = done
+            .report
+            .log
+            .entries
+            .iter()
+            .map(|entry| entry.text.as_str());
+        assert!(logs.eq([VIRTUAL_ENV_EN, VIRTUAL_ENV_VI]));
+        fs::remove_file(cfg).unwrap();
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_protocol_fixture_runs_the_selected_code_and_returns_a_typed_value() {

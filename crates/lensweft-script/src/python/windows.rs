@@ -1,8 +1,7 @@
-//! Create the interpreter inside the Job. Even Python startup hooks and venv
-//! launchers run under the same limits. Only the three pipe ends are inherited.
+//! Create the base interpreter inside the Job. Only the three pipe ends are inherited.
 use super::{
     host::{LaunchWindow, POLL, WORKER},
-    Uncertain,
+    Runner, StartupError, Uncertain,
 };
 use crate::Problem;
 use std::{
@@ -25,6 +24,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ID_INFO,
+    },
     System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
@@ -107,7 +109,7 @@ pub(super) fn cancel(t: &thread::JoinHandle<()>) {
     }
 }
 
-pub(super) fn allowed(path: &Path) -> bool {
+fn allowed(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     let mut parts = path.components();
     matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
@@ -120,8 +122,103 @@ pub(super) fn allowed(path: &Path) -> bool {
             .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"))
 }
 
+/// Require a direct x64 CPython executable. The Windows Python launcher and
+/// venv redirectors do not import Py_Main, even when renamed to python.exe.
+/// This identifies the layout of a trusted install, not its authenticity.
+pub fn check_base(path: &Path) -> Result<(), StartupError> {
+    use object::{read::pe::PeFile64, Architecture, Object};
+    use std::{fs, io::Read, os::windows::fs::MetadataExt};
+    use StartupError::Unverified;
+
+    if !allowed(path) {
+        return Err(Unverified);
+    }
+    // Store execution aliases are reparse points. Do not follow one to
+    // inspect the image or its configuration.
+    let plain = |p: &Path| {
+        fs::symlink_metadata(p)
+            .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    };
+    if !path.ancestors().all(plain) {
+        return Err(Unverified);
+    }
+    super::check_site(path)?;
+    const MAX_IMAGE: usize = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|_| Unverified)?
+        .take(MAX_IMAGE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Unverified)?;
+    if bytes.len() > MAX_IMAGE {
+        return Err(Unverified);
+    }
+    let image = PeFile64::parse(bytes.as_slice()).map_err(|_| Unverified)?;
+    if image.architecture() != Architecture::X86_64 {
+        return Err(Unverified);
+    }
+    for entry in image.imports().map_err(|_| Unverified)? {
+        let entry = entry.map_err(|_| Unverified)?;
+        if entry.name().into_name() == Some(b"Py_Main".as_slice()) {
+            let library = std::str::from_utf8(entry.library()).map_err(|_| Unverified)?;
+            let name = library.to_ascii_lowercase();
+            if name.starts_with("python3")
+                && name.ends_with(".dll")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+                && plain(&path.with_file_name(library))
+            {
+                return Ok(());
+            }
+        }
+    }
+    Err(Unverified)
+}
+
+// The runtime holds a deny-write/delete handle and guards every ancestor.
+// Check the suspended process's actual name and reopen that pinned path
+// for its volume and file ID before handing the pipes to the writer.
+fn verify_image(root: &OwnedHandle, path: &Path, expected: [u8; 24]) -> io::Result<()> {
+    let mut name = vec![0u16; 32768];
+    let mut len = name.len() as u32;
+    // SAFETY: root is live and len is the writable capacity in UTF-16 units.
+    unsafe {
+        check(QueryFullProcessImageNameW(
+            root.as_raw_handle(),
+            0,
+            name.as_mut_ptr(),
+            &mut len,
+        ))?;
+    }
+    if !path
+        .as_os_str()
+        .encode_wide()
+        .eq(name.into_iter().take(len as usize))
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let file = File::open(path)?;
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the open file and FileIdInfo output buffer live through the call.
+    unsafe {
+        check(GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        ))?;
+    }
+    if expected[..8] != info.VolumeSerialNumber.to_le_bytes()
+        || expected[8..] != info.FileId.Identifier
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 enum StartFailure {
-    Site(&'static str),
+    Installation(StartupError),
     Refused,
     Unverified,
 }
@@ -184,13 +281,15 @@ fn prepare() -> io::Result<(Arc<OwnedHandle>, [File; 3], [File; 3])> {
 
 impl Process {
     pub(super) fn launch(
-        path: &Path,
+        runner: &Runner,
         deadline: Instant,
         stop: &impl Fn() -> bool,
         diagnostics: &mut Vec<String>,
     ) -> Result<Result<Started, Problem>, Uncertain> {
         // Even a drive-letter path can block in a filesystem filter. Bound
         // outstanding starts and never give the launcher authority to resume.
+        let path = &runner.program;
+        let pinned = runner.pinned;
         static STARTING: AtomicBool = AtomicBool::new(false);
         if !allowed(path) {
             return Ok(Err(Problem::CannotStart));
@@ -219,7 +318,7 @@ impl Process {
             return Ok(Err(Problem::TimeLimit));
         }
         let Ok(task) = thread::Builder::new().spawn(move || {
-            let result = Self::start(&path, worker_job, pipes, &worker_window);
+            let result = Self::start(&path, pinned, worker_job, pipes, &worker_window);
             let _ = tx.send(result);
         }) else {
             return Ok(Err(Problem::CannotStart));
@@ -239,12 +338,22 @@ impl Process {
                     task.join().map_err(|_| Uncertain)?;
                     return match rx.try_recv() {
                         Ok(Ok(process)) => Ok(Ok((process, input, output, logs))),
-                        Ok(Err(StartFailure::Site(reason))) => {
-                            // Refused before either suspended process existed.
-                            diagnostics.push(reason.into());
-                            Ok(Err(Problem::CannotStart))
-                        }
-                        Ok(Err(StartFailure::Refused)) => {
+                        Ok(Err(
+                            reason @ (StartFailure::Installation(_) | StartFailure::Refused),
+                        )) => {
+                            // A configuration change can also be detected while
+                            // the verified child is still suspended.
+                            if let StartFailure::Installation(error) = reason {
+                                match error {
+                                    StartupError::VirtualEnvironment => {
+                                        diagnostics.push(super::VIRTUAL_ENV_EN.into());
+                                        diagnostics.push(super::VIRTUAL_ENV_VI.into());
+                                    }
+                                    StartupError::Unverified => diagnostics.push(
+                                        "Cannot verify the base Python installation. Check python.exe and its ._pth files.".into()
+                                    ),
+                                }
+                            }
                             super::host::supervise(
                                 Instant::now() + Duration::from_secs(2),
                                 || {
@@ -286,6 +395,7 @@ impl Process {
 
     fn start(
         path: &Path,
+        pinned: Option<[u8; 24]>,
         job: Arc<OwnedHandle>,
         ends: [File; 3],
         window: &LaunchWindow,
@@ -299,7 +409,7 @@ impl Process {
         {
             return Err(StartFailure::Refused);
         }
-        super::check_site(path).map_err(StartFailure::Site)?;
+        check_base(path).map_err(StartFailure::Installation)?;
         let mut cmd = vec![34];
         cmd.extend_from_slice(&exe);
         exe.push(0);
@@ -383,6 +493,12 @@ impl Process {
             }
             check(TerminateProcess(parent.as_raw_handle(), 0))?;
         }
+        if let Some(expected) = pinned {
+            verify_image(&root, path, expected)?;
+        }
+        // Process creation may have taken time. Before allowing any input
+        // or resume, recheck configuration on this bounded thread.
+        super::check_site(path).map_err(StartFailure::Installation)?;
         Ok(Self { root, primary, job })
     }
 
@@ -574,6 +690,7 @@ mod tests {
             r"C:\dir:stream\python.exe",
             r"C:\..\python.exe",
             "python.exe",
+            r"C:\Python\py.exe",
         ] {
             assert!(!allowed(Path::new(p)));
         }

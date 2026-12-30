@@ -17,6 +17,8 @@ pub struct Uncertain;
 pub struct Runner {
     program: PathBuf,
     version: Option<[u8; 3]>,
+    #[cfg(windows)]
+    pinned: Option<[u8; 24]>,
 }
 
 impl Runner {
@@ -24,6 +26,8 @@ impl Runner {
         Self {
             program,
             version: None,
+            #[cfg(windows)]
+            pinned: None,
         }
     }
 
@@ -31,16 +35,23 @@ impl Runner {
     /// this CPython release before it compiles or executes the user's code.
     pub fn for_version(program: PathBuf, version: [u8; 3]) -> Self {
         Self {
-            program,
             version: Some(version),
+            ..Self::new(program)
         }
+    }
+
+    /// The host holds the file and ancestor handles for the entire run.
+    #[cfg(windows)]
+    pub fn with_file_id(mut self, id: [u8; 24]) -> Self {
+        self.pinned = Some(id);
+        self
     }
 
     /// Call off the UI thread. All logs and error fields are untrusted local data. Never send them to telemetry.
     pub fn run(&self, script: &Script, stop: impl Fn() -> bool) -> Result<Report, Uncertain> {
         #[cfg(any(windows, test))]
         if self.program.is_absolute() {
-            return host::run(&self.program, self.version, script, stop);
+            return host::run(self, script, stop);
         }
         #[cfg(not(any(windows, test)))]
         let _ = (&self.program, self.version, script, stop);
@@ -52,22 +63,29 @@ impl Runner {
     }
 }
 
-/// Windows CPython can override -S before the worker runs. This checks the
-/// trusted installation at selection and again on the bounded launcher thread.
-#[cfg(any(windows, test))]
-pub fn check_site(path: &std::path::Path) -> Result<(), &'static str> {
-    site_disabled(path).then_some(()).ok_or(
-        "Cannot verify that Python site startup is disabled. Check import site in ._pth files, including the base interpreter.",
-    )
+pub const VIRTUAL_ENV_EN: &str =
+    "This Python belongs to a virtual environment. Choose the Python it was made from.";
+pub const VIRTUAL_ENV_VI: &str =
+    "Python này thuộc một môi trường ảo. Hãy chọn bản Python đã dùng để tạo môi trường đó.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartupError {
+    VirtualEnvironment,
+    Unverified,
 }
 
+/// Check at selection and again on the bounded launcher thread. Never try to
+/// predict which executable a redirector will choose by parsing its config.
 #[cfg(any(windows, test))]
-fn site_disabled(path: &std::path::Path) -> bool {
+fn check_site(path: &std::path::Path) -> Result<(), StartupError> {
     use std::{
         fs,
         io::{self, Read},
         path::Path,
     };
+    #[cfg(windows)]
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use StartupError::{Unverified, VirtualEnvironment};
 
     fn config(path: &Path) -> io::Result<String> {
         let mut text = String::new();
@@ -106,55 +124,29 @@ fn site_disabled(path: &std::path::Path) -> bool {
         Ok(())
     }
 
-    fn visit(exe: &Path, depth: usize) -> io::Result<()> {
-        if depth > 4 || !exe.is_absolute() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let dir = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        inspect(dir)?;
-        let real = fs::canonicalize(exe)?;
-        let resolved = real.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        if resolved != dir {
-            inspect(resolved)?;
-        }
-        // PC/venvlauncher.c checks beside the launcher first, getpath.py
-        // checks its parent first. Cover both and follow the base image.
-        for folder in [Some(dir), dir.parent()].into_iter().flatten() {
-            let text = match config(&folder.join("pyvenv.cfg")) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                other => other?,
-            };
-            // PC/venvlauncher.c reads at most 8191 bytes. Reject truncated
-            // or ambiguous configurations rather than guessing the base.
-            if text.len() >= 8192 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let mut home = None;
-            for line in text.lines() {
-                if let Some((_, value)) = line
-                    .split_once('=')
-                    .filter(|(key, _)| key.trim().eq_ignore_ascii_case("home"))
-                {
-                    if home.is_some() {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
-                    home = Some(Path::new(value.trim()));
-                }
-            }
-            let base = home.ok_or(io::ErrorKind::InvalidData)?.join("python.exe");
+    let dir = path
+        .parent()
+        .filter(|_| path.is_absolute())
+        .ok_or(Unverified)?;
+    for folder in [Some(dir), dir.parent()].into_iter().flatten() {
+        // Let the filesystem compare names. Even an empty file, directory
+        // or dangling link at this name disqualifies the installation.
+        match fs::symlink_metadata(folder.join("pyvenv.cfg")) {
+            Ok(_) => return Err(VirtualEnvironment),
             #[cfg(windows)]
-            if !windows::allowed(&base) {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            visit(&base, depth + 1)?;
+            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => continue,
+            #[cfg(not(windows))]
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(Unverified),
         }
-        Ok(())
     }
-    visit(path, 0).is_ok()
+    inspect(dir).map_err(|_| Unverified)
 }
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::check_base;
 
 #[cfg(any(windows, test))]
 mod host {
@@ -163,7 +155,6 @@ mod host {
     use std::{
         collections::HashSet,
         io::{self, Read, Write},
-        path::Path,
         sync::{
             atomic::{AtomicBool, AtomicUsize, Ordering},
             mpsc, Arc, Mutex,
@@ -377,15 +368,17 @@ mod host {
         if serde_json::to_vec(&answer).map_err(|_| Problem::Broken)? != bytes {
             return Err(Problem::Broken);
         }
-        let values = answer.map_err(|p| {
+        let values = answer.map_err(|mut p| {
+            // Even a direct wire reply may invent a position within the
+            // source. Treat it only as a hint, never as evidence of execution.
+            if let Problem::Syntax { line, .. } | Problem::Threw { line, .. } = &mut p {
+                let code = script.code.replace("\r\n", "\n").replace('\r', "\n");
+                *line = line.filter(|n| (1..=code.lines().count()).contains(&(*n as usize)));
+            }
             let declared = |n: &str| script.results.iter().any(|(name, _)| name == n);
             match &p {
-                Problem::Syntax { message, line }
-                    if message == "SyntaxError" && *line != Some(0) =>
-                {
-                    p
-                }
-                Problem::Threw { message, line }
+                Problem::Syntax { message, .. } if message == "SyntaxError" => p,
+                Problem::Threw { message, .. }
                     if matches!(
                         message.as_str(),
                         "Exception"
@@ -395,7 +388,7 @@ mod host {
                             | "IndexError"
                             | "NameError"
                             | "ZeroDivisionError"
-                    ) && *line != Some(0) =>
+                    ) =>
                 {
                     p
                 }
@@ -646,9 +639,63 @@ mod host {
         }
     }
 
+    fn after_drain(
+        stop: impl Fn() -> bool,
+        expired: impl Fn() -> bool,
+        validate: impl FnOnce() -> Result<Vec<Data>, Problem>,
+    ) -> Result<Vec<Data>, Problem> {
+        if stop() {
+            return Err(Problem::Stopped);
+        }
+        if expired() {
+            return Err(Problem::Broken);
+        }
+        let result = validate();
+        if stop() {
+            return Err(Problem::Stopped);
+        }
+        if expired() {
+            return Err(Problem::Broken);
+        }
+        result
+    }
+
+    #[test]
+    fn deadline_after_drain_skips_reply_validation() {
+        assert_eq!(
+            after_drain(|| false, || true, || panic!("already expired")),
+            Err(Problem::Broken)
+        );
+    }
+
+    #[test]
+    fn deadline_during_validation_discards_success_and_error() {
+        use std::cell::Cell;
+        for wire in [br#"{"Ok":[]}"#.as_slice(), br#"{"Err":"NoResults"}"#] {
+            let script = Script {
+                code: "pass".into(),
+                time: MAX_TIME,
+                inputs: vec![],
+                results: vec![],
+            };
+            let expired = Cell::new(false);
+            let result = after_drain(
+                || false,
+                || expired.get(),
+                || {
+                    let checked = reply(&script, wire);
+                    assert!(matches!(checked, Ok(_) | Err(Problem::NoResults)));
+                    expired.set(true);
+                    checked
+                },
+            );
+            assert!(expired.get());
+            assert_eq!(result, Err(Problem::Broken));
+        }
+    }
+
     pub(super) fn run(
-        path: &Path,
-        version: Option<[u8; 3]>,
+        runner: &Runner,
         script: &Script,
         stop: impl Fn() -> bool,
     ) -> Result<Report, Uncertain> {
@@ -667,7 +714,7 @@ mod host {
             report.outcome = Err(Problem::TimeLimit);
             return Ok(report);
         }
-        let bytes = match request(script, version) {
+        let bytes = match request(script, runner.version) {
             Ok(b) => b,
             Err(e) => {
                 report.outcome = Err(e);
@@ -683,9 +730,9 @@ mod host {
             return Ok(report);
         }
         #[cfg(windows)]
-        let started = Process::launch(path, deadline, &stop, &mut report.logs)?;
+        let started = Process::launch(runner, deadline, &stop, &mut report.logs)?;
         #[cfg(not(windows))]
-        let started = Process::start(path).map_err(|_| Problem::CannotStart);
+        let started = Process::start(&runner.program).map_err(|_| Problem::CannotStart);
         let (mut process, input, output, logs) = match started {
             Ok(p) => p,
             Err(e) => {
@@ -783,17 +830,11 @@ mod host {
             if failed || !written || !logged {
                 return Err(Problem::Broken);
             }
-            if stop() {
-                return Err(Problem::Stopped);
-            }
-            let result = reply(script, &answer.ok_or(Problem::Broken)?);
-            if stop() {
-                return Err(Problem::Stopped);
-            }
-            if Instant::now() >= deadline {
-                return Err(Problem::Broken);
-            }
-            result
+            after_drain(
+                &stop,
+                || Instant::now() >= deadline,
+                || reply(script, &answer.ok_or(Problem::Broken)?),
+            )
         });
         Ok(report)
     }
@@ -804,7 +845,7 @@ mod host {
     #[cfg(all(test, not(windows)))]
     impl Process {
         fn start(
-            path: &Path,
+            path: &std::path::Path,
         ) -> io::Result<(
             Self,
             std::process::ChildStdin,
@@ -998,6 +1039,23 @@ mod tests {
     }
 
     #[test]
+    fn out_of_range_line_in_wire_reply_is_omitted() {
+        let s = script(
+            r#"import os
+os.write(1,b'{"Err":{"Syntax":{"message":"SyntaxError","line":4}}}')
+os._exit(0)
+"#,
+        );
+        assert_eq!(
+            run(&s).outcome,
+            Err(Problem::Syntax {
+                message: "SyntaxError".into(),
+                line: None
+            })
+        );
+    }
+
+    #[test]
     fn wire_and_exit_are_both_required() {
         for (wire, status) in [
             (r#"{"Ok":[]}"#, 0),
@@ -1141,6 +1199,21 @@ os.write(2,b'\r\nsecond\n')"#,
     }
 
     #[test]
+    fn traceback_line_must_belong_to_the_source() {
+        let mut s = script("import sys, types\nf = sys._getframe()\ntb = types.TracebackType(None, f, f.f_lasti, input['number'])\nraise ValueError().with_traceback(tb)");
+        for number in [123456, 5, 0, -2] {
+            s.inputs = vec![("number".into(), Data::Whole(number))];
+            assert_eq!(
+                run(&s).outcome,
+                Err(Problem::Threw {
+                    message: "ValueError".into(),
+                    line: None
+                })
+            );
+        }
+    }
+
+    #[test]
     fn raised_syntax_error_uses_the_step_frame() {
         let mut s = script("e = SyntaxError()\ne.lineno = input['secret']\nraise e");
         s.inputs.push(("secret".into(), Data::Whole(123456)));
@@ -1155,9 +1228,8 @@ os.write(2,b'\r\nsecond\n')"#,
 }
 
 #[test]
-fn site_configuration_is_checked_again_for_the_base_and_launcher() {
+fn site_configuration_refuses_any_virtual_environment() {
     let root = std::env::temp_dir().join(format!("lw-site-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
     let scripts = root.join("env/Scripts");
     let base = root.join("base");
     std::fs::create_dir_all(&scripts).unwrap();
@@ -1165,20 +1237,28 @@ fn site_configuration_is_checked_again_for_the_base_and_launcher() {
     let exe = scripts.join("python.exe");
     std::fs::write(&exe, []).unwrap();
     std::fs::write(base.join("python.exe"), []).unwrap();
-    std::fs::write(
-        root.join("env/pyvenv.cfg"),
-        format!("home = {}\r\n", base.display()),
-    )
-    .unwrap();
-    for dir in [&scripts, &base] {
-        for name in ["python._pth", "python312._pth", "python314t._pth"] {
-            let path = dir.join(name);
-            std::fs::write(&path, "python312.zip\r\n.\r\n#import site\r\n").unwrap();
-            assert!(site_disabled(&exe));
-            std::fs::write(&path, "  import site # local\r\n").unwrap();
-            assert!(!site_disabled(&exe), "{name}");
-            std::fs::remove_file(path).unwrap();
+    for name in ["python._pth", "python312._pth", "python314t._pth"] {
+        let path = scripts.join(name);
+        std::fs::write(&path, "python312.zip\r\n.\r\n#import site\r\n").unwrap();
+        assert!(check_site(&exe).is_ok());
+        std::fs::write(&path, "  import site # local\r\n").unwrap();
+        assert!(check_site(&exe).is_err(), "{name}");
+        std::fs::remove_file(path).unwrap();
+    }
+    for dir in [&scripts, scripts.parent().unwrap()] {
+        let cfg = dir.join("pyvenv.cfg");
+        for content in [
+            format!("home = {}\r\n", base.display()),
+            format!("# home = other\r\nhome = {}\r\n", base.display()),
+            String::new(),
+        ] {
+            std::fs::write(&cfg, content).unwrap();
+            assert_eq!(check_site(&exe), Err(StartupError::VirtualEnvironment));
         }
+        std::fs::remove_file(&cfg).unwrap();
+        std::fs::create_dir(&cfg).unwrap();
+        assert_eq!(check_site(&exe), Err(StartupError::VirtualEnvironment));
+        std::fs::remove_dir(&cfg).unwrap();
     }
     std::fs::remove_dir_all(root).unwrap();
 }

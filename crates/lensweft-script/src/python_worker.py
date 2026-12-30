@@ -51,6 +51,15 @@ def pack(kind, value):
     return value
 
 
+def source_line(code, line):
+    # Tracebacks can invent an in-range line. It is a hint only. Use the
+    # physical lines Python recognizes, including CRLF and bare CR.
+    lf, cr = chr(10), chr(13)
+    source = code.replace(cr + lf, lf).replace(cr, lf)
+    count = source.count(lf) + int(bool(source) and not source.endswith(lf))
+    return line if type(line) is int and 1 <= line <= count else None
+
+
 def execute(request):
     scope = {"__name__": "__main__", "__file__": "step.py",
              "input": {k: unpack(v) for k, v in request["inputs"]}, "output": {}}
@@ -59,7 +68,8 @@ def execute(request):
     except MemoryError:
         return {"Err": "MemoryLimit"}
     except SyntaxError as error:
-        return {"Err": {"Syntax": {"message": "SyntaxError", "line": error.lineno}}}
+        line = source_line(request["code"], error.lineno)
+        return {"Err": {"Syntax": {"message": "SyntaxError", "line": line}}}
     try:
         exec(source, scope)
     except MemoryError:
@@ -74,6 +84,7 @@ def execute(request):
         # Custom exception names and computed result keys may contain input data.
         known = (ValueError, TypeError, KeyError, IndexError, NameError, ZeroDivisionError)
         name = next((t.__name__ for t in known if type(error) is t), "Exception")
+        line = source_line(request["code"], line)
         return {"Err": {"Threw": {"message": name, "line": line}}}
     values = scope.get("output")
     if type(values) is not dict:

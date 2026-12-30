@@ -161,6 +161,8 @@ impl ConfirmedPython {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum PythonFailure {
     Refused,
+    /// Selection found pyvenv.cfg. Show VIRTUAL_ENV_EN or VIRTUAL_ENV_VI.
+    VirtualEnvironment,
     /// The process tree could not be verified or no valid reply was received.
     /// Reconcile the effects independently before deciding what to do next.
     Uncertain,
@@ -319,7 +321,7 @@ impl Session<'_> {
     fn fail(&self, reason: PythonFailure) -> Result<Report, Failure> {
         self.failure.set(Some(reason));
         Err(match reason {
-            PythonFailure::Refused => Failure::NoScripts,
+            PythonFailure::Refused | PythonFailure::VirtualEnvironment => Failure::NoScripts,
             PythonFailure::Uncertain => Failure::Script,
         })
     }
@@ -396,7 +398,10 @@ impl PinnedPython {
         if !interpreter.valid() || stopped() {
             return Err(denied);
         }
-        script::python::check_site(&interpreter.path).map_err(|_| denied)?;
+        script::python::check_base(&interpreter.path).map_err(|error| match error {
+            script::python::StartupError::VirtualEnvironment => PythonFailure::VirtualEnvironment,
+            script::python::StartupError::Unverified => denied,
+        })?;
         check().map_err(|_| denied)?;
         Ok(Self {
             interpreter,
@@ -422,6 +427,7 @@ impl PythonHost for PinnedPython {
             return Err(PythonFailure::Refused);
         }
         lensweft_script::python::Runner::for_version(expected.path.clone(), expected.version)
+            .with_file_id(expected.file_id)
             .run(request.script, stopped)
             .map_err(|_| PythonFailure::Uncertain)
     }

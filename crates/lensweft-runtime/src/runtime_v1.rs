@@ -13,6 +13,7 @@ mod join_text;
 mod list_text;
 mod preview;
 mod python;
+pub use lensweft_script::python::{VIRTUAL_ENV_EN, VIRTUAL_ENV_VI};
 #[cfg(windows)]
 pub use python::PinnedPython;
 pub use python::{

@@ -85,11 +85,31 @@ mod windows {
         fs::write(&pth, "import site\r\n").unwrap();
         let refused = runner.run(&step, || false).unwrap();
         assert_eq!(refused.outcome, Err(Problem::CannotStart));
+        assert!(refused.logs[0].contains("._pth"));
+        fs::remove_file(pth).unwrap();
+        let cfg = root.join("PyVeNv.CfG");
+        fs::write(&cfg, format!("home = {}\r\n", install.display())).unwrap();
+        let refused = runner.run(&step, || false).unwrap();
+        assert_eq!(refused.outcome, Err(Problem::CannotStart));
         assert_eq!(
             refused.logs,
-            [lensweft_script::python::check_site(&exe).unwrap_err()]
+            [
+                lensweft_script::python::VIRTUAL_ENV_EN,
+                lensweft_script::python::VIRTUAL_ENV_VI,
+            ]
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wrong_file_id_is_refused_while_suspended() {
+        let source = std::env::var_os("LENSWEFT_TEST_PYTHON").unwrap();
+        let refused = Runner::new(source.into())
+            .with_file_id([0; 24])
+            .run(&script("print('ran')"), || false)
+            .unwrap();
+        assert_eq!(refused.outcome, Err(Problem::CannotStart));
+        assert!(refused.logs.is_empty());
     }
 
     #[test]

@@ -3799,6 +3799,7 @@ dependencies = [
 name = "lensweft-script"
 version = "0.1.0"
 dependencies = [
+ "object",
  "rquickjs",
  "serde",
  "serde_json",
