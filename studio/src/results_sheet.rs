@@ -97,3 +97,171 @@ mod tests {
         assert_eq!(most(640.), 460.);
     }
 }
+
+impl Studio {
+    /// Give the reader the workspace while retaining the exact Results view
+    /// underneath, including its selected item, scroll handles and focus.
+    pub(super) fn results_table_screen(
+        &self,
+        shell: &adaptive::Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let results = self.results.as_ref()?;
+        let table = results.table_view.as_ref()?;
+        let locale = self.locale;
+        let dimensions = table.view.read(cx).dimensions();
+        let part = ui::parts::Parts::new(theme, ui::parts::Density::Compact);
+        let close = table_view::toolbar_button(
+            part,
+            "result-close-full-view",
+            locale.label(Msg::Close),
+            Icon::Close,
+            Some("Esc"),
+            theme,
+        )
+        .track_focus(&table.close);
+        let view = table.view.clone();
+        let focus_view = view.clone();
+        let save = results
+            .open_table()
+            .map(|_| self.result_csv_button(results, theme, cx));
+        let save_focus = results.open_table().map(|_| results.export_focus());
+        let close_focus = table.close.clone();
+        let feedback = results.open_table().and_then(|at| {
+            self.result_export
+                .feedback_for((results.run_identity(), at))
+        });
+        Some(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(theme.workspace))
+                .text_color(rgb(theme.ink))
+                .font(crate::style::interface_font())
+                .text_size(px(metrics::BODY))
+                .line_height(px(metrics::BODY_LINE))
+                .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
+                    let key = &event.keystroke;
+                    if key.modifiers == gpui::Modifiers::default() && key.key == "escape" {
+                        s.close_results_table(w, cx);
+                    } else if key.modifiers.control
+                        && !key.modifiers.alt
+                        && !key.modifiers.shift
+                        && !key.modifiers.platform
+                        && key.key == "f"
+                    {
+                        focus_view.update(cx, |view, cx| view.open_find(w, cx));
+                    } else if key.key == "tab"
+                        && !key.modifiers.control
+                        && !key.modifiers.alt
+                        && !key.modifiers.platform
+                    {
+                        let stops: Vec<_> = save_focus
+                            .iter()
+                            .cloned()
+                            .chain([close_focus.clone()])
+                            .chain(focus_view.read(cx).tab_stops(cx))
+                            .collect();
+                        let next =
+                            stops
+                                .iter()
+                                .position(|focus| focus.is_focused(w))
+                                .map_or(0, |at| {
+                                    (at + if key.modifiers.shift {
+                                        stops.len() - 1
+                                    } else {
+                                        1
+                                    }) % stops.len()
+                                });
+                        w.focus(&stops[next], cx);
+                    } else {
+                        return;
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(self.shell_bar(shell, theme, cx))
+                        .child(
+                            div()
+                                .id("table-view-bar-cover")
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                    w.prevent_default();
+                                    cx.stop_propagation();
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("result-full-table")
+                        .debug_selector(|| "result-full-table".into())
+                        .role(Role::Dialog)
+                        .aria_label(format!("{} · {dimensions}", table.title))
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_3()
+                                .px_3()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(rgb(theme.border))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .id("result-full-table-title")
+                                                .role(Role::Heading)
+                                                .aria_label(table.title.clone())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(metrics::TITLE))
+                                                .line_height(px(metrics::TITLE_LINE))
+                                                .truncate()
+                                                .child(table.title.clone()),
+                                        )
+                                        .child(part.caption(dimensions))
+                                        .children(
+                                            table.detail.clone().map(|detail| part.caption(detail)),
+                                        ),
+                                )
+                                .children(save)
+                                .child(in_memory_run::pressed(
+                                    close,
+                                    cx,
+                                    Self::close_results_table,
+                                )),
+                        )
+                        .children(feedback.map(|(words, error)| {
+                            div()
+                                .id("run-export-status")
+                                .debug_selector(|| "run-export-status".into())
+                                .role(Role::Status)
+                                .aria_label(words.clone())
+                                .truncate()
+                                .px_3()
+                                .text_color(rgb(if error { theme.danger } else { theme.muted }))
+                                .child(words)
+                        }))
+                        .child(div().flex_1().min_h_0().child(view)),
+                )
+                .into_any_element(),
+        )
+    }
+}
