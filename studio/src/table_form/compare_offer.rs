@@ -1,7 +1,7 @@
 //! Suggestions are local to the draft. Resolve names again against the live
 //! two-table lease before creating any PairRow.
 use super::*;
-use matching::{Advice, Choice};
+use matching::{Advice, Choice, value_rule_words};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Edit {
@@ -193,7 +193,26 @@ impl Studio {
             .child(label("match-summary", line))
             .children(advice.info.as_ref().map(|info| label("match-info", info)));
         let mut actions = div().flex().flex_wrap().items_center().gap_1();
-        for edit in join.offers(compare) {
+        let offers = join.offers(compare);
+        if offers.contains(&Edit::Values) {
+            let rules = advice
+                .values
+                .iter()
+                .filter_map(|([left, right], rule)| {
+                    let how = value_rule_words(*rule, locale)?;
+                    let name = if left == right {
+                        run_results::readable(left)
+                    } else {
+                        run_results::readable(&format!("{left} = {right}"))
+                    };
+                    Some(format!("{name}, {how}"))
+                })
+                .collect::<Vec<_>>();
+            if !rules.is_empty() {
+                group = group.child(label("match-value-rules", &rules.join("\n")));
+            }
+        }
+        for edit in offers {
             let advice = advice.clone();
             let n = advice.values.len();
             let words = match edit {

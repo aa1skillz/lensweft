@@ -7,7 +7,7 @@ use super::{
 };
 use crate::runtime_v1::KeyCells;
 use lensweft_editor::workflow::{
-    typed_join::{JoinCompare, MAX_JOIN_PAIRS},
+    typed_join::{JoinCompare, MAX_COMPARE_VALUES, MAX_JOIN_PAIRS},
     typed_table::{CellCompare, DatePattern, ExactNumber, NumberFormat, Separator, DATE_PATTERNS},
 };
 use lensweft_editor::Scalar;
@@ -27,6 +27,8 @@ const WIDTH: usize = 16;
 const ROWS: usize = 40_000;
 const SHORTLIST: usize = 8;
 const SAMPLE: usize = 256;
+const MAX_RULE_ROWS: usize = 100_000;
+const RULE_TIME: Duration = Duration::from_secs(2);
 const EXACT: JoinCompare = JoinCompare::Text {
     ignore_case: false,
     ignore_spaces: false,
@@ -35,6 +37,110 @@ const EXACT: JoinCompare = JoinCompare::Text {
 /// Left and right column positions.
 pub type Pair = [usize; 2];
 
+/// Prefer exact captions, then unique captions after removing punctuation and
+/// case. Keep ambiguous names reserved so evidence cannot pair them elsewhere.
+pub struct ColumnMatches {
+    right: Vec<Option<usize>>,
+    reserved: [Vec<bool>; 2],
+}
+
+impl ColumnMatches {
+    pub fn new(columns: [&[&str]; 2]) -> Self {
+        fn unique<'a>(
+            names: impl Iterator<Item = (usize, &'a str)>,
+        ) -> HashMap<&'a str, Option<usize>> {
+            let mut index = HashMap::new();
+            for (at, name) in names {
+                index
+                    .entry(name)
+                    .and_modify(|at| *at = None)
+                    .or_insert(Some(at));
+            }
+            index
+        }
+
+        let normalized = columns.map(|names| {
+            names
+                .iter()
+                .map(|name| {
+                    name.chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .flat_map(char::to_lowercase)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        });
+        let exact = columns.map(|names| unique(names.iter().copied().enumerate()));
+        let norm = normalized
+            .each_ref()
+            .map(|names| names.iter().map(String::as_str).collect::<HashSet<_>>());
+        let reserved = [0, 1].map(|side| {
+            columns[side]
+                .iter()
+                .zip(&normalized[side])
+                .map(|(&name, key)| {
+                    exact[1 - side].contains_key(name)
+                        || (!key.is_empty() && norm[1 - side].contains(key.as_str()))
+                })
+                .collect()
+        });
+
+        let mut right = vec![None; columns[0].len()];
+        let mut taken = vec![false; columns[1].len()];
+        for (name, &left) in &exact[0] {
+            if let (Some(l), Some(Some(r))) = (left, exact[1].get(name).copied()) {
+                right[l] = Some(r);
+                taken[r] = true;
+            }
+        }
+        let remaining = |side: usize| {
+            let right = &right;
+            let taken = &taken;
+            normalized[side]
+                .iter()
+                .enumerate()
+                .filter_map(move |(at, name)| {
+                    let free = if side == 0 {
+                        right[at].is_none()
+                    } else {
+                        !taken[at]
+                    };
+                    (free && !name.is_empty()).then_some((at, name.as_str()))
+                })
+        };
+        let left = unique(remaining(0));
+        let other = unique(remaining(1));
+        for (name, l) in left {
+            if let (Some(l), Some(Some(r))) = (l, other.get(name).copied()) {
+                right[l] = Some(r);
+            }
+        }
+        Self { right, reserved }
+    }
+
+    pub fn named_pairs(&self) -> impl Iterator<Item = Pair> + '_ {
+        self.right
+            .iter()
+            .enumerate()
+            .filter_map(|(left, &right)| Some([left, right?]))
+    }
+
+    pub fn allows_rename(&self, [l, r]: Pair) -> bool {
+        !self.reserved[0][l] && !self.reserved[1][r]
+    }
+
+    fn is_named(&self, [l, r]: Pair) -> bool {
+        self.right[l] == Some(r)
+    }
+}
+
+struct Evidence {
+    pair: Pair,
+    shared: usize,
+    named: bool,
+    populated: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Suggestions {
     pub rows_checked: [usize; 2],
@@ -42,8 +148,7 @@ pub struct Suggestions {
     pub keys: Vec<Candidate>,
     /// Independent changes to the first candidate. Gains can overlap.
     pub hints: Vec<Hint>,
-    /// Disjoint non-key pairs and the suggested v3 comparisons. Types are
-    /// inferred from at most 256 evenly spaced rows per side.
+    /// Disjoint non-key pairs. Non-text comparisons require all their cells.
     pub values: Vec<(Pair, JoinCompare)>,
 }
 
@@ -118,17 +223,6 @@ impl<'a> Search<'a> {
         (0..count).map(move |i| i * n / count)
     }
 
-    fn name(&self, [l, r]: Pair) -> bool {
-        let clean = |s: &str| {
-            s.chars()
-                .filter(|c| c.is_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        };
-        let left = clean(&self.tables[0].columns[l]);
-        !left.is_empty() && left == clean(&self.tables[1].columns[r])
-    }
-
     // A secondary signal when raw strings never meet, e.g. renamed
     // columns containing "001" and "1". Never used for reported counts.
     fn sketch(&self, side: usize, col: usize) -> Result<HashSet<Sample<'a>>, Cancelled> {
@@ -160,7 +254,7 @@ impl<'a> Search<'a> {
 
     // Probe the whole right side with evenly spaced left values, so shuffling
     // rows does not hide a key. A hit counts once per distinct value and pair.
-    fn shortlist(&self) -> Result<Vec<(Pair, usize, bool)>, Cancelled> {
+    fn shortlist(&self, names: &ColumnMatches) -> Result<Vec<Evidence>, Cancelled> {
         let mut probes = HashMap::new();
         let mut present = [[false; WIDTH]; 2];
         for (side, nonempty) in present.iter_mut().enumerate() {
@@ -214,20 +308,28 @@ impl<'a> Search<'a> {
         };
         let (left, right) = (sketches(0)?, sketches(1)?);
         let mut pairs = Vec::new();
-        for (l, row) in hits.iter().enumerate() {
+        for (l, row) in hits.iter().take(self.widths[0]).enumerate() {
             self.check()?;
-            for (r, &score) in row.iter().enumerate() {
-                if present[0][l] && present[1][r] {
-                    let evidence = if score > 0 {
+            for (r, &score) in row.iter().take(self.widths[1]).enumerate() {
+                let pair = [l, r];
+                let named = names.is_named(pair);
+                let populated = present[0][l] && present[1][r];
+                if named || (populated && names.allows_rename(pair)) {
+                    let shared = if score > 0 {
                         score + SAMPLE
                     } else {
                         left[l].intersection(&right[r]).count()
                     };
-                    pairs.push(([l, r], evidence, self.name([l, r])));
+                    pairs.push(Evidence {
+                        pair,
+                        shared,
+                        named,
+                        populated,
+                    });
                 }
             }
         }
-        pairs.sort_by_key(|&(_, score, name)| Reverse((score, name)));
+        pairs.sort_by_key(|one| Reverse((one.shared, one.named)));
         Ok(pairs)
     }
 
@@ -276,13 +378,17 @@ impl<'a> Search<'a> {
         })
     }
 
-    fn keys(&self, pairs: &[(Pair, usize, bool)]) -> Result<Vec<Candidate>, Cancelled> {
+    fn keys(&self, pairs: &[Evidence], names: &ColumnMatches) -> Result<Vec<Candidate>, Cancelled> {
         let mut keys = Vec::new();
-        for &(pair, _, _) in pairs {
-            if pair
-                .iter()
-                .enumerate()
-                .any(|(s, &c)| self.tables[s].kinds[c] != Scalar::Text)
+        for &Evidence {
+            pair, populated, ..
+        } in pairs
+        {
+            if !populated
+                || pair
+                    .iter()
+                    .enumerate()
+                    .any(|(s, &c)| self.tables[s].kinds[c] != Scalar::Text)
             {
                 continue;
             }
@@ -324,7 +430,7 @@ impl<'a> Search<'a> {
                 Reverse(k.columns.len()),
                 // Stable sort preserves the shortlist's value evidence
                 // before the name tie-breaker for single columns.
-                k.columns.len() > 1 && k.columns.iter().all(|&p| self.name(p)),
+                k.columns.len() > 1 && k.columns.iter().all(|&p| names.is_named(p)),
             ))
         });
         keys.truncate(SHORTLIST);
@@ -370,43 +476,113 @@ fn dates() -> [DatePattern; 3] {
 }
 
 impl<'a> Search<'a> {
-    fn values(&self, pairs: &[(Pair, usize, bool)], key: &[Pair]) -> Vec<(Pair, JoinCompare)> {
+    fn values(
+        &self,
+        pairs: &[Evidence],
+        key: &[Pair],
+        names: &ColumnMatches,
+    ) -> Vec<(Pair, JoinCompare)> {
+        let rows = self.tables.map(|t| t.rows.len());
+        let verify = rows.iter().all(|&n| n <= MAX_RULE_ROWS).then(|| Self {
+            tables: self.tables,
+            cancel: self.cancel,
+            widths: self.widths,
+            rows,
+            deadline: Some(Instant::now() + RULE_TIME),
+        });
+        let renamed = pairs
+            .iter()
+            .filter(|one| !one.named && one.shared != 0)
+            .map(|one| one.pair);
         let mut used = key.to_vec();
         let mut values = Vec::new();
-        for &(p, score, name) in pairs {
-            if (!name && score == 0) || used.iter().any(|k| k[0] == p[0] || k[1] == p[1]) {
+        for p in names.named_pairs().chain(renamed) {
+            if used.iter().any(|k| k[0] == p[0] || k[1] == p[1]) {
                 continue;
             }
-            let fits = |side: usize, read: Reader| {
-                let mut any = false;
-                for i in self.samples(side) {
-                    let cell = self.cell(side, i, p[side]);
-                    if !cell.is_empty() {
-                        any = true;
-                        if !read.fits(cell) {
-                            return false;
-                        }
-                    }
-                }
-                any
-            };
-            let number = |s| numbers().into_iter().find(|&f| fits(s, Reader::Number(f)));
-            let date = |s| {
-                dates()
-                    .into_iter()
-                    .find(|&d| fits(s, Reader::new(CellCompare::Date(d)).unwrap()))
-            };
-            let compare = if let (Some(left), Some(right)) = (number(0), number(1)) {
-                JoinCompare::Number { left, right }
-            } else if let (Some(left), Some(right)) = (date(0), date(1)) {
-                JoinCompare::Date { left, right }
-            } else {
-                EXACT
-            };
+            let compare = verify.as_ref().map_or(EXACT, |search| search.value_rule(p));
             used.push(p);
             values.push((p, compare));
+            if values.len() == MAX_COMPARE_VALUES {
+                break;
+            }
         }
         values
+    }
+
+    fn value_rule(&self, pair: Pair) -> JoinCompare {
+        let number = |side: usize| {
+            self.value_format(side, pair[side], numbers(), |format, cell| {
+                let digits = cell.strip_prefix('-').unwrap_or(cell);
+                if matches!(digits.as_bytes(), [b'0', next, ..] if next.is_ascii_digit()) {
+                    return None;
+                }
+                // The reader already rejects plus signs and whitespace.
+                ExactNumber::parse(format, cell)
+            })
+        };
+        if let (Some(left), Some(right)) = (number(0), number(1)) {
+            return JoinCompare::Number { left, right };
+        }
+        let formats =
+            dates().map(|format| (format, Reader::new(CellCompare::Date(format)).unwrap()));
+        let date = |side: usize| {
+            self.value_format(side, pair[side], formats, |(_, read), cell| {
+                let Reader::Date(pattern) = read else {
+                    unreachable!()
+                };
+                Reader::day(pattern, cell)
+            })
+            .map(|(format, _)| format)
+        };
+        if let (Some(left), Some(right)) = (date(0), date(1)) {
+            return JoinCompare::Date { left, right };
+        }
+        EXACT
+    }
+
+    /// Every nonblank cell must fit. If multiple complete readings survive,
+    /// they must agree on every cell (e.g. 1,234 must not stand for two values).
+    fn value_format<F: Copy, T: Eq, const N: usize>(
+        &self,
+        side: usize,
+        column: usize,
+        formats: [F; N],
+        parse: impl Fn(F, &'a str) -> Option<T>,
+    ) -> Option<F> {
+        let mut fits = [true; N];
+        let mut different = [[false; N]; N];
+        let mut populated = false;
+        for row in 0..self.rows[side] {
+            self.check().ok()?;
+            let cell = self.cell(side, row, column);
+            if cell.is_empty() {
+                continue;
+            }
+            populated = true;
+            let parsed = std::array::from_fn::<_, N, _>(|at| {
+                fits[at].then(|| parse(formats[at], cell)).flatten()
+            });
+            for (i, one) in parsed.iter().enumerate() {
+                fits[i] = one.is_some();
+                if let Some(one) = one {
+                    for (j, other) in parsed.iter().enumerate().skip(i + 1) {
+                        different[i][j] |= other.as_ref().is_some_and(|other| one != other);
+                    }
+                }
+            }
+            if !fits.contains(&true) {
+                return None;
+            }
+        }
+        self.check().ok()?;
+        let first = fits.iter().position(|&fits| fits)?;
+        (populated
+            && !fits
+                .iter()
+                .enumerate()
+                .any(|(at, &fits)| fits && different[first][at]))
+        .then_some(formats[first])
     }
 
     fn hints(&self, key: &Candidate) -> Result<Vec<Hint>, Cancelled> {
@@ -570,9 +746,9 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Consider the first 16 columns and 40,000 rows per side. Sampling prunes
-/// candidates and proposes value types only. All reported counts cover the
-/// complete checked prefixes. No setting is applied.
+/// Search the first 16 columns and 40,000 rows per side for keys and renamed
+/// columns. Named value pairs can come from any column. Typed value rules
+/// require a bounded check of all rows, and sampling only prunes candidates.
 pub fn suggest(
     left: &DataTable,
     right: &DataTable,
@@ -589,13 +765,15 @@ pub fn suggest(
         deadline: None,
     };
     search.check()?;
-    let pairs = search.shortlist()?;
-    let keys = search.keys(&pairs)?;
+    let columns = tables.map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
+    let names = ColumnMatches::new(columns.each_ref().map(Vec::as_slice));
+    let pairs = search.shortlist(&names)?;
+    let keys = search.keys(&pairs, &names)?;
     let mut hints = Vec::new();
     let mut values = Vec::new();
     if let Some(best) = keys.first() {
         hints = search.hints(best)?;
-        values = search.values(&pairs, &best.columns);
+        values = search.values(&pairs, &best.columns, &names);
     }
     search.check()?;
     Ok(Suggestions {
@@ -616,7 +794,6 @@ pub fn rule_gain(
     rule: JoinCompare,
     cancel: &AtomicBool,
 ) -> Option<(usize, usize)> {
-    const MAX_RULE_ROWS: usize = 100_000;
     let rows = tables.map(|t| t.rows.len());
     let widths = tables.map(|t| t.columns.len());
     if at >= pairs.len()
@@ -631,7 +808,7 @@ pub fn rule_gain(
         rows,
         widths,
         cancel,
-        deadline: Some(Instant::now() + Duration::from_secs(2)),
+        deadline: Some(Instant::now() + RULE_TIME),
     };
     let count = |changed: bool| {
         let mut reads = [Vec::new(), Vec::new()];

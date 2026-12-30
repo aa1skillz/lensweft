@@ -22,7 +22,7 @@ fn inspect(a: &DataTable, b: &DataTable) -> Suggestions {
 }
 
 #[test]
-fn values_before_names_and_stable_ties() {
+fn named_columns_cannot_be_borrowed_for_renamed_keys() {
     let a = table(
         ["Mã đơn", "other", "empty"],
         &[["x", "x", ""], ["y", "y", ""], ["", "", ""]],
@@ -30,8 +30,8 @@ fn values_before_names_and_stable_ties() {
     let b = table(["Mã đơn", "order_id"], &[["none", "y"], ["no", "x"]]);
     let s = inspect(&a, &b);
     assert_eq!(s.rows_checked, [3, 2]);
-    assert_eq!(s.keys[0].columns, [[0, 1]]);
-    assert_eq!(s.keys[1].columns, [[1, 1]]);
+    assert_eq!(s.keys[0].columns, [[1, 1]]);
+    assert_eq!(s.keys[1].columns, [[0, 0]]);
     assert_eq!(s.keys[0].matched, 2);
     assert_eq!(s.keys[0].only, [1, 0]);
     assert!(s.keys.iter().all(|k| k.columns.iter().all(|p| p[0] != 2)));
@@ -244,9 +244,14 @@ fn no_rounding_or_empty_partners() {
 }
 
 #[test]
-fn renamed_padded_identifiers_beat_an_unrelated_equal_name() {
+fn padded_identifiers_can_be_matched_after_a_rename_when_the_name_is_free() {
     let a = table(["Mã đơn"], &[["001"], ["002"]]);
     let b = table(["Mã đơn", "order_id"], &[["abc", "2"], ["def", "1"]]);
+    let s = inspect(&a, &b);
+    assert_eq!(s.keys[0].columns, [[0, 0]]);
+    assert!(s.hints.is_empty());
+
+    let b = table(["Other", "order_id"], &[["abc", "2"], ["def", "1"]]);
     let s = inspect(&a, &b);
     assert_eq!(s.keys[0].columns, [[0, 1]]);
     assert_eq!(s.hints[0].reason, Reason::LeadingZeros);

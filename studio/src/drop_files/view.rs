@@ -1,7 +1,9 @@
 use super::*;
 use crate::style::DIALOG_SCRIM;
 use crate::ui::parts::{Button, Density, Parts, Surface};
+use lensweft_editor::workflow::column_identity::authoring_provider::MAX_SESSION_SCHEMA_COLUMNS;
 use lensweft_runtime::{csv::Delimiter, table_intake::Format};
+use table_form::matching::value_rule_words;
 
 pub(super) struct Page {
     title: String,
@@ -106,6 +108,20 @@ impl Page {
                 format!("{} · {}\n{}", source.name, format, names)
             })
             .collect::<Vec<_>>();
+        if visit.tables.iter().any(Table::above_schema_limit) {
+            let limit = locale.quantity(MAX_SESSION_SCHEMA_COLUMNS);
+            for (source, table) in visit.sources.iter().zip(&visit.tables) {
+                if table.above_schema_limit() {
+                    let name = &source.name;
+                    let count = locale.quantity(table.columns.len());
+                    summary.push(match locale {
+                        Locale::En => format!("{name} has {count} columns. Compare supports up to {limit} columns per file."),
+                        Locale::Vi => format!("{name} có {count} cột. Có thể so sánh tối đa {limit} cột mỗi tệp."),
+                    });
+                }
+            }
+            return Self::new(locale.label(COMPARE), summary.join("\n\n"), [], locale, cx);
+        }
         let mut options = Vec::new();
         if let Some(advice) = &visit.advice {
             let mut line = advice.line.clone();
@@ -245,8 +261,8 @@ fn coverage(visit: &Visit, key: &[Choice], locale: Locale) -> String {
         );
     } else {
         lines.push(say("Columns compared", "Các cột được so sánh").to_owned());
-        for ([left, right], _) in values {
-            lines.push(if left == right {
+        for ([left, right], rule) in values {
+            let mut pair = if left == right {
                 run_results::readable(&left)
             } else {
                 format!(
@@ -255,7 +271,12 @@ fn coverage(visit: &Visit, key: &[Choice], locale: Locale) -> String {
                     say("with", "với"),
                     run_results::readable(&right)
                 )
-            });
+            };
+            if let Some(how) = value_rule_words(rule, locale) {
+                pair.push_str(", ");
+                pair.push_str(how);
+            }
+            lines.push(pair);
         }
     }
     for (names, label) in omitted.into_iter().zip([
@@ -267,6 +288,23 @@ fn coverage(visit: &Visit, key: &[Choice], locale: Locale) -> String {
             lines.push(label.to_owned());
             lines.extend(names.iter().map(|name| run_results::readable(name)));
         }
+    }
+    lines.push(String::new());
+    lines.push(say(
+        "Rows are matched by key regardless of order. Rows with a blank key are shown as present in one file only.",
+        "Các hàng được ghép theo khóa, không phụ thuộc thứ tự. Hàng có khóa trống được báo là chỉ có trong một tệp.",
+    ).to_owned());
+    if [left, right]
+        .iter()
+        .any(|table| matches!(table.format, Format::Excel { .. }))
+    {
+        lines.push(
+            say(
+                "Excel comparison uses cell values. Absent cells read as blank.",
+                "So sánh Excel dùng giá trị ô. Ô không có dữ liệu được đọc là ô trống.",
+            )
+            .to_owned(),
+        );
     }
     lines.join("\n")
 }

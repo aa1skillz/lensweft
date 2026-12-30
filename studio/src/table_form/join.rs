@@ -1384,6 +1384,20 @@ impl Studio {
                 .child(second)
                 .children((!comparing).then(gap))
         }))
+        .children(
+            (comparing && !reading_open)
+                .then(|| matching::value_rule_words(pair.compare, locale))
+                .flatten()
+                .map(|words| {
+                    div()
+                        .id(id("rule"))
+                        .role(Role::Label)
+                        .aria_label(words)
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(words)
+                }),
+        )
         .children(pair.found.as_ref().map(|found| {
             let [left, right] = found
                 .names

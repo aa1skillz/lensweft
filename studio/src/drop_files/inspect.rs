@@ -1,8 +1,10 @@
 use super::*;
+use lensweft_editor::workflow::column_identity::authoring_provider::MAX_SESSION_SCHEMA_COLUMNS;
 use lensweft_runtime::{
     ReadError, RememberedFile, SelectedFile,
     csv::{DataTable, Delimiter},
     limits::MAX_TABLE_FILE_BYTES,
+    runtime_v1::suggest::ColumnMatches,
     table_intake::{self, Format, Preview},
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
@@ -108,6 +110,12 @@ pub(super) struct Table {
     pub columns: Vec<String>,
 }
 
+impl Table {
+    pub(super) fn above_schema_limit(&self) -> bool {
+        self.columns.len() > MAX_SESSION_SCHEMA_COLUMNS
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Question {
     Separator(usize),
@@ -197,7 +205,9 @@ pub(super) fn inspect(
         }
     }
     let advice = match data.as_slice() {
-        [left, right] => matching.suggest([left, right], locale, &cancel.flag),
+        [left, right] if !tables.iter().any(Table::above_schema_limit) => {
+            matching.suggest([left, right], locale, &cancel.flag)
+        }
         _ => None,
     };
     verify_with(sources, control, deadline)?;
@@ -231,11 +241,14 @@ pub(super) const EXACT: JoinCompare = JoinCompare::Text {
     ignore_spaces: false,
 };
 
-pub(super) fn guess([left, right]: [&Table; 2]) -> Option<Choice> {
-    left.columns
-        .iter()
-        .find(|name| right.columns.contains(name))
-        .map(|name| ([name.clone(), name.clone()], EXACT))
+pub(super) fn guess(tables: [&Table; 2]) -> Option<Choice> {
+    let columns = tables.map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
+    let names = ColumnMatches::new(columns.each_ref().map(Vec::as_slice));
+    let [l, r] = names.named_pairs().next()?;
+    Some((
+        [tables[0].columns[l].clone(), tables[1].columns[r].clone()],
+        EXACT,
+    ))
 }
 
 fn read_error(error: ReadError) -> Msg {

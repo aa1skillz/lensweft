@@ -57,6 +57,44 @@ fn prepared(sources: &mut [Source]) -> (Vec<Table>, Option<Advice>) {
     (tables, advice)
 }
 
+fn wide_csv(columns: usize) -> String {
+    let headings = (1..columns)
+        .map(|i| format!(",Amount{i}"))
+        .collect::<String>();
+    let values = ",10".repeat(columns - 1);
+    format!("ID{headings}\nA{values}\nB{values}\n")
+}
+
+#[test]
+fn drop_compares_at_33_and_256_source_columns() {
+    let folder = tempfile::tempdir().unwrap();
+    for columns in [33, 256] {
+        let mut sources = [csv(&folder, "before.csv"), csv(&folder, "after.csv")];
+        for source in &sources {
+            std::fs::write(&source.path, wide_csv(columns)).unwrap();
+        }
+        let (tables, advice) = prepared(&mut sources);
+        let advice = advice.unwrap();
+        let mut draft = Draft::sample();
+        let slot = draft.root().target(0).slot;
+        assert_eq!(
+            author::author(
+                &mut draft,
+                slot,
+                &sources,
+                &tables,
+                &advice.keys,
+                &advice.values,
+                Locale::En
+            )
+            .unwrap()
+            .len(),
+            3,
+            "{columns} columns"
+        );
+    }
+}
+
 #[test]
 fn mixed_files_and_same_file_twice_make_one_undoable_edit_in_order() {
     let folder = tempfile::tempdir().unwrap();
@@ -340,6 +378,38 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
 }
 
 #[gpui::test]
+fn review_disables_create_above_the_source_schema_limit(app: &mut gpui::TestAppContext) {
+    use lensweft_editor::workflow::column_identity::authoring_provider::MAX_SESSION_SCHEMA_COLUMNS;
+
+    app.update(crate::ui::init_studio_kit);
+    let folder = tempfile::tempdir().unwrap();
+    let [a, b] = [csv(&folder, "wide.csv"), csv(&folder, "short.csv")];
+    let columns = MAX_SESSION_SCHEMA_COLUMNS + 1;
+    std::fs::write(&a.path, wide_csv(columns)).unwrap();
+    let (studio, cx) = app.add_window_view(|window, cx| {
+        let mut studio = Studio::with_preferences(window, cx, Err(()));
+        studio.start_at_home(window, cx);
+        let paths = ExternalPaths([a.path.into(), b.path.into()].into_iter().collect());
+        studio.drop_paths(&paths, None, window, cx);
+        studio
+    });
+    mounted_frame(cx);
+    studio.read_with(cx, |studio, _| {
+        let visit = studio.drop_visit.as_ref().unwrap();
+        assert!(matches!(visit.page.pick(0), Some(Pick::Cancel)));
+        assert!(visit.page.pick(1).is_none());
+        let detail = visit.page.detail();
+        for word in [
+            "wide".to_owned(),
+            columns.to_string(),
+            MAX_SESSION_SCHEMA_COLUMNS.to_string(),
+        ] {
+            assert!(detail.contains(&word), "{detail}");
+        }
+    });
+}
+
+#[gpui::test]
 fn manual_key_picker_can_restore_the_complete_suggestion(app: &mut gpui::TestAppContext) {
     app.update(crate::ui::init_studio_kit);
     let folder = tempfile::tempdir().unwrap();
@@ -579,13 +649,13 @@ fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui
     let before = csv(&folder, "Đơn hàng.csv");
     std::fs::write(
         &before.path,
-        "ID,OldAmount,OldNote\nA,10,alpha\nB,20,beta\n",
+        "ID,OldAmount,OldNote,SKU\nA,10,alpha,0001\nB,20,beta,2\n",
     )
     .unwrap();
     let rows = workbook::rows(&[
-        &["ID", "NewAmount", "NewNote"],
-        &["A", "10", "gamma"],
-        &["B", "25", "delta"],
+        &["ID", "NewAmount", "NewNote", "SKU"],
+        &["A", "10", "gamma", "1"],
+        &["B", "25", "delta", "2"],
     ]);
     let after = excel(&folder, &[("Data", &rows)]);
     let (studio, cx) = app.add_window_view(|window, cx| {
@@ -609,7 +679,12 @@ fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui
     mounted_frame(cx);
     studio.read_with(cx, |studio, _| {
         let detail = studio.drop_visit.as_ref().unwrap().page.detail();
-        assert!(detail.contains("OldAmount with NewAmount"), "{detail}");
+        assert!(
+            detail.contains("OldAmount with NewAmount, as numbers"),
+            "{detail}"
+        );
+        assert!(detail.contains("Columns compared\nSKU\n"), "{detail}");
+        assert!(detail.contains("Absent cells read as blank"), "{detail}");
         assert!(
             detail.contains("Left out of the first file\nOldNote"),
             "{detail}"
@@ -696,10 +771,9 @@ fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui
         else {
             panic!("expected the differences table");
         };
-        assert_eq!(table.rows().len(), 1);
-        let cells = table.rows()[0].cells();
-        assert_eq!(cells[0], "B");
-        assert_eq!(&cells[1..3], ["20", "25"]);
+        assert_eq!(table.rows().len(), 2);
+        assert_eq!(&table.rows()[0].cells()[..3], ["A", "0001", "1"]);
+        assert_eq!(&table.rows()[1].cells()[..5], ["B", "2", "2", "20", "25"]);
     });
 }
 

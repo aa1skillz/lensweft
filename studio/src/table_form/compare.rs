@@ -7,10 +7,8 @@ use lensweft_editor::workflow::column_identity::authoring_provider::SavedColumn;
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareStatus, CompareTables, CompareValue, MAX_COMPARE_VALUES, saved_compare,
 };
-use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
-};
+use lensweft_runtime::runtime_v1::suggest::ColumnMatches;
+use std::{cell::Cell, collections::HashSet};
 
 pub(in crate::studio) const NAME: Msg = Msg::Source("Compare tables", "So sánh bảng");
 pub(in crate::studio::table_form) const GIVES: [Gives; 1] = [Gives {
@@ -142,31 +140,16 @@ pub(in crate::studio::table_form) struct DraftInputs {
     accepts_columns: bool,
 }
 
-fn unique_columns(columns: &[Column]) -> HashMap<&str, Option<usize>> {
-    let mut names = HashMap::with_capacity(columns.len());
-    for (index, column) in columns.iter().enumerate() {
-        names
-            .entry(column.caption.as_str())
-            .and_modify(|slot| *slot = None)
-            .or_insert(Some(index));
-    }
-    names
-}
-
-/// Exact, unambiguous names in first-table order. A one-column table can
-/// still be reconciled by key, with no separate values.
+/// Unambiguous names in first-table order with the same rules as suggestions.
 fn shared_columns(sides: &[Side; 2]) -> Vec<[usize; 2]> {
-    let [first, second] = sides.each_ref().map(|side| unique_columns(&side.columns));
-    sides[0]
-        .columns
-        .iter()
-        .enumerate()
-        .filter_map(|(index, column)| {
-            let name = column.caption.as_str();
-            first.get(name).copied().flatten()?;
-            let other = second.get(name).copied().flatten()?;
-            Some([index, other])
-        })
+    let columns = sides.each_ref().map(|side| {
+        side.columns
+            .iter()
+            .map(|column| column.caption.as_str())
+            .collect::<Vec<_>>()
+    });
+    ColumnMatches::new(columns.each_ref().map(Vec::as_slice))
+        .named_pairs()
         .collect()
 }
 

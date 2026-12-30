@@ -13,6 +13,32 @@ use std::sync::atomic::AtomicBool;
 
 pub(in crate::studio) type Choice = ([String; 2], JoinCompare);
 
+pub(in crate::studio) fn value_rule_words(
+    rule: JoinCompare,
+    locale: Locale,
+) -> Option<&'static str> {
+    let words = match rule {
+        JoinCompare::Number { .. } => Msg::Source("as numbers", "dạng số"),
+        JoinCompare::Date { .. } => Msg::Source("as dates", "dạng ngày"),
+        JoinCompare::Text {
+            ignore_case: true,
+            ignore_spaces: true,
+        } => Msg::Source(
+            "ignoring case and extra spaces",
+            "bỏ qua hoa thường và khoảng trắng thừa",
+        ),
+        JoinCompare::Text {
+            ignore_case: true, ..
+        } => Msg::Source("ignoring case", "không phân biệt hoa thường"),
+        JoinCompare::Text {
+            ignore_spaces: true,
+            ..
+        } => Msg::Source("ignoring extra spaces", "bỏ qua khoảng trắng thừa"),
+        JoinCompare::Text { .. } => return None,
+    };
+    Some(locale.label(words))
+}
+
 /// Keep raw column names for resolving against the live authoring lease.
 /// Only the line, rule label and info are intended for display.
 pub(in crate::studio) struct Advice {
@@ -170,6 +196,7 @@ fn describe(
 ) -> Option<Advice> {
     let [left, right] = tables;
     let result = suggest::suggest(left, right, cancel).ok()?;
+    let complete = tables.map(|table| table.rows().len()) == total;
     let en = locale == Locale::En;
     let count = |n| locale.quantity(n);
     let [a, b] = result.rows_checked;
@@ -249,14 +276,12 @@ fn describe(
         .filter(safe)
         .filter(|h| h.compare.is_some())
         .max_by_key(|h| h.added);
-    let verified = hint
-        .filter(|_| tables.map(|table| table.rows().len()) == total)
-        .and_then(|h| {
-            let at = best.columns.iter().position(|p| *p == h.columns)?;
-            let modes = best.columns.iter().map(|&p| (p, exact)).collect::<Vec<_>>();
-            let (before, after) = suggest::rule_gain(tables, &modes, at, h.compare?, cancel)?;
-            Some((h, at, after - before, after))
-        });
+    let verified = hint.filter(|_| complete).and_then(|h| {
+        let at = best.columns.iter().position(|p| *p == h.columns)?;
+        let modes = best.columns.iter().map(|&p| (p, exact)).collect::<Vec<_>>();
+        let (before, after) = suggest::rule_gain(tables, &modes, at, h.compare?, cancel)?;
+        Some((h, at, after - before, after))
+    });
     advice.percentage = (best.matched * 100).checked_div(a);
     let matched = count(best.matched);
     let checked = count(a);
@@ -353,7 +378,7 @@ fn describe(
     advice.values = result
         .values
         .into_iter()
-        .map(|(p, how)| (names(p), how))
+        .map(|(p, how)| (names(p), if complete { how } else { exact }))
         .collect();
     Some(advice)
 }
@@ -365,6 +390,71 @@ mod tests {
     fn advice(a: &str, b: &str, locale: Locale) -> Advice {
         let [a, b] = [a, b].map(|text| read_table(text.as_bytes()));
         suggest([&a, &b], locale, &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn match_suggest_checks_for_codes_beyond_the_value_sample() {
+        let mut csv = String::from("ID,Padded,Plus,Space\n");
+        for row in 0..256 {
+            csv.push_str(&format!("row-{row},10,20,30\n"));
+        }
+        let left = format!("{csv}tail,0001,+20,3 0\n");
+        let right = format!("{csv}tail,1,20,30\n");
+        let found = advice(&left, &right, Locale::En);
+        assert_eq!(found.values.len(), 3);
+        assert!(
+            found.values.iter().all(|(_, rule)| *rule
+                == JoinCompare::Text {
+                    ignore_case: false,
+                    ignore_spaces: false,
+                }),
+            "{:?}",
+            found.values
+        );
+    }
+
+    #[test]
+    fn match_suggest_reserves_counterparts_by_normalized_name() {
+        let left = "Debit-Amount,Credit\nA,X\nB,Y\n";
+        let right = "Debit Amount,Credit\nX,A\nY,B\n";
+        let keys = advice(left, right, Locale::En);
+        assert!(keys.keys.is_empty(), "{:?}", keys.keys);
+        let found = advice(
+            "ID,Debit-Amount,Credit\nA,10,90\nB,10,90\n",
+            "ID,Debit Amount,Credit\nA,90,10\nB,90,10\n",
+            Locale::En,
+        );
+        let names: Vec<_> = found.values.into_iter().map(|(names, _)| names).collect();
+        assert_eq!(
+            names,
+            [["Debit-Amount", "Debit Amount"], ["Credit", "Credit"]]
+        );
+    }
+
+    #[test]
+    fn match_suggest_leaves_ambiguous_dates_and_numbers_as_text() {
+        let found = advice(
+            "ID,Day,Amount,Flag\nA,01/02/2026,\"1,234\",TRUE\nB,03/04/2026,\"2,345\",FALSE\n",
+            "ID,Day,Amount,Flag\nA,2026-02-01,1234,true\nB,2026-04-03,2345,false\n",
+            Locale::En,
+        );
+        assert_eq!(found.values.len(), 3);
+        assert!(
+            found.values.iter().all(|(_, rule)| *rule
+                == JoinCompare::Text {
+                    ignore_case: false,
+                    ignore_spaces: false,
+                }),
+            "{:?}",
+            found.values
+        );
+        let left = read_table(b"ID,Day\nA,01/02/2026\nB,31/01/2026\n");
+        let right = read_table(b"ID,Day\nA,2026-02-01\nB,2026-01-31\n");
+        let cancel = AtomicBool::new(false);
+        let full = suggest([&left, &right], Locale::En, &cancel).unwrap();
+        assert!(matches!(full.values[0].1, JoinCompare::Date { .. }));
+        let partial = describe([&left, &right], [3, 2], Locale::En, &cancel).unwrap();
+        assert!(matches!(partial.values[0].1, JoinCompare::Text { .. }));
     }
 
     #[test]

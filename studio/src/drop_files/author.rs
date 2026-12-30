@@ -11,7 +11,7 @@ use lensweft_editor::{
         },
     },
 };
-use lensweft_runtime::table_intake::Format;
+use lensweft_runtime::{runtime_v1::suggest::ColumnMatches, table_intake::Format};
 use std::collections::HashSet;
 use table_form::matching::Choice;
 
@@ -25,33 +25,42 @@ pub(super) fn value_plan(
             .map(|(names, _)| names[side].as_str())
             .collect::<HashSet<_>>()
     });
-    let [left, right] = tables;
-    let shared = left
-        .columns
+    let columns = tables.map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
+    let matching = ColumnMatches::new(columns.each_ref().map(Vec::as_slice));
+    let proposed: Vec<_> = suggested
         .iter()
-        .filter(|name| right.columns.contains(name))
-        .map(|name| ([name.clone(), name.clone()], inspect::EXACT));
+        .filter_map(|(names, how)| {
+            let [l, r] = [0, 1].map(|side| {
+                let mut matches = columns[side]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, col)| **col == names[side]);
+                let (at, _) = matches.next()?;
+                matches.next().is_none().then_some(at)
+            });
+            Some(([l?, r?], *how))
+        })
+        .collect();
+    let named = matching.named_pairs().map(|pair| {
+        let rule = proposed
+            .iter()
+            .find(|(columns, _)| *columns == pair)
+            .map_or(inspect::EXACT, |(_, rule)| *rule);
+        (pair, rule)
+    });
+    let renamed = proposed
+        .iter()
+        .copied()
+        .filter(|(pair, _)| matching.allows_rename(*pair));
     let mut values = Vec::new();
-    for (names, how) in suggested.iter().cloned().chain(shared) {
-        // Borrow the actual captions from each side so the saved pair and the
-        // coverage disclosure use the same column resolution.
-        let captions = [0, 1].map(|side| {
-            let mut matches = tables[side]
-                .columns
-                .iter()
-                .filter(|col| **col == names[side]);
-            let name = matches.next()?;
-            matches.next().is_none().then_some(name.as_str())
-        });
-        let [Some(left), Some(right)] = captions else {
-            continue;
-        };
+    for ([l, r], how) in named.chain(renamed) {
+        let [left, right] = [columns[0][l], columns[1][r]];
         if used[0].contains(left) || used[1].contains(right) {
             continue;
         }
         used[0].insert(left);
         used[1].insert(right);
-        values.push((names, how));
+        values.push(([left.to_owned(), right.to_owned()], how));
         if values.len() == MAX_COMPARE_VALUES {
             break;
         }
