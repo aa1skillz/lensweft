@@ -1,0 +1,209 @@
+name: Full Studio Linux
+
+on:
+  push:
+    branches: [ci/studio-linux-shards, ci/studio-linux-shards-proof]
+  pull_request:
+    paths:
+      - 'studio/**'
+      # Include transitive path dependencies and new crates.
+      - 'crates/**'
+      - 'Cargo.toml'
+      - '.cargo/**'
+      - '.github/workflows/studio-linux.yml'
+      - 'ci/studio_linux*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Pushed commit SHA, branch or tag to test
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-linux-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  STUDIO_REF: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: 'true'
+
+jobs:
+  build:
+    name: Build Studio test binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      commit: ${{ steps.build.outputs.commit }}
+      shards: ${{ steps.build.outputs.shards }}
+      inventory: ${{ steps.inventory.outputs.artifact-id }}
+      binary: ${{ steps.binary.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STUDIO_REF }}
+          path: source
+          persist-credentials: false
+      - name: Prepare pinned Studio dependencies
+        working-directory: source/studio
+        run: &prepare |
+          set -euo pipefail
+          packages=(pkg-config libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev)
+          if ! dpkg-query -W -f='${db:Status-Status}\n' "${packages[@]}" | grep -cx installed | grep -qx "${#packages[@]}"; then
+            sudo apt-get -qq update
+            sudo apt-get -q install -y --no-install-recommends "${packages[@]}"
+          fi
+          archive=herogpui-components-0.16.0.crate
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            "https://static.crates.io/crates/herogpui-components/$archive" -o "$RUNNER_TEMP/$archive"
+          python3 -I hero/prepare.py "$RUNNER_TEMP/$archive"
+          python3 -I kit/prepare.py --fetch
+          rustc -vV
+      - name: Enumerate the locked Studio test build
+        id: build
+        run: python3 -I driver/ci/studio_linux.py build source/studio inventory binary
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: inventory
+        with:
+          name: studio-linux-inventory-${{ github.run_attempt }}
+          path: inventory/inventory.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: binary
+        with:
+          name: studio-linux-binary-${{ github.run_attempt }}
+          path: binary/lensweft-studio
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+  lint:
+    name: Studio format and Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STUDIO_REF }}
+          path: source
+          persist-credentials: false
+      - name: Record lint checkout
+        id: commit
+        working-directory: source
+        run: 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"'
+      - name: Prepare pinned Studio dependencies
+        working-directory: source/studio
+        run: *prepare
+      - name: Check Studio format
+        working-directory: source/studio
+        run: cargo fmt --all -- --check
+      - name: Run strict Studio Clippy
+        if: success() || failure()
+        working-directory: source/studio
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  shard:
+    name: Studio shard ${{ matrix.shard }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.inventory }}
+          path: inventory
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.binary }}
+          path: binary
+          digest-mismatch: error
+      - name: Install headless runtime libraries
+        run: |
+          set -euo pipefail
+          packages=(libxcb1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0)
+          if ! dpkg-query -W -f='${db:Status-Status}\n' "${packages[@]}" | grep -cx installed | grep -qx "${#packages[@]}"; then
+            sudo apt-get -qq update
+            sudo apt-get -q install -y --no-install-recommends "${packages[@]}"
+          fi
+      - name: Run one process per exact test
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          chmod +x binary/lensweft-studio
+          umask 077
+          # Scoped file reads require a private temporary directory on the root mount.
+          TMPDIR=$(mktemp -d /tmp/lensweft-studio.XXXXXXXX)
+          export TMPDIR
+          test "$(findmnt -n -o ID -T "$TMPDIR")" = "$(findmnt -n -o ID -T /)"
+          python3 -I driver/ci/studio_linux.py run source/studio inventory/inventory.json \
+            binary/lensweft-studio receipt "$SHARD"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() && hashFiles('receipt/results.json') != '' }}
+        with:
+          name: studio-linux-results-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: receipt/
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Studio Linux completeness
+    needs: [build, lint, shard]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: driver
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.outputs.inventory != ''
+        with:
+          artifact-ids: ${{ needs.build.outputs.inventory }}
+          path: inventory
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.outputs.inventory != ''
+        with:
+          pattern: studio-linux-results-${{ github.run_attempt }}-*
+          path: receipts
+          digest-mismatch: error
+      - name: Reconcile the test inventory and shard receipts
+        if: ${{ !cancelled() }}
+        env:
+          BUILD_STATUS: ${{ needs.build.result }}
+          SHARD_STATUS: ${{ needs.shard.result }}
+          LINT_STATUS: ${{ needs.lint.result }}
+          LINT_COMMIT: ${{ needs.lint.outputs.commit }}
+        run: python3 -I driver/ci/studio_linux.py verify inventory/inventory.json receipts
