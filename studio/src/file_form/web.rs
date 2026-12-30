@@ -91,7 +91,7 @@ pub(super) struct RowSettings<'a> {
 pub(super) fn configure(
     row: &mut Row,
     settings: RowSettings<'_>,
-    catalog: Option<&[SavedConnection]>,
+    catalog: &[SavedConnection],
     cx: &mut Context<Studio>,
 ) {
     let RowSettings {
@@ -115,7 +115,7 @@ pub(super) fn configure(
                 Some(Input::Text(id)) => ConnectionId::new(id),
                 _ => None,
             };
-            row.index = field.refresh(selected, catalog.unwrap_or_default());
+            row.index = field.refresh(selected, catalog);
             row.web_connection = Some(field);
         }
         "path" => {
@@ -282,14 +282,14 @@ impl Studio {
         let Some(Input::Text(id)) = bindings.inputs.get("connection") else {
             return self.locale.label(ANONYMOUS).into();
         };
-        self.saved_web_connections()
-            .ok()
-            .and_then(|saved| {
-                saved
-                    .into_iter()
-                    .find(|entry| entry.connection().id().as_str() == id)
-                    .map(|entry| entry.name().to_owned())
-            })
+        if let Some(message) = self.web_catalog.status() {
+            return self.locale.label(message).into();
+        }
+        self.web_catalog
+            .entries
+            .iter()
+            .find(|entry| entry.connection().id().as_str() == id)
+            .map(|entry| entry.name().to_owned())
             .unwrap_or_else(|| {
                 self.locale
                     .label(Msg::Source(
@@ -358,6 +358,9 @@ impl Studio {
             .gap_1()
             .child(title)
             .child(controls)
+            .when_some(self.web_catalog.status(), |view, msg| {
+                view.child(parts.caption(self.locale.label(msg)))
+            })
             .into_any_element()
     }
 

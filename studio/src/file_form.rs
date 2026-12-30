@@ -6425,6 +6425,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if entry.http_get() {
+            self.refresh_web_catalog(cx);
+        }
         let theme = self.theme();
         if matches!(mode, FormMode::Insert) && (entry.id, entry.version) == ("csv.read", 1) {
             let mut picker = self.picker.iter();
@@ -6989,15 +6992,6 @@ impl Studio {
             || browser_insert)
             .then(|| DraftPin::for_draft(&self.document_session, draft));
         let vars = draft.document().variables();
-        let web_catalog = entry
-            .http_get()
-            .then(|| {
-                web_connections::list(
-                    #[cfg(test)]
-                    self.fake_web.as_ref(),
-                )
-            })
-            .transpose();
         if let Some([_, _, _, output]) = transfer_fields
             && !vars
                 .iter()
@@ -7225,7 +7219,7 @@ impl Studio {
                         current,
                         can_manage: cfg!(windows),
                     };
-                    web::configure(&mut row, settings, web_catalog.as_ref().ok().and_then(|catalog| catalog.as_deref()), cx);
+                    web::configure(&mut row, settings, &self.web_catalog.entries, cx);
                 }
                 if browser_form
                     && let lensweft_catalog::Choices::Known(options) = f.choices

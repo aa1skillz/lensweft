@@ -122,6 +122,7 @@ struct Consent {
 }
 
 struct RunWire {
+    catalog: Vec<lensweft_connections::SavedConnection>,
     snapshot: lensweft_editor::workflow::WireSnapshot,
     bytes: Arc<Vec<u8>>,
     hash: [u8; 32],
@@ -155,6 +156,7 @@ pub(super) struct Panel {
     #[cfg(test)]
     worker_pause: Rc<RefCell<Option<progress::WorkerPause>>>,
     pending_consent: Option<Rc<()>>,
+    loading_connections: bool,
     active: Option<Active>,
 }
 
@@ -907,6 +909,7 @@ impl Studio {
             #[cfg(test)]
             worker_pause: Rc::default(),
             pending_consent: None,
+            loading_connections: false,
             active: None,
         });
         w.focus(&focused, c);
@@ -1169,7 +1172,13 @@ impl Studio {
         } else if consent.is_some() {
             return self.reject_run_setup(panel, consent_changed(has_python), w, c);
         } else if has_python || !web_needs.is_empty() {
-            self.capture_run_wire(panel, has_python, w, c);
+            self.capture_run_wire(
+                panel,
+                has_python,
+                web_needs.iter().any(|n| n.connection.is_some()),
+                w,
+                c,
+            );
             return;
         } else {
             let Ok(wire) = draft.portable_test_wire() else {
@@ -1518,20 +1527,23 @@ impl Studio {
         &mut self,
         mut panel: Panel,
         has_python: bool,
+        needs_store: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
         let draft = self.document.editable().expect("matching pin");
         let snapshot = draft.workflow_draft().wire_snapshot();
         let ticket = Rc::new(());
-        let held = ticket.clone();
-        panel.pending_consent = Some(held.clone());
+        let store = if needs_store { self.web_store() } else { None };
+        panel.loading_connections = store.is_some();
+        panel.pending_consent = Some(ticket.clone());
         self.in_memory = Some(panel);
         c.notify();
         let work = c.background_spawn(async move {
             let bytes = snapshot.to_bytes().ok()?;
             let hash = Sha256::digest(&bytes).into();
             Some(Box::new(RunWire {
+                catalog: store.and_then(|s| s.list().ok()).unwrap_or_default(),
                 snapshot,
                 bytes: Arc::new(bytes),
                 hash,
@@ -1543,14 +1555,11 @@ impl Studio {
                 let Some(panel) = s.in_memory.as_mut() else {
                     return;
                 };
-                if !panel
-                    .pending_consent
-                    .as_ref()
-                    .is_some_and(|held| Rc::ptr_eq(held, &ticket))
-                {
+                if !panel.holds_consent(&ticket) {
                     return;
                 }
                 panel.pending_consent = None;
+                panel.loading_connections = false;
                 if captured.is_none() || !s.in_memory.as_ref().is_some_and(|p| p.current(s)) {
                     s.close_in_memory(w, c);
                     s.set_notice(consent_changed(has_python), true);
@@ -1575,6 +1584,62 @@ impl Studio {
         self.set_notice(reason, true);
     }
 
+    // Check again before dispatch. The runtime also checks the binding on
+    // every secret read, including the gap between dispatch and a later GET.
+    fn check_confirmed_connections(
+        &mut self,
+        consent: Consent,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(web) = consent
+            .web
+            .as_ref()
+            .filter(|web| !web.connections.is_empty())
+        else {
+            return self.start_confirmed_in_memory(Some(consent), w, c);
+        };
+        let expected = web.connections.clone();
+        let store = self.web_store();
+        let ticket = Rc::new(());
+        let panel = self.in_memory.as_mut().expect("held consent");
+        panel.pending_consent = Some(ticket.clone());
+        panel.loading_connections = true;
+        w.focus(&panel.back, c);
+        c.notify();
+        let work = c.background_spawn(async move {
+            store.and_then(|s| s.list().ok()).is_some_and(|list| {
+                expected
+                    .iter()
+                    .all(|connection| list.iter().any(|saved| saved.connection() == connection))
+            })
+        });
+        c.spawn_in(w, async move |this, cx| {
+            let matches = work.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                let Some(panel) = s.in_memory.as_mut().filter(|p| p.holds_consent(&ticket)) else {
+                    return;
+                };
+                panel.pending_consent = None;
+                panel.loading_connections = false;
+                if !w.is_window_active() {
+                    s.close_in_memory(w, c);
+                } else if !s.in_memory.as_ref().is_some_and(|p| p.current(s)) {
+                    s.close_in_memory(w, c);
+                    s.set_notice(consent_changed(consent.python.is_some()), true);
+                } else if !matches {
+                    s.close_in_memory(w, c);
+                    let problem =
+                        runtime_v1::WebProblem::Refused(runtime_v1::WebRefusal::ConnectionChanged);
+                    s.set_status(web_run::problem(problem, s.locale), true);
+                } else {
+                    s.start_confirmed_in_memory(Some(consent), w, c);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn ask_run_consent(
         &mut self,
         mut panel: Panel,
@@ -1590,7 +1655,12 @@ impl Studio {
             self.reject_run_setup(panel, web_run::WINDOWS_ONLY, w, c);
             return;
         } else {
-            match web_run::WebRun::prepare(self, key.clone(), web_needs, &once) {
+            let catalog = &panel
+                .run_wire
+                .as_ref()
+                .expect("captured before consent")
+                .catalog;
+            match web_run::WebRun::prepare(self, key.clone(), web_needs, &once, catalog) {
                 Ok(web) => Some(web),
                 Err(problem) => {
                     self.in_memory = Some(panel);
@@ -1628,7 +1698,7 @@ impl Studio {
             match answer {
                 Ok(Some(consent)) if w.is_window_active() => {
                     if s.in_memory.as_ref().is_some_and(|panel| panel.current(s)) {
-                        s.start_confirmed_in_memory(Some(consent), w, c);
+                        s.check_confirmed_connections(consent, w, c);
                     } else {
                         s.close_in_memory(w, c);
                         s.set_notice(consent_changed(has_python), true);

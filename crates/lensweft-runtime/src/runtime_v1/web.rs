@@ -63,6 +63,8 @@ pub enum WebRefusal {
     NotConfirmed,
     /// This computer has no connection with this ID, or no secret for it.
     NoConnection,
+    /// The credential reviewed for this run was replaced, removed or has no version.
+    ConnectionChanged,
     /// Too many requests are still ending.
     TooManyRequestsEnding,
 }

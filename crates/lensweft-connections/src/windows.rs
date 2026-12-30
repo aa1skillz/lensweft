@@ -1,13 +1,17 @@
 use crate::{
-    Connection, ConnectionId, Host, Method, SavedConnection, Secret, SecretStore, StoreError,
+    secret::Entry, Connection, ConnectionId, ConnectionStore, SavedConnection, Secret, SecretStore,
+    StoreError,
 };
 use std::ptr;
 use windows_sys::Win32::{
-    Foundation::{GetLastError, ERROR_NOT_FOUND},
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_NOT_FOUND, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
+    },
     Security::Credentials::{
         CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
-        CRED_PERSIST_LOCAL_MACHINE, CRED_PRESERVE_CREDENTIAL_BLOB, CRED_TYPE_GENERIC,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
     },
+    System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -25,14 +29,38 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// Whether the text at `text`, up to its zero, is `wanted`, which has its own.
-///
-/// # Safety
-/// `text` is null or points to a text that ends with zero.
-unsafe fn is_text(text: *const u16, wanted: &[u16]) -> bool {
-    // SAFETY: the reading ends at the first unit that differs, so never behind the
-    // zero of `text`.
-    !text.is_null() && (0..wanted.len()).all(|at| unsafe { *text.add(at) } == wanted[at])
+// Serialize the read/check/write sequence between Studio processes. No UI
+// thread takes this lock. Even an abandoned mutex requires a fresh read.
+struct Writer(HANDLE);
+
+impl Writer {
+    fn acquire() -> Result<Self, StoreError> {
+        let name = wide(r"Global\Lensweft.ConnectionWriter.v1");
+        // SAFETY: name stays NUL-terminated, using default security attributes.
+        let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(last_error());
+        }
+        // SAFETY: the handle is live until the close below or Drop.
+        match unsafe { WaitForSingleObject(handle, 5000) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
+            status => {
+                // SAFETY: no ownership acquired. Close our only handle.
+                unsafe { CloseHandle(handle) };
+                Err(StoreError::System(status))
+            }
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // SAFETY: this thread owns the mutex and its only local handle.
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
 }
 
 /// Of the call just before.
@@ -44,57 +72,69 @@ fn last_error() -> StoreError {
     }
 }
 
+fn read(id: &ConnectionId) -> Result<Entry, StoreError> {
+    let target = target(id);
+    let mut found: *mut CREDENTIALW = ptr::null_mut();
+    // SAFETY: `target` ends with zero and `found` takes one pointer.
+    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) } == 0 {
+        return Err(last_error());
+    }
+    // SAFETY: the call gave one entry, which is ours until CredFree.
+    let entry = unsafe { &*found };
+    let info = metadata(entry);
+    let (blob, length) = (entry.CredentialBlob, entry.CredentialBlobSize as usize);
+    let bytes: &mut [u8] = if blob.is_null() {
+        &mut []
+    } else {
+        // SAFETY: the blob has this many bytes, in the same block of memory.
+        unsafe { std::slice::from_raw_parts_mut(blob, length) }
+    };
+    let text = std::str::from_utf8(bytes).map(|text| Zeroizing::new(text.to_owned()));
+    let secret = text.ok().and_then(Secret::new);
+    bytes.zeroize();
+    // SAFETY: from CredReadW, freed once, and not used after this.
+    unsafe { CredFree(found.cast()) };
+    let (connection, name) = info.ok_or(StoreError::OtherConnection)?;
+    Ok(Entry {
+        connection,
+        name,
+        secret: secret.ok_or(StoreError::Unreadable)?,
+    })
+}
+
 impl SecretStore for WindowsStore {
     fn read(&self, connection: &Connection) -> Result<Secret, StoreError> {
-        let target = target(connection.id());
-        let binding = wide(&connection.binding());
-        let mut found: *mut CREDENTIALW = ptr::null_mut();
-        // SAFETY: `target` ends with zero and `found` takes one pointer.
-        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) } == 0 {
-            return Err(last_error());
-        }
-        // SAFETY: the call gave one entry, which is ours until CredFree.
-        let entry = unsafe { &*found };
-        // SAFETY: the user name is null or ends with zero, in the same block.
-        let same = unsafe { is_text(entry.UserName, &binding) };
-        let (blob, length) = (entry.CredentialBlob, entry.CredentialBlobSize as usize);
-        let bytes: &mut [u8] = if blob.is_null() {
-            &mut []
-        } else {
-            // SAFETY: the blob has this many bytes, in the same block of memory.
-            unsafe { std::slice::from_raw_parts_mut(blob, length) }
-        };
-        let text = std::str::from_utf8(bytes).map(|text| Zeroizing::new(text.to_owned()));
-        let secret = text.ok().and_then(Secret::new);
-        bytes.zeroize();
-        // SAFETY: from CredReadW, freed once, and not used after this.
-        unsafe { CredFree(found.cast()) };
-        if !same {
-            return Err(StoreError::OtherConnection);
-        }
-        secret.ok_or(StoreError::Unreadable)
+        let entry = read(connection.id())?;
+        entry.checked(connection)?;
+        Ok(entry.secret)
     }
 
     fn write(&self, connection: &Connection, secret: &Secret) -> Result<(), StoreError> {
-        write(connection, None, Some(secret))
+        let _writer = Writer::acquire()?;
+        write(&Entry::new(connection, secret))
     }
 
     fn remove(&self, id: &ConnectionId) -> Result<(), StoreError> {
-        let target = target(id);
-        // SAFETY: `target` ends with zero.
-        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
-            return Ok(());
-        }
-        match last_error() {
-            StoreError::Missing => Ok(()),
-            error => Err(error),
-        }
+        let _writer = Writer::acquire()?;
+        remove(id)
     }
 }
 
-impl WindowsStore {
+fn remove(id: &ConnectionId) -> Result<(), StoreError> {
+    let target = target(id);
+    // SAFETY: `target` ends with zero.
+    if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+        return Ok(());
+    }
+    match last_error() {
+        StoreError::Missing => Ok(()),
+        error => Err(error),
+    }
+}
+
+impl ConnectionStore for WindowsStore {
     /// List only entries with valid Studio display metadata. Never return a credential blob.
-    pub fn list(&self) -> Result<Vec<SavedConnection>, StoreError> {
+    fn list(&self) -> Result<Vec<SavedConnection>, StoreError> {
         let filter = wide(&format!("{PREFIX}*"));
         let mut count = 0;
         let mut found = ptr::null_mut();
@@ -119,7 +159,9 @@ impl WindowsStore {
                 }
                 .zeroize();
             }
-            if let Some(metadata) = metadata(entry) {
+            if let Some(metadata) = metadata(entry)
+                .and_then(|(connection, name)| SavedConnection::new(connection, name?))
+            {
                 saved.push(metadata);
             }
         }
@@ -133,13 +175,25 @@ impl WindowsStore {
         Ok(saved)
     }
 
-    /// Save metadata with a new sign-in value, or preserve the current blob when renaming.
-    pub fn save(&self, saved: &SavedConnection, secret: Option<&Secret>) -> Result<(), StoreError> {
-        write(saved.connection(), Some(saved.name()), secret)
+    fn save(&self, saved: &SavedConnection, secret: Option<&Secret>) -> Result<(), StoreError> {
+        let _writer = Writer::acquire()?;
+        let current = match read(saved.connection().id()) {
+            Ok(entry) => Some(entry),
+            Err(StoreError::Missing) => None,
+            Err(error) => return Err(error),
+        };
+        write(&Entry::save(current.as_ref(), saved, secret)?)
+    }
+
+    fn remove_saved(&self, saved: &SavedConnection) -> Result<(), StoreError> {
+        let _writer = Writer::acquire()?;
+        let id = saved.connection().id();
+        read(id)?.matches(saved)?;
+        remove(id)
     }
 }
 
-fn metadata(entry: &CREDENTIALW) -> Option<SavedConnection> {
+fn metadata(entry: &CREDENTIALW) -> Option<(Connection, Option<String>)> {
     if entry.Type != CRED_TYPE_GENERIC {
         return None;
     }
@@ -148,21 +202,15 @@ fn metadata(entry: &CREDENTIALW) -> Option<SavedConnection> {
         (
             text(entry.TargetName)?,
             text(entry.UserName)?,
-            text(entry.Comment)?,
+            if entry.Comment.is_null() {
+                None
+            } else {
+                Some(text(entry.Comment)?)
+            },
         )
     };
     let id = ConnectionId::new(target.strip_prefix(PREFIX)?)?;
-    let (host, method) = binding.split_once(' ')?;
-    let method = match method {
-        "bearer" => Method::Bearer,
-        "key" => Method::BasicKey,
-        _ => match method.split_once(' ')? {
-            ("basic", user) => Method::Basic { user: user.into() },
-            ("header", name) => Method::Header { name: name.into() },
-            _ => return None,
-        },
-    };
-    SavedConnection::new(Connection::new(id, Host::read(host)?, method)?, name)
+    Some((Connection::from_binding(id, &binding)?, name))
 }
 
 /// SAFETY: raw is null or points to a NUL-terminated UTF-16 field of a returned credential.
@@ -180,36 +228,25 @@ unsafe fn text(raw: *const u16) -> Option<String> {
     None
 }
 
-fn write(
-    connection: &Connection,
-    name: Option<&str>,
-    secret: Option<&Secret>,
-) -> Result<(), StoreError> {
-    let mut target = target(connection.id());
-    let mut binding = wide(&connection.binding());
-    let mut name = name.map(wide);
-    let mut blob = secret.map(|secret| Zeroizing::new(secret.reveal().as_bytes().to_vec()));
+fn write(entry: &Entry) -> Result<(), StoreError> {
+    let mut target = target(entry.connection.id());
+    let mut binding = wide(&entry.connection.stored_binding());
+    let mut name = entry.name.as_deref().map(wide);
+    let mut blob = Zeroizing::new(entry.secret.reveal().as_bytes().to_vec());
     let entry = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
         Comment: name
             .as_mut()
             .map_or(ptr::null_mut(), |name| name.as_mut_ptr()),
-        CredentialBlobSize: blob.as_ref().map_or(0, |blob| blob.len() as u32),
-        CredentialBlob: blob
-            .as_mut()
-            .map_or(ptr::null_mut(), |blob| blob.as_mut_ptr()),
+        CredentialBlobSize: blob.len() as u32,
+        CredentialBlob: blob.as_mut_ptr(),
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         UserName: binding.as_mut_ptr(),
         ..Default::default()
     };
-    let flags = if secret.is_none() {
-        CRED_PRESERVE_CREDENTIAL_BLOB
-    } else {
-        0
-    };
     // SAFETY: all buffers live until after the call, which copies them.
-    match unsafe { CredWriteW(&entry, flags) } {
+    match unsafe { CredWriteW(&entry, 0) } {
         0 => Err(last_error()),
         _ => Ok(()),
     }

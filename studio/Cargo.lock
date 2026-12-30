@@ -3729,6 +3729,7 @@ version = "0.1.0"
 name = "lensweft-connections"
 version = "0.1.0"
 dependencies = [
+ "uuid",
  "windows-sys 0.61.2",
  "zeroize",
 ]

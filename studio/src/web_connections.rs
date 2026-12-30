@@ -3,11 +3,11 @@
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_connections::{
-    Connection, ConnectionId, Host, MAX_SECRET_BYTES, Method, SavedConnection, Secret, StoreError,
+    Connection, ConnectionId, ConnectionStore, Host, MAX_SECRET_BYTES, Method, SavedConnection,
+    Secret, StoreError,
 };
-#[cfg(windows)]
-use lensweft_connections::{SecretStore, WindowsStore};
 use std::ops::Range;
+use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
 const TITLE: Msg = Msg::Source("Saved connections", "Kết nối đã lưu");
@@ -23,29 +23,102 @@ const UNAVAILABLE: Msg = Msg::Source(
     "Không truy cập được Trình quản lý thông tin xác thực. Hãy thử mở lại Kết nối đã lưu.",
 );
 
-pub(super) fn list(
-    #[cfg(test)] fake: Option<&web_run::FakeWeb>,
-) -> Result<Vec<SavedConnection>, StoreError> {
-    #[cfg(test)]
-    if let Some(fake) = fake {
-        return Ok(fake.connections.clone());
-    }
-    #[cfg(windows)]
-    {
-        WindowsStore.list()
-    }
-    #[cfg(not(windows))]
-    {
-        Err(StoreError::Missing)
+pub(super) const LOADING: Msg = Msg::Source(
+    "Checking saved connections…",
+    "Đang kiểm tra kết nối đã lưu…",
+);
+const SAVING: Msg = Msg::Source(
+    "Updating saved connections… Closing this window won’t cancel the change.",
+    "Đang cập nhật kết nối đã lưu… Đóng cửa sổ này sẽ không hủy thay đổi.",
+);
+const REOPEN: Msg = Msg::Source(
+    "This connection changed. Reopen Saved connections and try again.",
+    "Kết nối đã thay đổi. Hãy mở lại Kết nối đã lưu và thử lại.",
+);
+const LEGACY: Msg = Msg::Source(
+    "Choose Replace sign-in value and enter it again before using this connection.",
+    "Hãy chọn Thay thông tin đăng nhập và nhập lại trước khi dùng kết nối này.",
+);
+
+pub(super) type Store = Arc<dyn ConnectionStore>;
+pub(super) type Catalog = Result<Vec<SavedConnection>, StoreError>;
+
+/// Properties and forms only display this cache. Consent always loads its own list.
+#[derive(Default)]
+pub(super) struct Snapshot {
+    pub(super) entries: Vec<SavedConnection>,
+    pending: Option<Rc<()>>,
+    unavailable: bool,
+}
+
+impl Snapshot {
+    pub(super) fn status(&self) -> Option<Msg> {
+        if self.pending.is_some() {
+            Some(LOADING)
+        } else {
+            self.unavailable.then_some(UNAVAILABLE)
+        }
     }
 }
 
 impl Studio {
-    pub(super) fn saved_web_connections(&self) -> Result<Vec<SavedConnection>, StoreError> {
-        list(
-            #[cfg(test)]
-            self.fake_web.as_ref(),
-        )
+    pub(super) fn web_store(&self) -> Option<Store> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_web {
+            return Some(fake.store.clone());
+        }
+        #[cfg(windows)]
+        {
+            Some(Arc::new(lensweft_connections::WindowsStore))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    pub(super) fn refresh_web_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.web_store() else {
+            return;
+        };
+        let ticket = Rc::new(());
+        self.web_catalog.pending = Some(ticket.clone());
+        let work = cx.background_spawn(async move { store.list() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |studio, cx| {
+                if studio
+                    .web_catalog
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| Rc::ptr_eq(p, &ticket))
+                {
+                    studio.accept_web_catalog(result, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn accept_web_catalog(&mut self, result: Catalog, cx: &mut Context<Self>) {
+        let entries = result.as_ref().ok().map(Vec::as_slice).unwrap_or_default();
+        self.refresh_web_connection_choices(entries);
+        self.web_catalog = Snapshot {
+            pending: None,
+            unavailable: result.is_err(),
+            entries: result.unwrap_or_default(),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn refresh_document_connections(&mut self, cx: &mut Context<Self>) {
+        if self
+            .document
+            .editable()
+            .is_some_and(|draft| uses_connection(draft.document(), None))
+        {
+            self.refresh_web_catalog(cx);
+        }
     }
 
     pub(super) fn manage_web_connections(
@@ -54,23 +127,15 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || !cfg!(windows) || !restore.is_rendered(window) {
+        if self.file_busy || !restore.is_rendered(window) {
             return;
         }
         let locale = self.locale;
         let theme = self.theme();
-        let saved = self.saved_web_connections();
-        let document = self.document.editable().map(|draft| draft.document());
-        let referenced = saved
-            .as_ref()
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter(|entry| {
-                document.is_some_and(|document| uses_connection(document, entry.connection().id()))
-            })
-            .map(|entry| entry.connection().id().clone())
-            .collect();
+        let Some(store) = self.web_store() else {
+            return;
+        };
+        self.web_catalog.pending = None;
         let studio = cx.entity().downgrade();
         let restore = restore.clone();
         let manager = cx.new(|cx| Manager {
@@ -78,29 +143,35 @@ impl Studio {
             restore,
             locale,
             theme,
-            referenced,
+            referenced: Vec::new(),
+            store,
+            pending: None,
             focus: cx.focus_handle().tab_stop(true),
             close: cx.focus_handle().tab_stop(true),
             add: cx.focus_handle().tab_stop(true),
-            error: saved.is_err().then_some(UNAVAILABLE),
-            entries: entries(saved.unwrap_or_default(), cx),
+            error: None,
+            entries: Vec::new(),
             edit: None,
         });
         let close = manager.read(cx).close.clone();
         window.focus(&close, cx);
         self.file_busy = true;
-        self.web_manager = Some(manager);
+        self.web_manager = Some(manager.clone());
+        manager.update(cx, |m, cx| m.request(None, window, cx));
         cx.notify();
     }
 }
 
-fn uses_connection(document: &lensweft_editor::WorkflowDocument, id: &ConnectionId) -> bool {
-    fn in_body(nodes: &[Node], id: &ConnectionId) -> bool {
+fn uses_connection(
+    document: &lensweft_editor::WorkflowDocument,
+    id: Option<&ConnectionId>,
+) -> bool {
+    fn in_body(nodes: &[Node], id: Option<&ConnectionId>) -> bool {
         nodes.iter().any(|node| {
             match node {
                 Node::Action { action: action @ Action::Catalog(node), .. }
                     if (action.id(), action.version()) == (lensweft_catalog::HTTP_REQUEST_ID, lensweft_catalog::HTTP_GET_VERSION) =>
-                    matches!(node.bindings().inputs.get("connection"), Some(lensweft_editor::Input::Text(value)) if value == id.as_str()),
+                    matches!(node.bindings().inputs.get("connection"), Some(lensweft_editor::Input::Text(value)) if id.is_none_or(|id| value == id.as_str())),
                 _ => node.arms().any(|(_, arm)| in_body(arm, id)),
             }
         })
@@ -155,7 +226,23 @@ struct Edit {
     return_to: FocusHandle,
 }
 
+enum Change {
+    Save(SavedConnection, Option<Secret>),
+    Remove(SavedConnection),
+}
+
+impl Change {
+    fn apply(self, store: &dyn ConnectionStore) -> Result<(), StoreError> {
+        match self {
+            Self::Save(saved, secret) => store.save(&saved, secret.as_ref()),
+            Self::Remove(saved) => store.remove_saved(&saved),
+        }
+    }
+}
+
 pub(super) struct Manager {
+    store: Store,
+    pending: Option<Rc<()>>,
     studio: gpui::WeakEntity<Studio>,
     restore: FocusHandle,
     locale: Locale,
@@ -178,6 +265,9 @@ impl Manager {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending.is_some() {
+            return;
+        }
         let selected = row
             .and_then(|row| self.entries.get(row))
             .map(|entry| entry.saved.clone());
@@ -218,20 +308,18 @@ impl Manager {
     }
 
     fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = self.edit.take() {
+        if self.pending.is_none()
+            && let Some(edit) = self.edit.take()
+        {
             self.error = None;
             w.focus(&edit.return_to, cx);
             cx.notify();
         } else {
-            let saved = self
-                .entries
-                .iter()
-                .map(|entry| entry.saved.clone())
-                .collect::<Vec<_>>();
+            self.pending = None;
             let _ = self.studio.update(cx, |studio, cx| {
                 studio.web_manager = None;
                 studio.file_busy = false;
-                studio.refresh_web_connection_choices(&saved);
+                studio.refresh_web_catalog(cx);
                 w.focus(&self.restore, cx);
                 cx.notify();
             });
@@ -239,29 +327,86 @@ impl Manager {
     }
 
     fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         let Some(edit) = &self.edit else { return };
-        match edit.write(cx) {
-            Ok(()) => {
-                self.edit = None;
-                self.error = None;
-                match list(
-                    #[cfg(test)]
-                    None,
-                ) {
-                    Ok(saved) => self.entries = entries(saved, cx),
-                    Err(_) => {
-                        self.entries.clear();
-                        self.error = Some(UNAVAILABLE);
+        match edit.prepare(cx) {
+            Ok(change) => self.request(Some(change), w, cx),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn request(&mut self, change: Option<Change>, w: &mut Window, cx: &mut Context<Self>) {
+        let ticket = Rc::new(());
+        self.pending = Some(ticket.clone());
+        self.error = None;
+        w.focus(&self.close, cx);
+        cx.notify();
+        let store = self.store.clone();
+        let work = cx.background_spawn(async move {
+            if let Some(change) = change {
+                change.apply(store.as_ref())?;
+            }
+            Ok::<_, StoreError>(store.list())
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |manager, w, cx| {
+                if !manager
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| Rc::ptr_eq(p, &ticket))
+                {
+                    return;
+                }
+                manager.pending = None;
+                match result {
+                    Ok(list) => {
+                        manager.edit = None;
+                        manager.error = list.is_err().then_some(UNAVAILABLE);
+                        let saved = list.unwrap_or_default();
+                        manager.referenced = manager
+                            .studio
+                            .upgrade()
+                            .and_then(|studio| {
+                                let draft = studio.read(cx).document.editable()?;
+                                Some(
+                                    saved
+                                        .iter()
+                                        .map(|entry| entry.connection().id())
+                                        .filter(|id| uses_connection(draft.document(), Some(id)))
+                                        .cloned()
+                                        .collect(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        manager.entries = entries(saved, cx);
+                        w.focus(&manager.close, cx);
+                    }
+                    Err(error) => {
+                        manager.error = Some(match error {
+                            StoreError::Missing | StoreError::OtherConnection => REOPEN,
+                            _ => UNAVAILABLE,
+                        });
+                        if let Some(edit) = &manager.edit {
+                            w.focus(&edit.cancel, cx);
+                        }
                     }
                 }
-                w.focus(&self.close, cx);
-            }
-            Err(error) => self.error = Some(error),
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn controls(&self, cx: &App) -> Vec<FocusHandle> {
+        if self.pending.is_some() {
+            return vec![self.close.clone()];
+        }
         if let Some(edit) = &self.edit {
             return edit
                 .name
@@ -300,7 +445,7 @@ impl Manager {
 }
 
 impl Edit {
-    fn write(&self, cx: &mut App) -> Result<(), Msg> {
+    fn prepare(&self, cx: &mut App) -> Result<Change, Msg> {
         let invalid_name = Msg::Source(
             "Enter a connection name up to 128 bytes.",
             "Nhập tên kết nối tối đa 128 byte.",
@@ -327,7 +472,10 @@ impl Edit {
             ));
         };
         if self.operation == Operation::Remove {
-            return remove(connection.id()).map_err(|_| UNAVAILABLE);
+            return Ok(Change::Remove(self.selected.clone().ok_or(REOPEN)?));
+        }
+        if self.operation == Operation::Rename && !connection.versioned() {
+            return Err(LEGACY);
         }
         let name = self
             .name
@@ -351,31 +499,7 @@ impl Edit {
         } else {
             None
         };
-        save(&saved, secret.as_ref()).map_err(|_| UNAVAILABLE)
-    }
-}
-
-fn save(saved: &SavedConnection, secret: Option<&Secret>) -> Result<(), StoreError> {
-    #[cfg(windows)]
-    {
-        WindowsStore.save(saved, secret)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (saved, secret);
-        Err(StoreError::Missing)
-    }
-}
-
-fn remove(id: &ConnectionId) -> Result<(), StoreError> {
-    #[cfg(windows)]
-    {
-        WindowsStore.remove(id)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = id;
-        Err(StoreError::Missing)
+        Ok(Change::Save(saved, secret))
     }
 }
 
@@ -391,7 +515,29 @@ impl Render for Manager {
             .id("connection-content")
             .overflow_y_scroll();
         let footer;
-        if let Some(edit) = &self.edit {
+        if self.pending.is_some() {
+            let writing = self.edit.is_some();
+            body = body.child(
+                div()
+                    .id("connection-wait")
+                    .role(Role::Status)
+                    .debug_selector(|| "connection-wait".into())
+                    .text_color(rgb(theme.muted))
+                    .child(locale.label(if writing { SAVING } else { LOADING })),
+            );
+            footer = ui::dialog::footer().child(self.button(
+                "connections-close",
+                if writing {
+                    Msg::Source("Close", "Đóng")
+                } else {
+                    Msg::Cancel
+                },
+                Button::Secondary,
+                &self.close,
+                Self::back,
+                cx,
+            ));
+        } else if let Some(edit) = &self.edit {
             body = body.child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -495,6 +641,9 @@ impl Render for Manager {
                                 .child(row.saved.name().to_owned()),
                         )
                         .child(row.saved.connection().host().to_string())
+                        .when(!row.saved.connection().versioned(), |row| {
+                            row.child(locale.label(LEGACY))
+                        })
                         .child(actions),
                 );
             }

@@ -12,7 +12,7 @@ mod secret;
 mod windows;
 
 pub use host::Host;
-pub use secret::{MemoryStore, Secret, SecretStore, StoreError, MAX_SECRET_BYTES};
+pub use secret::{ConnectionStore, MemoryStore, Secret, SecretStore, StoreError, MAX_SECRET_BYTES};
 #[cfg(windows)]
 pub use windows::WindowsStore;
 
@@ -59,6 +59,8 @@ pub struct Connection {
     id: ConnectionId,
     host: Host,
     method: Method,
+    // Store metadata only. Never part of a workflow or derived from the secret.
+    version: Option<uuid::Uuid>,
 }
 
 /// Display metadata for a credential managed by Studio.
@@ -119,7 +121,23 @@ impl Connection {
             }
             Method::Header { name } => is_own_header(name),
         };
-        sound.then_some(Self { id, host, method })
+        sound.then_some(Self {
+            id,
+            host,
+            method,
+            version: None,
+        })
+    }
+
+    pub fn versioned(&self) -> bool {
+        self.version.is_some()
+    }
+
+    fn renewed(&self) -> Self {
+        Self {
+            version: Some(uuid::Uuid::new_v4()),
+            ..self.clone()
+        }
     }
 
     pub fn id(&self) -> &ConnectionId {
@@ -144,6 +162,39 @@ impl Connection {
             Method::BasicKey => format!("{host} key"),
             Method::Header { name } => format!("{host} header {}", name.to_ascii_lowercase()),
         }
+    }
+
+    #[cfg(any(windows, test))]
+    fn stored_binding(&self) -> String {
+        format!(
+            "@v1:{} {}",
+            self.version.expect("versioned write"),
+            self.binding()
+        )
+    }
+
+    #[cfg(any(windows, test))]
+    fn from_binding(id: ConnectionId, binding: &str) -> Option<Self> {
+        let (version, binding) = match binding.strip_prefix("@v1:") {
+            Some(versioned) => {
+                let (version, rest) = versioned.split_once(' ')?;
+                (Some(uuid::Uuid::try_parse(version).ok()?), rest)
+            }
+            None => (None, binding),
+        };
+        let (host, method) = binding.split_once(' ')?;
+        let method = match method {
+            "bearer" => Method::Bearer,
+            "key" => Method::BasicKey,
+            _ => match method.split_once(' ')? {
+                ("basic", user) => Method::Basic { user: user.into() },
+                ("header", name) => Method::Header { name: name.into() },
+                _ => return None,
+            },
+        };
+        let mut connection = Connection::new(id, Host::read(host)?, method)?;
+        connection.version = version;
+        Some(connection)
     }
 
     /// The header for a request to `address`, which has to be the very host of this

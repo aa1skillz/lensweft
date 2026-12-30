@@ -1,7 +1,7 @@
 use super::*;
 use lensweft_connections::{
-    Connection, ConnectionId, Host as Server, MemoryStore, Method, SavedConnection, Secret,
-    SecretStore,
+    Connection, ConnectionId, ConnectionStore, Host as Server, MemoryStore, Method,
+    SavedConnection, Secret,
 };
 use lensweft_editor::script::{Given, Returned, SCRIPT_STEP, ScriptSetting};
 use lensweft_web::{Address, Answer, Limits, WebError, WireAnswer};
@@ -80,15 +80,11 @@ fn web_host() -> web_run::FakeWeb {
     let connection = fake_connection();
     let store = Arc::new(MemoryStore::default());
     store
-        .write(
-            connection.connection(),
-            &Secret::new(fake_sign_in()).unwrap(),
-        )
+        .save(&connection, Some(&Secret::new(fake_sign_in()).unwrap()))
         .unwrap();
     web_run::FakeWeb {
         store,
         send: fake_get,
-        connections: vec![connection],
     }
 }
 
@@ -253,6 +249,45 @@ fn web_wait(test: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestCo
 }
 
 #[gpui::test]
+fn web_studio_refuses_replacement_during_consent(app: &mut TestAppContext) {
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        crate::ui::prompt::install(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    test.simulate_resize(size(px(1440.), px(900.)));
+    studio.update_in(test, |s, w, cx| {
+        configure_web(s, false, Locale::En, false, w, cx);
+        s.fake_web.as_mut().unwrap().send = |_, _, _, _| panic!("stale consent dispatched");
+        s.refresh_web_catalog(cx);
+        s.fake_web.as_mut().unwrap().store = web_host().store;
+        s.refresh_web_catalog(cx);
+    });
+    web_draw(test);
+    test.simulate_keystrokes("ctrl-f5");
+    web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
+    studio.read_with(test, |s, _| {
+        let store = s.web_store().unwrap();
+        let current = store.list().unwrap().pop().unwrap();
+        assert_eq!(s.web_catalog.entries[0].connection(), current.connection());
+        store
+            .save(&current, Some(&Secret::new(fake_sign_in()).unwrap()))
+            .unwrap();
+    });
+    crate::ui::prompt::arm_for_test(test);
+    test.simulate_keystrokes("tab enter");
+    web_wait(test, |test| {
+        studio.read_with(test, |s, _| s.in_memory.is_none())
+    });
+    studio.read_with(test, |s, _| {
+        assert_eq!(s.in_memory_generation, 0);
+        assert!(matches!(&s.status, Notice::Detail(text) if text.contains("connection changed")));
+    });
+}
+
+#[gpui::test]
 fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
     app.update(|cx| {
         crate::ui::init_studio_kit(cx);
@@ -280,9 +315,15 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
                 revision_hash: Sha256::digest(&wire).into(),
                 generation: 1,
             };
-            let (confirmed, _) =
-                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(draft.document()), &[])
-                    .unwrap();
+            let needs = runtime_v1::web_needs(draft.document());
+            assert!(matches!(
+                web_run::WebRun::prepare(s, key.clone(), needs.clone(), &[], &[fake_connection()]),
+                Err(runtime_v1::WebProblem::Refused(
+                    runtime_v1::WebRefusal::ConnectionChanged
+                ))
+            ));
+            let catalog = s.web_store().unwrap().list().unwrap();
+            let (confirmed, _) = web_run::WebRun::prepare(s, key, needs, &[], &catalog).unwrap();
             let confirmed = confirmed.host(&|| false).unwrap();
             let request = Request {
                 workflow: &wire,
@@ -467,6 +508,7 @@ fn web_studio_problems_have_both_locales() {
     let problems = [
         P::Refused(WebRefusal::NotConfirmed),
         P::Refused(WebRefusal::NoConnection),
+        P::Refused(WebRefusal::ConnectionChanged),
         P::Refused(WebRefusal::TooManyRequestsEnding),
         P::Address,
         P::Status(429),
@@ -553,6 +595,7 @@ fn web_studio_discloses_request_bound_through_a_loop_call(app: &mut TestAppConte
                 key.clone(),
                 runtime_v1::web_needs(draft.document()),
                 &[],
+                &[],
             )
             .unwrap();
             assert!(detail.contains("Read one record"));
@@ -561,7 +604,7 @@ fn web_studio_discloses_request_bound_through_a_loop_call(app: &mut TestAppConte
             let cut = draft.document().up_to(&call).unwrap();
             let once = runtime_v1::partial_ancestors(&cut, &call);
             let (_, detail) =
-                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(&cut), &once).unwrap();
+                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(&cut), &once, &[]).unwrap();
             assert!(detail.contains("Read one record"));
             assert!(!detail.contains(phrase));
         }
@@ -865,4 +908,42 @@ fn web_studio_capture_native() {
             );
         }
     }
+}
+
+#[gpui::test]
+fn web_studio_cancels_pending_catalog_with_escape(app: &mut TestAppContext) {
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    test.simulate_resize(size(px(1440.), px(900.)));
+    test.simulate_accessibility_activation();
+    studio.update_in(test, |s, w, cx| {
+        configure_web(s, false, Locale::En, false, w, cx);
+    });
+    web_draw(test);
+    // Do not pump the executor until after Escape. The list is still pending.
+    test.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            let restore = s.focus.clone();
+            s.manage_web_connections(&restore, w, cx);
+        });
+        w.refresh();
+        w.draw(cx).clear(cx);
+        assert!(
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains("Checking saved connections")
+        );
+        w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        assert!(studio.read(cx).web_manager.is_none());
+        assert!(!studio.read(cx).file_busy);
+    });
+    web_draw(test);
+    studio.read_with(test, |s, _| {
+        assert!(s.web_manager.is_none());
+        assert_eq!(s.web_catalog.entries.len(), 1);
+    });
 }

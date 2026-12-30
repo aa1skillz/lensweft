@@ -597,6 +597,7 @@ pub struct Studio {
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
     web_manager: Option<Entity<web_connections::Manager>>,
+    web_catalog: web_connections::Snapshot,
     result_export: result_export::Job,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
@@ -1011,6 +1012,7 @@ impl Studio {
             if window.is_window_active() {
                 if returning.replace(false) {
                     this.check_disk(window, cx);
+                    this.refresh_document_connections(cx);
                 }
             } else {
                 returning.set(true);
@@ -1058,6 +1060,7 @@ impl Studio {
             recent_history: Default::default(),
             file_busy: false,
             web_manager: None,
+            web_catalog: Default::default(),
             result_export: result_export::Job::default(),
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -1640,6 +1643,8 @@ impl Studio {
         self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
+        self.web_catalog = Default::default();
+        self.refresh_document_connections(cx);
         self.copied_steps = None;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {

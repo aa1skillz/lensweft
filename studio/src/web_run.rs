@@ -1,8 +1,6 @@
 //! The requests disclosed to the user and the host created from that same list.
 use super::*;
-use lensweft_connections::Connection;
-#[cfg(test)]
-use lensweft_connections::SavedConnection;
+use lensweft_connections::{Connection, SavedConnection};
 use lensweft_runtime::runtime_v1::{self, ConfirmedWeb, RunKey, WebNeed, WebProblem, WebRefusal};
 use lensweft_web::WebError;
 
@@ -31,7 +29,7 @@ pub(super) const REQUEST: Msg = Msg::Source("Send HTTP request", "Gửi yêu c�
 pub(super) struct WebRun {
     key: RunKey,
     needs: Vec<WebNeed>,
-    connections: Vec<Connection>,
+    pub(super) connections: Vec<Connection>,
     #[cfg(test)]
     fake: Option<FakeWeb>,
 }
@@ -39,9 +37,8 @@ pub(super) struct WebRun {
 #[cfg(test)]
 #[derive(Clone)]
 pub(super) struct FakeWeb {
-    pub(super) store: std::sync::Arc<dyn lensweft_connections::SecretStore + Send + Sync>,
+    pub(super) store: web_connections::Store,
     pub(super) send: lensweft_runtime::runtime_v1::WebGet,
-    pub(super) connections: Vec<SavedConnection>,
 }
 
 impl Studio {
@@ -60,14 +57,8 @@ impl WebRun {
         key: RunKey,
         needs: Vec<WebNeed>,
         once: &[Id],
+        catalog: &[SavedConnection],
     ) -> Result<(Self, String), WebProblem> {
-        let catalog = if needs.iter().any(|need| need.connection.is_some()) {
-            studio
-                .saved_web_connections()
-                .map_err(|_| WebProblem::Refused(WebRefusal::NoConnection))?
-        } else {
-            Vec::new()
-        };
         let mut connections = Vec::new();
         let draft = studio.document.editable().expect("run has a document");
         let locale = studio.locale;
@@ -81,6 +72,9 @@ impl WebRun {
                     saved.connection().id() == id && saved.connection().host() == &need.server
                 })
                 .ok_or(WebRefusal::NoConnection)?;
+            if !saved.connection().versioned() {
+                return Err(WebRefusal::ConnectionChanged);
+            }
             if !connections.contains(saved.connection()) {
                 connections.push(saved.connection().clone());
             }
@@ -279,6 +273,10 @@ pub(super) fn problem(problem: WebProblem, locale: Locale) -> String {
         WebProblem::Refused(WebRefusal::NotConfirmed) => (
             "Start again and confirm the requests for this run.",
             "Hãy chạy lại và xác nhận các yêu cầu cho lượt chạy này.",
+        ),
+        WebProblem::Refused(WebRefusal::ConnectionChanged) => (
+            "The connection changed. Open Saved connections, replace the sign-in value if needed, then review the run again.",
+            "Kết nối đã thay đổi. Hãy mở Kết nối đã lưu, thay thông tin đăng nhập nếu cần rồi xác nhận lại lượt chạy.",
         ),
         WebProblem::Refused(WebRefusal::NoConnection) => (
             "Choose a saved connection for this server or replace its sign-in value.",

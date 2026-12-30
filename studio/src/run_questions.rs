@@ -391,7 +391,9 @@ impl Studio {
                     .py(px(if low { 8. } else { 14. }))
                     .border_t_1()
                     .border_color(rgb(theme.border))
-                    .child(div().flex_1())
+                    .child(div().flex_1().when(panel.loading_connections, |status| {
+                        status.child(parts.caption(locale.label(web_connections::LOADING)))
+                    }))
                     .child(cancel)
                     .when(!panel.unsupported_inputs, |foot| foot.child(run)),
             );
