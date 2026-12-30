@@ -191,7 +191,7 @@ impl Key {
         };
         match status {
             ERROR_FILE_NOT_FOUND => Ok(None),
-            ERROR_SUCCESS if bytes >= 2 && bytes % 2 == 0 => {
+            ERROR_SUCCESS if bytes >= 2 && bytes.is_multiple_of(2) => {
                 let text = &text[..bytes as usize / 2 - 1];
                 if text.contains(&0) {
                     return Err(());

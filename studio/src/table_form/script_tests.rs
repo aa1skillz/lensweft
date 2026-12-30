@@ -30,7 +30,7 @@ fn opened(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut Vis
 
 fn python(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
     let (studio, cx) = dates(app, locale);
-    // Python is offered only when the user includes edit-only actions.
+    // The Linux catalogue hides steps it can only author.
     studio.update(cx, |s, _| s.library_show_all = true);
     picker(cx);
     cx.simulate_input("Python");
