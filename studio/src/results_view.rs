@@ -857,7 +857,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.workspace))
                     .rounded(px(metrics::CONTROL_RADIUS))
-                    .overflow_hidden()
+                    // Leave space for the table's outset keyboard focus ring.
                     .child(rows.result_view(&name, cx))
                     .into_any_element(),
                 None => {
