@@ -14,6 +14,46 @@ use lensweft_editor::{
 use lensweft_runtime::table_intake::Format;
 use table_form::matching::Choice;
 
+pub(super) fn value_plan(
+    [left, right]: [&Table; 2],
+    key: &[Choice],
+    suggested: &[Choice],
+) -> (Vec<Choice>, Vec<String>) {
+    let mut values = Vec::new();
+    let mut omitted = Vec::new();
+    for name in &left.columns {
+        if !right.columns.contains(name)
+            || key
+                .iter()
+                .any(|(names, _)| names.iter().all(|column| column == name))
+        {
+            continue;
+        }
+        if values.len() == MAX_COMPARE_VALUES
+            || key.iter().any(|(names, _)| names.contains(name))
+            || left.columns.iter().filter(|column| *column == name).count() != 1
+            || right
+                .columns
+                .iter()
+                .filter(|column| *column == name)
+                .count()
+                != 1
+        {
+            if !omitted.contains(name) {
+                omitted.push(name.clone());
+            }
+            continue;
+        }
+        let names = [name.clone(), name.clone()];
+        let how = suggested
+            .iter()
+            .find(|choice| choice.0 == names)
+            .map_or(inspect::EXACT, |choice| choice.1);
+        values.push((names, how));
+    }
+    (values, omitted)
+}
+
 pub(super) fn author(
     target: &mut Draft,
     slot: InsertionSlot,
@@ -88,6 +128,10 @@ pub(super) fn author(
         locals.push(local);
     }
     if let [left, right] = tables {
+        let (values, omitted) = value_plan([left, right], key, values);
+        if !omitted.is_empty() {
+            return Err(INSERT_FAILED);
+        }
         let name = target.free_name(
             locale.label(Msg::Source("Differences", "Khác biệt")),
             &names,
@@ -102,7 +146,7 @@ pub(super) fn author(
             sources,
             [left, right],
             key,
-            values,
+            &values,
             locale,
         )
         .ok_or(INSERT_FAILED)?;
@@ -205,13 +249,8 @@ fn compare(
     .map(|msg| locale.label(msg).to_owned());
     let values = values
         .iter()
-        .filter(|(names, _)| {
-            !key.iter()
-                .any(|(other, _)| other[0] == names[0] || other[1] == names[1])
-        })
-        .take(MAX_COMPARE_VALUES)
         .enumerate()
-        .filter_map(|(at, choice)| {
+        .map(|(at, choice)| {
             let pair = pair(choice)?;
             let [left, right] = &choice.0;
             let left_name = unique(
@@ -240,7 +279,7 @@ fn compare(
                 right_name,
             })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let target = TypedTableTarget::Insert {
         slot,
         node_id: node,

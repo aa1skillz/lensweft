@@ -254,6 +254,32 @@ enum Ending {
     Stopped,
 }
 
+impl Ending {
+    fn with_incomplete(self, incomplete: Option<&'static str>) -> Self {
+        match (self, incomplete) {
+            (Self::Made(_) | Self::Duplicate(..) | Self::Failed(_, true), Some(words)) => {
+                Self::Incomplete(words)
+            }
+            (ending, _) => ending,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn compare_probe_keeps_a_source_read_failure_before_a_missing_key() {
+    let failure = Failure::File(lensweft_runtime::ReadError::MissingSheet);
+    let incomplete = Some("Choose a key");
+    assert!(matches!(
+        Ending::Failed(failure, false).with_incomplete(incomplete),
+        Ending::Failed(found, false) if found == failure
+    ));
+    assert!(matches!(
+        Ending::Failed(Failure::UnknownColumn, true).with_incomplete(incomplete),
+        Ending::Incomplete("Choose a key")
+    ));
+}
+
 impl Job {
     fn run(mut self, kept: &mut StepPreview) -> Ending {
         let mut made = Made {
@@ -1293,6 +1319,10 @@ impl Studio {
             return;
         };
         let comparison = form.compare_sources();
+        let current_rules = form
+            .join()
+            .map(Join::current_match_rules)
+            .unwrap_or_default();
         let incomplete = comparison
             .as_ref()
             .and_then(|_| form.kind.config(locale, cx).err().map(|p| p.words));
@@ -1400,11 +1430,11 @@ impl Studio {
                 let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.table(id)) else {
                     return None;
                 };
-                matching::suggest([left, right], locale, &cancel)
+                matching::with_current_rules([left, right], &current_rules, locale, &cancel)
             });
             // A probe exists only to read the two inputs, never to show a
             // result or a duplicate-key error from invented settings.
-            let ending = incomplete.map_or(ending, Ending::Incomplete);
+            let ending = ending.with_incomplete(incomplete);
             (ending, kept, advice)
         });
         let (visit, own) = (visit.clone(), preview.own.clone());

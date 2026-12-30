@@ -1150,6 +1150,22 @@ fn match_suggest_key_rule_values_and_undo(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn match_suggest_adding_case_keeps_rows_matched_by_spaces(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        ["ID\nA  B\nC\nX\n", "ID\nA B\nc\nX\n"],
+    );
+    wait_for_comparison(cx, "Ignore case · 1 more");
+    presses::press(cx, "match-use-rule");
+    wait_for_comparison(cx, "3 same");
+}
+
+#[gpui::test]
 fn match_suggest_number_cancel_and_late_preview(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);

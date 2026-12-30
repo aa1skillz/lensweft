@@ -138,6 +138,40 @@ fn single_file_and_stale_gap() {
 }
 
 #[test]
+fn choosing_sku_also_compares_ids_from_the_original_suggestion() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut sources = [csv(&folder, "old.csv"), csv(&folder, "new.csv")];
+    for (source, rows) in sources.iter().zip(["1,A\n2,B\n", "2,A\n1,B\n"]) {
+        std::fs::write(&source.path, format!("ID,SKU\n{rows}")).unwrap();
+    }
+    let (tables, advice) = prepared(&mut sources);
+    let advice = advice.unwrap();
+    assert_eq!(advice.keys[0].0, ["ID", "ID"]);
+    let mut draft = Draft::sample();
+    let slot = draft.root().target(0).slot;
+    author::author(
+        &mut draft,
+        slot,
+        &sources,
+        &tables,
+        &[(["SKU".into(), "SKU".into()], inspect::EXACT)],
+        &advice.values,
+        Locale::En,
+    )
+    .unwrap();
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = &draft.document().body()[2]
+    else {
+        panic!("expected Compare action");
+    };
+    let compare = saved_compare(step).unwrap();
+    assert_eq!(compare.values.len(), 1);
+    assert_eq!(compare.values[0].left_name, "ID (first)");
+}
+
+#[test]
 fn folder_vanished_file_and_cancel_are_refused() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("folder.csv");
@@ -157,6 +191,18 @@ fn folder_vanished_file_and_cancel_are_refused() {
     assert!(matches!(
         inspect::inspect(&mut input, Locale::En, &cancel, Match),
         Err(CANCELLED)
+    ));
+}
+
+#[test]
+fn damaged_workbook_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("damaged.xlsx");
+    std::fs::write(&path, b"invalid workbook").unwrap();
+    let source = Source::new(path, Kind::Excel).unwrap();
+    assert!(matches!(
+        inspect::inspect(&mut [source], Locale::En, &Cancel::default(), Match),
+        Err(UNREADABLE)
     ));
 }
 
@@ -248,6 +294,48 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
 }
 
 #[gpui::test]
+fn a_second_drop_cannot_replace_a_reading_visit_and_escape_cancels_it(
+    app: &mut gpui::TestAppContext,
+) {
+    app.update(crate::ui::init_studio_kit);
+    let folder = tempfile::tempdir().unwrap();
+    let first = csv(&folder, "first.csv");
+    let second = csv(&folder, "second.csv");
+    let (studio, cx) = app.add_window_view(|window, cx| {
+        let mut studio = Studio::with_preferences(window, cx, Err(()));
+        studio.start_at_home(window, cx);
+        studio
+    });
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            let drop = |source: Source| ExternalPaths([source.path.into()].into_iter().collect());
+            studio.drop_paths(&drop(first), None, window, cx);
+            let visit = studio.drop_visit.as_ref().unwrap();
+            let token = visit.token.clone();
+            studio.drop_paths(&drop(second), None, window, cx);
+            assert!(Rc::ptr_eq(
+                &studio.drop_visit.as_ref().unwrap().token,
+                &token
+            ));
+            studio.intake_key(
+                &gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                window,
+                cx,
+            );
+            assert!(studio.drop_visit.is_none());
+        })
+    });
+    mounted_frame(cx);
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.nothing_open && studio.drop_visit.is_none());
+    });
+}
+
+#[gpui::test]
 fn home_preserves_an_open_draft_and_opens_the_comparison_in_a_second_window(
     app: &mut gpui::TestAppContext,
 ) {
@@ -276,8 +364,12 @@ fn home_preserves_an_open_draft_and_opens_the_comparison_in_a_second_window(
         draft.document().clone()
     });
     mounted_frame(cx);
-    cx.simulate_keystrokes("ctrl-shift-o");
-    cx.simulate_path_prompt_response(|_| Some(vec![a.path.into(), b.path.into()]));
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            let paths = ExternalPaths([a.path.into(), b.path.into()].into_iter().collect());
+            studio.drop_paths(&paths, None, window, cx);
+        })
+    });
     mounted_frame(cx);
     cx.simulate_keystrokes("enter");
     mounted_frame(cx);
@@ -308,7 +400,10 @@ fn home_preserves_an_open_draft_and_opens_the_comparison_in_a_second_window(
 #[gpui::test]
 fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppContext) {
     use gpui::{FileDropEvent, InputEvent};
-    app.update(crate::ui::init_studio_kit);
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        bind_keys(cx);
+    });
     let folder = tempfile::tempdir().unwrap();
     let source = csv(&folder, "one.csv");
     let (studio, cx) = app.add_window_view(|window, cx| {
@@ -351,5 +446,37 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
             1
         );
         assert!(studio.in_memory.is_none());
+    });
+    cx.simulate_keystrokes("ctrl-f5");
+    mounted_frame(cx);
+    assert!(cx.debug_bounds("run-file-0").is_some());
+    let click = |cx: &mut gpui::VisualTestContext, id| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        mounted_frame(cx);
+    };
+    if cx.debug_bounds("run-file-confirm-0").is_some() {
+        click(cx, "run-file-confirm-0");
+    }
+    click(cx, "runtime-v1-submit");
+    assert!(!cx.has_pending_prompt());
+    for _ in 0..100 {
+        if studio.read_with(cx, |studio, _| studio.last_report().is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        mounted_frame(cx);
+    }
+    studio.read_with(cx, |studio, _| {
+        use lensweft_runtime::runtime_v1::{Terminal, Value};
+        let report = studio.last_report().unwrap();
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let (_, Value::Table(table)) = report.outputs.last().unwrap() else {
+            panic!("expected the dropped table")
+        };
+        assert_eq!(table.rows()[0].cells(), ["A", "10"]);
     });
 }

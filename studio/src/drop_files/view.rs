@@ -154,6 +154,28 @@ impl Page {
         )
     }
 
+    pub(super) fn omitted(names: &[String], locale: Locale, cx: &mut Context<Studio>) -> Self {
+        Self::new(
+            locale.label(Msg::Source(
+                "Shared columns cannot be compared with this key",
+                "Không thể so sánh các cột chung với khóa này",
+            )),
+            names
+                .iter()
+                .map(|name| run_results::readable(name))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            [(
+                locale
+                    .label(Msg::Source("Choose another key", "Chọn cột ghép khác"))
+                    .into(),
+                Pick::ReviewKey,
+            )],
+            locale,
+            cx,
+        )
+    }
+
     pub(super) fn key(
         visit: &Visit,
         side: usize,
@@ -377,7 +399,12 @@ impl Studio {
         )
     }
 
-    fn intake_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn intake_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(visit) = self.drop_visit.as_ref() else {
             return;
         };

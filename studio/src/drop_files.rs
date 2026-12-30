@@ -358,6 +358,15 @@ impl Studio {
         let Some(visit) = self.drop_visit.as_mut() else {
             return;
         };
+        if let [left, right] = visit.tables.as_slice() {
+            let (_, omitted) = author::value_plan([left, right], &key, &[]);
+            if !omitted.is_empty() {
+                visit.page = view::Page::omitted(&omitted, self.locale, cx);
+                visit.page.focus(window, cx);
+                cx.notify();
+                return;
+            }
+        }
         visit.page = view::Page::reading(self.locale, cx);
         visit.page.focus(window, cx);
         let sources = visit.sources.clone();

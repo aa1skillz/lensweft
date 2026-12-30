@@ -32,6 +32,37 @@ impl Edit {
 }
 
 impl Join {
+    pub(in crate::studio::table_form) fn current_match_rules(&self) -> Vec<Choice> {
+        self.pairs
+            .iter()
+            .map(|pair| {
+                (
+                    [0, 1].map(|side| column_name(pair, &self.sides, side).to_owned()),
+                    pair.compare,
+                )
+            })
+            .collect()
+    }
+
+    fn rule_offer_applies(&self, advice: &Advice) -> bool {
+        let exact = |rule| {
+            matches!(
+                rule,
+                JoinCompare::Text {
+                    ignore_case: false,
+                    ignore_spaces: false
+                }
+            )
+        };
+        self.same_keys(&advice.rule_base, true)
+            || !self.pair_edited
+                && self
+                    .pairs
+                    .iter()
+                    .all(|pair| pair.columns.iter().any(Option::is_none))
+                && advice.rule_base.iter().all(|(_, rule)| exact(*rule))
+    }
+
     fn resolve_match(&self, ([first, second], how): &Choice) -> Option<[usize; 2]> {
         let find = |side: usize, name: &String| {
             let mut columns = self.sides[side]
@@ -65,7 +96,7 @@ impl Join {
             let choices = edit.choices(advice);
             let show = match edit {
                 Edit::Key => !same && !applied,
-                Edit::Rule => !applied,
+                Edit::Rule => !applied && self.rule_offer_applies(advice),
                 Edit::Values => compare.values.is_empty() && (same || applied),
             };
             if show

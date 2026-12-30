@@ -594,6 +594,63 @@ pub fn suggest(
     })
 }
 
+/// Measure one rule change on the same bounded rows used for suggestions.
+pub fn text_rule_gain(
+    tables: [&DataTable; 2],
+    pairs: &[(Pair, JoinCompare)],
+    at: usize,
+    rule: JoinCompare,
+    cancel: &AtomicBool,
+) -> Option<(usize, usize)> {
+    let rows = tables.map(|t| t.rows.len().min(ROWS));
+    let widths = tables.map(|t| t.columns.len());
+    if at >= pairs.len() || pairs.iter().any(|(p, _)| (0..2).any(|s| p[s] >= widths[s])) {
+        return None;
+    }
+    let search = Search {
+        tables,
+        rows,
+        widths,
+        cancel,
+    };
+    let count = |changed: bool| {
+        search
+            .count(|s, i| {
+                pairs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (p, original))| {
+                        let JoinCompare::Text {
+                            ignore_case,
+                            ignore_spaces,
+                        } = (if changed && index == at {
+                            rule
+                        } else {
+                            *original
+                        })
+                        else {
+                            return None;
+                        };
+                        let text = text_part(search.cell(s, i, p[s]), ignore_case, ignore_spaces);
+                        (!text.is_empty()).then_some(text)
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok()
+    };
+    let before = count(false)?;
+    let after = count(true)?;
+    if after.duplicates != [0, 0] || after.matches.len() <= before.matches.len() {
+        return None;
+    }
+    let matched = after.matches.iter().copied().collect::<HashSet<_>>();
+    before
+        .matches
+        .iter()
+        .all(|pair| matched.contains(pair))
+        .then_some((before.matches.len(), after.matches.len()))
+}
+
 /// Reuse only complete text from a finished run's retained prefix. A clipped
 /// cell or heading could turn two distinct keys into the same text.
 pub fn retained_sample(rows: &crate::runtime_v1::StepRows) -> Option<DataTable> {

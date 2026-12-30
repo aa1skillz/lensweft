@@ -21,6 +21,7 @@ pub(in crate::studio) struct Advice {
     pub after: Option<String>,
     pub keys: Vec<Choice>,
     pub rule: Option<(String, Vec<Choice>)>,
+    pub rule_base: Vec<Choice>,
     pub info: Option<String>,
     pub values: Vec<Choice>,
 }
@@ -31,6 +32,96 @@ pub(in crate::studio) fn suggest(
     cancel: &AtomicBool,
 ) -> Option<Advice> {
     describe(tables, tables.map(|t| t.rows().len()), locale, cancel)
+}
+
+pub(super) fn with_current_rules(
+    tables: [&DataTable; 2],
+    current: &[Choice],
+    locale: Locale,
+    cancel: &AtomicBool,
+) -> Option<Advice> {
+    let mut advice = suggest(tables, locale, cancel)?;
+    let modes = current
+        .iter()
+        .map(|(names, rule)| {
+            let index = |s: usize| {
+                let mut matches = tables[s]
+                    .columns()
+                    .enumerate()
+                    .filter(|(_, c)| c.name == names[s]);
+                let (at, _) = matches.next()?;
+                matches.next().is_none().then_some(at)
+            };
+            Some(([index(0)?, index(1)?], *rule))
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(modes) = modes else {
+        return Some(advice);
+    };
+    if modes.is_empty()
+        || modes
+            .iter()
+            .any(|(_, rule)| !matches!(rule, JoinCompare::Text { .. }))
+        || !modes.iter().any(|(_, rule)| {
+            matches!(
+                rule,
+                JoinCompare::Text {
+                    ignore_case: true,
+                    ..
+                } | JoinCompare::Text {
+                    ignore_spaces: true,
+                    ..
+                }
+            )
+        })
+    {
+        return Some(advice);
+    }
+    let mut best: Option<(usize, usize, JoinCompare, bool)> = None;
+    for (at, (_, rule)) in modes.iter().enumerate() {
+        let JoinCompare::Text {
+            ignore_case,
+            ignore_spaces,
+        } = *rule
+        else {
+            continue;
+        };
+        for (add_case, enabled) in [(true, ignore_case), (false, ignore_spaces)] {
+            if enabled {
+                continue;
+            }
+            let rule = JoinCompare::Text {
+                ignore_case: ignore_case || add_case,
+                ignore_spaces: ignore_spaces || !add_case,
+            };
+            if let Some((before, after)) = suggest::text_rule_gain(tables, &modes, at, rule, cancel)
+                && best
+                    .as_ref()
+                    .is_none_or(|&(gain, ..)| after - before > gain)
+            {
+                best = Some((after - before, at, rule, add_case));
+            }
+        }
+    }
+    if let Some((gain, at, rule, add_case)) = best {
+        let action = match (locale, add_case) {
+            (Locale::En, true) => "Ignore case",
+            (Locale::En, false) => "Ignore spaces",
+            (Locale::Vi, true) => "Không phân biệt hoa thường",
+            (Locale::Vi, false) => "Bỏ qua khoảng trắng",
+        };
+        let n = locale.quantity(gain);
+        let label = match locale {
+            Locale::En => format!("{action} · {n} more"),
+            Locale::Vi => format!("{action} · thêm {n} hàng"),
+        };
+        let mut choices = current.to_vec();
+        choices[at].1 = rule;
+        advice.rule_base = current.to_vec();
+        advice.rule = Some((label, choices));
+        advice.after = None;
+    }
+    Some(advice)
 }
 
 /// For a finished run, prefer full outputs. Intermediate tables may only
@@ -113,6 +204,7 @@ fn describe(
         after: None,
         keys: vec![],
         rule: None,
+        rule_base: vec![],
         info: None,
         values: vec![],
     };
@@ -207,6 +299,7 @@ fn describe(
             .to_owned(),
             Reason::LeadingZeros | Reason::Unicode => return None,
         };
+        advice.rule_base = keys.clone();
         let mut changed = keys;
         let at = best.columns.iter().position(|p| *p == h.columns)?;
         changed[at].1 = h.compare?;
@@ -281,6 +374,44 @@ mod tests {
         assert!(unicode.rule.is_none());
         let space = advice("id\nA  B\nX\n", "id\nA B\nX\n", Locale::Vi);
         assert!(space.rule.unwrap().0.contains("khoảng trắng"));
+    }
+
+    #[test]
+    fn match_suggest_adds_case_without_losing_the_existing_space_match() {
+        let left = read_table(b"id\nA  B\nC\nX\n");
+        let right = read_table(b"id\nA B\nc\nX\n");
+        let spaces = JoinCompare::Text {
+            ignore_case: false,
+            ignore_spaces: true,
+        };
+        let current = [(["id".into(), "id".into()], spaces)];
+        let adjust = |right| {
+            with_current_rules(
+                [&left, right],
+                &current,
+                Locale::En,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let advice = adjust(&right);
+        assert_eq!(advice.rule_base, current);
+        let (label, choices) = advice.rule.unwrap();
+        assert_eq!(label, "Ignore case · 1 more");
+        assert_eq!(
+            choices[0].1,
+            JoinCompare::Text {
+                ignore_case: true,
+                ignore_spaces: true
+            }
+        );
+
+        let collision = read_table(b"id\nA B\na b\nc\nX\n");
+        let advice = adjust(&collision);
+        assert_ne!(
+            advice.rule_base, current,
+            "adding case would merge two rows"
+        );
     }
 
     #[test]
