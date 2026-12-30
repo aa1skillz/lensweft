@@ -58,7 +58,10 @@ pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) ->
         ) | (
             "data.filter" | "data.group" | "data.map_columns" | "data.lookup",
             typed_table::TYPED_TABLE_VERSION
-        ) | ("data.join", typed_join::TYPED_JOIN_VERSION)
+        ) | (
+            "data.join",
+            typed_join::TYPED_JOIN_VERSION | typed_join::COMPARE_VERSION
+        )
     )
 }
 
