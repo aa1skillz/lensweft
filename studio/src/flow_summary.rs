@@ -89,10 +89,10 @@ impl Studio {
                 nothing(files.asked()),
             ),
             row(
-                Msg::Source("Asks when it runs", "Hỏi khi chạy"),
+                Msg::Source("Asks for", "Hỏi khi chạy"),
                 nothing(asks.collect()),
             ),
-            row(Msg::Source("Last run", "Lần chạy gần nhất"), last),
+            row(Msg::Source("Last run", "Lần chạy cuối"), last),
         ];
         // Run stays on the bar and is not here a second time.
         let (next, press_next) = if steps == 0 {
@@ -301,6 +301,13 @@ mod tests {
             };
             draw(test);
             assert!(test.debug_bounds("r4-flow-summary").is_some());
+            // No label breaks, so all rows are equally high.
+            let one = test.debug_bounds("step-summary-Steps").unwrap().size.height;
+            for label in ["Files it reads", "Asks for", "Last run"] {
+                let selector: &'static str = format!("step-summary-{label}").leak();
+                let row = test.debug_bounds(selector).expect(selector);
+                assert_eq!(row.size.height, one, "{label}");
+            }
             let said = test.update(|w, _| {
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
@@ -314,11 +321,11 @@ mod tests {
                     "Các bước: 3",
                     "Hỏi khi chạy: Request",
                     "Nhấn Chạy để xem kết quả.",
-                    "Lần chạy gần nhất: Chưa chạy",
+                    "Lần chạy cuối: Chưa chạy",
                 ],
                 _ => [
                     "Steps: 3",
-                    "Asks when it runs: Request",
+                    "Asks for: Request",
                     "Press Run to see what comes out.",
                     "Last run: Not run yet",
                 ],

@@ -453,7 +453,7 @@ fn overview_continuation_button(
         .aria_label(label)
         .aria_description(help)
         .tooltip(commands::tip(theme, help))
-        .child(glyph.glyph(theme.muted))
+        .child(glyph.glyph(theme.ink))
         .capture_any_mouse_down(|event, window, _| {
             if event.button == MouseButton::Left {
                 window.prevent_default();
@@ -1214,7 +1214,7 @@ impl Studio {
             .aria_label(label)
             .aria_expanded(current.is_some())
             .tooltip(commands::tip(theme, label))
-            .child(Icon::Canvas.glyph(theme.muted))
+            .child(Icon::Canvas.glyph(theme.ink))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !toggle.is_rendered(window)
                     || !window.is_window_active()

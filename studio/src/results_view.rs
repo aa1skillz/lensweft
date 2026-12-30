@@ -772,14 +772,8 @@ impl Studio {
                 .key_context("ActivateChoice")
                 // One stop for Tab. The arrows walk the list.
                 .track_focus(&focus.clone().tab_stop(on))
-                .hover(move |row| {
-                    row.bg(rgb(if on {
-                        theme.tone(Family::Table).fill
-                    } else {
-                        theme.hover
-                    }))
-                })
-                .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
+                .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
+                .when(on, |row| row.bg(rgb(theme.selection)))
                 .when(on, |row| {
                     let scroll = results.scroll[0].clone();
                     let previous_size = scroll.bounds().size;
@@ -931,19 +925,6 @@ impl Studio {
                 )
             }
             _ => caption,
-        };
-        let caption = if results
-            .rows
-            .as_ref()
-            .is_some_and(|rows| rows.result_width(cx) > room - 2. * (GRID_INSET + GRID_BORDER))
-        {
-            let hint = locale.label(Msg::Source(
-                "Scroll for more columns",
-                "Cuộn để xem thêm cột",
-            ));
-            format!("{caption} · {hint}")
-        } else {
-            caption
         };
         let body = match item {
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
@@ -1303,7 +1284,7 @@ impl Studio {
                 )))
                 .button(
                     "run-export-save",
-                    Button::Primary,
+                    Button::Secondary,
                     say("Save as CSV…", "Lưu thành CSV…"),
                     Some(Icon::Save),
                 )
@@ -1325,11 +1306,8 @@ impl Studio {
         parts
             .button(
                 id,
-                if saving {
-                    Button::Secondary
-                } else {
-                    Button::Primary
-                },
+                // Run is the one strong button of the window.
+                Button::Secondary,
                 words,
                 Some(if saving { Icon::Close } else { Icon::Save }),
             )

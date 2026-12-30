@@ -4,7 +4,8 @@ use super::*;
 use crate::catalog::Msg;
 
 const EDIT: Msg = Msg::Source("Edit step", "Sửa bước");
-const LABEL_WIDTH: f32 = 84.;
+/// The longest label of a summary stays on one line.
+const LABEL_WIDTH: f32 = 104.;
 
 /// A press or a key on the button.
 pub(super) type Open = Rc<dyn Fn(&mut Studio, &mut Window, &mut Context<Studio>)>;

@@ -226,9 +226,9 @@ impl Studio {
                             .tooltip(commands::tip(theme, expanded))
                             .map(|button| match cell {
                                 Some(_) if in_loop => button.child(
-                                    library::library_icon(&crate::catalog::LOOP).glyph(theme.muted),
+                                    library::library_icon(&crate::catalog::LOOP).glyph(theme.ink),
                                 ),
-                                Some(_) => button.child(Icon::Branch.glyph(theme.muted)),
+                                Some(_) => button.child(Icon::Branch.glyph(theme.ink)),
                                 None => button.child(div().min_w_0().truncate().child(if split {
                                     short
                                 } else {
@@ -248,7 +248,7 @@ impl Studio {
                             .aria_keyshortcuts("Alt+ArrowRight")
                             .tooltip(commands::tip(theme, &tip))
                             .map(|button| match cell {
-                                Some(_) => button.child(Icon::Back.glyph(theme.muted)),
+                                Some(_) => button.child(Icon::Back.glyph(theme.ink)),
                                 None => {
                                     button.child(div().min_w_0().truncate().child(back_caption))
                                 }

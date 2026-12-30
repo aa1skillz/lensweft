@@ -49,15 +49,28 @@ impl Locale {
     // Display counts only. Do not group revision identifiers, line/column
     // coordinates, serialized values, decimal text or user-supplied content.
     pub fn quantity(self, count: usize) -> String {
-        let digits = count.to_string();
-        if digits.len() <= 3 {
-            return digits;
+        self.grouped(&count.to_string())
+    }
+
+    /// A whole number with its thousands apart. Anything else, and a code such
+    /// as 0001, stays as it is.
+    pub fn grouped(self, text: &str) -> String {
+        let (sign, digits) = match text.strip_prefix('-') {
+            Some(digits) => ("-", digits),
+            None => ("", text),
+        };
+        if digits.len() <= 3
+            || digits.starts_with('0')
+            || !digits.bytes().all(|digit| digit.is_ascii_digit())
+        {
+            return text.to_owned();
         }
         let separator = match self {
             Self::En => ',',
             Self::Vi => '.',
         };
-        let mut output = String::with_capacity(digits.len() + digits.len() / 3);
+        let mut output = String::with_capacity(text.len() + digits.len() / 3);
+        output.push_str(sign);
         for (index, digit) in digits.char_indices() {
             if index > 0 && (digits.len() - index).is_multiple_of(3) {
                 output.push(separator);
@@ -223,6 +236,10 @@ mod tests {
     fn formatting_is_local_only_and_revisions_stay_stable() {
         assert_eq!(Locale::En.quantity(1_234_567), "1,234,567");
         assert_eq!(Locale::Vi.quantity(1_234_567), "1.234.567");
+        assert_eq!(Locale::En.grouped("-1234567"), "-1,234,567");
+        for same in ["", "-", "999", "0001234", "12.5", "12a45", "1,234"] {
+            assert_eq!(Locale::En.grouped(same), same);
+        }
         assert_eq!(
             Locale::En.path_summary(1234, 1),
             "Revision 1234  ·  1 step on this path"

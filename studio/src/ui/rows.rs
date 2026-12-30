@@ -66,6 +66,14 @@ impl Cells {
         }
     }
 
+    /// The columns that are known to hold whole numbers.
+    fn whole_numbers(&self) -> Vec<bool> {
+        let columns = self.table().into_iter().flat_map(DataTable::columns);
+        columns
+            .map(|column| column.ty == lensweft_editor::Scalar::Integer)
+            .collect()
+    }
+
     pub(crate) fn count(&self) -> usize {
         match self {
             Self::Few { rows, .. } => rows.len(),
@@ -92,6 +100,8 @@ struct Grid {
     names: Vec<SharedString>,
     /// Columns with nothing but numbers.
     numbers: Vec<bool>,
+    /// Those that a step has made as whole numbers, not cells that look so.
+    counts: Vec<bool>,
     /// The table that each column is from, when there is more than one.
     origins: Vec<SharedString>,
     locale: Locale,
@@ -108,7 +118,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// A number is read from its end. A code such as 007 is no number.
-fn is_number(cell: &str) -> bool {
+pub(crate) fn is_number(cell: &str) -> bool {
     let plain = cell.trim();
     let digits = plain.strip_prefix(['-', '+']).unwrap_or(plain);
     let mut signs = digits.chars();
@@ -232,9 +242,19 @@ impl Grid {
         }
         let width = |letters| (letters as f32 * 7.5 + 24.).clamp(NARROWEST, WIDEST);
         let measured = (0..cells.count()).map(|row| cells.row(row));
+        let counts = cells.whole_numbers();
+        // Room for the signs between the thousands.
+        for (longest, _) in longest.iter_mut().zip(&counts).filter(|(_, count)| **count) {
+            *longest += *longest / 3;
+        }
         Self {
             widths: longest.into_iter().map(width).collect(),
-            numbers: number_columns(names.len(), measured),
+            numbers: number_columns(names.len(), measured)
+                .into_iter()
+                .enumerate()
+                .map(|(at, looks)| looks || counts.get(at) == Some(&true))
+                .collect(),
+            counts,
             origins: Vec::new(),
             names,
             cells,
@@ -256,6 +276,15 @@ impl Grid {
         let place = self.place(row);
         let cell = place.and_then(|place| self.cells.row(place).get(column));
         cell.map_or("", String::as_str)
+    }
+
+    /// The cell as it is read here. What is saved or copied is `raw`.
+    fn shown(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
+        let cell = self.raw(row, column);
+        match self.counts.get(column) {
+            Some(true) => self.locale.grouped(cell).into(),
+            _ => cell.into(),
+        }
     }
 
     /// The place of a row in the table, as it is said.
@@ -318,9 +347,11 @@ impl TableDelegate for Grid {
         let header = div();
         #[cfg(test)]
         let header = header.debug_selector(move || format!("result-row-header-{column}"));
+        let number = column.checked_sub(1).is_some_and(|at| self.numbers[at]);
         header
             .w_full()
             .min_w_0()
+            .when(number, Styled::text_right)
             .child(div().truncate().child(name))
             .children(origin.map(|origin| {
                 div()
@@ -352,7 +383,7 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
-            Some(at) => cell_text(self.raw(row, at), self.numbers[at], cx.theme().warning),
+            Some(at) => cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning),
         };
         #[cfg(test)]
         let cell = cell.debug_selector(move || format!("result-row-cell-{row}-{column}"));

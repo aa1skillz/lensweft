@@ -124,6 +124,8 @@ impl Shell {
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    /// Fit has a button of its own. The zoom menu leaves it out then.
+    pub(super) fit_button: Cell<bool>,
     pub(super) extent: Cell<(f32, f32)>,
     space: bool,
     pan: Option<Pan>,
@@ -2222,6 +2224,7 @@ impl Studio {
             cx,
         );
         let layout = self.locale.label(Msg::Layout);
+        self.navigation.fit_button.set(stands);
         div()
             .id("camera-footer")
             .debug_selector(|| "camera-footer".into())
@@ -2237,7 +2240,7 @@ impl Studio {
                 |bar| {
                     bar.flex_col()
                         .gap(px(footer::EDGE))
-                        .text_color(rgb(theme.muted))
+                        .text_color(rgb(theme.ink))
                 },
                 |bar| bar.gap(shell.camera_footer_gap()),
             )
@@ -2274,7 +2277,7 @@ impl Studio {
                                     .justify_center()
                                     .aria_label(return_label)
                                     .tooltip(commands::tip(theme, return_label))
-                                    .child(Icon::Undo.glyph(theme.muted))
+                                    .child(Icon::Undo.glyph(theme.ink))
                                     .capture_any_mouse_down(|event, window, _| {
                                         if event.button == MouseButton::Left {
                                             window.prevent_default();
@@ -2310,7 +2313,7 @@ impl Studio {
                                 .aria_expanded(self.menu == Some(Menu::Layout))
                                 .w(px(footer.cell))
                                 .justify_center()
-                                .child(Icon::TidyLayout.glyph(theme.muted))
+                                .child(Icon::TidyLayout.glyph(theme.ink))
                                 .on_click(
                                     cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c)),
                                 ),
@@ -2326,8 +2329,13 @@ impl Studio {
                                     .w(px(footer.cell))
                                     .justify_center()
                                     .aria_label(fit)
-                                    .tooltip(commands::tip(theme, fit))
-                                    .child(Icon::FitWorkflow.glyph(theme.muted))
+                                    .aria_keyshortcuts("F")
+                                    .tooltip(move |w, c| {
+                                        let text =
+                                            footer::tooltip_with_keys(fit, &super::Fit, w, c);
+                                        commands::tip(theme, &text)(w, c)
+                                    })
+                                    .child(Icon::FitWorkflow.glyph(theme.ink))
                                     .on_click(cx.listener(|this, _, w, c| {
                                         this.execute(palette::Command::Fit, w, c);
                                     })),
@@ -2397,7 +2405,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = if inward { "zoom-in" } else { "zoom-out" };
-        let cell = if if inward { z < MAX } else { z > MIN } {
+        let at_limit = if inward { z >= MAX } else { z <= MIN };
+        let cell = if !at_limit {
             let (focus, label, action): (_, _, Box<dyn gpui::Action>) = if inward {
                 (&self.navigation.zoom_in, Msg::ZoomIn, Box::new(ZoomIn))
             } else {
@@ -2435,7 +2444,10 @@ impl Studio {
             .h(height)
             .w(px(width))
             .justify_center()
-            .child(if inward { "+" } else { "−" })
+            .child(footer::sign(
+                inward,
+                if at_limit { theme.muted } else { theme.ink },
+            ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2544,7 +2556,13 @@ pub(super) fn zoom_choice(
 
 #[cfg(test)]
 pub(super) fn choose_zoom(test: &mut gpui::VisualTestContext, id: &'static str) {
-    let row = zoom_choice(test, id).expect("the zoom menu holds this choice");
+    // Where Fit has a button, the menu does not repeat it.
+    let button = (id == "view.fit")
+        .then(|| test.debug_bounds("canvas-fit"))
+        .flatten();
+    let row = button
+        .or_else(|| zoom_choice(test, id))
+        .expect("the zoom menu holds this choice");
     test.simulate_click(row.center(), Default::default());
 }
 
@@ -3638,11 +3656,12 @@ mod selection_fit_tests {
                     available,
                     "{width}"
                 );
-                // A row has no room for Fit, which is in the menu as well.
+                // Fit stands in one place: its button, or the menu where a
+                // row has no room for that.
                 assert_eq!(cx.debug_bounds("canvas-fit").is_some(), stands);
+                assert_eq!(zoom_choice(cx, "view.fit").is_none(), stands);
                 // Every choice of the menu is in the window and works.
                 for id in [
-                    "view.fit",
                     "view.fit-selection",
                     "view.fit-current-block",
                     "view.actual-size",
@@ -3676,6 +3695,7 @@ mod selection_fit_tests {
                         nodes
                             .values()
                             .any(|n| n["aria"]["role"] == "MenuItem" && n["aria"]["label"] == name)
+                            != stands
                     );
                     let zoom = locale.label(ZOOM);
                     assert!(

@@ -147,8 +147,11 @@ impl Studio {
         if menu == Menu::Place {
             return self.place_menu_entries();
         }
-        let entries = menu.entries(draft.is_some());
-        entries.to_vec()
+        let mut entries = menu.entries(draft.is_some()).to_vec();
+        if self.navigation.fit_button.get() {
+            entries.retain(|cmd| menu != Menu::Zoom || *cmd != Cmd::Fit);
+        }
+        entries
     }
 
     /// "Run up to" names the step that it means.

@@ -447,7 +447,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let summary = self.typed_table_summary(draft, action);
+        let summary = self
+            .compare_summary(draft, action, theme)
+            .or_else(|| self.typed_table_summary(draft, action));
         let Some((node, sources)) = table_sources(action) else {
             return summary;
         };
@@ -482,7 +484,7 @@ impl Studio {
                 }
                 return None;
             };
-            if !told || compare {
+            if !told {
                 panel = panel.child(file_form::variable_label(var, &names));
             }
             tables.push(var.id.clone());

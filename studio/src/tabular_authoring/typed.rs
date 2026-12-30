@@ -2,12 +2,12 @@
 //! Filter has a form (`table_form`); the others are shown and not changed yet.
 use super::saved;
 use crate::studio::*;
-use lensweft_editor::Variable;
 use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
     if_rules::IfRules,
     typed_join::{
-        JoinCompare, RowsAlone, SeveralPartners, TypedJoin, is_compare, saved_typed_join,
+        CompareRows, JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_compare,
+        saved_typed_join,
     },
     typed_table::{
         Calculation, CellCompare, ColumnList, ColumnValue, EmptyKeys, MatchingRows, NoRow, Operand,
@@ -15,6 +15,7 @@ use lensweft_editor::workflow::{
         TextPart, TypedGroup, TypedTableConfig, UnfitCells, UnfitResult, Work, saved_typed_table,
     },
 };
+use lensweft_editor::{Input, Variable};
 
 const READ_ONLY: Msg = Msg::Source(
     "This step runs as shown. This version of Studio cannot change it yet.",
@@ -469,6 +470,80 @@ fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> V
 }
 
 impl Studio {
+    /// Which two tables a saved Compare tables reads, what makes two rows one
+    /// pair, and what it gives.
+    pub(super) fn compare_summary(
+        &self,
+        draft: &Draft,
+        action: &Action,
+        theme: Theme,
+    ) -> Option<AnyElement> {
+        let Action::Catalog(node) = action else {
+            return None;
+        };
+        let compare = saved_compare(node)?;
+        let locale = self.locale;
+        let variables = draft.document().variables();
+        let names = file_form::name_counts(variables);
+        let table = |id: Option<&Id>| {
+            let found = id.and_then(|id| variables.iter().find(|one| one.id == *id));
+            found.map_or_else(
+                || {
+                    locale
+                        .label(Msg::Source("Table not found", "Không tìm thấy bảng"))
+                        .to_owned()
+                },
+                |one| file_form::variable_label(one, &names),
+            )
+        };
+        let bindings = node.bindings();
+        let source = |side| match bindings.inputs.get(side) {
+            Some(Input::Variable(id)) => table(Some(id)),
+            _ => table(None),
+        };
+        let row = |label, value: String, icon| step_summary::Row {
+            label,
+            tip: Some(value.clone().into()),
+            value: value.into(),
+            icon,
+        };
+        let columns = |list: Vec<&ColumnRef>| {
+            let list = list.into_iter().map(|one| column_name(one, locale));
+            list.collect::<Vec<_>>().join(", ")
+        };
+        let keys = columns(compare.pairs.iter().map(|pair| &pair.left).collect());
+        let values = columns(compare.values.iter().map(|value| &value.left).collect());
+        let kept = match compare.rows {
+            CompareRows::Different => Msg::Source("Only the differences", "Chỉ chỗ khác nhau"),
+            CompareRows::All => Msg::Source("All rows", "Mọi hàng"),
+        };
+        let chip = Some(Icon::Table);
+        let mut rows = vec![
+            row(Msg::Source("First table", "Bảng đầu"), source("left"), chip),
+            row(
+                Msg::Source("Second table", "Bảng thứ hai"),
+                source("right"),
+                chip,
+            ),
+            row(Msg::Source("Matched by", "Ghép theo"), keys, None),
+        ];
+        if !values.is_empty() {
+            rows.push(row(Msg::Source("Compared", "Cột so sánh"), values, None));
+        }
+        rows.push(row(
+            Msg::Source("Rows", "Hàng"),
+            locale.label(kept).into(),
+            None,
+        ));
+        let result = table(bindings.outputs.get("table"));
+        rows.push(row(Msg::Source("Result", "Kết quả"), result, chip));
+        let panel = div()
+            .id("compare-summary")
+            .debug_selector(|| "compare-summary".into())
+            .child(step_summary::rows(rows, locale, theme));
+        Some(panel.into_any_element())
+    }
+
     pub(in crate::studio) fn typed_table_summary(
         &self,
         draft: &Draft,
@@ -477,9 +552,7 @@ impl Studio {
         let Action::Catalog(node) = action else {
             return None;
         };
-        let lines = if is_compare(action.id(), action.version()) {
-            vec![table_form::in_words(node, |_| None, self.locale)?]
-        } else if let Some(join) = saved_typed_join(node) {
+        let lines = if let Some(join) = saved_typed_join(node) {
             join_lines(&join, self.locale)
         } else {
             lines(

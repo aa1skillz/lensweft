@@ -11,12 +11,13 @@ pub(super) const GAP: f32 = 8.;
 
 /// Around the column, and what one control of it takes.
 pub(super) const EDGE: f32 = 6.;
-const CELL: (f32, f32) = (32., 28.);
+/// Wide enough for "100%" at the size of the other text.
+const CELL: (f32, f32) = (38., 30.);
 /// The six that always stand there, two for steps inside another step, the way
 /// back and the sign of a partial fit.
 const MOST_CELLS: f32 = 10.;
 /// Below this a card (270) has no room beside a column and stands off its middle.
-const LEAST_WIDTH: f32 = 360.;
+const LEAST_WIDTH: f32 = 370.;
 
 /// The size of one control in a column, or None where the canvas is too small.
 pub(super) fn column((width, height): (f32, f32), line: f32) -> Option<(f32, f32)> {
@@ -46,7 +47,7 @@ impl Footer {
             cell,
             percent: cell,
             chevron: false,
-            text: ((cell - 3.) / text).min(1.),
+            text: ((cell - 2.) / text).min(1.),
         }
     }
 
@@ -89,6 +90,18 @@ pub(super) fn group(stands: bool) -> Div {
         .flex_none()
         .items_center()
         .when(stands, |group| group.flex_col())
+}
+
+/// Plus or minus, as large as the drawings beside it.
+pub(super) fn sign(plus: bool, color: u32) -> Div {
+    let line = || div().absolute().rounded_full().bg(rgb(color));
+    div()
+        .relative()
+        .size(px(metrics::GLYPH))
+        .child(line().left(px(3.)).top(px(7.)).w(px(10.)).h(px(1.5)))
+        .when(plus, |sign| {
+            sign.child(line().left(px(7.25)).top(px(2.75)).w(px(1.5)).h(px(10.)))
+        })
 }
 
 pub(super) fn tooltip_with_keys(

@@ -606,6 +606,10 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
     let depth = studio.read_with(cx, |s, _| {
         s.document.editable().unwrap().editor().undo_depth()
     });
+    // Properties says which table is which, and what makes a pair.
+    for words in ["First table: Unpaid", "Second table: Ledger", "Matched by: "] {
+        assert!(says(cx, words), "{words}");
+    }
     click(cx, "saved-table-edit");
     assert!(says(cx, "Unpaid") && says(cx, "Ledger") && says(cx, "amount_minor"));
     click(cx, "compare-all");
