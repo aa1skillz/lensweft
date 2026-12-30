@@ -228,6 +228,24 @@ impl GivenColumns {
 }
 
 impl Studio {
+    /// The file behind the live columns, when they came from a successful read.
+    pub(in crate::studio) fn checked_file_name(&self, draft: &Draft, table: &Id) -> Option<String> {
+        let given = &self.given_columns;
+        if !given
+            .all
+            .iter()
+            .any(|entry| &entry.table == table && !entry.by_user && entry.columns.is_ok())
+        {
+            return None;
+        }
+        let source = Source::of(draft, table);
+        given.find(table, &source, false)?;
+        if given.find(table, &source, true).is_some() {
+            return None;
+        }
+        flowchart_node_output::file_name(source.path.as_deref()?).map(str::to_owned)
+    }
+
     /// The columns that count for this table in the present draft.
     fn given_now(&self, table: &Id) -> Option<&[ColumnSpec]> {
         if !self.given_columns.all.iter().any(|g| &g.table == table) {

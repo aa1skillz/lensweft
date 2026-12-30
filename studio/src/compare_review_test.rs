@@ -926,9 +926,9 @@ fn a_lost_column_keeps_its_name_in_view(app: &mut TestAppContext) {
 
 // The tests below fail at 059f0738. Each one is a finding of the review.
 
-/// Check is the place to find this before a run, and the form knows it.
+/// Check warns about the chosen file and another file can be used to run.
 #[gpui::test]
-fn finding_check_says_nothing_about_a_column_that_is_gone(app: &mut TestAppContext) {
+fn check_warns_about_the_chosen_file_with_a_missing_column(app: &mut TestAppContext) {
     let dir = folder();
     let (studio, cx) = blank(app);
     compare_texts(&studio, cx, dir.path(), COMPARE_INVOICES);
@@ -943,7 +943,22 @@ fn finding_check_says_nothing_about_a_column_that_is_gone(app: &mut TestAppConte
         !studio.read_with(cx, |s, _| s.reads_file_columns())
     });
     keys(cx, "f5");
-    assert!(!hears(cx, "Nothing to fix"));
+    assert!(hears(cx, "Nothing to fix, 1 to look at"));
+    assert!(hears(
+        cx,
+        "“renamed.csv” had no column named “amount_minor” when checked."
+    ));
+    assert!(hears(
+        cx,
+        "In Run setup, you can choose a file that has this column."
+    ));
+    keys(cx, "escape");
+    let first = dir.path().join("one.csv");
+    let second = dir.path().join("two.csv");
+    assert_eq!(
+        run_with(&studio, cx, Some([&first, &second])),
+        Terminal::Succeeded
+    );
 }
 
 /// Both tables had a column of this name, so the user has to know which file

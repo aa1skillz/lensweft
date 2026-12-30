@@ -848,8 +848,8 @@ impl Join {
 }
 
 impl Studio {
-    /// Missing names in the live schemas, using the same saved-column
-    /// resolution as the form. Recalled names alone cannot confirm a loss.
+    /// Missing names in files that supplied the live schemas, using the same
+    /// saved-column resolution as the form.
     pub(in crate::studio) fn missing_compare_columns(
         &self,
         node: &CatalogAction,
@@ -874,7 +874,7 @@ impl Studio {
             {
                 continue;
             }
-            let Some(table_name) = predicate_picker::source_caption(draft, table) else {
+            let Some(file) = self.checked_file_name(draft, table) else {
                 continue;
             };
             let (matches, values) = keys.split_at(saved.pairs.len());
@@ -885,7 +885,7 @@ impl Studio {
                     if matches!(resolution, SavedColumn::Missing)
                         && let Some(name) = column.saved_name()
                     {
-                        missing.push((table_name.clone(), name.to_owned()));
+                        missing.push((file.clone(), name.to_owned()));
                     }
                 }
             }
