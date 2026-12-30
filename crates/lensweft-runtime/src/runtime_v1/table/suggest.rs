@@ -1,8 +1,13 @@
 //! Read-only suggestions for Compare. Positions and row examples are zero-based
 //! and refer only to the supplied snapshots. Never persist them as identities.
-use super::{typed::Reader, typed_join::text_part, DataTable};
+use super::{
+    typed::Reader,
+    typed_join::{self, text_part},
+    DataTable,
+};
+use crate::runtime_v1::KeyCells;
 use lensweft_editor::workflow::{
-    typed_join::JoinCompare,
+    typed_join::{JoinCompare, MAX_JOIN_PAIRS},
     typed_table::{CellCompare, DatePattern, ExactNumber, NumberFormat, Separator, DATE_PATTERNS},
 };
 use lensweft_editor::Scalar;
@@ -11,6 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -86,11 +92,16 @@ struct Search<'a> {
     rows: [usize; 2],
     widths: [usize; 2],
     cancel: &'a AtomicBool,
+    deadline: Option<Instant>,
 }
 
 impl<'a> Search<'a> {
     fn check(&self) -> Result<(), Cancelled> {
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.cancel.load(Ordering::Relaxed)
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             Err(Cancelled)
         } else {
             Ok(())
@@ -224,7 +235,7 @@ impl<'a> Search<'a> {
     // for examples only when both sides are unique.
     fn count<K: Eq + Hash>(
         &self,
-        key: impl Fn(usize, usize) -> Option<K>,
+        mut key: impl FnMut(usize, usize) -> Option<K>,
     ) -> Result<Counts, Cancelled> {
         let mut groups = HashMap::with_capacity(self.rows[0].max(self.rows[1]));
         let mut out = Counts {
@@ -244,6 +255,7 @@ impl<'a> Search<'a> {
             }
         }
         for (counts, positions) in groups.into_values() {
+            self.check()?;
             if !counts.contains(&0) {
                 for (n, count) in out.only.iter_mut().zip(counts) {
                     *n -= count as usize;
@@ -574,6 +586,7 @@ pub fn suggest(
         rows,
         widths,
         cancel,
+        deadline: None,
     };
     search.check()?;
     let pairs = search.shortlist()?;
@@ -594,17 +607,23 @@ pub fn suggest(
     })
 }
 
-/// Measure one rule change on the same bounded rows used for suggestions.
-pub fn text_rule_gain(
+/// Check one rule change against every row using the same readers as Compare.
+/// A result requires more unique matches, no lost pairs, and no duplicate keys.
+pub fn rule_gain(
     tables: [&DataTable; 2],
     pairs: &[(Pair, JoinCompare)],
     at: usize,
     rule: JoinCompare,
     cancel: &AtomicBool,
 ) -> Option<(usize, usize)> {
-    let rows = tables.map(|t| t.rows.len().min(ROWS));
+    const MAX_RULE_ROWS: usize = 100_000;
+    let rows = tables.map(|t| t.rows.len());
     let widths = tables.map(|t| t.columns.len());
-    if at >= pairs.len() || pairs.iter().any(|(p, _)| (0..2).any(|s| p[s] >= widths[s])) {
+    if at >= pairs.len()
+        || pairs.len() > MAX_JOIN_PAIRS
+        || rows.iter().any(|&n| n > MAX_RULE_ROWS)
+        || pairs.iter().any(|(p, _)| (0..2).any(|s| p[s] >= widths[s]))
+    {
         return None;
     }
     let search = Search {
@@ -612,44 +631,56 @@ pub fn text_rule_gain(
         rows,
         widths,
         cancel,
+        deadline: Some(Instant::now() + Duration::from_secs(2)),
     };
     let count = |changed: bool| {
+        let mut reads = [Vec::new(), Vec::new()];
+        for (i, (positions, original)) in pairs.iter().enumerate() {
+            let compare = if changed && i == at { rule } else { *original };
+            let sides = typed_join::Read::sides(compare).ok()?;
+            for side in 0..2 {
+                reads[side].push((positions[side], sides[side]));
+            }
+        }
+        // Compare records diagnostic counts as it reads each key. Only the
+        // key and its paired row positions matter for this check.
+        let mut counts = vec![
+            KeyCells {
+                column: String::new(),
+                compare: CellCompare::Text { ignore_case: false },
+                empty: 0,
+                unfit: 0,
+            };
+            pairs.len()
+        ];
         search
-            .count(|s, i| {
-                pairs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (p, original))| {
-                        let JoinCompare::Text {
-                            ignore_case,
-                            ignore_spaces,
-                        } = (if changed && index == at {
-                            rule
-                        } else {
-                            *original
-                        })
-                        else {
-                            return None;
-                        };
-                        let text = text_part(search.cell(s, i, p[s]), ignore_case, ignore_spaces);
-                        (!text.is_empty()).then_some(text)
-                    })
-                    .collect::<Option<Vec<_>>>()
-            })
+            .count(|side, row| typed_join::key(&tables[side].rows[row], &reads[side], &mut counts))
             .ok()
     };
-    let before = count(false)?;
     let after = count(true)?;
-    if after.duplicates != [0, 0] || after.matches.len() <= before.matches.len() {
+    if after.duplicates != [0, 0] {
         return None;
     }
-    let matched = after.matches.iter().copied().collect::<HashSet<_>>();
-    before
-        .matches
-        .iter()
-        .all(|pair| matched.contains(pair))
-        .then_some((before.matches.len(), after.matches.len()))
+    let before = count(false)?;
+    if after.matches.len() <= before.matches.len() {
+        return None;
+    }
+    let mut matched = HashSet::with_capacity(after.matches.len());
+    for &pair in &after.matches {
+        search.check().ok()?;
+        matched.insert(pair);
+    }
+    for pair in &before.matches {
+        search.check().ok()?;
+        if !matched.contains(pair) {
+            return None;
+        }
+    }
+    search.check().ok()?;
+    Some((before.matches.len(), after.matches.len()))
 }
+
+pub use rule_gain as text_rule_gain;
 
 /// Reuse only complete text from a finished run's retained prefix. A clipped
 /// cell or heading could turn two distinct keys into the same text.

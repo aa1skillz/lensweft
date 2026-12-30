@@ -114,6 +114,44 @@ fn mixed_files_and_same_file_twice_make_one_undoable_edit_in_order() {
 }
 
 #[test]
+fn compare_keeps_a_renamed_value_suggested_by_matching() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut sources = [csv(&folder, "old.csv"), csv(&folder, "new.csv")];
+    for (source, name, amount) in [
+        (&sources[0], "OldAmount", 20),
+        (&sources[1], "NewAmount", 25),
+    ] {
+        std::fs::write(&source.path, format!("ID,{name}\nA,10\nB,{amount}\n")).unwrap();
+    }
+    let (tables, advice) = prepared(&mut sources);
+    let advice = advice.unwrap();
+    assert_eq!(advice.values[0].0, ["OldAmount", "NewAmount"]);
+    let mut draft = Draft::sample();
+    let slot = draft.root().target(0).slot;
+    author::author(
+        &mut draft,
+        slot,
+        &sources,
+        &tables,
+        &advice.keys,
+        &advice.values,
+        Locale::En,
+    )
+    .unwrap();
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = &draft.document().body()[2]
+    else {
+        panic!("expected Compare action");
+    };
+    let compare = saved_compare(step).unwrap();
+    assert_eq!(compare.values.len(), 1);
+    assert_eq!(compare.values[0].left_name, "OldAmount (first)");
+    assert_eq!(compare.values[0].right_name, "NewAmount (second)");
+}
+
+#[test]
 fn single_file_and_stale_gap() {
     let folder = tempfile::tempdir().unwrap();
     let mut inputs = [csv(&folder, "one.csv")];
@@ -294,6 +332,62 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
 }
 
 #[gpui::test]
+fn manual_key_picker_can_restore_the_complete_suggestion(app: &mut gpui::TestAppContext) {
+    app.update(crate::ui::init_studio_kit);
+    let folder = tempfile::tempdir().unwrap();
+    let [a, b] = [csv(&folder, "first.csv"), csv(&folder, "second.csv")];
+    for file in [&a, &b] {
+        std::fs::write(&file.path, "Part,Batch\nA,1\nA,2\nB,1\nB,2\n").unwrap();
+    }
+    let (studio, cx) = app.add_window_view(|window, cx| {
+        let mut studio = Studio::with_preferences(window, cx, Err(()));
+        studio.start_at_home(window, cx);
+        let paths = ExternalPaths([a.path.into(), b.path.into()].into_iter().collect());
+        studio.drop_paths(&paths, None, window, cx);
+        studio
+    });
+    mounted_frame(cx);
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            let visit = studio.drop_visit.as_ref().unwrap();
+            let Some(Pick::Apply(original)) = visit.page.pick(0) else {
+                panic!("expected the initial key suggestion");
+            };
+            assert_eq!(original.len(), 2);
+            studio.intake_pick(1, window, cx);
+            studio.intake_pick(0, window, cx);
+            // Two right columns, then the route back to the suggestion.
+            studio.intake_pick(2, window, cx);
+            let visit = studio
+                .drop_visit
+                .as_ref()
+                .expect("review should remain open");
+            let Some(Pick::Apply(restored)) = visit.page.pick(0) else {
+                panic!("expected the complete suggestion");
+            };
+            assert_eq!(restored, original);
+            assert!(
+                visit
+                    .page
+                    .detail()
+                    .contains("Only missing rows will be found.")
+            );
+            assert!(visit.manual_left.is_none());
+            studio.intake_pick(1, window, cx);
+            studio.intake_pick(0, window, cx);
+            studio.intake_pick(0, window, cx);
+            let visit = studio.drop_visit.as_ref().unwrap();
+            assert!(matches!(visit.page.pick(0), Some(Pick::Apply(key)) if key.len() == 1));
+            assert!(visit.page.detail().contains("Columns compared\nBatch"));
+            studio.intake_pick(1, window, cx);
+            let visit = studio.drop_visit.as_ref().unwrap();
+            assert!(matches!(visit.page.pick(0), Some(Pick::Apply(key)) if key == original));
+            assert!(studio.nothing_open);
+        });
+    });
+}
+
+#[gpui::test]
 fn a_second_drop_cannot_replace_a_reading_visit_and_escape_cancels_it(
     app: &mut gpui::TestAppContext,
 ) {
@@ -447,29 +541,7 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
         );
         assert!(studio.in_memory.is_none());
     });
-    cx.simulate_keystrokes("ctrl-f5");
-    mounted_frame(cx);
-    assert!(cx.debug_bounds("run-file-0").is_some());
-    let click = |cx: &mut gpui::VisualTestContext, id| {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(1));
-        cx.run_until_parked();
-        let at = cx.debug_bounds(id).unwrap().center();
-        cx.simulate_click(at, gpui::Modifiers::default());
-        mounted_frame(cx);
-    };
-    if cx.debug_bounds("run-file-confirm-0").is_some() {
-        click(cx, "run-file-confirm-0");
-    }
-    click(cx, "runtime-v1-submit");
-    assert!(!cx.has_pending_prompt());
-    for _ in 0..100 {
-        if studio.read_with(cx, |studio, _| studio.last_report().is_some()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        mounted_frame(cx);
-    }
+    run_dropped_workflow(&studio, cx);
     studio.read_with(cx, |studio, _| {
         use lensweft_runtime::runtime_v1::{Terminal, Value};
         let report = studio.last_report().unwrap();
@@ -479,4 +551,176 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
         };
         assert_eq!(table.rows()[0].cells(), ["A", "10"]);
     });
+}
+
+#[gpui::test]
+fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui::TestAppContext) {
+    use lensweft_runtime::{
+        file_grants::FileGrants,
+        runtime_v1::{Host, Request, RunKey, Terminal, Value, run_up_to},
+    };
+    use lensweft_wait::{Deadline, StopSignal};
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        bind_keys(cx);
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let before = csv(&folder, "Đơn hàng.csv");
+    std::fs::write(
+        &before.path,
+        "ID,OldAmount,OldNote\nA,10,alpha\nB,20,beta\n",
+    )
+    .unwrap();
+    let rows = workbook::rows(&[
+        &["ID", "NewAmount", "NewNote"],
+        &["A", "10", "gamma"],
+        &["B", "25", "delta"],
+    ]);
+    let after = excel(&folder, &[("Data", &rows)]);
+    let (studio, cx) = app.add_window_view(|window, cx| {
+        let mut studio = Studio::with_preferences(window, cx, Err(()));
+        studio.start_at_home(window, cx);
+        studio
+    });
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    cx.update(|window, _| window.activate_window());
+    mounted_frame(cx);
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            let paths = ExternalPaths(
+                [before.path.into(), after.path.into()]
+                    .into_iter()
+                    .collect(),
+            );
+            studio.drop_paths(&paths, None, window, cx);
+        });
+    });
+    mounted_frame(cx);
+    studio.read_with(cx, |studio, _| {
+        let detail = studio.drop_visit.as_ref().unwrap().page.detail();
+        assert!(detail.contains("OldAmount with NewAmount"), "{detail}");
+        assert!(
+            detail.contains("Left out of the first file\nOldNote"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("Left out of the second file\nNewNote"),
+            "{detail}"
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    mounted_frame(cx);
+    cx.simulate_keystrokes("ctrl-f5");
+    mounted_frame(cx);
+    assert!(cx.debug_bounds("run-file-0").is_some());
+    assert!(cx.debug_bounds("run-file-1").is_some());
+    // A remembered literal path no longer offers confirmation when ready.
+    let restored = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("run-file-confirm-0").is_none()
+            && cx.debug_bounds("run-file-confirm-1").is_none()
+    };
+    for _ in 0..30 {
+        if restored(cx) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        mounted_frame(cx);
+    }
+    assert!(restored(cx), "both dropped files should be ready");
+    assert!(!cx.has_pending_prompt());
+
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        let body = draft.document().body();
+        assert_eq!(body.len(), 3);
+        assert_eq!(studio.read_file_choices.len(), 2);
+        let Node::Action {
+            id,
+            action: Action::Catalog(compare),
+        } = &body[2]
+        else {
+            panic!("expected Compare action");
+        };
+        let differences = &compare.bindings().outputs["table"];
+        let wire = draft.portable_test_wire().unwrap();
+        let key = RunKey {
+            workflow_id: draft.document().id().clone(),
+            revision: draft.document().revision(),
+            revision_hash: Sha256::digest(&wire).into(),
+            generation: 1,
+        };
+        let mut files = FileGrants::for_run(key.clone());
+        let control = Arc::new(StopSignal::default().control());
+        let deadline = Deadline::after(Duration::from_secs(30)).unwrap();
+        for (node, file) in &studio.read_file_choices {
+            let selected = file.reopen(control.clone(), deadline).unwrap();
+            files.grant(node.clone(), file.scope().to_owned(), selected);
+        }
+        let run = run_up_to(
+            Request {
+                workflow: &wire,
+                workflow_id: &key.workflow_id,
+                revision: key.revision,
+                revision_hash: key.revision_hash,
+                generation: key.generation,
+                inputs: &Default::default(),
+                control: &control,
+                deadline,
+            },
+            Host {
+                files: &files,
+                ..Host::default()
+            },
+            id,
+            &|_| {},
+        );
+        let report = run.report;
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        assert!(run.reached);
+        let (_, Value::Table(table)) = report
+            .outputs
+            .iter()
+            .find(|(id, _)| id == differences)
+            .unwrap()
+        else {
+            panic!("expected the differences table");
+        };
+        assert_eq!(table.rows().len(), 1);
+        let cells = table.rows()[0].cells();
+        assert_eq!(cells[0], "B");
+        assert_eq!(&cells[1..3], ["20", "25"]);
+    });
+}
+
+fn run_dropped_workflow(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_keystrokes("ctrl-f5");
+    mounted_frame(cx);
+    let click = |cx: &mut gpui::VisualTestContext, id| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        mounted_frame(cx);
+    };
+    assert!(cx.debug_bounds("run-file-0").is_some());
+    if cx.debug_bounds("run-file-confirm-0").is_some() {
+        click(cx, "run-file-confirm-0");
+    }
+    click(cx, "runtime-v1-submit");
+    assert!(!cx.has_pending_prompt());
+    wait_for_dropped_run(studio, cx);
+}
+
+fn wait_for_dropped_run(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..100 {
+        if studio.read_with(cx, |studio, _| studio.last_report().is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        mounted_frame(cx);
+    }
 }

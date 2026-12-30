@@ -141,6 +141,9 @@ impl Page {
                 Pick::Apply(vec![key]),
             ));
         }
+        if let Some((_, Pick::Apply(key))) = options.first() {
+            summary.push(coverage(visit, key, locale));
+        }
         options.push((
             say("Choose another key", "Chọn cột ghép khác").into(),
             Pick::ReviewKey,
@@ -154,26 +157,34 @@ impl Page {
         )
     }
 
-    pub(super) fn omitted(names: &[String], locale: Locale, cx: &mut Context<Studio>) -> Self {
+    pub(super) fn review_manual(
+        visit: &Visit,
+        key: Vec<Choice>,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let [left, right] = key[0].0.each_ref().map(|name| run_results::readable(name));
+        let coverage = coverage(visit, &key, locale);
+        let title = locale.label(Msg::Source("Match by", "Ghép theo"));
         Self::new(
-            locale.label(Msg::Source(
-                "Shared columns cannot be compared with this key",
-                "Không thể so sánh các cột chung với khóa này",
-            )),
-            names
-                .iter()
-                .map(|name| run_results::readable(name))
-                .collect::<Vec<_>>()
-                .join("\n"),
+            locale.label(COMPARE),
+            format!("{title} {left} = {right}\n\n{coverage}"),
             [(
                 locale
-                    .label(Msg::Source("Choose another key", "Chọn cột ghép khác"))
+                    .label(Msg::Source("Create comparison", "Tạo bước so sánh"))
                     .into(),
-                Pick::ReviewKey,
-            )],
+                Pick::Apply(key),
+            )]
+            .into_iter()
+            .chain(suggestion_button(visit, locale)),
             locale,
             cx,
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn detail(&self) -> &str {
+        &self.detail
     }
 
     pub(super) fn key(
@@ -191,7 +202,7 @@ impl Page {
         Self::new(
             locale.label(Msg::Source("Choose the key column", "Chọn cột ghép")),
             &visit.sources[side].name,
-            choices,
+            choices.chain(suggestion_button(visit, locale)),
             locale,
             cx,
         )
@@ -204,6 +215,60 @@ impl Page {
     pub(super) fn pick(&self, index: usize) -> Option<Pick> {
         self.buttons.get(index).map(|(_, pick, _)| pick.clone())
     }
+}
+
+fn suggestion_button(visit: &Visit, locale: Locale) -> Option<(String, Pick)> {
+    visit.has_suggestion().then(|| {
+        (
+            locale
+                .label(Msg::Source("Use the suggestion", "Dùng gợi ý"))
+                .into(),
+            Pick::UseSuggestion,
+        )
+    })
+}
+
+fn coverage(visit: &Visit, key: &[Choice], locale: Locale) -> String {
+    let [left, right] = visit.tables.as_slice() else {
+        return String::new();
+    };
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let (values, omitted) = author::value_plan([left, right], key, visit.suggested_values());
+    let mut lines = Vec::new();
+    if values.is_empty() {
+        lines.push(
+            say(
+                "Only missing rows will be found.",
+                "Chỉ phát hiện các hàng bị thiếu.",
+            )
+            .to_owned(),
+        );
+    } else {
+        lines.push(say("Columns compared", "Các cột được so sánh").to_owned());
+        for ([left, right], _) in values {
+            lines.push(if left == right {
+                run_results::readable(&left)
+            } else {
+                format!(
+                    "{} {} {}",
+                    run_results::readable(&left),
+                    say("with", "với"),
+                    run_results::readable(&right)
+                )
+            });
+        }
+    }
+    for (names, label) in omitted.into_iter().zip([
+        say("Left out of the first file", "Bỏ qua trong tệp đầu"),
+        say("Left out of the second file", "Bỏ qua trong tệp thứ hai"),
+    ]) {
+        if !names.is_empty() {
+            lines.push(String::new());
+            lines.push(label.to_owned());
+            lines.extend(names.iter().map(|name| run_results::readable(name)));
+        }
+    }
+    lines.join("\n")
 }
 
 fn separator(delimiter: Delimiter, locale: Locale) -> &'static str {
@@ -390,7 +455,14 @@ impl Studio {
                                 .flex_col()
                                 .gap_2()
                                 .when(!page.detail.is_empty(), |pane| {
-                                    pane.child(div().whitespace_normal().child(page.detail.clone()))
+                                    pane.child(
+                                        div()
+                                            .id("file-intake-detail")
+                                            .role(Role::Label)
+                                            .aria_label(page.detail.clone())
+                                            .whitespace_normal()
+                                            .child(page.detail.clone()),
+                                    )
                                 })
                                 .children(buttons),
                         ),

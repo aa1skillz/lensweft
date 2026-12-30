@@ -39,14 +39,14 @@ pub(super) struct Joined {
 
 /// One cell of a key. Equal ones belong together.
 #[derive(Eq, Hash, PartialEq)]
-enum Part<'t> {
+pub(super) enum Part<'t> {
     Text(Cow<'t, str>),
     Number(ExactNumber<'t>),
     Day(Day),
 }
 
 #[derive(Clone, Copy)]
-enum Read {
+pub(super) enum Read {
     Text {
         ignore_case: bool,
         ignore_spaces: bool,
@@ -93,7 +93,7 @@ pub(super) fn text_part(cell: &str, ignore_case: bool, ignore_spaces: bool) -> C
 }
 
 impl Read {
-    fn sides(compare: JoinCompare) -> Result<[Self; 2], Failure> {
+    pub(super) fn sides(compare: JoinCompare) -> Result<[Self; 2], Failure> {
         let day = |pattern: &str| Pattern::token(pattern).map(Self::Day);
         Ok(match compare {
             JoinCompare::Text {
@@ -135,7 +135,7 @@ impl Read {
 
 /// The key of one row. Every cell is read, so that the counts are of whole
 /// columns.
-fn key<'t>(
+pub(super) fn key<'t>(
     row: &'t Row,
     reads: &[(usize, Read)],
     counts: &mut [KeyCells],

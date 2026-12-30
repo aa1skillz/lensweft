@@ -12,45 +12,58 @@ use lensweft_editor::{
     },
 };
 use lensweft_runtime::table_intake::Format;
+use std::collections::HashSet;
 use table_form::matching::Choice;
 
 pub(super) fn value_plan(
-    [left, right]: [&Table; 2],
+    tables: [&Table; 2],
     key: &[Choice],
     suggested: &[Choice],
-) -> (Vec<Choice>, Vec<String>) {
+) -> (Vec<Choice>, [Vec<String>; 2]) {
+    let mut used = [0, 1].map(|side| {
+        key.iter()
+            .map(|(names, _)| names[side].as_str())
+            .collect::<HashSet<_>>()
+    });
+    let [left, right] = tables;
+    let shared = left
+        .columns
+        .iter()
+        .filter(|name| right.columns.contains(name))
+        .map(|name| ([name.clone(), name.clone()], inspect::EXACT));
     let mut values = Vec::new();
-    let mut omitted = Vec::new();
-    for name in &left.columns {
-        if !right.columns.contains(name)
-            || key
-                .iter()
-                .any(|(names, _)| names.iter().all(|column| column == name))
-        {
-            continue;
-        }
-        if values.len() == MAX_COMPARE_VALUES
-            || key.iter().any(|(names, _)| names.contains(name))
-            || left.columns.iter().filter(|column| *column == name).count() != 1
-            || right
+    for (names, how) in suggested.iter().cloned().chain(shared) {
+        // Borrow the actual captions from each side so the saved pair and the
+        // coverage disclosure use the same column resolution.
+        let captions = [0, 1].map(|side| {
+            let mut matches = tables[side]
                 .columns
                 .iter()
-                .filter(|column| *column == name)
-                .count()
-                != 1
-        {
-            if !omitted.contains(name) {
-                omitted.push(name.clone());
-            }
+                .filter(|col| **col == names[side]);
+            let name = matches.next()?;
+            matches.next().is_none().then_some(name.as_str())
+        });
+        let [Some(left), Some(right)] = captions else {
+            continue;
+        };
+        if used[0].contains(left) || used[1].contains(right) {
             continue;
         }
-        let names = [name.clone(), name.clone()];
-        let how = suggested
-            .iter()
-            .find(|choice| choice.0 == names)
-            .map_or(inspect::EXACT, |choice| choice.1);
+        used[0].insert(left);
+        used[1].insert(right);
         values.push((names, how));
+        if values.len() == MAX_COMPARE_VALUES {
+            break;
+        }
     }
+    let omitted = [0, 1].map(|side| {
+        tables[side]
+            .columns
+            .iter()
+            .filter(|name| !used[side].contains(name.as_str()))
+            .cloned()
+            .collect()
+    });
     (values, omitted)
 }
 
@@ -128,10 +141,7 @@ pub(super) fn author(
         locals.push(local);
     }
     if let [left, right] = tables {
-        let (values, omitted) = value_plan([left, right], key, values);
-        if !omitted.is_empty() {
-            return Err(INSERT_FAILED);
-        }
+        let (values, _) = value_plan([left, right], key, values);
         let name = target.free_name(
             locale.label(Msg::Source("Differences", "Khác biệt")),
             &names,

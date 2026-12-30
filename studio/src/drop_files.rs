@@ -83,6 +83,7 @@ enum Pick {
     Sheet(usize, String),
     Apply(Vec<Choice>),
     ReviewKey,
+    UseSuggestion,
     KeyColumn(usize, String),
 }
 
@@ -97,6 +98,21 @@ pub(super) struct Visit {
     question: Option<Question>,
     manual_left: Option<String>,
     page: view::Page,
+}
+
+impl Visit {
+    fn suggested_values(&self) -> &[Choice] {
+        self.advice
+            .as_ref()
+            .map_or(&[], |advice| advice.values.as_slice())
+    }
+
+    fn has_suggestion(&self) -> bool {
+        self.advice
+            .as_ref()
+            .is_some_and(|advice| !advice.keys.is_empty() || advice.rule.is_some())
+            || matches!(self.tables.as_slice(), [left, right] if inspect::guess([left, right]).is_some())
+    }
 }
 
 impl Drop for Visit {
@@ -340,6 +356,12 @@ impl Studio {
                 visit.page.focus(window, cx);
                 cx.notify();
             }
+            Pick::UseSuggestion => {
+                visit.manual_left = None;
+                visit.page = view::Page::review(visit, self.locale, cx);
+                visit.page.focus(window, cx);
+                cx.notify();
+            }
             Pick::KeyColumn(0, column) => {
                 visit.manual_left = Some(column);
                 visit.page = view::Page::key(visit, 1, self.locale, cx);
@@ -348,7 +370,10 @@ impl Studio {
             }
             Pick::KeyColumn(_, column) => {
                 if let Some(left) = visit.manual_left.take() {
-                    self.apply_intake(vec![([left, column], inspect::EXACT)], window, cx);
+                    let key = vec![([left, column], inspect::EXACT)];
+                    visit.page = view::Page::review_manual(visit, key, self.locale, cx);
+                    visit.page.focus(window, cx);
+                    cx.notify();
                 }
             }
         }
@@ -358,15 +383,6 @@ impl Studio {
         let Some(visit) = self.drop_visit.as_mut() else {
             return;
         };
-        if let [left, right] = visit.tables.as_slice() {
-            let (_, omitted) = author::value_plan([left, right], &key, &[]);
-            if !omitted.is_empty() {
-                visit.page = view::Page::omitted(&omitted, self.locale, cx);
-                visit.page.focus(window, cx);
-                cx.notify();
-                return;
-            }
-        }
         visit.page = view::Page::reading(self.locale, cx);
         visit.page.focus(window, cx);
         let sources = visit.sources.clone();
@@ -406,10 +422,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Msg> {
-        let values = visit
-            .advice
-            .as_ref()
-            .map_or(&[][..], |advice| advice.values.as_slice());
+        let values = visit.suggested_values();
         match &visit.destination {
             Destination::Canvas { gap, .. } => {
                 let draft = self.document.editable_mut().ok_or(STALE)?;

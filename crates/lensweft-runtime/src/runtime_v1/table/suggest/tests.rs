@@ -252,3 +252,45 @@ fn renamed_padded_identifiers_beat_an_unrelated_equal_name() {
     assert_eq!(s.hints[0].reason, Reason::LeadingZeros);
     assert_eq!(s.hints[0].added, 2);
 }
+
+#[test]
+fn added_rule_rejects_duplicate_keys_after_the_sample() {
+    let mut left = table(["id"], &[["A  B"], ["C"]]);
+    let mut right = table(["id"], &[["A B"], ["c"]]);
+    for line in 2..ROWS {
+        let row = Row {
+            line,
+            cells: vec![format!("id-{line}")].into(),
+        };
+        left.rows.push(row.clone());
+        right.rows.push(row);
+    }
+    let apply = |left: &DataTable, right: &DataTable| {
+        text_rule_gain(
+            [left, right],
+            &[(
+                [0, 0],
+                JoinCompare::Text {
+                    ignore_case: false,
+                    ignore_spaces: true,
+                },
+            )],
+            0,
+            JoinCompare::Text {
+                ignore_case: true,
+                ignore_spaces: true,
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    assert_eq!(apply(&left, &right), Some((ROWS - 1, ROWS)));
+
+    for (table, spelling) in [(0, "Z"), (1, "Z"), (0, "z")] {
+        let table = if table == 0 { &mut left } else { &mut right };
+        table.rows.push(Row {
+            line: table.rows.len(),
+            cells: vec![spelling.into()].into(),
+        });
+    }
+    assert_eq!(apply(&left, &right), None);
+}

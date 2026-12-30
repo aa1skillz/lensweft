@@ -249,19 +249,28 @@ fn describe(
         .filter(safe)
         .filter(|h| h.compare.is_some())
         .max_by_key(|h| h.added);
+    let verified = hint
+        .filter(|_| tables.map(|table| table.rows().len()) == total)
+        .and_then(|h| {
+            let at = best.columns.iter().position(|p| *p == h.columns)?;
+            let modes = best.columns.iter().map(|&p| (p, exact)).collect::<Vec<_>>();
+            let (before, after) = suggest::rule_gain(tables, &modes, at, h.compare?, cancel)?;
+            Some((h, at, after - before, after))
+        });
     advice.percentage = (best.matched * 100).checked_div(a);
     let matched = count(best.matched);
     let checked = count(a);
     if best.duplicates == [0, 0] && best.matched > 0 {
         advice.keys = keys.clone();
     }
-    if let Some(h) = hint {
-        let more = count(h.added);
-        let n = count(best.matched + h.added);
+    if let Some((h, at, gain, after)) = verified {
+        let more = count(gain);
+        let n = count(after);
+        let checked = count(total[0]);
         advice.after = Some(if en {
-            format!("Match by {title}: {n} of {checked} rows match{scope}")
+            format!("Match by {title}: {n} of {checked} rows match")
         } else {
-            format!("Ghép theo {title}: {n}/{checked} hàng khớp{scope}")
+            format!("Ghép theo {title}: {n}/{checked} hàng khớp")
         });
         let action = match h.reason {
             Reason::Case => if en {
@@ -301,7 +310,6 @@ fn describe(
         };
         advice.rule_base = keys.clone();
         let mut changed = keys;
-        let at = best.columns.iter().position(|p| *p == h.columns)?;
         changed[at].1 = h.compare?;
         advice.rule = Some((
             if en {
@@ -341,12 +349,12 @@ fn describe(
         } else {
             format!("Ghép theo {title}: {matched}/{checked} hàng khớp{scope}")
         };
-        advice.values = result
-            .values
-            .into_iter()
-            .map(|(p, how)| (names(p), how))
-            .collect();
     }
+    advice.values = result
+        .values
+        .into_iter()
+        .map(|(p, how)| (names(p), how))
+        .collect();
     Some(advice)
 }
 #[cfg(test)]
@@ -431,6 +439,23 @@ mod tests {
         let mut cut = read_report(format!("id\n{}\n", "x".repeat(110)).as_bytes(), vec![]);
         cut.outputs.clear();
         assert!(line(&cut).is_none());
+    }
+
+    #[test]
+    fn match_suggest_offers_rules_only_when_all_rows_can_be_checked() {
+        let left = read_table(b"id\nA\nB\nC\n");
+        let right = read_table(b"id\nA\nB\nc\n");
+        let cancel = AtomicBool::new(false);
+        assert!(
+            suggest([&left, &right], Locale::En, &cancel)
+                .unwrap()
+                .rule
+                .is_some()
+        );
+        let partial = describe([&left, &right], [3, 4], Locale::En, &cancel).unwrap();
+        assert!(partial.line.contains("first 3 rows"));
+        assert!(partial.rule.is_none());
+        assert!(partial.after.is_none());
     }
 
     #[test]
