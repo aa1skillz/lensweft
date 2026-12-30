@@ -227,10 +227,13 @@ fn fifty_thousand_rows_keep_only_small_row_facts_and_constant_time_accessors() {
     let b = a.replace(",a\n", ",b\n");
     let (draft, report) = fixture(&a, &b, vec![comparison("all")]);
     assert_eq!(report.terminal, Terminal::Succeeded);
+    let capture_start = std::time::Instant::now();
     let facts = capture(&draft, &report);
+    let capture_time = capture_start.elapsed();
     let facts = &facts[&0];
     assert_eq!(facts.differing_rows(0), Some(50_000));
     assert!(std::mem::size_of::<CompareRow>() <= 4);
+    let access_start = std::time::Instant::now();
     for i in 0..50_000 {
         assert_eq!(
             facts.row(i),
@@ -240,4 +243,20 @@ fn fifty_thousand_rows_keep_only_small_row_facts_and_constant_time_accessors() {
             })
         );
     }
+    let access_time = access_start.elapsed();
+    let frame_start = std::time::Instant::now();
+    for frame in 0..1_000 {
+        let facts = std::hint::black_box(facts);
+        for row in frame..frame + 100 {
+            std::hint::black_box(facts.row(row));
+        }
+        std::hint::black_box(facts.differing_rows(0));
+    }
+    eprintln!(
+        "50000 rows: capture_us={} all_row_access_us={} visible_100_rows_plus_pair_ns_per_frame={} row_fact_bytes={}",
+        capture_time.as_micros(),
+        access_time.as_micros(),
+        frame_start.elapsed().as_nanos() / 1_000,
+        std::mem::size_of::<CompareRow>(),
+    );
 }
