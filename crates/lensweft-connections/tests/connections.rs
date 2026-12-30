@@ -265,6 +265,11 @@ fn a_secret_that_comes_back_is_hidden() {
     ] {
         assert_eq!(hide(bearer(), key, answer), expected, "{answer}");
     }
+    assert_eq!(
+        hide(bearer(), "a b+/é", "a+b%2b%2F%C3%a9 a%20b%2B%2f%c3%A9"),
+        "*** ***"
+    );
+    assert_eq!(hide(Method::BasicKey, "x", "eDo%3d %65Do%3D"), "*** ***");
     // As Go and Python write them.
     let basic = || Method::Basic { user: "a".into() };
     let answer = r#"["a\u0026b\u003cé1","a&b<\u00e91\ud83d\ude00"]"#;
@@ -285,6 +290,23 @@ fn a_secret_that_comes_back_is_hidden() {
     let answer = "c2VjcmV0MTo=";
     assert_eq!(hide(Method::BasicKey, "secret1", answer), "***");
     // A very short one would be found in words.
-    assert_eq!(hide(bearer(), "order", "orders"), "orders");
-    assert_eq!(MIN_HIDDEN_BYTES, 6);
+    assert_eq!(hide(bearer(), "order", "orders"), "***s");
+    assert_eq!(hide(bearer(), "x", r"x \u0078 eA=="), "*** *** ***");
+    assert_eq!(hide(Method::BasicKey, "x", "eDo="), "***");
+    assert_eq!(hide(bearer(), r"\u005c", r"\u005c"), "***");
+}
+
+#[test]
+fn a_long_echo_scan_can_be_stopped_without_returning_partial_text() {
+    let connection = connection("api.example.com", Method::Bearer);
+    let mut polls = 0;
+    let result = connection.hide_checked(&secret("aaaaab"), vec![b'a'; 8192], || {
+        polls += 1;
+        if polls == 2 {
+            Err("stop")
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(result, Err("stop"));
 }
