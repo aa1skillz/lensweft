@@ -5503,7 +5503,7 @@ impl Studio {
                                 title.debug_selector(|| "browser-picker-title".into())
                             })
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
+                            .text_size(px(metrics::TITLE))
                             .child(title),
                     )
                     .when_some(caption, |header, context| {

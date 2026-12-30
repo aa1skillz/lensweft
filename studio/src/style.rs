@@ -4,6 +4,18 @@ use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, p
 
 // Studio design tokens. Rules of use: docs/architecture/STUDIO_UI.md, Design rules.
 // Logical dimensions. Text scaling and OS display scaling remain independent.
+//
+// The shared look, in short:
+// - Space: 4 inside a group of icons, 8 between controls, 12 at the edge of a
+//   sheet, 16 to 24 in a dialog, 14 between the groups of a form.
+// - Corners: 5 for a mark, 8 for a control, 10 for a sheet or card, 12 for
+//   what floats. A thing inside another never has the rounder corner.
+// - Text: 12, 13, 16 and 20. Weight before size; no other size on the shell.
+// - One accent, for what is chosen, the keyboard and the insertion point.
+//   Hover changes the tone under a thing, `pressed` is one step further, and
+//   neither moves it or changes its size.
+// - Motion: nothing moves by itself, and a state changes at once. So there is
+//   nothing to turn off for a person who asks for less motion.
 pub mod metrics {
     pub const BAR: f32 = 48.;
     pub const TILE: f32 = 26.;

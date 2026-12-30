@@ -239,7 +239,7 @@ fn typed_json_literal_properties_rejects_duplicate_and_undoes_exact_value_vi_com
 fn saved_json_openers_fit_compact_dock_and_overlay_in_both_locales(app: &mut TestAppContext) {
     use crate::workbench::{Mode, Side};
 
-    for (width, mode) in [(352., Mode::Docked), (480., Mode::Overlay)] {
+    for (width, mode) in [(340., Mode::Overlay), (352., Mode::Docked)] {
         for (locale, labels) in [
             (Locale::En, ["Edit JSON literal", "Edit JSON path"]),
             (Locale::Vi, ["Sửa giá trị JSON", "Sửa đường dẫn JSON"]),

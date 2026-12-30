@@ -138,7 +138,7 @@ impl Parts<'_> {
             .when_else(
                 kind == Toggle::Check,
                 |d| {
-                    d.rounded(px(4.))
+                    d.rounded(px(metrics::CHIP_RADIUS))
                         .when(checked, |d| d.child(Icon::Check.glyph(t.accent_on)))
                 },
                 |d| {
@@ -592,7 +592,7 @@ impl Parts<'_> {
                 .h_full()
                 .flex()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(px(metrics::CHIP_RADIUS))
                 .hover(move |s| s.bg(rgb(t.hover)))
                 .child(
                     div()

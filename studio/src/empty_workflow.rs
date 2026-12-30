@@ -93,7 +93,7 @@ impl Studio {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
+                            .text_size(px(metrics::TITLE))
                             .child(locale.label(TITLE)),
                     )
                     .when(roomy, |hint| {

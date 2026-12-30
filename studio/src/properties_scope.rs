@@ -725,7 +725,7 @@ mod tests {
         for (locale, width, height, mode, keyboard) in [
             (Locale::En, 1320., 820., Mode::Docked, true),
             (Locale::Vi, 352., 320., Mode::Docked, false),
-            (Locale::Vi, 480., 320., Mode::Overlay, false),
+            (Locale::Vi, 340., 320., Mode::Overlay, false),
         ] {
             let (studio, cx) =
                 cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));

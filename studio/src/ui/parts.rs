@@ -245,7 +245,7 @@ impl<'a> Parts<'a> {
             .items_center()
             .justify_center()
             .size(px(16.))
-            .rounded(px(4.))
+            .rounded(px(metrics::CHIP_RADIUS))
             .border_1()
             .map(|tick| {
                 if on {

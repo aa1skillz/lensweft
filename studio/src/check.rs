@@ -530,7 +530,7 @@ impl Studio {
                 .rounded_full()
                 .bg(rgb(theme.danger))
                 .text_color(rgb(theme.panel))
-                .text_size(px(10.))
+                .text_size(px(metrics::CAPTION))
                 .line_height(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(self.locale.quantity(count))
