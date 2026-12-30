@@ -260,7 +260,7 @@ impl Studio {
         } else {
             (metrics::TITLE, metrics::TITLE_LINE, 10.)
         };
-        if self.run_goes_on() {
+        let running = self.run_goes_on().then(|| {
             let heading = locale.label(Msg::Source("Running again…", "Đang chạy lại…"));
             let title = if compact {
                 ExecutionStatus::Running.label(locale)
@@ -279,7 +279,7 @@ impl Studio {
             } else {
                 disc(Icon::Hourglass, theme.muted)
             };
-            return div()
+            div()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -301,15 +301,15 @@ impl Studio {
                         .line_height(px(line))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
-                );
-        }
+                )
+        });
         let mut heading = results.heading(locale);
         let went_on = results.went_on() && status == ExecutionStatus::Succeeded;
         if went_on {
             let (en, vi) = run_results::WENT_ON;
             heading = format!("{heading}, {}", locale.label(Msg::Source(en, vi)));
         }
-        let old = if results.older && self.in_memory.is_none() {
+        let old = if results.older {
             // The one after it ended without a report.
             Some(locale.label(Msg::Source(PREVIOUS.0, PREVIOUS.1)))
         } else {
@@ -342,7 +342,7 @@ impl Studio {
         } else {
             status.label(locale).to_owned()
         };
-        div()
+        let finished = div()
             .flex()
             .flex_1()
             .min_w_0()
@@ -389,7 +389,20 @@ impl Studio {
                                 .child(old),
                         )
                     }),
-            )
+            );
+        if let Some(running) = running {
+            // Measure the prior outcome at the current pane width, including
+            // its wrapping and stale notice, while the new run is in flight.
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .child(finished.invisible())
+                .child(running.absolute().inset_0())
+        } else {
+            finished
+        }
     }
 
     /// The same pages are available in both sheet sizes.

@@ -620,7 +620,14 @@ impl Studio {
                         .w_full()
                         .child(self.run_outcome(results, compact, theme))
                         .when(results.page == results::Page::Results, |line| {
+                            let reserve_pin = self.in_memory.is_some()
+                                && self.lower_split() == Some(Tab::Results)
+                                && !self.last_run_is_old();
                             line.children(self.selection_pin(theme, cx))
+                                .when(reserve_pin, |line| {
+                                    let control = Parts::new(theme, Density::Compact);
+                                    line.child(div().size(px(control.height())).flex_none())
+                                })
                         }),
                 )
                 .child(self.results_pages(results, compact, theme, cx))
