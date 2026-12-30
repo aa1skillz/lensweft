@@ -348,7 +348,9 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
-    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    let column = "Total outstanding amount in minor units on the date this invoice was reconciled";
+    let fixtures = COMPARE_INVOICES.map(|csv| csv.replace("amount_minor", column));
+    compare_fresh(&studio, cx, directory.path(), fixtures.each_ref().map(String::as_str));
     wait_for_comparison(cx, "2 same · 1 different");
     click(cx, "table-form-apply");
 
@@ -364,7 +366,7 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     click(cx, "saved-table-edit");
     wait_for_comparison(cx, "1 only in Outstanding invoices awaiting payment");
     assert!(says(cx, "First table"));
-    assert!(says(cx, "amount_minor"));
+    assert!(says(cx, column));
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("table-form").is_none());
 }
