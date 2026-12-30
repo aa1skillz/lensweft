@@ -812,8 +812,14 @@ enum NodePresentation {
         ordinal: usize,
         /// In a branch that the last run did not take.
         passed: bool,
+        /// Farther from the window than [`AWAY`].
+        away: bool,
     },
 }
+
+/// Cards this far outside the window are drawn already, so that scrolling
+/// always meets a whole card.
+const AWAY: f32 = 400.;
 
 struct JsonTextEditPin {
     // A new Open may reuse workflow, revision and node IDs.
@@ -3992,6 +3998,7 @@ impl Studio {
             } => (columns, quiet, digits),
             NodePresentation::Flow { passed, .. } => (steps_place::Columns::Step, passed, 0),
         };
+        let away = matches!(presentation, NodePresentation::Flow { away: true, .. });
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
         let step_height = self.step_row_height();
@@ -4055,8 +4062,8 @@ impl Studio {
             }),
             _ => node_detail(node),
         };
-        let named = flowchart_node_output::named(draft, node, self.locale);
-        let output = named.as_ref().map(flowchart_node_output::Named::caption);
+        let named = flowchart_node_output::known(draft, node, self.locale);
+        let output = named.as_deref().map(flowchart_node_output::Named::caption);
         let narrow_card =
             matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
@@ -4111,6 +4118,46 @@ impl Studio {
             accessible_label.push_str(". ");
             accessible_label.push_str(words);
         }
+        let naming = self.step_name_input(&id, cx);
+        let chooses_id = id.clone();
+        let chooses = cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            // Enter opens the step that is chosen already, like a double click.
+            let chosen = this.document.editable().is_some_and(|draft| {
+                draft.selected.as_ref() == Some(&chooses_id) && draft.additional_steps.is_empty()
+            });
+            let opens = match event {
+                gpui::ClickEvent::Mouse(click) => click.down.click_count == 2,
+                _ => chosen,
+            };
+            this.select_painted_card(
+                event.modifiers(),
+                (&chooses_id, view, &painted, &control.focus),
+                window,
+                cx,
+            );
+            let modifiers = event.modifiers();
+            if opens && !modifiers.control && !modifiers.shift {
+                this.edit_step(window, cx);
+            }
+        });
+        let moves = self.locale.label(Msg::Source(
+            "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
+            "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
+        ));
+        // Far from the window nobody sees its face. The keyboard and a screen
+        // reader still find the step.
+        if away && naming.is_none() {
+            return element
+                .aria_label(accessible_label)
+                .aria_description(moves)
+                .when(steps_fold::holds_steps(node), |step| {
+                    step.aria_expanded(!self.puts_away(draft, node.id()))
+                })
+                .aria_keyshortcuts("Control+ArrowUp Control+ArrowDown")
+                .aria_selected(selected)
+                .w_full()
+                .on_click(chooses);
+        }
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
         // Across, no line is long enough to name a table beside it.
         let across = draft.editor().orientation() == Orientation::Horizontal;
@@ -4151,7 +4198,6 @@ impl Studio {
         let mark = mark.filter(|_| !passed);
         // A chosen step is read, so it keeps its colours.
         let pale = passed && !selected;
-        let naming = self.step_name_input(&id, cx);
         let opens = (row.is_none() && !narrow_card && naming.is_none())
             .then(|| self.card_opens(draft, node, zoom, theme))
             .flatten();
@@ -4213,14 +4259,15 @@ impl Studio {
                         .into()
                 })
             })
-            .aria_description(self.locale.label(Msg::Source(
-                "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
-                "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
-            )))
+            .aria_description(moves)
             .when(steps_fold::holds_steps(node), |step| {
                 step.aria_expanded(!self.puts_away(draft, node.id()))
             })
-            .aria_keyshortcuts(if view==View::Steps {"Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"}else{"Control+ArrowUp Control+ArrowDown"})
+            .aria_keyshortcuts(if view == View::Steps {
+                "Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"
+            } else {
+                "Control+ArrowUp Control+ArrowDown"
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, w, c| {
@@ -4237,7 +4284,9 @@ impl Studio {
                 card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
                     .gap(px(10. * zoom))
             })
-            .text_size(px(if row.is_some() { metrics::BODY } else {
+            .text_size(px(if row.is_some() {
+                metrics::BODY
+            } else {
                 flowchart_paint::title_size(metrics::BODY, zoom)
             }))
             .line_height(px(18. * zoom.max(0.85)))
@@ -4263,13 +4312,16 @@ impl Studio {
                 )
             })
             .child({
-                let icon=node_icon(node);
-                let size=px(16.*zoom.max(0.75));
-                let selector=format!("designer-glyph-{}-{}",id.as_str(),icon.asset());
+                let icon = node_icon(node);
+                let size = px(16. * zoom.max(0.75));
+                let selector = format!("designer-glyph-{}-{}", id.as_str(), icon.asset());
                 let tone = theme.tone(node_family(node));
                 let tint = tone.ink;
-                let glyph = div().id(selector.clone()).debug_selector(move || selector)
-                    .flex_none().size(size)
+                let glyph = div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .size(size)
                     .child(icon.glyph(tint).size(size));
                 {
                     // The tile gives each step a face that is found at a glance.
@@ -4277,7 +4329,11 @@ impl Studio {
                         Some(_) => (26., metrics::CONTROL_RADIUS),
                         None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
                     };
-                    div().flex_none().flex().items_center().justify_center()
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .when(narrow_card, |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
@@ -4300,62 +4356,81 @@ impl Studio {
                     .child(visual_title)
                     .when(row.is_some() && !writes, |label| {
                         let selector = format!("steps-detail-{}", id.as_str());
-                        label.child(div().id(selector.clone()).debug_selector(move || selector)
-                            .min_w_0().flex_1()
-                            .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
-                            .truncate().child(row_detail))
+                        label.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector)
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .truncate()
+                                .child(row_detail),
+                        )
                     })
                     .when(detailed_flow && !writes, |label| {
-                        let prefix = if output.is_some() { "flowchart-node-output" } else { "flowchart-detail" };
+                        let prefix = if output.is_some() {
+                            "flowchart-node-output"
+                        } else {
+                            "flowchart-detail"
+                        };
                         let selector = format!("{prefix}-{}", id.as_str());
-                        label.child(div().id(selector.clone()).debug_selector(move || selector)
-                            .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
-                            .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
-                            .when(long, |detail| detail.whitespace_normal().line_clamp(3))
-                            .when(!long, |detail| {
-                                detail.truncate().when(middle, Styled::text_ellipsis_middle)
-                            })
-                            .child(card_detail))
+                        label.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector)
+                                .text_size(px(flowchart_paint::caption_size(
+                                    metrics::CAPTION,
+                                    zoom,
+                                )))
+                                .line_height(px(16. * zoom.max(0.85)))
+                                .text_color(rgb(theme.muted))
+                                .when(long, |detail| detail.whitespace_normal().line_clamp(3))
+                                .when(!long, |detail| {
+                                    detail.truncate().when(middle, Styled::text_ellipsis_middle)
+                                })
+                                .child(card_detail),
+                        )
                     }),
             )
             .children(results)
             .children(rows)
-            .when_some(flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)), |card, ordinal| {
-                let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
-                // The number names the step in Steps, Properties and run reports.
-                card.child(div().id(selector.clone()).debug_selector(move || selector)
-                    .absolute().top(px(5. * zoom)).right(px(6. * zoom))
-                    .px(px(5. * zoom)).rounded(px(metrics::CHIP_RADIUS * zoom)).bg(rgb(theme.hover))
-                    .text_size(px(flowchart_paint::caption_size(11., zoom)))
-                    .line_height(px(14. * zoom.max(0.85)))
-                    .text_color(rgb(theme.muted))
-                    .child(ordinal.to_string()))
-            })
+            .when_some(
+                flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)),
+                |card, ordinal| {
+                    let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
+                    // The number names the step in Steps, Properties and run reports.
+                    card.child(
+                        div()
+                            .id(selector.clone())
+                            .debug_selector(move || selector)
+                            .absolute()
+                            .top(px(5. * zoom))
+                            .right(px(6. * zoom))
+                            .px(px(5. * zoom))
+                            .rounded(px(metrics::CHIP_RADIUS * zoom))
+                            .bg(rgb(theme.hover))
+                            .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                            .line_height(px(14. * zoom.max(0.85)))
+                            .text_color(rgb(theme.muted))
+                            .child(ordinal.to_string()),
+                    )
+                },
+            )
             .map(|element| {
                 if row.is_none() {
-                    return flowchart_card::state(element, id.as_str(), selected, mark, whole, theme);
+                    return flowchart_card::state(
+                        element,
+                        id.as_str(),
+                        selected,
+                        mark,
+                        whole,
+                        theme,
+                    );
                 }
                 element.children(mark.map(|mark| mark.view(id.as_str(), 1., theme)))
             })
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                // Enter opens the step that is chosen already, like a double click.
-                let chosen = this.document.editable().is_some_and(|draft| {
-                    draft.selected.as_ref() == Some(&id) && draft.additional_steps.is_empty()
-                });
-                let opens = match event {
-                    gpui::ClickEvent::Mouse(click) => click.down.click_count == 2,
-                    _ => chosen,
-                };
-                this.select_painted_card(event.modifiers(),
-                    (&id, view, &painted, &control.focus),
-                    window,
-                    cx,
-                );
-                let modifiers = event.modifiers();
-                if opens && !modifiers.control && !modifiers.shift {
-                    this.edit_step(window, cx);
-                }
-            }))
+            .on_click(chooses)
     }
 
     #[cfg(test)]
@@ -4455,7 +4530,8 @@ impl Studio {
         &self,
         draft: &Draft,
         graph: Graph,
-        z: f32,
+        // The zoom, and how much of the canvas the window shows.
+        (z, reach): (f32, (f32, f32)),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -4535,11 +4611,22 @@ impl Studio {
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
+        // Where the window looks, and a good way round it for the next frame.
+        let offset = self.scroll.offset();
+        let far = |at: (f32, f32), size: (f32, f32)| {
+            let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
+                let at = at * z + f32::from(offset);
+                at + size * z < -AWAY || at > reach + AWAY
+            };
+            beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
+        };
         let tables: Vec<_> = graph
             .items
             .iter()
             .filter_map(|item| match item.kind {
-                Kind::Node(node, _) if !places && !is_passed(item.arm) => {
+                Kind::Node(node, _)
+                    if !places && !is_passed(item.arm) && !far(item.origin, item.size) =>
+                {
                     let line = (
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
@@ -4675,6 +4762,7 @@ impl Studio {
                             scale: z,
                             ordinal,
                             passed: is_passed(item.arm),
+                            away: far(item.origin, item.size),
                         },
                         theme,
                         cx,
@@ -5192,12 +5280,14 @@ impl Studio {
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
+                let canvas = shell.layout.canvas;
+                let reach = (canvas.w as f32, canvas.h as f32);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
                 let width = px(graph.size.0 * z + right);
                 let height = px(graph.size.1 * z + under);
                 Some(
-                    self.flowchart(draft, graph, z, theme, cx)
+                    self.flowchart(draft, graph, (z, reach), theme, cx)
                         .min_w(width)
                         .min_h(height)
                         .pr(px(right))
