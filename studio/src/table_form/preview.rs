@@ -1562,7 +1562,9 @@ impl Studio {
                     _ => form.kind.shown(made, set, locale, &mut view),
                 };
                 if let Some(column) = long_name {
-                    shown.notes.push(long_column_words(column, locale).into());
+                    shown
+                        .notes
+                        .push(long_column_words(column, None, locale).into());
                 }
                 if asked_later {
                     shown.notes.push(locale.label(ASKED_LATER).into());

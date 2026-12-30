@@ -181,6 +181,28 @@ fn columns_belong_to_one_file_and_one_way_to_read_it(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn column_name_issue_points_to_the_header_of_the_chosen_range(app: &mut TestAppContext) {
+    let mut node = read("read", "/sales.xlsx", "raw");
+    node["action"] = json!("excel.read_file");
+    for (key, value) in [("sheet", "Data"), ("range", "B5:C6")] {
+        node["inputs"][key] = json!({"kind":"literal","value":{"type":"Text","value":value}});
+    }
+    let (studio, cx) = mount(app, json!([node]));
+    studio.update(cx, |s, c| {
+        let issue = |s: &Studio, locale| {
+            s.file_columns_issue(s.document.editable().unwrap(), &id("raw"), locale)
+                .unwrap()
+        };
+        answer(s, "raw", &["Order", &"W".repeat(513)], c);
+        assert!(issue(s, Locale::En).contains("header row (row 5)"));
+        assert!(issue(s, Locale::Vi).contains("dòng tiêu đề (dòng 5)"));
+        answer(s, "raw", &["Order", "line\nbreak"], c);
+        assert!(issue(s, Locale::En).contains("header row (row 5)"));
+        assert!(issue(s, Locale::Vi).contains("dòng tiêu đề (dòng 5)"));
+    });
+}
+
+#[gpui::test]
 fn only_a_file_that_the_user_chose_is_read(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, json!([read("read", "/orders.csv", "raw")]));
     studio.update(cx, |s, c| {
