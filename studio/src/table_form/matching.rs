@@ -17,6 +17,7 @@ pub(in crate::studio) type Choice = ([String; 2], JoinCompare);
 /// Only the line, rule label and info are intended for display.
 pub(in crate::studio) struct Advice {
     pub line: String,
+    pub percentage: Option<usize>,
     pub after: Option<String>,
     pub keys: Vec<Choice>,
     pub rule: Option<(String, Vec<Choice>)>,
@@ -108,6 +109,7 @@ fn describe(
         } else {
             format!("Không tìm thấy cột ghép phù hợp{scope}.")
         },
+        percentage: None,
         after: None,
         keys: vec![],
         rule: None,
@@ -155,6 +157,7 @@ fn describe(
         .filter(safe)
         .filter(|h| h.compare.is_some())
         .max_by_key(|h| h.added);
+    advice.percentage = (best.matched * 100).checked_div(a);
     let matched = count(best.matched);
     let checked = count(a);
     if best.duplicates == [0, 0] && best.matched > 0 {
