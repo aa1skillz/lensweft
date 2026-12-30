@@ -147,7 +147,15 @@ fn later_writer_missing_facts_stale_revision_and_lengths_fall_back() {
     let (draft, report) = fixture(
         source,
         source,
-        vec![comparison("all"), sort("later", "out", &["key"], "out")],
+        vec![
+            comparison("all"),
+            sort(
+                "later",
+                "out",
+                &[("column_p_0000000000000001:key", "asc")],
+                "out",
+            ),
+        ],
     );
     assert_eq!(report.terminal, Terminal::Succeeded);
     assert!(capture(&draft, &report).is_empty());
