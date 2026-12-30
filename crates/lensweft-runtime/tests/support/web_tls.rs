@@ -183,6 +183,11 @@ fn run_case(bytes: &[u8], stop: &StopSignal) -> RunReport {
 fn confirmed_windows_get_over_local_tls() {
     // The fixture temporarily trusts its ephemeral CA on a disposable runner.
     if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+        writeln!(
+            io::stderr(),
+            "web TLS fixture SKIPPED: requires a GitHub-hosted Windows runner"
+        )
+        .expect("write fixture skip reason");
         return;
     }
     assert_eq!(
@@ -233,16 +238,33 @@ fn confirmed_windows_get_over_local_tls() {
                 stop.stop();
                 panic!("{case} answer: runtime GET did not return within its wait limit ({err})")
             });
+        let stopped_in = stop_at.map(|at| at.elapsed());
+        let completion = format!(
+            "{case} TLS/answer completion (runtime {:?})",
+            report.terminal
+        );
+        assert_eq!(
+            fixture.line(&completion, 12),
+            format!("done {case}"),
+            "{completion}"
+        );
         match case {
             "slow" => {
                 assert_eq!(report.terminal, Terminal::Stopped, "{case} answer");
                 assert!(
-                    stop_at.unwrap().elapsed() < Duration::from_secs(1),
+                    stopped_in.unwrap() < Duration::from_secs(1),
                     "{case} answer"
                 );
             }
-            "json" => assert_eq!(gave(&report, "got"), r#"{"count":2}"#, "{case} answer"),
-            "csv" => assert_eq!(gave(&report, "got"), "id,name\n1,café", "{case} answer"),
+            "json" | "csv" => {
+                assert_eq!(report.terminal, Terminal::Succeeded, "{case} answer");
+                let expected = if case == "json" {
+                    r#"{"count":2}"#
+                } else {
+                    "id,name\n1,café"
+                };
+                assert_eq!(gave(&report, "got"), expected, "{case} answer");
+            }
             _ => {
                 let problem = match case {
                     "missing" => WebProblem::Status(404),
@@ -269,4 +291,33 @@ fn confirmed_windows_get_over_local_tls() {
         writeln!(io::stderr(), "web TLS case {case}: PASS").expect("write case evidence");
     }
     fixture.finish();
+}
+
+#[test]
+fn local_tls_fixture_reports_why_it_skips_off_ci() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut stderr = tempfile::tempfile().expect("skip test: create log");
+    let mut child = Command::new(std::env::current_exe().expect("skip test: executable"))
+        .args(["--exact", "web_tls::confirmed_windows_get_over_local_tls"])
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("RUNNER_ENVIRONMENT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr.try_clone().expect("skip test: clone log"))
+        .spawn()
+        .expect("skip test: start fixture test");
+    let status = wait_until(&mut child, Instant::now() + Duration::from_secs(10));
+    if !matches!(status, Ok(Some(_))) {
+        terminate(&mut child);
+    }
+    assert!(status.unwrap().expect("skip test: timed out").success());
+
+    let mut log = String::new();
+    stderr.seek(SeekFrom::Start(0)).unwrap();
+    stderr.read_to_string(&mut log).unwrap();
+    assert!(
+        log.contains("SKIPPED: requires a GitHub-hosted Windows runner"),
+        "{log}"
+    );
 }

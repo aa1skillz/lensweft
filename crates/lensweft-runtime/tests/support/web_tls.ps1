@@ -48,6 +48,27 @@ function Set-Phase([string]$name) {
     [Console]::Error.WriteLine("web TLS $case $phase")
 }
 
+function Write-FixtureError([Exception]$exception) {
+    while ($exception) {
+        [Console]::Error.WriteLine("web TLS $case ${phase}: $($exception.GetType().FullName): $($exception.Message)")
+        $exception = $exception.InnerException
+    }
+}
+
+function Import-ServerCertificate([X509Certificate2]$certificate) {
+    # Schannel needs a key container for server authentication. UserKeySet
+    # without PersistKeySet makes .NET delete that container on disposal.
+    $password = [Guid]::NewGuid().ToString('N')
+    $pfx = $certificate.Export([X509ContentType]::Pkcs12, $password)
+    try {
+        [X509CertificateLoader]::LoadPkcs12(
+            $pfx, $password, [X509KeyStorageFlags]::UserKeySet, [Pkcs12LoaderLimits]::Defaults
+        )
+    } finally {
+        [Array]::Clear($pfx, 0, $pfx.Length)
+    }
+}
+
 function Serve-Case {
     $key = [RSA]::Create(2048)
     $cert = $listener = $client = $tls = $reader = $answerBudget = $null
@@ -68,6 +89,13 @@ function Serve-Case {
             } finally {
                 $leaf.Dispose()
             }
+        }
+
+        $ephemeral = $cert
+        try {
+            $cert = Import-ServerCertificate $ephemeral
+        } finally {
+            $ephemeral.Dispose()
         }
 
         $listener = [TcpListener]::new([IPAddress]::Loopback, 0)
@@ -114,6 +142,7 @@ function Serve-Case {
         $null = $tls.WriteAsync($header, 0, $header.Length, $token).GetAwaiter().GetResult()
         $null = $tls.WriteAsync($body, 0, $body.Length, $token).GetAwaiter().GetResult()
     } catch {
+        Write-FixtureError $_.Exception
         $cause = $_.Exception.InnerException ?? $_.Exception
         $peerClosed = $cause -is [IO.IOException] -or $cause -is [SocketException]
         $tlsRejected = $peerClosed -or $cause -is [AuthenticationException]
@@ -160,7 +189,10 @@ try {
                 $store.Add($public)
                 [Console]::Error.WriteLine('web TLS fixture trust: installed temporary root')
                 [Console]::WriteLine('trusted')
-                foreach ($case in $Cases.Split(',')) { Serve-Case }
+                foreach ($case in $Cases.Split(',')) {
+                    Serve-Case
+                    [Console]::WriteLine("done $case")
+                }
             } finally {
                 $store.Dispose()
                 $public.Dispose()
@@ -176,6 +208,6 @@ try {
         $issuerKey.Dispose()
     }
 } catch {
-    [Console]::Error.WriteLine("web TLS $case ${phase}: $($_.Exception.GetBaseException().Message)")
+    Write-FixtureError $_.Exception
     exit 1
 }
