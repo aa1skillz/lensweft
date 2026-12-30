@@ -503,6 +503,7 @@ impl Studio {
                 "results-tabs",
                 locale.label(Msg::Source("What to show", "Phần hiển thị")),
             )
+            .debug_selector(|| "results-tabs".into())
             .flex_none()
             .flex_wrap()
             .children(pages)
@@ -543,14 +544,18 @@ impl Studio {
             .min_h_0()
             .min_w_0()
             .child(viewer.flex_1().min_w_0().min_h_0().w_full())
-            .when(results.items.len() > 1, |body| {
+            .when(results.other_items() > 0, |body| {
                 let parts = Parts::new(theme, Density::Compact);
                 let expanded = results.show_items;
-                let label = format!(
-                    "{} ({})",
-                    say("All run results", "Mọi kết quả lượt chạy"),
-                    locale.quantity(results.items.len()),
-                );
+                let label = if expanded {
+                    say("All run results", "Mọi kết quả lượt chạy").to_owned()
+                } else {
+                    count(
+                        locale,
+                        results.other_items(),
+                        ["more result", "more results", "kết quả khác"],
+                    )
+                };
                 let toggle = parts
                     .disclosure("results-toggle-list", label, expanded)
                     .debug_selector(|| "results-toggle-list".into())
@@ -643,14 +648,13 @@ impl Studio {
                 .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
                 .when(on, |row| {
                     let scroll = results.scroll[0].clone();
-                    let previous_height = scroll.bounds().size.height;
+                    let previous_size = scroll.bounds().size;
                     let focus = focus.clone();
                     row.child(
                         canvas(
                             move |_, window, _| {
                                 // The list has its new bounds before its rows prepaint.
-                                if scroll.bounds().size.height < previous_height
-                                    && focus.is_focused(window)
+                                if scroll.bounds().size != previous_size && focus.is_focused(window)
                                 {
                                     scroll.scroll_to_item(at);
                                     window.on_next_frame(|w, _| w.refresh());
@@ -926,7 +930,7 @@ impl Studio {
                 .flex_none()
                 .key_context("ActivateChoice")
                 .track_focus(&results.focus.save)
-                .when(!running, |save| {
+                .when(!running && !saving, |save| {
                     save.tooltip(rail::status_tip(
                         theme,
                         say(
@@ -1230,7 +1234,16 @@ impl Studio {
         let script = script.map(|problem| crate::script::words(problem, locale));
         let next = script.or_else(|| run_results::next_step(report, locale));
         let known = next.is_some() || reason.is_some();
-        let problem = run_results::problem(report, locale).filter(|_| !known);
+        let problem = run_results::problem(report, locale)
+            .or_else(|| {
+                (!known && failed.is_none()).then(|| {
+                    locale.label(Msg::Source(
+                        "The run was stopped before it gave a result.",
+                        "Lượt chạy đã dừng trước khi có kết quả.",
+                    ))
+                })
+            })
+            .filter(|_| !known);
         let failed = results
             .failed_words(locale)
             .map(|words| line("run-results-failed-step", words).font_weight(FontWeight::SEMIBOLD));
