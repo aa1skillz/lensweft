@@ -245,3 +245,36 @@ fn every_control_of_a_formula_is_reached_with_tab(app: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn form_switch_formula_ignores_parse_refresh(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, Locale::En);
+    write(&studio, cx, "[Orders] + 1");
+    assert_eq!(presses::apply(&studio, cx), None);
+    studio.update_in(cx, |s, w, c| {
+        let mut wire: Value =
+            serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap();
+        let id = wire["body"][0]["id"].as_str().unwrap().to_owned();
+        wire["body"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"stop","id":"finish","version":1}));
+        s.replace_document(
+            fresh_document(&serde_json::to_vec(&wire).unwrap()),
+            "Sums",
+            w,
+            c,
+        );
+        let draft = s.document.editable_mut().unwrap();
+        draft.view = View::Steps;
+        draft.selected = Some(Id::new(&id).unwrap());
+        s.edit_step(w, c);
+    });
+    settle(cx);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    press_step_for_switch(&studio, cx, "finish");
+    assert!(cx.debug_bounds("table-form").is_none());
+    let after = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
+    assert_eq!(after.3, Some(Id::new("finish").unwrap()));
+}

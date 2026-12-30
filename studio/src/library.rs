@@ -168,7 +168,7 @@ impl Render for DragPreview {
             .bg(rgb(theme.selection))
             .text_color(rgb(theme.ink))
             .text_size(px(metrics::BODY))
-            .child(library_icon(self.2).glyph(theme.accent))
+            .child(library_icon(self.2).glyph(theme.ink))
             .child(self.1)
     }
 }
@@ -641,7 +641,7 @@ impl Studio {
             .aria_label(caption)
             .aria_description(reason)
             .px_3()
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.button_edge))
             .child(caption)
             .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                 s.recover_library_query(&keyboard, w, c);
@@ -1098,7 +1098,7 @@ impl Studio {
             .key_context("ActivateChoice")
             .aria_label(format!("{inspect}: {name}"))
             .px_2()
-            .child(Icon::Info.glyph(theme.accent).size(px(14.)))
+            .child(Icon::Info.glyph(theme.ink).size(px(14.)))
             .when(!single, |button| button.child(caption))
             .on_action(cx.listener(move |studio, _: &ActivateChoice, w, c| {
                 studio.open_library_query_fields(&key, w, c);

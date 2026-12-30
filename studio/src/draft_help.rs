@@ -86,7 +86,7 @@ impl Guide {
                     })
                     .child(
                         div()
-                            .text_color(rgb(theme.accent))
+                            .text_color(rgb(theme.ink))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(item.title),
                     )

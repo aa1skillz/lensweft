@@ -464,7 +464,7 @@ impl Studio {
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .child(library::library_icon(&crate::catalog::LOOP).glyph(theme.accent))
+                .child(library::library_icon(&crate::catalog::LOOP).glyph(theme.ink))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)

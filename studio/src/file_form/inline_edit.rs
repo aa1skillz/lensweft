@@ -619,7 +619,7 @@ impl Studio {
                             theme,
                             &format!("{label} (Alt+B)"),
                         ))
-                        .child(icon.glyph(theme.accent))
+                        .child(icon.glyph(theme.ink))
                         .key_context("ActivateChoice")
                         .on_action(cx.listener(|s, _: &ActivateChoice, w, c| {
                             c.stop_propagation();

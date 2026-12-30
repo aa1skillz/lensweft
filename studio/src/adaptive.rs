@@ -1,7 +1,7 @@
 //! GPUI adapter. Keep document state and editor entities outside layout transitions.
 use super::*;
 use crate::catalog::Msg;
-use crate::workbench::{Band, Chrome, Layout, Mode, PROPERTIES_OVERLAY_WIDTHS, Side, State};
+use crate::workbench::{Band, Chrome, FOCUS_DOCK_W, Layout, Mode, Side, State};
 use gpui::Size;
 
 pub(super) fn viewport(window: &Window) -> (i32, i32) {
@@ -98,10 +98,10 @@ impl Studio {
                 return;
             }
         }
-        let compact_properties_dock = w >= 352 && !PROPERTIES_OVERLAY_WIDTHS.contains(&w);
+        let compact_properties_dock = w >= 352;
         if panel == Panel::Properties
             && self.document.editable().is_some()
-            && (!next.focus || next.drawer.is_some() || w >= PROPERTIES_OVERLAY_WIDTHS.end)
+            && (!next.focus || next.drawer.is_some() || w >= FOCUS_DOCK_W)
             && (compact_properties_dock || next.right_dock || self.lower_tab().is_some())
         {
             let open = !self.show_panel(panel, window);
@@ -342,10 +342,11 @@ impl Studio {
                 window.focus(self.trigger(panel.side(), window), cx);
             } else if panel.is_some()
                 || previous.is_rendered(window)
-                // Focus hides the panel edges. Their one control, on the strip
-                // or in the open header, returns with the ordinary shell.
+                // Focus hides the panel edges. Their controls, in the corner of
+                // the canvas or in the open header, return with the shell.
                 || previous == self.library_trigger
                 || previous == self.properties_trigger
+                || self.dock_stops().contains(&&previous)
             {
                 window.focus(&previous, cx);
             } else {
@@ -708,12 +709,6 @@ impl Studio {
             )
         };
         let label = self.locale.label(if open { hide } else { show });
-        let chosen = panel == Panel::Properties
-            && !open
-            && self
-                .document
-                .editable()
-                .is_some_and(|draft| draft.selected.is_some());
         let ink = if open { theme.ink } else { theme.muted };
         button(theme, id)
             .debug_selector(move || id.into())
@@ -730,18 +725,6 @@ impl Studio {
             .aria_keyshortcuts(keys)
             .tooltip(commands::tip(theme, &format!("{label} {hint}")))
             .child(icon.glyph(ink))
-            .when(chosen, |place| {
-                place.child(
-                    div()
-                        .debug_selector(|| "r4-properties-selected-dot".into())
-                        .absolute()
-                        .top(px(5.))
-                        .right(px(5.))
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(rgb(theme.accent)),
-                )
-            })
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| s.toggle_panel(panel, w, c)))
             .on_click(cx.listener(move |s, _, w, c| s.toggle_panel(panel, w, c)))
@@ -766,14 +749,19 @@ impl Studio {
             let button = self.panel_toggle(panel, false, theme, cx);
             let ground = layout.side_strip_width(panel.side()) as f32;
             let edge = px(ground + TOGGLE_INSET);
-            let button = button
+            // At rest only its glyphs, on the ground of the canvas.
+            let corner = ui::parts::quiet_group(theme, ("closed-panel", panel as usize))
                 .absolute()
                 .top(px((PANEL_HEAD - TOGGLE) / 2.))
-                .bg(rgb(theme.workspace))
                 .occlude();
             match panel {
-                Panel::Actions => button.left(edge),
-                Panel::Properties => button.right(edge),
+                Panel::Actions => corner.left(edge).child(button),
+                Panel::Properties => corner
+                    .right(edge)
+                    .when(self.document.editable().is_some(), |corner| {
+                        corner.child(self.dock_tabs(false, theme, cx))
+                    })
+                    .child(button),
             }
         });
         toggles.collect()
@@ -788,11 +776,6 @@ impl Studio {
     ) -> impl IntoElement {
         let side = panel.side();
         let solved = layout.panel(side);
-        let (column_width, navigation) = if panel == Panel::Properties {
-            layout.right_panel_widths()
-        } else {
-            (solved.size, 0)
-        };
         let progress = panel == Panel::Properties && self.progress_beside() && !self.run_on_page();
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
@@ -804,7 +787,7 @@ impl Studio {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
             (Panel::Properties, _) if self.lower_tab().is_some() => self
-                .dock_panel_content((column_width - navigation) as f32, theme, cx)
+                .dock_panel_content(solved.size as f32, theme, cx)
                 .into_any_element(),
             (Panel::Properties, Document::Editable(draft)) => {
                 self.properties_panel(draft, theme, cx).into_any_element()
@@ -829,7 +812,7 @@ impl Studio {
             .relative()
             .flex()
             .flex_none()
-            .w(px(column_width as f32))
+            .w(px(solved.size as f32))
             // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
@@ -847,19 +830,6 @@ impl Studio {
                     .occlude()
                     .when(panel == Panel::Actions, |d| d.left(px(8.)))
                     .when(panel == Panel::Properties, |d| d.right(px(8.)))
-            })
-            .when(navigation > 0, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .w(px(navigation as f32))
-                        .min_h_0()
-                        .items_center()
-                        .when(!progress && self.document.editable().is_some(), |well| {
-                            well.child(self.dock_rail(theme, cx))
-                        }),
-                )
             })
             .child(
                 div()
@@ -900,6 +870,8 @@ pub(super) struct Shell {
     pub bar_end: f32,
     /// The widest zoom percentage in the text of the canvas buttons.
     pub percent: f32,
+    /// The names of the tabs in the head of the right panel.
+    pub tab_names: [f32; 3],
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
 }
@@ -1050,6 +1022,8 @@ impl Studio {
             save_slot: shell_bar::save_slot(save),
             bar_end,
             percent: shape("200%", font).0,
+            tab_names: lower_panel::NAMES
+                .map(|name| shape_with_weight(self.locale.label(name), font, FontWeight::MEDIUM).0),
             menu_width,
             menu_max_size: commands::placement::menu_size(w, h),
         }
@@ -1838,10 +1812,10 @@ mod tests {
             let chosen = studio.read_with(test, |s, _| {
                 s.document.editable().unwrap().selected.is_some()
             });
-            assert_eq!(
-                test.debug_bounds("r4-properties-selected-dot").is_some(),
-                chosen
-            );
+            let dot = test.debug_bounds("r4-properties-selected-dot");
+            assert_eq!(dot.is_some(), chosen);
+            let tab = test.debug_bounds("right-properties-tab").unwrap();
+            assert!(dot.is_none_or(|dot| tab.contains(&dot.center())));
             assert!(
                 studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(400.)
             );
@@ -1863,6 +1837,17 @@ mod tests {
                     assert!(names.contains(&name));
                 }
             });
+            // Focus takes the icons away and gives the keyboard back to them.
+            for at in 0..3 {
+                test.update(|w, c| w.focus(&studio.read(c).dock_stops()[at].clone(), c));
+                draw_condition_designer(test);
+                test.simulate_keystrokes("ctrl-alt-f");
+                draw_condition_designer(test);
+                assert!(test.debug_bounds("closed-panel-tabs").is_none());
+                test.simulate_keystrokes("ctrl-alt-f");
+                draw_condition_designer(test);
+                test.update(|w, c| assert!(studio.read(c).dock_stops()[at].is_focused(w), "{at}"));
+            }
             click(test, "toggle-properties");
             click(test, "toggle-actions");
             studio.read_with(test, |s, _| assert_eq!(s.workbench.prefs, before.2));
@@ -1935,7 +1920,6 @@ mod tests {
                 })
             };
             if test.debug_bounds("right-panel-tabs").is_none() {
-                assert!(test.debug_bounds("lower-data").is_none());
                 click(test, "toggle-properties");
             }
             click(test, "if-condition");
@@ -2052,9 +2036,12 @@ mod tests {
             settle_dock(test);
             test.simulate_keystrokes("ctrl-alt-b");
             settle_dock(test);
+            // Closed, the same tabs wait as icons in the corner of the canvas.
             assert!(test.debug_bounds("right-panel-tabs").is_none());
-            assert!(test.debug_bounds("lower-data").is_none());
-            assert!(test.debug_bounds("lower-results").is_none());
+            let tabs = test.debug_bounds("closed-panel-tabs").unwrap();
+            for tab in ["lower-data", "lower-results"] {
+                assert!(tabs.contains(&test.debug_bounds(tab).unwrap().center()));
+            }
             assert!(test.debug_bounds("lower-bar").is_none());
             assert!(test.debug_bounds("flowchart-overview-toggle").is_some());
             test.update(|w, c| {
@@ -2068,7 +2055,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn compact_properties_overlay_opens_data_and_results_from_its_rail(app: &mut TestAppContext) {
+    fn a_compact_panel_docks_and_opens_data_and_results_from_its_tabs(app: &mut TestAppContext) {
         use lower_panel::Tab;
 
         app.update(|c| {
@@ -2076,12 +2063,7 @@ mod tests {
             bind_keys(c);
             crate::input::bind_keys(c);
         });
-        for (width, mode) in [
-            (479, Mode::Docked),
-            (480, Mode::Overlay),
-            (519, Mode::Overlay),
-            (520, Mode::Docked),
-        ] {
+        for width in [479, 480, 519, 520] {
             let (studio, test) =
                 app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
             resize(test, width);
@@ -2108,21 +2090,17 @@ mod tests {
                 test.update(|w, c| {
                     let s = studio.read(c);
                     let layout = s.measure_shell(w, c.text_scale_factor()).layout;
-                    assert_eq!(layout.panel(Side::Right).mode, mode, "{width}");
+                    assert_eq!(layout.panel(Side::Right).mode, Mode::Docked, "{width}");
                     assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
                 });
                 let rail = test
                     .debug_bounds("right-panel-tabs")
                     .expect("visible right rail");
                 let column = test.debug_bounds("right-panel-column").unwrap();
-                assert_eq!(rail.size.width, px(crate::workbench::m::RIGHT_NAV_W as f32));
-                assert_eq!(rail.left(), column.left());
-                assert_eq!(rail.center().y, column.center().y);
+                // In the head of the panel, and no column of their own.
+                assert!(rail.bottom() <= column.top() + px(PANEL_HEAD));
                 assert_eq!(column.intersect(&rail), rail);
-                assert_eq!(
-                    test.debug_bounds("right-splitter").is_some(),
-                    mode == Mode::Docked
-                );
+                assert!(test.debug_bounds("right-splitter").is_some());
             };
             let closed = |test: &mut VisualTestContext| {
                 assert!(test.debug_bounds("right-panel-tabs").is_none(), "{width}");
@@ -2134,19 +2112,11 @@ mod tests {
             };
             assert!(test.debug_bounds("right-panel-tabs").is_none());
             open(test);
-            if mode == Mode::Docked {
-                test.simulate_keystrokes("ctrl-alt-b");
-                draw_condition_designer(test);
-                closed(test);
-                continue;
-            }
-
-            let overlay = test.debug_bounds("right-panel-column").unwrap();
-            test.simulate_click(point(px(12.), overlay.center().y), Default::default());
+            test.simulate_keystrokes("ctrl-alt-b");
             draw_condition_designer(test);
             closed(test);
 
-            let tab_to_rail = |test: &mut VisualTestContext| {
+            let tab_to_tabs = |test: &mut VisualTestContext| {
                 for _ in 0..32 {
                     if test.update(|w, c| studio.read(c).dock_properties_tab.is_focused(w)) {
                         return;
@@ -2154,10 +2124,10 @@ mod tests {
                     test.simulate_keystrokes("tab");
                     draw_condition_designer(test);
                 }
-                panic!("Properties rail is not reachable with Tab at {width} DIP");
+                panic!("Properties tab is not reachable with Tab at {width} DIP");
             };
             open(test);
-            tab_to_rail(test);
+            tab_to_tabs(test);
             test.simulate_keystrokes("ctrl-alt-f");
             draw_condition_designer(test);
             assert!(test.debug_bounds("right-panel-tabs").is_none());
@@ -2165,7 +2135,7 @@ mod tests {
             draw_condition_designer(test);
             test.update(|w, c| {
                 let s = studio.read(c);
-                assert!(!s.workbench.focus && s.workbench.drawer == Some(Side::Right));
+                assert!(!s.workbench.focus && s.workbench.drawer.is_none());
                 assert!(s.dock_properties_tab.is_focused(w));
             });
             test.simulate_keystrokes("escape");
@@ -2179,7 +2149,7 @@ mod tests {
                 for keyboard in [false, true] {
                     open(test);
                     if keyboard {
-                        tab_to_rail(test);
+                        tab_to_tabs(test);
                         test.simulate_keystrokes(keys);
                     } else {
                         let target = test.debug_bounds(selector).unwrap();
@@ -2187,9 +2157,8 @@ mod tests {
                     }
                     draw_condition_designer(test);
                     let canvas = test.debug_bounds("designer-scroll").unwrap();
-                    let rail = test.debug_bounds("right-panel-tabs").unwrap();
                     let content = test.debug_bounds("right-panel-content").unwrap();
-                    assert!(canvas.right() <= rail.left() && rail.right() <= content.left());
+                    assert!(canvas.right() <= content.left());
                     assert!(test.debug_bounds("lower-bar").is_none());
                     test.update(|w, c| {
                         let s = studio.read(c);
@@ -3008,14 +2977,15 @@ mod tests {
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 assert_eq!(s.workbench, State::default());
-                s.toggle_panel(Panel::Properties, w, c);
+                s.toggle_panel(Panel::Actions, w, c);
+                assert_eq!(s.workbench.drawer, Some(Side::Left));
             })
         });
         cx.run_until_parked();
-        cx.simulate_click(pos(100.), Default::default());
+        cx.simulate_click(pos(490.), Default::default());
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.trigger(Side::Right, w).is_focused(w));
+            assert!(s.trigger(Side::Left, w).is_focused(w));
             assert_eq!(s.workbench, State::default());
             assert!(!s.document.editable().unwrap().is_dirty());
         });

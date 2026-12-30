@@ -97,6 +97,8 @@ impl Studio {
     pub(super) fn flow_parent_button(
         &self,
         enabled: bool,
+        // One control of a column has room for an icon only.
+        cell: Option<f32>,
         height: Pixels,
         theme: Theme,
         cx: &Context<Self>,
@@ -178,10 +180,10 @@ impl Studio {
         }
         // The pair takes exactly the existing wide slot and leaves every
         // other camera control and compact fallback in its existing place.
-        let width = px(if split {
-            CONTROL_WIDTH / 2.
-        } else {
-            CONTROL_WIDTH
+        let width = px(match cell {
+            Some(cell) => cell,
+            None if split => CONTROL_WIDTH / 2.,
+            None => CONTROL_WIDTH,
         });
         let in_loop = parent.as_ref().is_some_and(|paint| {
             self.document
@@ -210,7 +212,11 @@ impl Studio {
             div()
                 .flex()
                 .flex_none()
-                .w(px(CONTROL_WIDTH))
+                .when_else(
+                    cell.is_some(),
+                    |controls| controls.flex_col(),
+                    |controls| controls.w(px(CONTROL_WIDTH)),
+                )
                 .when_some(parent, |row, receipt| {
                     row.child(
                         branch_footer_button(theme, height, width, &receipt.focus)
@@ -218,11 +224,17 @@ impl Studio {
                             .aria_label(label)
                             .aria_description(expanded)
                             .tooltip(commands::tip(theme, expanded))
-                            .child(div().min_w_0().truncate().child(if split {
-                                short
-                            } else {
-                                label
-                            }))
+                            .map(|button| match cell {
+                                Some(_) if in_loop => button.child(
+                                    library::library_icon(&crate::catalog::LOOP).glyph(theme.muted),
+                                ),
+                                Some(_) => button.child(Icon::Branch.glyph(theme.muted)),
+                                None => button.child(div().min_w_0().truncate().child(if split {
+                                    short
+                                } else {
+                                    label
+                                })),
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_flow_parent(&receipt, window, cx);
                             })),
@@ -235,7 +247,12 @@ impl Studio {
                             .aria_label(back_label)
                             .aria_keyshortcuts("Alt+ArrowRight")
                             .tooltip(commands::tip(theme, &tip))
-                            .child(div().min_w_0().truncate().child(back_caption))
+                            .map(|button| match cell {
+                                Some(_) => button.child(Icon::Back.glyph(theme.muted)),
+                                None => {
+                                    button.child(div().min_w_0().truncate().child(back_caption))
+                                }
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_flow_return(&receipt, window, cx);
                             })),

@@ -899,7 +899,7 @@ impl Studio {
                 .justify_center()
                 .aria_label(label)
                 .tooltip(commands::tip(theme, label))
-                .child(Icon::Right.glyph(theme.accent))
+                .child(Icon::Right.glyph(theme.ink))
                 .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
                     if control.is_focused(window) {
                         studio.reveal_preview_step_in_designer(
@@ -1412,7 +1412,7 @@ impl Studio {
                                     .justify_center()
                                     .aria_label(rotate)
                                     .tooltip(commands::tip(theme, rotate))
-                                    .child(Icon::PreviewLayout.glyph(theme.accent))
+                                    .child(Icon::PreviewLayout.glyph(theme.ink))
                                     .on_action(cx.listener(
                                         move |studio, _: &ActivateChoice, window, cx| {
                                             if studio
@@ -1451,7 +1451,7 @@ impl Studio {
                                     .justify_center()
                                     .aria_label(density_label.clone())
                                     .tooltip(commands::tip(theme, &density_label))
-                                    .child(Icon::Steps.glyph(theme.accent))
+                                    .child(Icon::Steps.glyph(theme.ink))
                                     .on_action(cx.listener(
                                         move |studio, _: &ActivateChoice, window, cx| {
                                             if studio
@@ -1497,7 +1497,7 @@ impl Studio {
                                         Toggled::False
                                     })
                                     .tooltip(commands::tip(theme, fit_text))
-                                    .child(Icon::Canvas.glyph(theme.accent))
+                                    .child(Icon::Canvas.glyph(theme.ink))
                                     .on_action(cx.listener(
                                         move |studio, _: &ActivateChoice, window, cx| {
                                             if studio
@@ -1535,7 +1535,7 @@ impl Studio {
                                         .px_2()
                                         .aria_label(reveal)
                                         .tooltip(commands::tip(theme, reveal))
-                                        .child(Icon::Canvas.glyph(theme.accent))
+                                        .child(Icon::Canvas.glyph(theme.ink))
                                         .on_action(cx.listener(
                                             move |studio, _: &ActivateChoice, window, _| {
                                                 if let Some(preview) =

@@ -110,7 +110,7 @@ impl Studio {
                     .absolute()
                     .right_2()
                     .top_2()
-                    .child(Icon::Edit.glyph(theme.accent)),
+                    .child(Icon::Edit.glyph(theme.ink)),
             );
         in_memory_run::pressed(card, cx, move |s, w, c| {
             let Some(visit) = s.subflow_canvas.as_mut() else {

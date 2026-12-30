@@ -1,0 +1,215 @@
+//! Run-owned comparison facts. Capture once against the final table writer.
+use super::{
+    Action, Draft, Node,
+    results::{Item, Page, Results},
+};
+use lensweft_editor::{
+    Input,
+    workflow::typed_join::{self, CompareRows, CompareTables, JoinCompare},
+};
+use lensweft_runtime::{
+    csv::DataTable,
+    runtime_v1::{CompareSummary, RunReport, Terminal, Value},
+};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RowState {
+    Different,
+    OnlyFirst,
+    OnlySecond,
+    Same,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CompareRow {
+    pub state: RowState,
+    pub changed: u16,
+}
+
+pub(super) struct ComparePair {
+    pub first: usize,
+    pub second: usize,
+    pub name: String,
+    pub compare: JoinCompare,
+    differing_rows: usize,
+}
+
+/// Contains indices and metadata, with no copies of the source cells.
+pub(super) struct ResultsCompare {
+    pub tables: [String; 2],
+    pub keys: Vec<usize>,
+    pub pairs: Vec<ComparePair>,
+    pub status: Option<usize>,
+    pub same: usize,
+    pub different: usize,
+    pub only_first: usize,
+    pub only_second: usize,
+    pub equal_rows_omitted: bool,
+    rows: Vec<CompareRow>,
+}
+
+impl ResultsCompare {
+    /// O(1), including for a virtualized 50,000-row table.
+    pub fn row(&self, row: usize) -> Option<CompareRow> {
+        self.rows.get(row).copied()
+    }
+
+    /// Precomputed once when the report arrives. One-sided rows do not differ.
+    pub fn differing_rows(&self, pair: usize) -> Option<usize> {
+        self.pairs.get(pair).map(|pair| pair.differing_rows)
+    }
+
+    fn capture(
+        table: &DataTable,
+        step: &CompareTables,
+        summary: &CompareSummary,
+        tables: [String; 2],
+    ) -> Option<Self> {
+        step.check().ok()?;
+        let keys = step
+            .pairs
+            .iter()
+            .map(|pair| pair.left.saved_name())
+            .collect::<Option<Vec<_>>>()?;
+        let expected: Vec<_> = step.result_names(keys.into_iter()).collect();
+        let columns: Vec<_> = table.columns().map(|column| column.name).collect();
+        if columns != expected
+            || columns.iter().collect::<HashSet<_>>().len() != columns.len()
+            || summary.changed.len() != table.rows().len()
+        {
+            return None;
+        }
+        let n = step.pairs.len();
+        let status = columns.len().checked_sub(1)?;
+        let mut pairs: Vec<_> = step
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| ComparePair {
+                first: n + 2 * i,
+                second: n + 2 * i + 1,
+                name: value.label.clone(),
+                compare: value.compare,
+                differing_rows: 0,
+            })
+            .collect();
+        let mut rows = Vec::with_capacity(table.rows().len());
+        let mut counts = [0; 4];
+        let allowed = (1_u32 << pairs.len()) - 1;
+        for (row, &changed) in table.rows().iter().zip(&summary.changed) {
+            if row.cells().len() != columns.len() || u32::from(changed) & !allowed != 0 {
+                return None;
+            }
+            let label = row.cells().get(status)?;
+            // These labels and this index are from the exact admitted v3 contract.
+            let (state, index) = if changed != 0 {
+                (RowState::Different, 0)
+            } else if label == &step.status.only_left {
+                (RowState::OnlyFirst, 1)
+            } else if label == &step.status.only_right {
+                (RowState::OnlySecond, 2)
+            } else if label == &step.status.same {
+                (RowState::Same, 3)
+            } else {
+                return None;
+            };
+            counts[index] += 1;
+            for (i, pair) in pairs.iter_mut().enumerate() {
+                pair.differing_rows += usize::from(changed & (1 << i) != 0);
+            }
+            rows.push(CompareRow { state, changed });
+        }
+        let equal_rows_omitted = step.rows == CompareRows::Different;
+        if counts
+            != [
+                summary.different,
+                summary.only_left,
+                summary.only_right,
+                if equal_rows_omitted { 0 } else { summary.same },
+            ]
+        {
+            return None;
+        }
+        Some(Self {
+            tables,
+            keys: (0..n).collect(),
+            pairs,
+            status: Some(status),
+            same: summary.same,
+            different: summary.different,
+            only_first: summary.only_left,
+            only_second: summary.only_right,
+            equal_rows_omitted,
+            rows,
+        })
+    }
+}
+
+/// A full output is eligible only with the live run's exact draft and writer.
+/// Prefixes and saved history have no complete matching receipt.
+pub(super) fn capture(draft: &Draft, report: &RunReport) -> HashMap<usize, ResultsCompare> {
+    if report.terminal != Terminal::Succeeded
+        || report.workflow_id != *draft.document().id()
+        || report.revision != draft.document().revision()
+    {
+        return HashMap::new();
+    }
+    let names = super::results::names(draft);
+    report
+        .outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (id, value))| {
+            let Value::Table(table) = value else {
+                return None;
+            };
+            let writer = super::results::current_table(report, id)?;
+            if writer.rows != table.rows().len() || writer.columns != table.columns().len() {
+                return None;
+            }
+            let Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } = draft.node(&writer.node)?
+            else {
+                return None;
+            };
+            if action.bindings().outputs.get("table") != Some(id) {
+                return None;
+            }
+            let step = typed_join::saved_compare(action)?;
+            let table_name = |side| {
+                let Input::Variable(id) = action.bindings().inputs.get(side)? else {
+                    return None;
+                };
+                names.get(id).cloned()
+            };
+            let tables = [table_name("left")?, table_name("right")?];
+            let summary = report
+                .cells
+                .iter()
+                .find(|cells| cells.node == writer.node)?
+                .compare
+                .as_ref()?;
+            Some((at, ResultsCompare::capture(table, &step, summary, tables)?))
+        })
+        .collect()
+}
+
+impl Results {
+    /// Facts for the currently displayed full output of this run.
+    pub(super) fn comparison(&self) -> Option<&ResultsCompare> {
+        if self.older || self.page != Page::Results {
+            return None;
+        }
+        let Item::Output(at) = self.item? else {
+            return None;
+        };
+        self.comparisons.get(&at)
+    }
+}
+
+#[cfg(test)]
+#[path = "results_compare_test.rs"]
+mod tests;

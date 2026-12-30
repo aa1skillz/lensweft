@@ -382,6 +382,47 @@ fn the_list_leads_to_the_input_and_follows_the_repair(app: &mut TestAppContext) 
     assert_eq!(studio.read_with(cx, |s, _| s.check.stops()), 2);
 }
 
+/// The list stands in for Properties only: Data and Results stay one press away.
+#[gpui::test]
+fn the_tabs_stay_above_the_list(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, json!([replace("one", ""), log("two")]));
+    let tabs = ["right-properties-tab", "lower-data", "lower-results"];
+    for (width, height) in [(1440., 900.), (1280., 720.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+        let before = tabs.map(|tab| cx.debug_bounds(tab).expect(tab));
+        assert!(cx.debug_bounds("open-tab-line").is_some());
+        keys(cx, "f5");
+        assert!(cx.debug_bounds("check-panel").is_some(), "{width}");
+        let after = tabs.map(|tab| cx.debug_bounds(tab).expect(tab));
+        assert_eq!(before[2].right(), after[2].right(), "{width}");
+        // None of the three is open now.
+        assert!(cx.debug_bounds("open-tab-line").is_none(), "{width}");
+        let close = cx.debug_bounds("check-close").unwrap();
+        assert!(after.iter().all(|tab| tab.bottom() <= close.top()));
+        for (tab, open) in [
+            ("lower-data", Some(lower_panel::Tab::Data)),
+            ("lower-results", Some(lower_panel::Tab::Results)),
+            ("right-properties-tab", None),
+        ] {
+            click(cx, tab);
+            studio.read_with(cx, |s, _| {
+                assert!(!s.check_open() && s.lower_tab() == open, "{tab} at {width}");
+            });
+            let line = cx.debug_bounds("open-tab-line").unwrap();
+            let tab = cx.debug_bounds(tab).unwrap();
+            // The same sign in the same place of each.
+            assert_eq!(line.left() - tab.left(), px(8.), "{tab:?} {line:?}");
+            assert_eq!(tab.right() - line.right(), px(8.));
+            assert_eq!(tab.bottom() - line.bottom(), px(3.));
+            keys(cx, "f5");
+            assert!(studio.read_with(cx, |s, _| s.check_open()), "{width}");
+        }
+        click(cx, "check-close");
+        assert!(cx.debug_bounds("open-tab-line").is_some());
+    }
+}
+
 #[gpui::test]
 fn run_opens_the_list_while_something_stops_it(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, json!([replace("one", "")]));

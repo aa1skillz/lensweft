@@ -53,7 +53,7 @@ impl Studio {
                 .key_context("ActivateChoice")
                 .aria_label(text)
                 .px_2()
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .hover(move |d| {
                     d.bg(rgb(if index == 0 {
                         PRIMARY_HOVER
@@ -328,7 +328,7 @@ impl Studio {
                 .key_context("ActivateChoice")
                 .aria_label(locale.label(label))
                 .px_2()
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .child(locale.label(label))
         };
         Some(
