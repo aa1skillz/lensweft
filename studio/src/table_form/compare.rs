@@ -192,10 +192,11 @@ fn column_name<'a>(pair: &PairRow, sides: &'a [Side; 2], side: usize) -> &'a str
 }
 
 fn value_names(
-    pair: &PairRow,
+    value: &ValuePair,
     sides: &[Side; 2],
     ordinal: usize,
     taken: &mut HashSet<String>,
+    cx: &App,
     locale: Locale,
 ) -> [String; 3] {
     let suffixes = [
@@ -203,7 +204,7 @@ fn value_names(
         locale.label(Msg::Source(" · second", " · bảng thứ hai")),
     ];
     let column = |side| {
-        let name = column_name(pair, sides, side);
+        let name = column_name(&value.pair, sides, side);
         if name.is_empty() {
             locale.label(Msg::Source("Value", "Giá trị"))
         } else {
@@ -211,6 +212,10 @@ fn value_names(
         }
     };
     let result = [0, 1].map(|side| {
+        let field = &value.names[side + 1];
+        if field.edited.get() {
+            return field.text(cx).to_owned();
+        }
         let mut suffix = "";
         let mut count = ordinal;
         loop {
@@ -356,6 +361,13 @@ impl CompareForm {
             .iter()
             .map(|pair| column_name(pair, sides, 0).to_owned())
             .collect();
+        taken.extend(
+            self.values
+                .iter()
+                .flat_map(|value| &value.names[1..])
+                .filter(|field| field.edited.get())
+                .map(|field| field.text(cx).to_owned()),
+        );
         let [mut name, only_left, only_right, same] = status_names(sides, locale);
         if taken.contains(&name) {
             let base = name.clone();
@@ -383,16 +395,10 @@ impl CompareForm {
             if value.names[0].edited.get() {
                 labels.insert(value.names[0].text(cx).to_lowercase());
             }
-            taken.extend(
-                value.names[1..]
-                    .iter()
-                    .filter(|field| field.edited.get())
-                    .map(|field| field.text(cx).to_owned()),
-            );
         }
         for (index, value) in self.values.iter_mut().enumerate() {
             let [mut label, left, right] =
-                value_names(&value.pair, sides, index + 1, &mut taken, locale);
+                value_names(value, sides, index + 1, &mut taken, cx, locale);
             if !value.names[0].edited.get() {
                 label = unique_label(label, &mut labels);
             }
