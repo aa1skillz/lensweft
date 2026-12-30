@@ -27,14 +27,22 @@ use inspect::{Kind, Match, Source};
 use lensweft_editor::workflow::typed_join::saved_compare;
 use lensweft_runtime::{csv::Delimiter, table_intake::Format};
 
+/// A path as the Windows shell gives it. The temporary folder of a build
+/// machine can stand under a short 8.3 name, which a selection refuses.
+fn place(folder: &tempfile::TempDir, name: &str) -> PathBuf {
+    let folder = folder.path().canonicalize().unwrap();
+    let long = folder.to_str().unwrap();
+    Path::new(long.trim_start_matches(r"\\?\")).join(name)
+}
+
 fn csv(folder: &tempfile::TempDir, name: &str) -> Source {
-    let path = folder.path().join(name);
+    let path = place(folder, name);
     std::fs::write(&path, "ID,Amount\nA,10\nB,20\n").unwrap();
     Source::new(path, Kind::Csv).unwrap()
 }
 
 fn excel(folder: &tempfile::TempDir, sheets: &[(&str, &str)]) -> Source {
-    let path = folder.path().join("Hóa đơn.xlsx");
+    let path = place(folder, "Hóa đơn.xlsx");
     std::fs::write(&path, workbook::xlsx(sheets, &[])).unwrap();
     Source::new(path, Kind::Excel).unwrap()
 }
@@ -212,7 +220,7 @@ fn choosing_sku_also_compares_ids_from_the_original_suggestion() {
 #[test]
 fn folder_vanished_file_and_cancel_are_refused() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("folder.csv");
+    let path = place(&folder, "folder.csv");
     std::fs::create_dir(&path).unwrap();
     let dir = Source::new(path, Kind::Csv).unwrap();
     assert!(inspect::inspect(&mut [dir], Locale::En, &Cancel::default(), Match).is_err());
@@ -235,7 +243,7 @@ fn folder_vanished_file_and_cancel_are_refused() {
 #[test]
 fn damaged_workbook_is_refused() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("damaged.xlsx");
+    let path = place(&folder, "damaged.xlsx");
     std::fs::write(&path, b"invalid workbook").unwrap();
     let source = Source::new(path, Kind::Excel).unwrap();
     assert!(matches!(
