@@ -13,9 +13,9 @@ use std::{
 
 use gpui::{AppContext, Context};
 use lensweft_editor::{
-    Action, Id, Node, Scalar,
+    Action, Id, Input, Node, Scalar,
     workflow::{
-        browser::EXTRACT_TABLE_ID,
+        browser::{EXTRACT_TABLE_ID, NAVIGATE_ID},
         column_identity::{
             authoring_provider::{
                 ColumnChange, ColumnSpec, SchemaChange, validate_schema_definition,
@@ -44,8 +44,8 @@ pub(in crate::studio) struct GivenColumns {
     late: Vec<Id>,
 }
 
-/// What a table comes from. Another file, reader or Browser target can give
-/// other columns.
+/// What a table comes from. Another file, reader, Browser page or target can
+/// give other columns.
 #[derive(Clone, PartialEq)]
 struct Source {
     path: Option<String>,
@@ -53,12 +53,20 @@ struct Source {
     // Browser actions are root-only. Preserve the order of producers in case
     // more than one writes this table. Keep the exact authored bindings private
     // and in memory, like the file path.
-    browser_producers: Vec<(Id, Action)>,
+    browser_producers: Vec<BrowserProducer>,
+}
+
+#[derive(Clone, PartialEq)]
+struct BrowserProducer {
+    id: Id,
+    action: Action,
+    navigation: Option<(Id, String)>,
 }
 
 impl Source {
     fn of(draft: &Draft, table: &Id) -> Self {
         let document = draft.document();
+        let mut latest_navigation = HashMap::new();
         let browser_producers = document
             .body()
             .iter()
@@ -70,9 +78,32 @@ impl Source {
                 else {
                     return None;
                 };
-                (action.id() == EXTRACT_TABLE_ID
-                    && catalog.bindings().outputs.get("table") == Some(table))
-                .then(|| (id.clone(), action.clone()))
+                let bindings = catalog.bindings();
+                let session = bindings.inputs.get("session");
+                match (action.id(), session) {
+                    (NAVIGATE_ID, Some(Input::Variable(session))) => {
+                        if let Some(Input::Text(url)) = bindings.inputs.get("url") {
+                            latest_navigation.insert(session, (id, url));
+                        }
+                        None
+                    }
+                    (EXTRACT_TABLE_ID, session) if bindings.outputs.get("table") == Some(table) => {
+                        // The closest Navigate in this session establishes the
+                        // page, even when its URL has the same origin.
+                        let navigation = match session {
+                            Some(Input::Variable(session)) => latest_navigation
+                                .get(session)
+                                .map(|&(id, url)| (id.clone(), url.clone())),
+                            _ => None,
+                        };
+                        Some(BrowserProducer {
+                            id: id.clone(),
+                            action: action.clone(),
+                            navigation,
+                        })
+                    }
+                    _ => None,
+                }
             })
             .collect();
         Self {
