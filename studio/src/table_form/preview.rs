@@ -28,7 +28,7 @@ use lensweft_runtime::{
 use lensweft_wait::{Deadline, StopSignal, WaitError};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -967,10 +967,21 @@ fn unread_notes(cells: &[UnreadCells], tables: [&str; 2], locale: Locale) -> Vec
         .collect();
     let more = cells.len().saturating_sub(SHOWN);
     if more > 0 {
-        notes.push(match locale {
-            Locale::En if more == 1 => "1 more column has cells that cannot be read.".into(),
-            Locale::En => format!("{more} more columns have cells that cannot be read."),
-            Locale::Vi => format!("Còn {more} cột khác có ô không đọc được."),
+        let mut columns = HashSet::new();
+        let distinct = cells
+            .iter()
+            .all(|one| columns.insert((one.side, &one.column)));
+        notes.push(match (distinct, locale) {
+            (true, Locale::En) if more == 1 => {
+                "1 more column has cells that cannot be read.".into()
+            }
+            (true, Locale::En) => format!("{more} more columns have cells that cannot be read."),
+            (true, Locale::Vi) => format!("Còn {more} cột khác có ô không đọc được."),
+            (false, Locale::En) if more == 1 => {
+                "1 more warning about cells that cannot be read.".into()
+            }
+            (false, Locale::En) => format!("{more} more warnings about cells that cannot be read."),
+            (false, Locale::Vi) => format!("Còn {more} cảnh báo về ô không đọc được."),
         });
     }
     if !notes.is_empty() {
@@ -984,6 +995,34 @@ fn unread_notes(cells: &[UnreadCells], tables: [&str; 2], locale: Locale) -> Vec
         );
     }
     notes.into_iter().map(SharedString::from).collect()
+}
+
+#[test]
+fn extra_reading_formats_are_described_as_warnings() {
+    use lensweft_editor::workflow::typed_table::{NumberFormat, Separator};
+    let formats = [
+        NumberFormat::PLAIN,
+        NumberFormat::new(Separator::Dot, Some(Separator::Comma)).unwrap(),
+        NumberFormat::new(Separator::Comma, None).unwrap(),
+        NumberFormat::new(Separator::Comma, Some(Separator::Dot)).unwrap(),
+    ];
+    let warnings = formats.map(|format| UnreadCells {
+        side: 0,
+        column: "amount".into(),
+        compare: CellCompare::Number(format),
+        count: 1,
+        example: "?".into(),
+    });
+    for (locale, text) in [
+        (
+            Locale::En,
+            "1 more warning about cells that cannot be read.",
+        ),
+        (Locale::Vi, "Còn 1 cảnh báo về ô không đọc được."),
+    ] {
+        let notes = unread_notes(&warnings, ["One", "Two"], locale);
+        assert_eq!(notes[3].as_ref(), text);
+    }
 }
 
 fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {

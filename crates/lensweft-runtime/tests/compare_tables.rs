@@ -240,6 +240,49 @@ fn unread_compared_cells_are_counted_with_one_example() {
 }
 
 #[test]
+fn unread_columns_are_counted_once_per_format_without_changing_the_rows() {
+    let dot = number(".", ",");
+    let comma = number(",", ".");
+    let mut values = [
+        value("a", [dot.clone(), dot.clone()]),
+        value("b", [dot.clone(), dot]),
+        value("c", [comma.clone(), comma]),
+    ];
+    for value in &mut values {
+        value["left"]["column_id"] = json!(token("n"));
+    }
+    let report = run(
+        "id,n\n1,?\n2,unpaired",
+        "id,a,b,c\n1,1,2,3\n3,1,2,3",
+        vec![compare(&[pair("id", exact())], &values, "all")],
+    );
+    let summary = report.cells[0].compare.as_ref().unwrap();
+    assert_eq!(
+        (
+            summary.same,
+            summary.different,
+            summary.only_left,
+            summary.only_right
+        ),
+        (0, 1, 1, 1)
+    );
+    assert_eq!(summary.changed, [7, 0, 0]);
+    assert_eq!(summary.unread.len(), 2);
+    for warning in &summary.unread {
+        assert_eq!(
+            (
+                warning.side,
+                warning.column.as_str(),
+                warning.count,
+                warning.example.as_str()
+            ),
+            (0, "n", 1, "?")
+        );
+    }
+    assert_ne!(summary.unread[0].compare, summary.unread[1].compare);
+}
+
+#[test]
 fn compare_reports_when_a_present_column_cannot_be_read_in_its_format() {
     let mut node = compare(&[pair("id", exact())], &[value("amount", exact())], "all");
     node["inputs"]["left"] = from("counted");

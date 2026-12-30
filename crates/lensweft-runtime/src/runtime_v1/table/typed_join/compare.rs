@@ -244,17 +244,19 @@ impl Compare {
         for (i, sides) in examples.into_iter().enumerate() {
             for (side, example) in sides.into_iter().enumerate() {
                 let Some(example) = example else { continue };
-                let KeyCells {
-                    column,
-                    compare,
-                    unfit,
-                    ..
-                } = counts[side][i].clone();
+                let count = &counts[side][i];
+                if summary.unread.iter().any(|kept| {
+                    kept.side == side
+                        && kept.column == count.column
+                        && kept.compare == count.compare
+                }) {
+                    continue;
+                }
                 summary.unread.push(UnreadCells {
                     side,
-                    column,
-                    compare,
-                    count: unfit,
+                    column: count.column.clone(),
+                    compare: count.compare,
+                    count: count.unfit,
                     example,
                 });
             }
