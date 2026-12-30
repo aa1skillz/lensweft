@@ -851,13 +851,22 @@ impl Studio {
         let held = chosen
             .map(|at| at.map_or_else(|| named.gone.to_owned(), |at| shown(&named.items[at].1)));
         let known = named.items;
+        let script_result = matches!(
+            (&form.kind, place),
+            (Kind::Script(_), Open::Rule(_, Part::Value(0)))
+        );
         let pick: Pick = Rc::new(move |form, at, window, cx| {
             let Some(field) = find(form) else { return };
+            let before = field.variable.clone();
             field.variable = known.get(at).map(|(id, _)| id.clone());
             let next = match field.variable {
                 Some(_) => field.focus.clone(),
                 None => field.input.focus_handle(cx),
             };
+            if script_result {
+                let current = field.variable.clone();
+                form.leaving.script_result(place, before, current);
+            }
             window.focus(&next, cx);
         });
         let has_choices = !choices.items.is_empty();
@@ -958,6 +967,11 @@ impl Studio {
     ) -> Dropdown {
         let theme = self.theme();
         let place = choices.place;
+        let script_kind = matches!(
+            (&form.kind, place),
+            (Kind::Script(_), Open::Rule(_, Part::Reading))
+        );
+        let chosen = choices.chosen;
         let items = choices
             .items
             .iter()
@@ -999,6 +1013,9 @@ impl Studio {
                             window.focus(&field, cx);
                         }
                         pick(form, at, window, cx);
+                        if script_kind && chosen != Some(at) {
+                            form.leaving.script_kind_changed();
+                        }
                     });
                 });
             });

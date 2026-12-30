@@ -35,11 +35,19 @@ pub(super) struct Leaving {
     initial: Option<Settings>,
     saved: bool,
     results: Vec<RuleValue>,
+    script_results: Vec<ScriptResult>,
+    script_kind_changed: bool,
     pub(super) edited: bool,
     pub(super) pending: Option<Destination>,
     pub(super) blocked_press: bool,
     pub(super) discard: Option<FocusHandle>,
     previous: Option<FocusHandle>,
+}
+
+struct ScriptResult {
+    field: Open,
+    before: Option<Id>,
+    current: Option<Id>,
 }
 
 impl Leaving {
@@ -56,8 +64,29 @@ impl Leaving {
         self.results != results(fields, cx)
     }
 
+    pub(super) fn script_result(&mut self, field: Open, before: Option<Id>, current: Option<Id>) {
+        if let Some(result) = self.script_results.iter_mut().find(|r| r.field == field) {
+            result.current = current;
+        } else {
+            self.script_results.push(ScriptResult {
+                field,
+                before,
+                current,
+            });
+        }
+    }
+
+    pub(super) fn script_kind_changed(&mut self) {
+        // A different type clears the binding and learned columns.
+        self.script_kind_changed = true;
+    }
+
     fn changed(&self, form: &TableForm, cx: &App) -> bool {
-        if form.is_composing(cx) || self.result_changed(&form.result, cx) {
+        if form.is_composing(cx)
+            || self.result_changed(&form.result, cx)
+            || self.script_kind_changed
+            || self.script_results.iter().any(|r| r.before != r.current)
+        {
             return true;
         }
         match (&self.initial, Settings::of(form, cx)) {

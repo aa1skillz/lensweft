@@ -579,3 +579,19 @@ fn form_switch_javascript_dirty_discard_goes_to_the_pressed_step(app: &mut TestA
     assert!(cx.debug_bounds("table-form").is_none());
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
+
+#[gpui::test]
+fn form_switch_javascript_protects_a_changed_result_binding(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, Locale::En);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    click(cx, "saved-script-edit");
+    choose(&studio, cx, Open::Rule(0, Part::Value(0)), 1);
+    click(cx, "node-trim");
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    click(cx, "table-form-discard");
+    assert!(cx.debug_bounds("table-form").is_none());
+    let after = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after.0, after.2), (before.0, before.2));
+    assert_eq!(after.3, Some(id("trim")));
+}
