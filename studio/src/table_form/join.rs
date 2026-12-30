@@ -841,15 +841,12 @@ impl Studio {
         };
         let locale = self.locale;
         let comparing = join.comparison.is_some();
-        let (sides, authority, added) = match self.visit_two_tables(&wanted) {
-            Some(two) => (two.sides, Some(two.authority), two.added),
-            None if comparing => (
-                wanted
-                    .each_ref()
-                    .map(|id| self.compare_source_state(id, locale)),
-                None,
-                Vec::new(),
-            ),
+        let (sides, authority, added, unavailable) = match self.visit_two_tables(&wanted) {
+            Some(two) => (two.sides, Some(two.authority), two.added, [None; 2]),
+            None if comparing => {
+                let (sides, unavailable) = self.unavailable_compare_sources(&wanted, locale);
+                (sides, None, Vec::new(), unavailable)
+            }
             None => {
                 self.table_form_refused(locale, cx);
                 return;
@@ -871,7 +868,7 @@ impl Studio {
         let previous = std::mem::replace(&mut join.sides, sides);
         join.authority = authority;
         if let Some(compare) = &mut join.comparison {
-            compare.unavailable = join.sides.each_ref().map(|side| side.columns.is_empty());
+            compare.unavailable = unavailable;
             join.on_compared_sources(previous, locale, cx);
         } else {
             join.added = columns_to_add(added, cx);

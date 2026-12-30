@@ -31,6 +31,18 @@ const NEED_TABLE: Msg = Msg::Source(
     "Choose a table with known columns. You can define columns in Data.",
     "Chọn bảng đã biết cột. Bạn có thể khai báo cột trong Dữ liệu.",
 );
+const SOURCE_GONE: Msg = Msg::Source(
+    "This table is missing. Choose another table.",
+    "Không tìm thấy bảng này. Hãy chọn bảng khác.",
+);
+const SOURCE_TYPE: Msg = Msg::Source(
+    "This source is no longer a table. Choose another table.",
+    "Nguồn này không còn là bảng. Hãy chọn bảng khác.",
+);
+const BAD_KEY_NAME: Msg = Msg::Source(
+    "Choose a match column with a shorter name, or rename the column in Data.",
+    "Chọn cột ghép có tên ngắn hơn hoặc đổi tên cột trong Dữ liệu.",
+);
 const BAD_NAME: Msg = Msg::Source(
     "Enter a short, non-empty name on one line.",
     "Nhập tên ngắn, không để trống, trên một dòng.",
@@ -107,7 +119,7 @@ pub(super) struct CompareForm {
     add_value_focus: FocusHandle,
     show_focus: [FocusHandle; 2],
     /// Both table selectors remain usable if a saved binding loses its source.
-    pub(super) unavailable: [bool; 2],
+    pub(super) unavailable: [Option<Msg>; 2],
 }
 
 fn unique_columns(columns: &[Column]) -> HashMap<&str, Option<usize>> {
@@ -265,7 +277,7 @@ impl CompareForm {
             .filter(|(at, _)| *at == side)
             .map(|(_, words)| words.as_str())
             .or_else(|| error.map(|problem| problem.words))
-            .or_else(|| self.unavailable[side].then(|| form.place.locale.label(NEED_TABLE)))?;
+            .or_else(|| self.unavailable[side].map(|words| form.place.locale.label(words)))?;
         Some(problem_line(
             ["compare-source-first-error", "compare-source-second-error"][side],
             words,
@@ -274,7 +286,7 @@ impl CompareForm {
     }
     fn new(
         sides: &[Side; 2],
-        unavailable: [bool; 2],
+        unavailable: [Option<Msg>; 2],
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
@@ -384,8 +396,13 @@ impl CompareForm {
             at,
             words: locale.label(words),
         };
-        if let Some(side) = self.unavailable.iter().position(|&one| one) {
-            return Err(issue(Spot::CompareSource(side), NEED_TABLE));
+        if let Some((side, words)) = self
+            .unavailable
+            .iter()
+            .enumerate()
+            .find_map(|(side, words)| words.map(|words| (side, words)))
+        {
+            return Err(issue(Spot::CompareSource(side), words));
         }
         let mut all = Vec::with_capacity(join.pairs.len() + self.values.len());
         for (at, pair) in join
@@ -422,7 +439,11 @@ impl CompareForm {
         }
         let mut taken = HashSet::new();
         for (at, pair) in join.pairs.iter().enumerate() {
-            if !taken.insert(column_name(pair, &join.sides, 0)) {
+            let name = column_name(pair, &join.sides, 0);
+            if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+                return Err(issue(Spot::Item(at), BAD_KEY_NAME));
+            }
+            if !taken.insert(name) {
                 return Err(issue(Spot::Item(at), NAME_TWICE));
             }
         }
@@ -652,16 +673,16 @@ impl Join {
             .iter_mut()
             .chain(compare.values.iter_mut().map(|value| &mut value.pair))
         {
-            for side in 0..2 {
+            for (side, (current, previous)) in self.sides.iter().zip(&previous).enumerate() {
                 let Some(column) = &pair.columns[side] else {
                     continue;
                 };
-                if Column::find(&self.sides[side].columns, Some(column)).is_some() {
+                if Column::find(&current.columns, Some(column)).is_some() {
                     pair.missing[side] = None;
                     continue;
                 }
                 if pair.missing[side].is_none() {
-                    let before = &previous[side].columns;
+                    let before = &previous.columns;
                     let caption =
                         Column::find(before, Some(column)).map(|at| before[at].caption.as_str());
                     pair.missing[side] =
@@ -713,7 +734,7 @@ impl Studio {
             self.table_form_refused(offer.locale, cx);
             return;
         };
-        join.comparison = Some(CompareForm::new(&join.sides, [false; 2], offer.locale, cx));
+        join.comparison = Some(CompareForm::new(&join.sides, [None; 2], offer.locale, cx));
         join.added.clear();
         join.begin_comparison(offer.locale, cx);
         self.show_table_form(
@@ -762,17 +783,9 @@ impl Studio {
         let sources = [left, right];
         let live = self.visit_two_tables(&sources);
         let (sides, authority, unavailable) = if let Some(live) = live {
-            (live.sides, Some(live.authority), [false; 2])
+            (live.sides, Some(live.authority), [None; 2])
         } else {
-            let sides = sources
-                .each_ref()
-                .map(|source| self.compare_source_state(source, locale));
-            let unavailable = sides.each_ref().map(|side| side.columns.is_empty());
-            let unavailable = if unavailable == [false; 2] {
-                [true; 2]
-            } else {
-                unavailable
-            };
+            let (sides, unavailable) = self.unavailable_compare_sources(&sources, locale);
             (sides, None, unavailable)
         };
         let mut compare = CompareForm::new(&sides, unavailable, locale, cx);
@@ -819,27 +832,54 @@ impl Studio {
         self.show_table_form(place, Kind::Join(Box::new(join)), Some(node), window, cx);
     }
 
-    pub(super) fn compare_source_state(&self, id: &Id, locale: Locale) -> Side {
-        let mut columns = Vec::new();
-        let mut name = locale
-            .label(Msg::Source("Table unavailable", "Bảng không khả dụng"))
-            .to_owned();
-        if let Some(draft) = self.document.editable() {
-            if let Some(caption) = predicate_picker::source_caption(draft, id) {
-                name = caption;
-            }
-            if let Some(attached) = &self.tabular_metadata
-                && let Ok(schema) = attached.attachment.describe_schema(
-                    draft.document(),
-                    &self.document_session,
-                    id,
-                )
-                && let Ok(choices) = schema.typed_column_choices()
-            {
-                columns = Column::all(&choices);
-            }
+    pub(super) fn unavailable_compare_sources(
+        &self,
+        sources: &[Id; 2],
+        locale: Locale,
+    ) -> ([Side; 2], [Option<Msg>; 2]) {
+        let [(left, first), (right, second)] = sources
+            .each_ref()
+            .map(|source| self.compare_source_state(source, locale));
+        let problems = if first.is_none() && second.is_none() {
+            [Some(NEED_TABLE), None]
+        } else {
+            [first, second]
+        };
+        ([left, right], problems)
+    }
+
+    fn compare_source_state(&self, id: &Id, locale: Locale) -> (Side, Option<Msg>) {
+        let missing = || Side {
+            name: locale
+                .label(Msg::Source("Table unavailable", "Bảng không khả dụng"))
+                .into(),
+            columns: Vec::new(),
+        };
+        let Some(draft) = self.document.editable() else {
+            return (missing(), Some(SOURCE_GONE));
+        };
+        let vars = draft.document().variables();
+        let Some(var) = vars.iter().find(|var| &var.id == id) else {
+            return (missing(), Some(SOURCE_GONE));
+        };
+        let mut side = Side {
+            name: file_form::variable_label(var, &file_form::name_counts(vars)),
+            columns: Vec::new(),
+        };
+        if var.ty != Scalar::DataTable {
+            return (side, Some(SOURCE_TYPE));
         }
-        Side { name, columns }
+        if let Some(attached) = &self.tabular_metadata
+            && let Ok(schema) =
+                attached
+                    .attachment
+                    .describe_schema(draft.document(), &self.document_session, id)
+            && let Ok(choices) = schema.typed_column_choices()
+        {
+            side.columns = Column::all(&choices);
+        }
+        let problem = side.columns.is_empty().then_some(NEED_TABLE);
+        (side, problem)
     }
 
     pub(super) fn compare_settings(

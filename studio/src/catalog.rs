@@ -3420,6 +3420,33 @@ mod tests {
     }
 
     #[test]
+    fn compare_tables_search_finds_the_native_form() {
+        let entry = registered_entry("data.join", lensweft_catalog::COMPARE_VERSION).unwrap();
+        assert!(entry.can_insert() && !entry.uses_binding_form());
+        for (locale, words) in [
+            (Locale::En, ["compare", "reconcile", "differences", "match"]),
+            (
+                Locale::Vi,
+                ["so sánh", "đối soát", "chênh lệch", "data.join@3"],
+            ),
+        ] {
+            let filter = Filter {
+                locale,
+                group: Some(Group::Data),
+            };
+            for query in words {
+                assert!(
+                    filter
+                        .results(query)
+                        .iter()
+                        .any(|found| std::ptr::eq(*found, entry)),
+                    "{query}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn parse_json_insert_offer_never_enters_generic_existing_properties() {
         use lensweft_editor::{Bindings, Id, Input};
         let entry = Filter::default().results("data.parse_json")[0];

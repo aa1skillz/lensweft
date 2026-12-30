@@ -142,3 +142,184 @@ fn compare_tables_names_duplicate_key_and_table(app: &mut TestAppContext) {
     assert_eq!(bytes(&studio, cx), before);
     assert!(cx.debug_bounds("table-form").is_some());
 }
+
+#[gpui::test]
+fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::typed_join::{CompareRows, saved_compare};
+
+    let directory = folder();
+    let empty = flow(json!([]), json!([]));
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &empty, Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+
+    let saved = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = &draft.document().body()[2]
+            else {
+                panic!("the third step compares the two files");
+            };
+            saved_compare(node).unwrap()
+        })
+    };
+    let original = saved(&studio, cx);
+    let original_bytes = bytes(&studio, cx);
+    let depth = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().editor().undo_depth()
+    });
+    click(cx, "saved-table-edit");
+    assert!(says(cx, "Unpaid") && says(cx, "Ledger") && says(cx, "amount_minor"));
+    click(cx, "compare-all");
+    keys(cx, "escape");
+    assert_eq!(bytes(&studio, cx), original_bytes);
+
+    click(cx, "saved-table-edit");
+    click(cx, "compare-all");
+    click(cx, "table-form-apply");
+    let modified = saved(&studio, cx);
+    assert_eq!(modified.rows, CompareRows::All);
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        depth + 1
+    );
+    keys(cx, "ctrl-z");
+    assert_eq!(saved(&studio, cx), original);
+    keys(cx, "ctrl-shift-z");
+    assert_eq!(saved(&studio, cx), modified);
+
+    let file = directory.path().join("compare.lwflow");
+    keys(cx, "ctrl-shift-s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(file.clone()));
+    settle(cx);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes(&studio, cx));
+    assert!(cx.simulate_close());
+
+    let (studio, cx) = mount(app, &empty, Locale::En, false);
+    resize(cx, (1440., 900.));
+    keys(cx, "ctrl-o");
+    answer(cx, &file);
+    assert_eq!(saved(&studio, cx), modified);
+    keys(cx, "ctrl-f");
+    cx.simulate_input("#3");
+    keys(cx, "enter");
+    click(cx, "saved-table-edit");
+    assert!(says(cx, "Unpaid") && says(cx, "Ledger") && says(cx, "amount_minor"));
+    assert!(cx.debug_bounds("compare-all").is_some());
+}
+
+#[gpui::test]
+fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
+    let directory = folder();
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        ["invoice\n0001\n0002\n", "invoice\n0001\n0003\n"],
+    );
+    wait_for_comparison(
+        cx,
+        "1 same · 0 different · 1 only in Unpaid · 1 only in Ledger",
+    );
+    assert!(says(cx, "0002") && says(cx, "0003"));
+    assert!(!says(cx, "Comparison pair 1"));
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
+}
+
+#[gpui::test]
+fn compare_tables_matches_different_columns_and_number_formats(app: &mut TestAppContext) {
+    use table_form::{Open, PairPart};
+
+    let directory = folder();
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        [
+            "Invoice;Due\n2026-12-30;12.50\n2026-12-31;10.01\n",
+            "Ledger date;Paid\n30/12/2026;12,50\n31/12/2026;10,00\n",
+        ],
+    );
+    wait_for_comparison(cx, "Choose one column from each table");
+    for side in [0, 1] {
+        presses::choose(&studio, cx, Open::Pair(0, PairPart::Column(side)), 0);
+    }
+    click(cx, "pair-0-options");
+    presses::choose(&studio, cx, Open::Pair(0, PairPart::Reading(0)), 6);
+    presses::choose(&studio, cx, Open::Pair(0, PairPart::Reading(1)), 1);
+    click(cx, "pair-0-options");
+
+    click(cx, "compare-add-value");
+    for side in [0, 1] {
+        presses::choose(&studio, cx, Open::Pair(1, PairPart::Column(side)), 1);
+    }
+    click(cx, "pair-1-options");
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 2);
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(1)), 2);
+    wait_for_comparison(
+        cx,
+        "1 same · 1 different · 0 only in Unpaid · 0 only in Ledger",
+    );
+    assert!(says(cx, "Different, 10.01") && says(cx, "Different, 10,00"));
+}
+
+#[gpui::test]
+fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppContext) {
+    use table_form::{Open, PairPart};
+
+    let directory = folder();
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+
+    let new_file = directory.path().join("ledger-revised.csv");
+    std::fs::write(
+        &new_file,
+        COMPARE_INVOICES[1].replace("amount_minor", "net_minor"),
+    )
+    .unwrap();
+    keys(cx, "ctrl-f");
+    cx.simulate_input("#2");
+    keys(cx, "enter");
+    give_read_file(cx, &new_file, "net_minor");
+    click(cx, "table-form-apply");
+    for _ in 0..200 {
+        if !studio.read_with(cx, |s, _| s.reads_file_columns()) {
+            break;
+        }
+        comparison_pause(cx);
+    }
+    keys(cx, "ctrl-f");
+    cx.simulate_input("#3");
+    keys(cx, "enter");
+    click(cx, "saved-table-edit");
+    click(cx, "table-form-apply");
+    wait_for_comparison(cx, "Choose a column that is still in the table");
+    assert!(cx.debug_bounds("table-form").is_some());
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Column(1)), 1);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
+}
