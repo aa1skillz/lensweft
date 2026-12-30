@@ -1028,3 +1028,17 @@ fn form_switch_filter_keeps_invalid_text_until_discard(app: &mut TestAppContext)
     assert!(cx.debug_bounds("table-form").is_none());
     assert_eq!(body(&studio, cx), before);
 }
+
+fn press_step_for_switch(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
+    let point = studio.read_with(cx, |s, _| {
+        let at = s.canvas_controls.borrow()[&format!("node-{id}")]
+            .bounds
+            .get()
+            .center();
+        assert!(s.scroll.bounds().contains(&at), "{id} at {at:?}");
+        at
+    });
+    assert!(!cx.debug_bounds("table-form").unwrap().contains(&point));
+    cx.simulate_click(point, Modifiers::default());
+    settle(cx);
+}

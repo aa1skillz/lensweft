@@ -852,20 +852,6 @@ fn read_switch_fixture(
     (studio, cx)
 }
 
-fn press_step_for_switch(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
-    let point = studio.read_with(cx, |s, _| {
-        let at = s.canvas_controls.borrow()[&format!("node-{id}")]
-            .bounds
-            .get()
-            .center();
-        assert!(s.scroll.bounds().contains(&at), "{id} at {at:?}");
-        at
-    });
-    assert!(!cx.debug_bounds("table-form").unwrap().contains(&point));
-    cx.simulate_click(point, Modifiers::default());
-    settle(cx);
-}
-
 fn assert_read_switch_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
     let focus = studio.read_with(cx, |s, c| {
         assert_eq!(

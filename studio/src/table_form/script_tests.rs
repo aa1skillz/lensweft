@@ -560,11 +560,11 @@ fn code_and_access_note_fit_beside_settings(app: &mut TestAppContext) {
 
 #[gpui::test]
 fn form_switch_javascript_dirty_discard_goes_to_the_pressed_step(app: &mut TestAppContext) {
-    let (studio, cx) = opened(app, Locale::En);
+    let (studio, cx) = switch_from_script(app);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     code(&studio, cx, "return { result: 'changed' };");
     let focus = form(&studio, cx, |f, c| f.script().unwrap().editor_focus(c));
-    click(cx, "node-trim");
+    press_step_for_switch(&studio, cx, "trim");
     assert!(cx.debug_bounds("table-form-leave-question").is_some());
     click(cx, "table-form-keep");
     assert!(cx.update(|w, _| focus.is_focused(w)));
@@ -574,24 +574,69 @@ fn form_switch_javascript_dirty_discard_goes_to_the_pressed_step(app: &mut TestA
             "return { result: 'changed' };"
         );
     });
-    click(cx, "node-trim");
+    press_step_for_switch(&studio, cx, "trim");
     click(cx, "table-form-discard");
     assert!(cx.debug_bounds("table-form").is_none());
-    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+    let after = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
+    assert_eq!(after.3, Some(id("trim")));
 }
 
 #[gpui::test]
 fn form_switch_javascript_protects_a_changed_result_binding(app: &mut TestAppContext) {
-    let (studio, cx) = opened(app, Locale::En);
+    let (studio, cx) = switch_from_script(app);
     assert_eq!(presses::apply(&studio, cx), None);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     click(cx, "saved-script-edit");
     choose(&studio, cx, Open::Rule(0, Part::Value(0)), 1);
-    click(cx, "node-trim");
+    press_step_for_switch(&studio, cx, "trim");
     assert!(cx.debug_bounds("table-form-leave-question").is_some());
     click(cx, "table-form-discard");
     assert!(cx.debug_bounds("table-form").is_none());
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.2), (before.0, before.2));
+    assert_eq!(after.3, Some(id("trim")));
+}
+
+fn switch_from_script(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = opened(app, Locale::En);
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().view = View::Steps;
+        c.notify();
+    });
+    settle(cx);
+    (studio, cx)
+}
+
+#[gpui::test]
+fn form_switch_javascript_keeps_recreated_result_name(app: &mut TestAppContext) {
+    let (studio, cx) = switch_from_script(app);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    click(cx, "saved-script-edit");
+    click(cx, "script-0-remove");
+    click(cx, "script-add-result");
+    fill_in(cx, "script-1-to", "Another result");
+    press_step_for_switch(&studio, cx, "trim");
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    click(cx, "table-form-discard");
+    let after = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
+    assert_eq!(after.3, Some(id("trim")));
+}
+
+#[gpui::test]
+fn form_switch_javascript_closes_after_restoring_output(app: &mut TestAppContext) {
+    let (studio, cx) = switch_from_script(app);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    click(cx, "saved-script-edit");
+    choose(&studio, cx, Open::Rule(0, Part::Reading), 1);
+    choose(&studio, cx, Open::Rule(0, Part::Reading), 0);
+    choose(&studio, cx, Open::Rule(0, Part::Value(0)), 2);
+    press_step_for_switch(&studio, cx, "trim");
+    assert!(cx.debug_bounds("table-form").is_none());
+    let after = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
 }
