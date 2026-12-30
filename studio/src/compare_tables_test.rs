@@ -4,6 +4,47 @@ const COMPARE_INVOICES: [&str; 2] = [
     "invoice,amount_minor\n0004,10\n0002,24999\n0005,7200\n0001,12000\n",
 ];
 
+fn wide_comparison_files() -> [String; 2] {
+    let mut columns = vec!["Invoice reference".to_owned()];
+    columns.extend(
+        [
+            "Outstanding balance in the original invoice currency",
+            "Remaining balance after the most recent payment",
+            "Exchange rate on the original invoice date",
+            "Date of the most recent payment reconciliation",
+            "Date of the most recent account statement",
+            "Billing address for the primary contact",
+            "Billing address for the accounts department",
+            "Purchase order reference from the supplier",
+            "Approval reference from the accounts department",
+            "Payment method shown on the account statement",
+            "Payment terms agreed with the supplier",
+            "Supporting notes for the accounts department",
+        ]
+        .map(str::to_owned),
+    );
+    let header = columns.join(",");
+    let row = |reference, original, remaining, note| {
+        format!(
+            "{reference},{original},{remaining},1.00,2026-12-16,2026-12-30,North Office,Accounts Office,PO-42,APR-7,Transfer,Net 30,{note}"
+        )
+    };
+    [
+        format!(
+            "{header}\n{}\n{}\n{}\n",
+            row("0001", "12000", "12000", "Received"),
+            row("0002", "25000", "25000", "Awaiting payment"),
+            row("0003", "30000", "30000", "Awaiting payment"),
+        ),
+        format!(
+            "{header}\n{}\n{}\n{}\n",
+            row("0002", "24999", "25000", "Needs review"),
+            row("0001", "12000", "12000", "Received"),
+            row("0005", "7200", "7200", "Awaiting payment"),
+        ),
+    ]
+}
+
 fn comparison_pause(cx: &mut VisualTestContext) {
     std::thread::sleep(std::time::Duration::from_millis(10));
     cx.executor()
@@ -117,6 +158,7 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
         assert!(says(cx, words), "{words}");
     }
     assert!(!says(cx, "0001"));
+    assert!(!says(cx, "Rows with these match cells"));
     assert!(!says(cx, "Status column"));
     click(cx, "table-form-apply");
 
@@ -163,11 +205,50 @@ fn compare_tables_names_duplicate_key_and_table(app: &mut TestAppContext) {
         ],
     );
     wait_for_comparison(cx, "Ledger has more than one row with key “0002”");
+    assert!(says(cx, "Add another match column or make the key unique"));
     assert!(cx.debug_bounds("compare-source-second-error").is_some());
     let before = bytes(&studio, cx);
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before);
     assert!(cx.debug_bounds("table-form").is_some());
+}
+
+#[gpui::test]
+fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestAppContext) {
+    let directory = folder();
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let files = wide_comparison_files();
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        files.each_ref().map(String::as_str),
+    );
+    wait_for_comparison(
+        cx,
+        "1 same · 1 different · 1 only in Unpaid · 1 only in Ledger",
+    );
+    click(cx, "table-form-apply");
+
+    let rows = run_comparison(&studio, cx);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.len() == 26));
+    assert_eq!(&rows[0][..3], ["0002", "25000", "24999"]);
+    assert_eq!(&rows[0][23..25], ["Awaiting payment", "Needs review"]);
+    assert_eq!(
+        rows[0][25],
+        "Outstanding balance in the original invoice currency, Supporting notes for the accounts department"
+    );
+    assert_eq!(
+        (rows[1][0].as_str(), rows[1][25].as_str()),
+        ("0003", "Only in Unpaid")
+    );
+    assert_eq!(
+        (rows[2][0].as_str(), rows[2][25].as_str()),
+        ("0005", "Only in Ledger")
+    );
 }
 
 #[gpui::test]
@@ -348,6 +429,8 @@ fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppCo
 
 #[gpui::test]
 fn compare_tables_keeps_labels_distinct_from_status_and_each_other(app: &mut TestAppContext) {
+    use table_form::{Open, PairPart};
+
     let directory = folder();
     app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
@@ -362,10 +445,17 @@ fn compare_tables_keeps_labels_distinct_from_status_and_each_other(app: &mut Tes
         ],
     );
     wait_for_comparison(cx, "same 2, Same 3");
+    presses::press(cx, "compare-add-value");
+    for side in [0, 1] {
+        presses::choose(&studio, cx, Open::Pair(3, PairPart::Column(side)), 1);
+    }
+    wait_for_comparison(cx, "same 2, Same 3, same 4");
     presses::press(cx, "compare-names");
     keys(cx, "tab ctrl-a");
     cx.simulate_input("Same");
     settle(cx);
+    // Reopening settings and refreshing suggestions must leave manual names alone.
+    presses::choose(&studio, cx, Open::Pair(3, PairPart::Column(1)), 2);
     presses::press(cx, "compare-names");
     assert!(!says(cx, "Status column"));
     let before = bytes(&studio, cx);
@@ -386,7 +476,12 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     resize(cx, (1440., 900.));
     let column = "Total outstanding amount in minor units on the date this invoice was reconciled";
     let fixtures = COMPARE_INVOICES.map(|csv| csv.replace("amount_minor", column));
-    compare_fresh(&studio, cx, directory.path(), fixtures.each_ref().map(String::as_str));
+    compare_fresh(
+        &studio,
+        cx,
+        directory.path(),
+        fixtures.each_ref().map(String::as_str),
+    );
     wait_for_comparison(cx, "2 same · 1 different");
     click(cx, "table-form-apply");
 
