@@ -436,16 +436,7 @@ mod tests {
     ) {
         use super::*;
         let (studio, test) = table_result(app);
-        let opener = studio.read_with(test, |s, c| {
-            s.results
-                .as_ref()
-                .unwrap()
-                .rows
-                .as_ref()
-                .unwrap()
-                .focus_handle(c)
-        });
-        test.update(|w, c| w.focus(&opener, c));
+        let opener = test.update(|w, c| w.focused(c).expect("result reader focus"));
         test.simulate_keystrokes("ctrl-enter");
         test.run_until_parked();
         test.update(|w, c| {
