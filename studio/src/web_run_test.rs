@@ -280,7 +280,8 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
                 generation: 1,
             };
             let (confirmed, _) =
-                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(draft.document())).unwrap();
+                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(draft.document()), &[])
+                    .unwrap();
             let confirmed = confirmed.host(&|| false).unwrap();
             let request = Request {
                 workflow: &wire,
@@ -415,6 +416,7 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
     web_draw(test);
     test.simulate_keystrokes("tab enter");
     web_wait(test, |_| !requests().is_empty());
+    assert!(test.debug_bounds("web-stop-notice").is_some());
     let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
     test.simulate_click(stop.center(), Modifiers::default());
     web_wait(test, |test| {
@@ -517,10 +519,22 @@ fn web_studio_discloses_request_bound_through_a_loop_call(app: &mut TestAppConte
                 revision_hash: Sha256::digest(&wire).into(),
                 generation: 1,
             };
-            let (_, detail) =
-                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(draft.document())).unwrap();
+            let (_, detail) = web_run::WebRun::prepare(
+                s,
+                key.clone(),
+                runtime_v1::web_needs(draft.document()),
+                &[],
+            )
+            .unwrap();
             assert!(detail.contains("Read one record"));
             assert!(detail.contains(phrase));
+            let call = web_id("call");
+            let cut = draft.document().up_to(&call).unwrap();
+            let once = runtime_v1::partial_ancestors(&cut, &call);
+            let (_, detail) =
+                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(&cut), &once).unwrap();
+            assert!(detail.contains("Read one record"));
+            assert!(!detail.contains(phrase));
         }
     });
 }

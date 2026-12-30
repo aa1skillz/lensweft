@@ -1,7 +1,7 @@
 //! The requests disclosed to the user and the host created from that same list.
 use super::*;
 use lensweft_connections::{Connection, SavedConnection};
-use lensweft_runtime::runtime_v1::{ConfirmedWeb, RunKey, WebNeed, WebProblem, WebRefusal};
+use lensweft_runtime::runtime_v1::{self, ConfirmedWeb, RunKey, WebNeed, WebProblem, WebRefusal};
 use lensweft_web::WebError;
 
 pub(super) const WINDOWS_ONLY: Msg = Msg::Source(
@@ -57,6 +57,7 @@ impl WebRun {
         studio: &Studio,
         key: RunKey,
         needs: Vec<WebNeed>,
+        once: &[Id],
     ) -> Result<(Self, String), WebProblem> {
         let catalog = if needs.iter().any(|need| need.connection.is_some()) {
             studio
@@ -68,7 +69,7 @@ impl WebRun {
         let mut connections = Vec::new();
         let draft = studio.document.editable().expect("run has a document");
         let locale = studio.locale;
-        let detail = details(draft, locale, &needs, |need| {
+        let detail = details(draft, locale, &needs, once, |need| {
             let Some(id) = &need.connection else {
                 return Ok(locale.label(Msg::Source("No connection", "Không dùng kết nối")));
             };
@@ -140,27 +141,31 @@ fn step_in<'a>(
     id: &Id,
     number: &mut usize,
     repeat: Repeat,
+    once: &[Id],
 ) -> Option<(&'a Node, Repeat)> {
     for node in body {
         *number += 1;
         if node.id() == id {
             return Some((node, repeat));
         }
+        let once_here = once.contains(node.id());
         if let Some(found) = node.arms().find_map(|(branch, arm)| {
             let attempts = match node {
-                Node::ForEach { .. } => runtime_v1::MAX_LOOP_ITEMS,
-                Node::Try { retry, .. } if branch == Branch::Try => usize::from(retry.attempts()),
+                Node::ForEach { .. } if !once_here => runtime_v1::MAX_LOOP_ITEMS,
+                Node::Try { retry, .. } if !once_here && branch == Branch::Try => {
+                    usize::from(retry.attempts())
+                }
                 _ => 1,
             };
             let repeat = Repeat {
-                each: repeat.each || matches!(node, Node::ForEach { .. }),
+                each: repeat.each || (matches!(node, Node::ForEach { .. }) && attempts > 1),
                 retry: repeat.retry || (matches!(node, Node::Try { .. }) && attempts > 1),
                 max: repeat
                     .max
                     .saturating_mul(attempts)
                     .min(runtime_v1::MAX_EXECUTED_STEPS),
             };
-            step_in(arm, id, number, repeat)
+            step_in(arm, id, number, repeat, once)
         }) {
             return Some(found);
         }
@@ -172,7 +177,7 @@ fn single_line_name(name: &str) -> String {
     run_results::readable(name).replace('\n', "[U+000A]")
 }
 
-fn step(draft: &Draft, need: &WebNeed, locale: Locale) -> (String, Repeat) {
+fn step(draft: &Draft, need: &WebNeed, locale: Locale, mut once: &[Id]) -> (String, Repeat) {
     let mut body = draft.document().body();
     let mut places = Vec::new();
     let mut repeat = Repeat {
@@ -182,7 +187,7 @@ fn step(draft: &Draft, need: &WebNeed, locale: Locale) -> (String, Repeat) {
     };
     for id in need.calls.iter().chain([&need.node]) {
         let mut number = 0;
-        let Some((node, found_repeat)) = step_in(body, id, &mut number, repeat) else {
+        let Some((node, found_repeat)) = step_in(body, id, &mut number, repeat, once) else {
             places.push(id.as_str().to_owned());
             break;
         };
@@ -192,6 +197,7 @@ fn step(draft: &Draft, need: &WebNeed, locale: Locale) -> (String, Repeat) {
         {
             places.push(format!("{number}. {}", single_line_name(&subflow.name)));
             body = subflow.document.body();
+            once = &[];
         } else {
             let title = if need.calls.is_empty() {
                 draft.localized_title(node, locale)
@@ -208,6 +214,7 @@ fn details<'a>(
     draft: &Draft,
     locale: Locale,
     needs: &[WebNeed],
+    once: &[Id],
     mut connection_name: impl FnMut(&WebNeed) -> Result<&'a str, WebRefusal>,
 ) -> Result<String, WebProblem> {
     use std::fmt::Write as _;
@@ -219,7 +226,7 @@ fn details<'a>(
         .to_owned();
     let connection = locale.label(Msg::Source("Connection", "Kết nối"));
     for need in needs {
-        let (step, repeat) = step(draft, need, locale);
+        let (step, repeat) = step(draft, need, locale, once);
         let server = &need.server;
         let name = single_line_name(connection_name(need).map_err(WebProblem::Refused)?);
         let target = match &need.path {

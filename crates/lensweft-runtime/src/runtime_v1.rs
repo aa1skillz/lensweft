@@ -2370,8 +2370,8 @@ fn completed(events: &[Event], id: &Id) -> bool {
         .any(|event| event.node == *id && event.phase == Phase::Completed)
 }
 
-/// Every If and loop around the last step of a document that was cut after it.
-fn around(cut: &WorkflowDocument, until: &Id) -> Vec<Id> {
+/// Controls around the stop of a document already cut for a partial run.
+pub fn partial_ancestors(cut: &WorkflowDocument, until: &Id) -> Vec<Id> {
     let mut found = Vec::new();
     let mut last = cut.body().last();
     while let Some(node) = last.filter(|node| node.id() != until) {
@@ -2551,7 +2551,7 @@ fn run_session(
             .map(|until| whole.up_to(until).ok_or(Failure::StaleRevision))
             .transpose()?;
         let document = cut.as_ref().unwrap_or(whole);
-        let around = until.map_or_else(Vec::new, |until| around(document, until));
+        let around = until.map_or_else(Vec::new, |until| partial_ancestors(document, until));
         if let Extent::UpTo(_, loops) | Extent::Preview { around: loops, .. } = extent {
             loops.clone_from(&around);
         }

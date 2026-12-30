@@ -10,6 +10,7 @@ pub(in crate::studio) enum RunSupport {
     Runs,
     EditOnly,
     WindowsOnly,
+    WebWindowsOnly,
     /// The action runs, but not with a value that this step holds.
     ValueRefused,
 }
@@ -30,10 +31,13 @@ impl RunSupport {
     }
 
     fn action(id: &str, version: u32) -> Self {
-        if !cfg!(windows)
-            && (runtime_v1::needs_python(id, version) || runtime_v1::needs_web(id, version))
-        {
-            return Self::WindowsOnly;
+        if !cfg!(windows) {
+            if runtime_v1::needs_python(id, version) {
+                return Self::WindowsOnly;
+            }
+            if runtime_v1::needs_web(id, version) {
+                return Self::WebWindowsOnly;
+            }
         }
         Self::when(runs_action(id, version))
     }
@@ -70,10 +74,7 @@ impl RunSupport {
     pub(in crate::studio) const fn sentence(self) -> Msg {
         match self {
             Self::Runs => Msg::Source("Runs in this version", "Chạy được ở phiên bản này"),
-            Self::WindowsOnly => Msg::Source(
-                "This step runs only in Windows Studio.",
-                "Bước này chỉ chạy trong Studio trên Windows.",
-            ),
+            Self::WebWindowsOnly => super::super::web_run::WINDOWS_ONLY,
             Self::EditOnly => Msg::Source(
                 "This version can edit this step but not run it yet",
                 "Phiên bản này sửa được bước này nhưng chưa chạy được",
@@ -90,7 +91,9 @@ impl RunSupport {
         match self {
             Self::Runs => self.sentence(),
             Self::EditOnly => Msg::Source("Edit only", "Chỉ sửa"),
-            Self::WindowsOnly => Msg::Source("Windows only", "Chỉ trên Windows"),
+            Self::WindowsOnly | Self::WebWindowsOnly => {
+                Msg::Source("Windows only", "Chỉ trên Windows")
+            }
             Self::ValueRefused => {
                 Msg::Source("Cannot run as set", "Chưa chạy được với giá trị này")
             }
@@ -100,7 +103,9 @@ impl RunSupport {
     fn icon(self) -> Icon {
         match self {
             Self::Runs => Icon::Start,
-            Self::EditOnly | Self::WindowsOnly | Self::ValueRefused => Icon::CannotRun,
+            Self::EditOnly | Self::WindowsOnly | Self::WebWindowsOnly | Self::ValueRefused => {
+                Icon::CannotRun
+            }
         }
     }
 

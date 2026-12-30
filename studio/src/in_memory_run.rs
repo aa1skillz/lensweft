@@ -1212,7 +1212,11 @@ impl Studio {
                 return;
             }
             None if has_python || !web_needs.is_empty() => {
-                self.ask_run_consent(panel, key, has_python, web_needs, w, c);
+                let once = match (&panel.reach, &part) {
+                    (Reach::UpTo(until), Some(part)) => runtime_v1::partial_ancestors(part, until),
+                    _ => Vec::new(),
+                };
+                self.ask_run_consent(panel, key, has_python, (web_needs, once), w, c);
                 return;
             }
             None => (None, None),
@@ -1546,7 +1550,7 @@ impl Studio {
         mut panel: Panel,
         key: RunKey,
         has_python: bool,
-        web_needs: Vec<runtime_v1::WebNeed>,
+        (web_needs, once): (Vec<runtime_v1::WebNeed>, Vec<Id>),
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -1556,7 +1560,7 @@ impl Studio {
             self.reject_run_setup(panel, web_run::WINDOWS_ONLY, w, c);
             return;
         } else {
-            match web_run::WebRun::prepare(self, key.clone(), web_needs) {
+            match web_run::WebRun::prepare(self, key.clone(), web_needs, &once) {
                 Ok(web) => Some(web),
                 Err(problem) => {
                     self.in_memory = Some(panel);
