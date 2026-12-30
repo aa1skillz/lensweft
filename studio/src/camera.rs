@@ -3582,7 +3582,8 @@ mod selection_fit_tests {
                     let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
                     shell.controls_stand()
                 });
-                assert_eq!(stands, height > 400., "{width}");
+                // A low canvas and a narrow one have them in a row.
+                assert_eq!(stands, height > 400. && width > 352., "{width}");
                 let (pane, canvas) =
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();

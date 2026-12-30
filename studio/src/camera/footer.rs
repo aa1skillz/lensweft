@@ -15,8 +15,8 @@ const CELL: (f32, f32) = (32., 28.);
 /// The six that always stand there, two for steps inside another step, the way
 /// back and the sign of a partial fit.
 const MOST_CELLS: f32 = 10.;
-/// Below this a card has no room beside a column.
-const LEAST_WIDTH: f32 = 200.;
+/// Below this a card (270) has no room beside a column and stands off its middle.
+const LEAST_WIDTH: f32 = 360.;
 
 /// The size of one control in a column, or None where the canvas is too small.
 pub(super) fn column((width, height): (f32, f32), line: f32) -> Option<(f32, f32)> {
