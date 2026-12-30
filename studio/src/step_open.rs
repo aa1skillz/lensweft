@@ -108,6 +108,34 @@ impl Studio {
         c.notify();
     }
 
+    /// A form switch always chooses exactly one step before opening its editor.
+    pub(super) fn switch_to_step_form(&mut self, id: &Id, w: &mut Window, c: &mut Context<Self>) {
+        if self.blocked(c) || !w.is_window_active() {
+            return;
+        }
+        let Some(draft) = self
+            .document
+            .editable_mut()
+            .filter(|draft| draft.node(id).is_some())
+        else {
+            return;
+        };
+        draft.select_steps(id, false, false);
+        self.retire_branch_caller();
+        self.follow_step(id, w, c);
+        self.show_chosen_step(w, c);
+        self.edit_step(w, c);
+        if self.picker.is_none() && self.property.is_none() {
+            self.show_properties_dock(w, c);
+            self.show_properties_tab();
+            if !self.show_panel(Panel::Properties, w) {
+                self.toggle_panel(Panel::Properties, w, c);
+            }
+            self.focus_properties_entry(w, c);
+        }
+        c.notify();
+    }
+
     /// The chosen step, when the last run kept rows of it.
     pub(super) fn step_with_data(&self) -> Option<Id> {
         let draft = self.document.editable()?;

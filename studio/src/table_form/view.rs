@@ -96,6 +96,15 @@ impl Studio {
             .aria_label(title.clone())
             .aria_description(place.clone())
             .key_context("ActionPicker ActionConfiguration")
+            .on_action(cx.listener(|studio, _: &Dismiss, window, cx| {
+                if studio.table_form().is_some_and(|form| {
+                    form.leaving.pending.is_some() && !form.menu_open() && !form.is_composing(cx)
+                }) {
+                    studio.keep_table_form(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .occlude()
             .absolute()
             .left(bounds.left())
@@ -135,8 +144,18 @@ impl Studio {
             div()
                 .absolute()
                 .inset_0()
-                // The form holds work, so a press beside it does not close it.
-                .child(div().id("table-form-back").absolute().inset_0().occlude())
+                .child(
+                    div()
+                        .id("table-form-back")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(gpui::CursorStyle::Arrow)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(|studio, event: &gpui::ClickEvent, window, cx| {
+                            studio.press_beside_table_form(event.position(), window, cx);
+                        })),
+                )
                 .child(sheet),
         )
         // The open list is painted after its form, not behind it.
@@ -953,7 +972,7 @@ impl Studio {
         .on_open_change(move |open, window, cx| {
             let open = open.then_some(place);
             let _ = toggled.update(cx, |studio, cx| {
-                studio.change_table_form(window, cx, |form, _, _| {
+                studio.update_table_form(window, cx, false, |form, _, _| {
                     if open.is_some() || form.open == Some(place) {
                         form.open = open;
                     }
@@ -987,57 +1006,137 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Div {
         let locale = form.place.locale;
-        let (cancel, apply) = (locale.label(Msg::Cancel), locale.label(Msg::Apply));
-        let problem = form.problem.as_ref().filter(|p| p.at == Spot::Form);
-        let note = locale.label(Msg::Source(
-            "The workflow changes when you press Apply",
-            "Quy trình chỉ đổi khi bạn nhấn Áp dụng",
-        ));
+        let pending = form.leaving.pending.is_some();
+        let label = |en, vi| locale.label(Msg::Source(en, vi));
+        let note = if form.leaving.blocked_press {
+            locale.label(Msg::TableFormBlocked)
+        } else {
+            label(
+                "The workflow changes when you press Apply",
+                "Quy trình chỉ đổi khi bạn nhấn Áp dụng",
+            )
+        };
+        let question = pending.then(|| {
+            let (title, _) = self.table_form_heading(picker, form);
+            label("Keep your changes to {step}?", "Giữ thay đổi cho {step}?")
+                .replace("{step}", &title)
+        });
+        let problem = form
+            .problem
+            .as_ref()
+            .filter(|p| pending || p.at == Spot::Form);
+        let cancel = if pending {
+            locale.label(Msg::TableFormKeepEditing)
+        } else {
+            locale.label(Msg::Cancel)
+        };
+        let apply = locale.label(Msg::Apply);
+        let notice = form.leaving.blocked_press;
+        let note = if pending && !notice { "" } else { note };
         div()
             .flex()
+            .flex_col()
             .flex_none()
-            .items_center()
             .gap_2()
             .px_4()
             .py_3()
             .border_t_1()
             .border_color(rgb(theme.border))
-            .child(div().flex_1().min_w_0().map(|side| {
-                match problem {
-                    Some(problem) => {
-                        side.child(problem_line("table-form-problem", problem.words, theme))
-                    }
-                    None => side
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(note),
-                }
+            .children(question.map(|words| {
+                div()
+                    .id("table-form-leave-question")
+                    .debug_selector(|| "table-form-leave-question".into())
+                    .role(Role::Alert)
+                    .aria_label(words.clone())
+                    .text_size(px(metrics::BODY))
+                    .line_height(px(metrics::BODY_LINE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(words)
             }))
             .child(
-                ui::dialog::secondary(theme, button(theme, "cancel-insert"))
-                    .debug_selector(|| "cancel-insert".into())
-                    .key_context("PickerCancel")
-                    .track_focus(&picker.cancel)
-                    .aria_label(cancel)
-                    .child(cancel)
-                    .on_click(
-                        cx.listener(|studio, _, window, cx| studio.cancel_picker(window, cx)),
-                    ),
-            )
-            .child(
-                ui::dialog::primary(theme, button_base(theme, "table-form-apply"))
-                    .debug_selector(|| "table-form-apply".into())
-                    .key_context("ActivateChoice")
-                    .track_focus(&picker.submit)
-                    .aria_label(apply)
-                    .aria_description(note)
-                    .child(apply)
-                    .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
-                        studio.apply_table_form(window, cx);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().map(|side| {
+                        if let Some(problem) = problem {
+                            side.child(problem_line("table-form-problem", problem.words, theme))
+                        } else if notice {
+                            side.child(
+                                div()
+                                    .id("table-form-blocked")
+                                    .role(Role::Alert)
+                                    .debug_selector(|| "table-form-blocked".into())
+                                    .aria_label(note)
+                                    .text_size(px(metrics::CAPTION))
+                                    .child(note),
+                            )
+                        } else {
+                            side.text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(note)
+                        }
                     }))
-                    .on_click(cx.listener(|studio, _, window, cx| {
-                        studio.apply_table_form(window, cx);
-                    })),
+                    .child(
+                        ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                            .debug_selector(move || {
+                                if pending {
+                                    "table-form-keep"
+                                } else {
+                                    "cancel-insert"
+                                }
+                                .into()
+                            })
+                            .key_context("ActivateChoice")
+                            .track_focus(&picker.cancel)
+                            .aria_label(cancel)
+                            .child(cancel)
+                            .on_action(cx.listener(
+                                move |studio, _: &ActivateChoice, window, cx| {
+                                    if pending {
+                                        studio.keep_table_form(window, cx);
+                                    } else {
+                                        studio.cancel_picker(window, cx);
+                                    }
+                                },
+                            ))
+                            .on_click(cx.listener(move |studio, _, window, cx| {
+                                if pending {
+                                    studio.keep_table_form(window, cx);
+                                } else {
+                                    studio.cancel_picker(window, cx);
+                                }
+                            })),
+                    )
+                    .children(form.leaving.discard.as_ref().map(|focus| {
+                        let discard = locale.label(Msg::TableFormDiscard);
+                        Parts::new(theme, Density::Comfortable)
+                            .button("table-form-discard", Button::Secondary, discard, None)
+                            .debug_selector(|| "table-form-discard".into())
+                            .track_focus(focus)
+                            .key_context("ActivateChoice")
+                            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
+                                studio.discard_table_form(window, cx);
+                            }))
+                            .on_click(cx.listener(|studio, _, window, cx| {
+                                studio.discard_table_form(window, cx);
+                            }))
+                    }))
+                    .child(
+                        ui::dialog::primary(theme, button_base(theme, "table-form-apply"))
+                            .debug_selector(|| "table-form-apply".into())
+                            .key_context("ActivateChoice")
+                            .track_focus(&picker.submit)
+                            .aria_label(apply)
+                            .aria_description(note)
+                            .child(apply)
+                            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
+                                studio.apply_table_form(window, cx);
+                            }))
+                            .on_click(cx.listener(|studio, _, window, cx| {
+                                studio.apply_table_form(window, cx);
+                            })),
+                    ),
             )
     }
 }

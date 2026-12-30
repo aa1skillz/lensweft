@@ -39,6 +39,8 @@ mod group;
 mod in_words;
 #[path = "table_form/join.rs"]
 mod join;
+#[path = "table_form/leaving.rs"]
+mod leaving;
 #[path = "table_form/one_table.rs"]
 mod one_table;
 #[path = "table_form/pairs.rs"]
@@ -207,9 +209,11 @@ pub(super) struct TableForm {
     /// In a small window: the rows are shown in place of the settings.
     shows_rows: bool,
     tabs: [FocusHandle; 2],
+    leaving: leaving::Leaving,
 }
 
 /// The settings as the program takes them.
+#[derive(PartialEq)]
 enum Config {
     Table(lensweft_editor::workflow::typed_table::TypedTableConfig),
     Join(lensweft_editor::workflow::typed_join::TypedJoin),
@@ -219,10 +223,10 @@ enum Config {
     Text(lensweft_editor::recipe::Pieces),
     Formula(lensweft_editor::formula::Formula),
     /// The step keeps its settings its own way.
-    Script,
+    Script(lensweft_editor::script::ScriptSetting),
     Condition(lensweft_editor::IfV2Condition),
     /// The chosen columns of a loop, by their place in the form.
-    Rows,
+    Rows(Vec<(usize, ColumnRef)>),
 }
 
 /// A checked edit that is not made yet.
@@ -342,9 +346,9 @@ impl Kind {
             Self::Read(read) => read.config(locale, cx).map(Config::Read),
             Self::Compose(compose) => compose.config(locale, cx).map(Config::Text),
             Self::Formula(formula) => formula.config(locale).map(Config::Formula),
-            Self::Script(script) => script.config(locale, cx).map(|_| Config::Script),
+            Self::Script(script) => script.config(locale, cx).map(Config::Script),
             Self::If(condition) => condition.config(locale, cx).map(Config::Condition),
-            Self::Rows(rows) => rows.config(locale).map(|_| Config::Rows),
+            Self::Rows(rows) => rows.config(locale).map(Config::Rows),
         }
     }
 
@@ -436,6 +440,7 @@ impl TableForm {
             .chain(self.script().into_iter().flat_map(|one| one.side_stops(cx)))
             .chain({ self.formula().into_iter() }.flat_map(|one| one.side_stops(cx)))
             .chain(self.preview.stops(cx))
+            .chain(self.leaving.discard.iter().cloned())
             .collect()
     }
 
@@ -621,7 +626,7 @@ impl Studio {
             (Some(_), Some(picker)) => self.readable_tables(picker),
             _ => Vec::new(),
         };
-        let form = TableForm {
+        let mut form = TableForm {
             canvas_before: self.scroll.offset(),
             sources,
             source,
@@ -636,7 +641,13 @@ impl Studio {
             preview,
             shows_rows,
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            leaving: leaving::Leaving::default(),
         };
+        let saved = self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.saved_table.is_some());
+        form.leaving = leaving::Leaving::start(&form, saved, cx);
         // The first thing that has to be chosen.
         let first = match &form.kind {
             Kind::Join(join) => join.first_focus(),
@@ -730,6 +741,7 @@ impl Studio {
     pub(super) fn table_form_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
             form.problem = None;
+            form.leaving.edited = true;
             self.refresh_preview(cx);
             cx.notify();
         }
@@ -738,13 +750,13 @@ impl Studio {
     /// Another name for the result, or what Studio found in a file. The user asked
     /// for no rows with it, so those that were stopped do not start again.
     pub(super) fn table_form_settled(&mut self, cx: &mut Context<Self>) {
-        let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
-        match form {
-            Some(form) if matches!(form.preview.state, preview::State::Stopped(_)) => {
-                form.problem = None;
-                cx.notify();
+        if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
+            form.leaving.edited |= form.leaving.result_changed(&form.result, cx);
+            form.problem = None;
+            if !matches!(form.preview.state, preview::State::Stopped(_)) {
+                self.refresh_preview(cx);
             }
-            _ => self.table_form_changed(cx),
+            cx.notify();
         }
     }
 
@@ -752,6 +764,16 @@ impl Studio {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        change: impl FnOnce(&mut TableForm, &mut Window, &mut Context<Self>),
+    ) {
+        self.update_table_form(window, cx, true, change);
+    }
+
+    fn update_table_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        setting: bool,
         change: impl FnOnce(&mut TableForm, &mut Window, &mut Context<Self>),
     ) {
         if !self.table_form_current(window, cx) {
@@ -763,6 +785,7 @@ impl Studio {
         let problem = form.problem.take();
         let before = form.open;
         change(&mut form, window, cx);
+        form.leaving.edited |= setting;
         // Opening a list changes no setting.
         let same = form.open != before && form.open.is_some();
         if same {
@@ -799,17 +822,36 @@ impl Studio {
             return;
         };
         let locale = form.place.locale;
+        let destination = form.leaving.pending.clone();
         let result = if self.table_form_current(window, cx) {
             if form.preview.duplicate.is_some() {
                 if let Some(join) = form.join() {
                     window.focus(&join.add_focus, cx);
                     form.reveal_focus(window, cx);
                 }
+                if destination.is_some() {
+                    self.table_form_apply_notice(
+                        Msg::Source(
+                            "Fix the repeated key before applying.",
+                            "Sửa khóa bị trùng trước khi áp dụng.",
+                        ),
+                        cx,
+                    );
+                }
                 return;
             }
             if let Some(stop) = form.join().and_then(Join::unaccepted_columns) {
                 window.focus(stop, cx);
                 form.reveal_focus(window, cx);
+                if destination.is_some() {
+                    self.table_form_apply_notice(
+                        Msg::Source(
+                            "Choose which columns to compare first.",
+                            "Chọn các cột cần so sánh trước.",
+                        ),
+                        cx,
+                    );
+                }
                 return;
             }
             match form.kind {
@@ -822,12 +864,27 @@ impl Studio {
                 _ => self.edit_with_table_form(window, cx),
             }
         } else if form.is_composing(cx) {
+            if destination.is_some() {
+                self.table_form_apply_notice(
+                    Msg::Source("Finish typing before applying.", "Nhập xong rồi áp dụng."),
+                    cx,
+                );
+            }
             return;
         } else {
             Err(Problem::form(STALE, locale))
         };
         if let Err(problem) = result {
             self.show_form_problem(problem, window, cx);
+        } else if let Some(destination) = destination {
+            self.finish_table_form_leave(destination, window, cx);
+        }
+    }
+
+    fn table_form_apply_notice(&mut self, words: Msg, cx: &mut Context<Self>) {
+        if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
+            form.problem = Some(Problem::form(words, form.place.locale));
+            cx.notify();
         }
     }
 
