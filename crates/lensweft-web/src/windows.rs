@@ -279,20 +279,20 @@ impl Work<'_> {
         let empty = matches!(status, 204 | 304);
         // In pieces the last one says that it is the last, and a length beside
         // that does not count.
-        let in_pieces = says(WINHTTP_QUERY_TRANSFER_ENCODING).is_some();
-        let length = says(WINHTTP_QUERY_CONTENT_LENGTH).filter(|_| !empty && !in_pieces);
+        let in_pieces = says(WINHTTP_QUERY_TRANSFER_ENCODING)?.is_some();
+        let length = says(WINHTTP_QUERY_CONTENT_LENGTH)?.filter(|_| !empty && !in_pieces);
         let length = match length {
             Some(length) => Some(length.trim().parse().map_err(|_| WebError::UnknownEnd)?),
             None if empty || in_pieces => None,
             None => return Err(WebError::UnknownEnd),
         };
-        let packed = says(WINHTTP_QUERY_CONTENT_ENCODING);
+        let packed = says(WINHTTP_QUERY_CONTENT_ENCODING)?;
         if packed.is_some_and(|how| !how.eq_ignore_ascii_case("identity")) {
             return Err(WebError::Packed);
         }
         let redirect = match status {
             300..400 => {
-                says(WINHTTP_QUERY_LOCATION).and_then(|to| target_host(&to, address.host()))
+                says(WINHTTP_QUERY_LOCATION)?.and_then(|to| target_host(&to, address.host()))
             }
             _ => None,
         };
@@ -303,7 +303,7 @@ impl Work<'_> {
         }
         Ok(Answer {
             status,
-            content_type: says(WINHTTP_QUERY_CONTENT_TYPE),
+            content_type: says(WINHTTP_QUERY_CONTENT_TYPE)?,
             redirect,
             bytes,
         })
@@ -364,8 +364,8 @@ fn status(request: &Handle) -> Result<u16, WebError> {
     Ok(u16::try_from(status).unwrap_or(0))
 }
 
-/// None when the answer has no such header, or a very long one.
-fn text_header(request: &Handle, what: u32) -> Option<String> {
+/// Only an absent header permits a default.
+fn text_header(request: &Handle, what: u32) -> Result<Option<String>, WebError> {
     let mut text = vec![0_u16; 4096];
     let mut size = (text.len() * size_of::<u16>()) as u32;
     // SAFETY: `text` has room for `size` bytes.
@@ -380,7 +380,15 @@ fn text_header(request: &Handle, what: u32) -> Option<String> {
         )
     };
     let units = size as usize / size_of::<u16>();
-    (found != 0).then(|| String::from_utf16_lossy(&text[..units]))
+    if found == 0 {
+        return match last_error() {
+            WebError::System(ERROR_WINHTTP_HEADER_NOT_FOUND) => Ok(None),
+            error => Err(error),
+        };
+    }
+    String::from_utf16(&text[..units])
+        .map(Some)
+        .map_err(|_| WebError::Packed)
 }
 
 #[cfg(test)]

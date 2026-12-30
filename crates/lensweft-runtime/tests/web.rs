@@ -1,8 +1,10 @@
-//! Reading from a web service, through a host that is a script. Nothing here uses
-//! the network.
+//! Web host scripts, plus a loopback TLS fixture on hosted Windows.
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
+#[cfg(windows)]
+#[path = "support/web_tls.rs"]
+mod web_tls;
 
 use lensweft_editor::workflow::{decode, OpenedWorkflow};
 use lensweft_runtime::runtime_v1::*;
