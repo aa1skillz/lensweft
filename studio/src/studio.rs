@@ -581,6 +581,7 @@ pub struct Studio {
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
+    web_manager: Option<Entity<web_connections::Manager>>,
     result_export: result_export::Job,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
@@ -1037,6 +1038,7 @@ impl Studio {
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
+            web_manager: None,
             result_export: result_export::Job::default(),
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -5816,7 +5818,12 @@ impl Render for Studio {
         self.settle_library(window, cx);
         self.settle_folds(window, cx);
         let screen = self.screen(window, cx);
-        self.framed(screen, window, cx)
+        let frame = self.framed(screen, window, cx);
+        div().relative().size_full().child(frame).children(
+            self.web_manager
+                .clone()
+                .map(|manager| deferred(manager).with_priority(3)),
+        )
     }
 }
 

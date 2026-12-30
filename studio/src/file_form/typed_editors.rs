@@ -458,6 +458,15 @@ impl LiteralEditor {
         let value = kind.seed(prior);
         let name = label(field, locale);
         let input = cx.new(|cx| match kind {
+            _ if super::web::field(field, "host") => {
+                TextInput::new(theme, "service.example.invalid", name, cx).with_value(&value)
+            }
+            _ if super::web::field(field, "path") => {
+                TextInput::new(theme, "/orders?limit=20", name, cx).with_value(&value)
+            }
+            _ if super::web::field(field, "timeout") => {
+                TextInput::new(theme, "30", name, cx).with_value(&value)
+            }
             LiteralKind::Text { required: true, .. } => {
                 TextInput::multiline(theme, &value, name, name, cx)
             }

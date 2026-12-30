@@ -46,7 +46,7 @@ impl WebRun {
         let catalog = if needs.iter().any(|need| need.connection.is_some()) {
             studio
                 .saved_web_connections()
-                .map_err(|_| WebRefusal::NoConnection)?
+                .map_err(|_| WebProblem::Refused(WebRefusal::NoConnection))?
         } else {
             Vec::new()
         };

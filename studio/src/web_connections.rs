@@ -1,19 +1,682 @@
+//! Connection names and bindings come from Credential Manager. Secrets enter a
+//! separate masked control and go straight to the store.
 use super::*;
-use lensweft_connections::{SavedConnection, StoreError};
+use crate::ui::parts::{Button, Density, Parts};
+use lensweft_connections::{
+    Connection, ConnectionId, Host, MAX_SECRET_BYTES, Method, SavedConnection, Secret, StoreError,
+};
+#[cfg(windows)]
+use lensweft_connections::{SecretStore, WindowsStore};
+use zeroize::{Zeroize, Zeroizing};
+
+const TITLE: Msg = Msg::Source("Saved connections", "Kết nối đã lưu");
+const ADD: Msg = Msg::Source("Add connection", "Thêm kết nối");
+const RENAME: Msg = Msg::Source("Rename", "Đổi tên");
+const REPLACE: Msg = Msg::Source("Replace sign-in value", "Thay thông tin đăng nhập");
+const REMOVE: Msg = Msg::Source("Remove", "Xóa");
+const NAME: Msg = Msg::Source("Connection name", "Tên kết nối");
+const SERVER: Msg = Msg::Source("HTTPS server", "Máy chủ HTTPS");
+const SIGN_IN: Msg = Msg::Source("Sign-in value", "Thông tin đăng nhập");
+const UNAVAILABLE: Msg = Msg::Source(
+    "Credential Manager is unavailable. Try opening Saved connections again.",
+    "Không truy cập được Trình quản lý thông tin xác thực. Hãy thử mở lại Kết nối đã lưu.",
+);
+
+pub(super) fn list(
+    #[cfg(test)] fake: Option<&web_run::FakeWeb>,
+) -> Result<Vec<SavedConnection>, StoreError> {
+    #[cfg(test)]
+    if let Some(fake) = fake {
+        return Ok(fake.connections.clone());
+    }
+    #[cfg(windows)]
+    {
+        WindowsStore.list()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(StoreError::Missing)
+    }
+}
 
 impl Studio {
     pub(super) fn saved_web_connections(&self) -> Result<Vec<SavedConnection>, StoreError> {
-        #[cfg(test)]
-        if let Some(fake) = &self.fake_web {
-            return Ok(fake.connections.clone());
+        list(
+            #[cfg(test)]
+            self.fake_web.as_ref(),
+        )
+    }
+
+    pub(super) fn manage_web_connections(
+        &mut self,
+        restore: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_busy || !cfg!(windows) || !restore.is_rendered(window) {
+            return;
         }
-        #[cfg(windows)]
-        {
-            lensweft_connections::WindowsStore.list()
+        let locale = self.locale;
+        let theme = self.theme();
+        let saved = self.saved_web_connections();
+        let document = self.document.editable().map(|draft| draft.document());
+        let referenced = saved
+            .as_ref()
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                document.is_some_and(|document| uses_connection(document, entry.connection().id()))
+            })
+            .map(|entry| entry.connection().id().clone())
+            .collect();
+        let studio = cx.entity().downgrade();
+        let restore = restore.clone();
+        let manager = cx.new(|cx| Manager {
+            studio,
+            restore,
+            locale,
+            theme,
+            referenced,
+            focus: cx.focus_handle().tab_stop(true),
+            close: cx.focus_handle().tab_stop(true),
+            add: cx.focus_handle().tab_stop(true),
+            error: saved.is_err().then_some(UNAVAILABLE),
+            entries: entries(saved.unwrap_or_default(), cx),
+            edit: None,
+        });
+        window.focus(&manager.read(cx).close, cx);
+        self.file_busy = true;
+        self.web_manager = Some(manager);
+        cx.notify();
+    }
+}
+
+fn uses_connection(document: &lensweft_editor::WorkflowDocument, id: &ConnectionId) -> bool {
+    fn in_body(nodes: &[Node], id: &ConnectionId) -> bool {
+        nodes.iter().any(|node| {
+            match node {
+                Node::Action { action: Action::Catalog(action), .. }
+                    if (action.id(), action.version()) == (lensweft_catalog::HTTP_REQUEST_ID, lensweft_catalog::HTTP_GET_VERSION) =>
+                    matches!(action.bindings().inputs.get("connection"), Some(lensweft_editor::Input::Text(value)) if value == id.as_str()),
+                _ => node.arms().any(|(_, arm)| in_body(arm, id)),
+            }
+        })
+    }
+    in_body(document.body(), id)
+        || document
+            .subflows()
+            .iter()
+            .any(|sub| in_body(sub.document.body(), id))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Add,
+    Rename,
+    Replace,
+    Remove,
+}
+impl Operation {
+    fn label(self) -> Msg {
+        match self {
+            Self::Add => ADD,
+            Self::Rename => RENAME,
+            Self::Replace => REPLACE,
+            Self::Remove => REMOVE,
         }
-        #[cfg(not(windows))]
-        {
-            Err(StoreError::Missing)
+    }
+}
+
+struct EntryRow {
+    saved: SavedConnection,
+    buttons: [FocusHandle; 3],
+}
+fn entries(saved: Vec<SavedConnection>, cx: &mut Context<Manager>) -> Vec<EntryRow> {
+    saved
+        .into_iter()
+        .map(|saved| EntryRow {
+            saved,
+            buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+        })
+        .collect()
+}
+
+struct Edit {
+    operation: Operation,
+    selected: Option<SavedConnection>,
+    name: Option<Entity<TextInput>>,
+    server: Option<Entity<TextInput>>,
+    secret: Option<Entity<SecretField>>,
+    cancel: FocusHandle,
+    save: FocusHandle,
+    return_to: FocusHandle,
+}
+
+pub(super) struct Manager {
+    studio: gpui::WeakEntity<Studio>,
+    restore: FocusHandle,
+    locale: Locale,
+    theme: Theme,
+    referenced: Vec<ConnectionId>,
+    focus: FocusHandle,
+    close: FocusHandle,
+    add: FocusHandle,
+    entries: Vec<EntryRow>,
+    error: Option<Msg>,
+    edit: Option<Edit>,
+}
+
+impl Manager {
+    fn start(
+        &mut self,
+        operation: Operation,
+        row: Option<usize>,
+        focus: FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = row
+            .and_then(|row| self.entries.get(row))
+            .map(|entry| entry.saved.clone());
+        if operation != Operation::Add && selected.is_none() {
+            return;
         }
+        let make_input = |value: &str, title: Msg, cx: &mut Context<Self>| {
+            cx.new(|cx| TextInput::single_line(self.theme, value, self.locale.label(title), cx))
+        };
+        let name = matches!(operation, Operation::Add | Operation::Rename).then(|| {
+            make_input(
+                selected.as_ref().map_or("", SavedConnection::name),
+                NAME,
+                cx,
+            )
+        });
+        let server = (operation == Operation::Add).then(|| make_input("", SERVER, cx));
+        let secret = matches!(operation, Operation::Add | Operation::Replace)
+            .then(|| cx.new(|cx| SecretField::new(self.theme, self.locale, cx)));
+        let cancel = cx.focus_handle().tab_stop(true);
+        let first = name
+            .as_ref()
+            .map(|input| input.focus_handle(cx))
+            .or_else(|| secret.as_ref().map(|input| input.read(cx).focus.clone()));
+        w.focus(first.as_ref().unwrap_or(&cancel), cx);
+        self.error = None;
+        self.edit = Some(Edit {
+            operation,
+            selected,
+            name,
+            server,
+            secret,
+            cancel,
+            save: cx.focus_handle().tab_stop(true),
+            return_to: focus,
+        });
+        cx.notify();
+    }
+
+    fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.edit.take() {
+            self.error = None;
+            w.focus(&edit.return_to, cx);
+            cx.notify();
+        } else {
+            let saved = self
+                .entries
+                .iter()
+                .map(|entry| entry.saved.clone())
+                .collect::<Vec<_>>();
+            self.studio
+                .update(cx, |studio, cx| {
+                    studio.web_manager = None;
+                    studio.file_busy = false;
+                    studio.refresh_web_connection_choices(&saved);
+                    w.focus(&self.restore, cx);
+                    cx.notify();
+                })
+                .ok();
+        }
+    }
+
+    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.edit else { return };
+        match edit.write(cx) {
+            Ok(()) => {
+                self.edit = None;
+                self.error = None;
+                match list(
+                    #[cfg(test)]
+                    None,
+                ) {
+                    Ok(saved) => self.entries = entries(saved, cx),
+                    Err(_) => {
+                        self.entries.clear();
+                        self.error = Some(UNAVAILABLE);
+                    }
+                }
+                w.focus(&self.close, cx);
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn controls(&self, cx: &App) -> Vec<FocusHandle> {
+        if let Some(edit) = &self.edit {
+            return edit
+                .name
+                .iter()
+                .chain(&edit.server)
+                .map(|input| input.focus_handle(cx))
+                .chain(edit.secret.iter().map(|field| field.read(cx).focus.clone()))
+                .chain([edit.cancel.clone(), edit.save.clone()])
+                .collect();
+        }
+        [self.close.clone(), self.add.clone()]
+            .into_iter()
+            .chain(self.entries.iter().flat_map(|entry| entry.buttons.clone()))
+            .collect()
+    }
+
+    fn button(
+        &self,
+        id: impl Into<ElementId>,
+        msg: Msg,
+        kind: Button,
+        focus: &FocusHandle,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let text = self.locale.label(msg);
+        let action = run.clone();
+        Parts::new(self.theme, Density::Compact)
+            .action(id, kind, text)
+            .track_focus(focus)
+            .key_context("ActivateChoice")
+            .child(text)
+            .on_click(cx.listener(move |this, _, w, c| run(this, w, c)))
+            .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| action(this, w, c)))
+    }
+}
+
+impl Edit {
+    fn write(&self, cx: &mut App) -> Result<(), Msg> {
+        let invalid_name = Msg::Source(
+            "Enter a connection name up to 128 bytes.",
+            "Nhập tên kết nối tối đa 128 byte.",
+        );
+        let invalid_value = Msg::Source(
+            "Enter a valid sign-in value.",
+            "Nhập thông tin đăng nhập hợp lệ.",
+        );
+        let Some(connection) = self
+            .selected
+            .as_ref()
+            .map(SavedConnection::connection)
+            .cloned()
+            .or_else(|| {
+                let input = self.server.as_ref()?.read(cx);
+                let host = Host::read(input.value().trim())?;
+                let id = ConnectionId::new(&format!("web-{}", uuid::Uuid::new_v4()))?;
+                Connection::new(id, host, Method::Bearer)
+            })
+        else {
+            return Err(Msg::Source(
+                "Enter a server name such as service.example.invalid.",
+                "Nhập tên máy chủ, ví dụ service.example.invalid.",
+            ));
+        };
+        if self.operation == Operation::Remove {
+            return remove(connection.id()).map_err(|_| UNAVAILABLE);
+        }
+        let name = self
+            .name
+            .as_ref()
+            .map(|name| name.read(cx).value().to_owned())
+            .or_else(|| self.selected.as_ref().map(|saved| saved.name().to_owned()))
+            .ok_or(invalid_name)?;
+        let saved = SavedConnection::new(connection, name).ok_or(invalid_name)?;
+        let secret = if let Some(input) = &self.secret {
+            let value = input.update(cx, |input, cx| {
+                let value = input.take();
+                cx.notify();
+                value
+            });
+            let secret = Secret::new(value).ok_or(invalid_value)?;
+            saved
+                .connection()
+                .header(&format!("https://{}/", saved.connection().host()), &secret)
+                .map_err(|_| invalid_value)?;
+            Some(secret)
+        } else {
+            None
+        };
+        save(&saved, secret.as_ref()).map_err(|_| UNAVAILABLE)
+    }
+}
+
+fn save(saved: &SavedConnection, secret: Option<&Secret>) -> Result<(), StoreError> {
+    #[cfg(windows)]
+    {
+        WindowsStore.save(saved, secret)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (saved, secret);
+        Err(StoreError::Missing)
+    }
+}
+
+fn remove(id: &ConnectionId) -> Result<(), StoreError> {
+    #[cfg(windows)]
+    {
+        WindowsStore.remove(id)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Err(StoreError::Missing)
+    }
+}
+
+impl Render for Manager {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let locale = self.locale;
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_h_0()
+            .id("connection-content")
+            .overflow_y_scroll();
+        let footer;
+        if let Some(edit) = &self.edit {
+            body = body.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(locale.label(edit.operation.label())),
+            );
+            if let Some(saved) = &edit.selected {
+                body = body.child(format!("{} · {}", saved.name(), saved.connection().host()));
+                if edit.operation == Operation::Remove {
+                    let message = if self.referenced.contains(saved.connection().id()) {
+                        Msg::Source(
+                            "This workflow uses this connection. Its requests will stop until you choose another connection.",
+                            "Quy trình này dùng kết nối này. Các yêu cầu sẽ dừng cho đến khi bạn chọn kết nối khác.",
+                        )
+                    } else {
+                        Msg::Source(
+                            "Other workflows that use this connection will also lose access.",
+                            "Các quy trình khác dùng kết nối này cũng sẽ mất quyền truy cập.",
+                        )
+                    };
+                    body = body.child(locale.label(message));
+                }
+            }
+            for (msg, input) in [(NAME, edit.name.clone()), (SERVER, edit.server.clone())] {
+                if let Some(input) = input {
+                    body = body.child(div().child(locale.label(msg)).child(input));
+                }
+            }
+            if let Some(secret) = &edit.secret {
+                if edit.operation == Operation::Add {
+                    body = body.child(locale.label(Msg::Source(
+                        "Authentication · Bearer token",
+                        "Xác thực · Bearer token",
+                    )));
+                }
+                body = body.child(div().child(locale.label(SIGN_IN)).child(secret.clone()));
+            }
+            footer = ui::dialog::footer()
+                .child(self.button(
+                    "connection-edit-cancel",
+                    Msg::Cancel,
+                    Button::Secondary,
+                    &edit.cancel,
+                    Self::back,
+                    cx,
+                ))
+                .child(self.button(
+                    "connection-edit-save",
+                    if edit.operation == Operation::Remove {
+                        REMOVE
+                    } else {
+                        Msg::Source("Save", "Lưu")
+                    },
+                    Button::Primary,
+                    &edit.save,
+                    Self::submit,
+                    cx,
+                ));
+        } else {
+            if self.entries.is_empty() {
+                body = body.child(locale.label(Msg::Source(
+                    "No saved connections",
+                    "Chưa có kết nối đã lưu",
+                )));
+            }
+            for (index, row) in self.entries.iter().enumerate() {
+                let mut actions = div().flex().flex_wrap().gap_2();
+                for (slot, operation) in [Operation::Rename, Operation::Replace, Operation::Remove]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let focus = row.buttons[slot].clone();
+                    actions = actions.child(
+                        self.button(
+                            format!("connection-{index}-{slot}"),
+                            operation.label(),
+                            Button::Secondary,
+                            &row.buttons[slot],
+                            move |this, w, cx| {
+                                this.start(operation, Some(index), focus.clone(), w, cx)
+                            },
+                            cx,
+                        )
+                        .aria_label(format!(
+                            "{} · {}",
+                            locale.label(operation.label()),
+                            row.saved.name()
+                        )),
+                    );
+                }
+                body = body.child(
+                    div()
+                        .border_b_1()
+                        .border_color(rgb(theme.button_edge))
+                        .pb_2()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(row.saved.name().to_owned()),
+                        )
+                        .child(row.saved.connection().host().to_string())
+                        .child(actions),
+                );
+            }
+            let add = self.add.clone();
+            footer = ui::dialog::footer()
+                .child(self.button(
+                    "connections-close",
+                    Msg::Source("Close", "Đóng"),
+                    Button::Secondary,
+                    &self.close,
+                    Self::back,
+                    cx,
+                ))
+                .child(self.button(
+                    "connections-add",
+                    ADD,
+                    Button::Primary,
+                    &self.add,
+                    move |this, w, cx| this.start(Operation::Add, None, add.clone(), w, cx),
+                    cx,
+                ));
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x00000072))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .occlude()
+            .child(
+                div()
+                    .id("web-connections")
+                    .role(Role::Dialog)
+                    .aria_label(locale.label(TITLE))
+                    .track_focus(&self.focus)
+                    .w(px(560.))
+                    .max_w_full()
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(theme.button_edge))
+                    .bg(rgb(theme.panel))
+                    .text_color(rgb(theme.ink))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                        match event.keystroke.key.as_str() {
+                            "escape" => {
+                                this.back(w, cx);
+                                cx.stop_propagation();
+                            }
+                            "tab" => {
+                                let controls = this.controls(cx);
+                                let pos = controls.iter().position(|focus| focus.is_focused(w));
+                                let index = match (pos, event.keystroke.modifiers.shift) {
+                                    (Some(i), true) => (i + controls.len() - 1) % controls.len(),
+                                    (Some(i), false) => (i + 1) % controls.len(),
+                                    (None, true) => controls.len() - 1,
+                                    (None, false) => 0,
+                                };
+                                w.focus(&controls[index], cx);
+                                cx.stop_propagation();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(locale.label(TITLE)),
+                    )
+                    .child(body)
+                    .when_some(self.error, |view, message| {
+                        view.child(div().role(Role::Alert).child(locale.label(message)))
+                    })
+                    .child(footer),
+            )
+    }
+}
+
+struct SecretField {
+    value: Zeroizing<String>,
+    focus: FocusHandle,
+    theme: Theme,
+    locale: Locale,
+    replace: bool,
+}
+impl SecretField {
+    fn new(theme: Theme, locale: Locale, cx: &mut Context<Self>) -> Self {
+        Self {
+            value: Zeroizing::new(String::with_capacity(MAX_SECRET_BYTES)),
+            focus: cx.focus_handle().tab_stop(true),
+            theme,
+            locale,
+            replace: false,
+        }
+    }
+    fn take(&mut self) -> Zeroizing<String> {
+        self.replace = false;
+        std::mem::replace(
+            &mut self.value,
+            Zeroizing::new(String::with_capacity(MAX_SECRET_BYTES)),
+        )
+    }
+    fn enter(&mut self, text: &str) {
+        let retained = if self.replace { 0 } else { self.value.len() };
+        if text.chars().any(char::is_control) || text.len() > MAX_SECRET_BYTES - retained {
+            return;
+        }
+        if self.replace {
+            self.value.zeroize();
+        }
+        self.replace = false;
+        self.value.push_str(text);
+    }
+    fn erase(&mut self) {
+        if self.replace {
+            self.value.zeroize();
+        } else if let Some((i, _)) = self.value.char_indices().next_back() {
+            let old = self.take();
+            self.value.push_str(&old[..i]);
+        }
+        self.replace = false;
+    }
+}
+impl Render for SecretField {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let focus = self.focus.clone();
+        let placeholder = self.locale.label(Msg::Source(
+            "Enter sign-in value",
+            "Nhập thông tin đăng nhập",
+        ));
+        div()
+            .id("web-sign-in-value")
+            .role(Role::TextInput)
+            .aria_label(self.locale.label(SIGN_IN))
+            .track_focus(&focus)
+            .cursor_text()
+            .h(px(metrics::FIELD))
+            .px_2()
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(rgb(theme.button_edge))
+            .rounded_md()
+            .focus_visible(move |style| theme.focus_ring(style))
+            .child(if self.value.is_empty() {
+                placeholder
+            } else {
+                "••••••••"
+            })
+            .on_click(move |_, w, cx| w.focus(&focus, cx))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let stroke = &event.keystroke;
+                if stroke.modifiers.control || stroke.modifiers.platform {
+                    match stroke.key.as_str() {
+                        "a" => this.replace = true,
+                        "v" => {
+                            if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                this.enter(&Zeroizing::new(text));
+                            }
+                        }
+                        "c" | "x" => {}
+                        _ => return,
+                    }
+                } else if matches!(stroke.key.as_str(), "backspace" | "delete") {
+                    this.erase();
+                } else if let Some(text) = &stroke.key_char {
+                    this.enter(text);
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
     }
 }
