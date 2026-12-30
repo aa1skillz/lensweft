@@ -112,6 +112,8 @@ pub(super) struct Results {
     rounds: HashMap<Id, Round>,
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
+    /// The table and the key that stopped a comparison.
+    repeated_key: Option<(String, String)>,
     pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
     item: Option<Item>,
@@ -340,6 +342,7 @@ impl Results {
             pin,
             identity,
             until,
+            repeated_key: repeated_key(draft, &report, summary.failed_step()),
             names: names(draft),
             summary,
             rounds: rounds(draft, &report),
@@ -655,6 +658,25 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
         (variable.id.clone(), run_results::excerpt(&name, false))
     });
     named.collect()
+}
+
+/// Only for the step that failed. Its tables are named as on the canvas.
+fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<(String, String)> {
+    let step = step?;
+    let (second, key) = report.first_rows.duplicate_key(step)?;
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft.node(step)?
+    else {
+        return None;
+    };
+    let side = if second { "right" } else { "left" };
+    let Input::Variable(table) = node.bindings().inputs.get(side)? else {
+        return None;
+    };
+    let key: Vec<_> = key.iter().map(|part| run_results::readable(part)).collect();
+    Some((names(draft).remove(table)?, key.join(", ")))
 }
 
 impl Studio {

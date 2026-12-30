@@ -608,6 +608,18 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
     }
 }
 
+/// Why a comparison stopped, with the row to look for.
+pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> String {
+    match locale {
+        Locale::En => format!(
+            "{table} has more than one row with key “{key}”. Correct the file, or open the step and add another match column."
+        ),
+        Locale::Vi => format!(
+            "{table} có nhiều dòng với khóa “{key}”. Hãy sửa tệp, hoặc mở bước này và thêm cột ghép."
+        ),
+    }
+}
+
 /// What to change after a file or table step refused its data.
 pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
@@ -670,8 +682,8 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::DuplicateKey => label(
             locale,
-            "Join found the same key in several rows of one table. A Join that says how it compares needs each key once in its second table; an older one, in both. Remove the duplicates there, or change the step.",
-            "Ghép bảng gặp cùng một khoá ở nhiều dòng của một bảng. Bước có cài đặt cách so sánh cần mỗi khoá một lần ở bảng thứ hai; bước kiểu cũ cần ở cả hai bảng. Hãy bỏ trùng ở đó, hoặc đổi cài đặt của bước.",
+            "The same key is in several rows of one table. Compare tables needs each key once in both tables. Join tables needs it once in its second table; an older Join, in both. Remove the duplicates there, or change the step.",
+            "Một bảng có cùng một khoá ở nhiều dòng. So sánh bảng cần mỗi khoá một lần ở cả hai bảng. Ghép bảng cần một lần ở bảng thứ hai; bước Ghép bảng kiểu cũ cần ở cả hai bảng. Hãy bỏ trùng ở đó, hoặc đổi cài đặt của bước.",
         ),
         Failure::UnsupportedOption("encoding") => label(
             locale,

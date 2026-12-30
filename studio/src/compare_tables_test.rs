@@ -594,3 +594,40 @@ fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppCont
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("table-form").is_none());
 }
+
+#[gpui::test]
+fn compare_tables_run_names_the_table_and_key_that_stopped_it(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    // The next month's file is not as clean as the one in the form.
+    std::fs::write(
+        directory.path().join("ledger.csv"),
+        "invoice,amount_minor\n0001,12000\n0002,24999\n0002,25000\n",
+    )
+    .unwrap();
+    setup(cx);
+    for confirm in ["run-file-confirm-0", "run-file-confirm-1"] {
+        if cx.debug_bounds(confirm).is_some() {
+            click(cx, confirm);
+            comparison_pause(cx);
+        }
+    }
+    click(cx, "runtime-v1-submit");
+    assert_eq!(
+        terminal(&studio, cx),
+        runtime_v1::Terminal::Failed(runtime_v1::Failure::DuplicateKey)
+    );
+    for words in [
+        "Stopped at step: Compare tables",
+        "Ledger has more than one row with key “0002”",
+        "Correct the file, or open the step and add another match column.",
+    ] {
+        assert!(says(cx, words), "{words}");
+    }
+    assert!(!says(cx, "Unpaid has more than one row"));
+    assert!(cx.debug_bounds("run-results-show-step").is_some());
+}
