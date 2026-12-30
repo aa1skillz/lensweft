@@ -181,3 +181,67 @@ fn step_in<'a>(nodes: &'a [Node], target: &Id, number: &mut usize) -> Option<&'a
     }
     None
 }
+
+pub(super) const UNCERTAIN: Msg = Msg::Source(
+    "Studio could not verify the Python run’s outcome. Check any files, network requests or programs it may have affected before deciding whether to run again.",
+    "Studio không thể xác minh kết quả chạy Python. Hãy kiểm tra tệp, yêu cầu mạng hoặc chương trình có thể đã bị tác động trước khi quyết định chạy lại.",
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Failure(PythonFailure),
+    ScriptError,
+}
+
+impl Outcome {
+    pub(super) fn uncertain(self) -> bool {
+        self == Self::Failure(PythonFailure::Uncertain)
+    }
+
+    pub(super) fn detail(
+        self,
+        problem: Option<&lensweft_script::Problem>,
+        locale: Locale,
+    ) -> Option<String> {
+        use lensweft_script::Problem;
+        let label = match self {
+            Self::Failure(PythonFailure::Uncertain) => UNCERTAIN,
+            Self::Failure(failure) => python_choice::selection_problem(failure),
+            Self::ScriptError => match problem? {
+                Problem::TimeLimit => Msg::Source(
+                    "Python reached its time limit before starting.",
+                    "Python đã hết thời gian cho phép trước khi bắt đầu.",
+                ),
+                Problem::NoResults => Msg::Source(
+                    "The code did not give any outputs. Assign a dictionary to output with the declared names.",
+                    "Code chưa tạo đầu ra. Hãy gán một từ điển cho output với các tên đã khai báo.",
+                ),
+                Problem::MissingColumn { .. } | Problem::UnknownColumn { .. } => Msg::Source(
+                    "The Python table’s columns differ from the declared columns. Check the column names in the code and in Properties.",
+                    "Các cột trong bảng Python khác với cột đã khai báo. Hãy kiểm tra tên cột trong code và Thuộc tính.",
+                ),
+                other => return Some(crate::script::words(other, locale)),
+            },
+        };
+        Some(locale.label(label).to_owned())
+    }
+}
+
+pub(super) fn outcome(
+    draft: Option<&Draft>,
+    report: &runtime_v1::RunReport,
+    failure: Option<PythonFailure>,
+) -> Option<Outcome> {
+    if let Some(failure) = failure {
+        return Some(Outcome::Failure(failure));
+    }
+    report.script_problem.as_ref()?;
+    let failed = &report.events.last()?.node;
+    subflow_steps::reached(draft?)
+        .into_iter()
+        .any(|node| {
+            matches!(node, Node::Action { id, action } if id == failed
+                && runtime_v1::needs_python(action.id(), action.version()))
+        })
+        .then_some(Outcome::ScriptError)
+}

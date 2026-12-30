@@ -74,6 +74,7 @@ pub(super) struct Ended {
     pub(super) pin: DraftPin,
     pub(super) identity: RunIdentity,
     pub(super) report: RunReport,
+    pub(super) python: Option<python_run::Outcome>,
     /// The user asked to stop. Results that came all the same are not shown.
     pub(super) stopped: bool,
     pub(super) sent_inputs: Vec<SentInput>,
@@ -102,6 +103,7 @@ pub(super) struct Results {
     identity: RunIdentity,
     pub(super) comparisons: HashMap<usize, super::results_compare::ResultsCompare>,
     report: Arc<RunReport>,
+    python: Option<python_run::Outcome>,
     stopped: bool,
     sent_inputs: Vec<SentInput>,
     took: Duration,
@@ -360,6 +362,7 @@ impl Results {
             pin,
             identity,
             mut report,
+            python,
             stopped,
             sent_inputs,
             took,
@@ -367,6 +370,7 @@ impl Results {
         } = ended;
         // A stopped run gives nothing, not even by its steps. The log stays.
         if stopped
+            || python.is_some_and(python_run::Outcome::uncertain)
             || matches!(
                 report.terminal,
                 Terminal::Stopped | Terminal::WorkflowStopped | Terminal::Cancelled
@@ -384,7 +388,8 @@ impl Results {
         let previous = before.filter(|_| failed).and_then(Self::into_previous);
         let summary = Summary::capture(draft, &report, locale, cx);
         let mut items = Vec::new();
-        let problem = run_results::problem(&report, locale).is_some()
+        let problem = python.is_some()
+            || run_results::problem(&report, locale).is_some()
             || (failed && (report.rejected_node.is_some() || summary.failed_step().is_some()))
             || (previous.is_some() && report.log.entries.is_empty() && report.caught.is_empty());
         items.extend(problem.then_some(Item::Problem));
@@ -465,6 +470,7 @@ impl Results {
             rounds: rounds(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
             report: Arc::new(report),
+            python,
             stopped,
             sent_inputs,
             took,
@@ -534,6 +540,9 @@ impl Results {
     }
 
     pub(super) fn status(&self) -> ExecutionStatus {
+        if self.python.is_some_and(python_run::Outcome::uncertain) {
+            return ExecutionStatus::Uncertain;
+        }
         match self.report.terminal {
             Terminal::Succeeded if self.stopped => ExecutionStatus::Stopped,
             terminal => ExecutionStatus::ended(terminal),
@@ -1284,6 +1293,7 @@ impl Studio {
             pin: old.pin.clone(),
             identity: old.identity,
             report,
+            python: None,
             stopped: false,
             sent_inputs: std::mem::take(&mut old.sent_inputs),
             took: old.took,

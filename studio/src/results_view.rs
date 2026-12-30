@@ -1434,7 +1434,10 @@ impl Studio {
             }
         });
         let script = report.script_problem.as_ref();
-        let script = script.map(|problem| crate::script::words(problem, locale));
+        let script = results
+            .python
+            .and_then(|outcome| outcome.detail(script, locale))
+            .or_else(|| script.map(|problem| crate::script::words(problem, locale)));
         let repeated = results.repeated_key.as_ref();
         let repeated =
             repeated.map(|(table, key)| run_results::repeated_key_words(table, key, locale));

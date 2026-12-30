@@ -100,6 +100,12 @@ struct Part {
     rounds: Vec<(Id, usize)>,
 }
 
+struct Completed {
+    report: RunReport,
+    part: Option<Part>,
+    python_failure: Option<runtime_v1::PythonFailure>,
+}
+
 pub(super) struct Panel {
     pin: DraftPin,
     reach: Reach,
@@ -141,6 +147,7 @@ pub(super) enum ExecutionStatus {
     AwaitingReport,
     Stopping,
     Disconnected,
+    Uncertain,
     Succeeded,
     Rejected,
     BusinessException,
@@ -179,6 +186,7 @@ impl ExecutionStatus {
             Self::AwaitingReport => ("Waiting for final report", "Đang chờ kết quả cuối"),
             Self::Stopping => ("Stopping…", "Đang dừng…"),
             Self::Disconnected => ("No final report received", "Chưa nhận kết quả cuối"),
+            Self::Uncertain => ("Python outcome uncertain", "Kết quả Python chưa xác định"),
             Self::Succeeded => ("Succeeded", "Thành công"),
             Self::Rejected => ("Did not start", "Chưa chạy được"),
             Self::BusinessException => {
@@ -199,6 +207,7 @@ impl ExecutionStatus {
             Self::UnsupportedInputs
             | Self::Stopping
             | Self::Disconnected
+            | Self::Uncertain
             | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.ink,
             Self::Paused => theme.ink,
@@ -212,6 +221,7 @@ impl ExecutionStatus {
             Self::UnsupportedInputs
             | Self::Stopping
             | Self::Disconnected
+            | Self::Uncertain
             | Self::BusinessException => Icon::Warning,
             Self::WorkflowStopped | Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
@@ -266,7 +276,9 @@ impl Panel {
                 Setup
             });
         };
-        Some(if active.disconnected {
+        Some(if active.disconnected && active.python {
+            Uncertain
+        } else if active.disconnected {
             Disconnected
         } else if active.requested_stop {
             Stopping
@@ -328,6 +340,7 @@ struct Active {
     /// When Stop was pressed. "Close without a result" comes in its place.
     stopped_at: Option<Instant>,
     disconnected: bool,
+    python: bool,
     started: Instant,
 }
 
@@ -1174,7 +1187,7 @@ impl Studio {
         let gate = stepping.as_ref().map(stepping::Stepping::gate);
         let mut progress = progress::Progress::new(draft, part.as_ref(), self.locale, c);
         // It waits at once, so there is no short run that would blink.
-        progress.shown = stepping.is_some();
+        progress.shown = stepping.is_some() || python.is_some();
         let pause = pause::Pause::default();
         let waits = pause.watch(
             self.document
@@ -1207,6 +1220,7 @@ impl Studio {
             requested_stop: false,
             stopped_at: None,
             disconnected: false,
+            python: python.is_some(),
             started: c.background_executor().now(),
         });
         // A step needs the flowchart, even when Results filled the window.
@@ -1278,16 +1292,26 @@ impl Studio {
                 (Some((consent, python)), _) => {
                     let ran =
                         runtime_v1::run_with_python(request, host, consent, &*python, &deliver);
-                    (ran.report, None)
+                    Completed {
+                        report: ran.report,
+                        part: None,
+                        python_failure: ran.failure,
+                    }
                 }
                 (None, Reach::UpTo(step)) => {
                     let ran = runtime_v1::run_up_to(request, host, step, &deliver);
                     let (reached, rounds) = (ran.reached, ran.rounds);
-                    (ran.report, Some(Part { reached, rounds }))
+                    Completed {
+                        report: ran.report,
+                        part: Some(Part { reached, rounds }),
+                        python_failure: None,
+                    }
                 }
-                (None, Reach::All | Reach::StepByStep) => {
-                    (runtime_v1::run_with_waits(request, host, &deliver), None)
-                }
+                (None, Reach::All | Reach::StepByStep) => Completed {
+                    report: runtime_v1::run_with_waits(request, host, &deliver),
+                    part: None,
+                    python_failure: None,
+                },
             };
             let _ = terminal.try_send(result);
         };
@@ -1482,7 +1506,7 @@ impl Studio {
         generation: NonZeroU64,
         // And the last stop of which every event is in here or was before.
         (updates, stop): (Vec<StepUpdate>, usize),
-        terminal: (Option<(RunReport, Option<Part>)>, bool),
+        terminal: (Option<Completed>, bool),
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> bool {
@@ -1528,7 +1552,11 @@ impl Studio {
         let took = took.duration_since(active.started);
         changed |= active.progress.tick(took, active.requested_stop);
         changed |= self.step_arrived(active, stop, w, c);
-        if let Some((finished, part)) = completed
+        if let Some(Completed {
+            report: finished,
+            part,
+            python_failure,
+        }) = completed
             && finished.workflow_id == active.workflow
             && finished.revision == active.revision
             && finished.generation == generation.get()
@@ -1543,6 +1571,10 @@ impl Studio {
                         && event.phase == Phase::Completed
                 })
                 .map(|event| event.node.clone());
+            let python = active
+                .python
+                .then(|| python_run::outcome(self.document.editable(), &finished, python_failure))
+                .flatten();
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
@@ -1557,6 +1589,7 @@ impl Studio {
             let ended = results::Ended {
                 identity: active.identity,
                 report: finished,
+                python,
                 stopped: active.requested_stop,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
                 took,
@@ -1570,6 +1603,9 @@ impl Studio {
         if disconnected {
             active.disconnected = true;
             active.entry.lost();
+            if active.python {
+                self.set_notice(python_run::UNCERTAIN, true);
+            }
             active.sent_inputs.clear();
             active.progress.shown = true;
             w.focus(&panel.back, c);
