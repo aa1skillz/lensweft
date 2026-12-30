@@ -77,7 +77,7 @@ fn opened(
 fn a_changed_file_is_kept_and_offers_a_copy_or_a_confirmed_reload(app: &mut TestAppContext) {
     for (locale, viewport) in [
         (Locale::En, size(px(1320.), px(820.))),
-        (Locale::Vi, size(px(640.), px(430.))),
+        (Locale::Vi, size(px(640.), px(390.))),
     ] {
         let (studio, cx, folder, path, theirs) = opened(app, locale, viewport);
         assert!(cx.debug_bounds("disk-conflict").is_none());

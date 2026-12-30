@@ -13,7 +13,7 @@ use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
 #[gpui::test]
-fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppContext) {
+fn right_dock_tabs_stand_in_the_head_of_their_panel(cx: &mut gpui::TestAppContext) {
     use super::{Locale, Msg, data_page, lower_panel::Tab};
 
     cx.update(|app| {
@@ -53,11 +53,15 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
         let results = cx.debug_bounds("lower-results").expect("Results");
         assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
         assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
-        assert!((f32::from(tabs.center().y - column.center().y)).abs() <= 1.);
-        assert!(properties.bottom() <= data.top() && data.bottom() <= results.top());
+        assert!(tabs.left() >= column.left() && tabs.bottom() <= column.top() + px(48.));
+        assert!(properties.right() <= data.left() && data.right() <= results.left());
         for tab in [properties, data, results] {
             assert!(tabs.contains(&tab.center()));
-            assert!((f32::from(tab.center().x - tabs.center().x)).abs() <= 1.);
+            // One shape for all three, first, middle and last.
+            assert_eq!(
+                (tab.top(), tab.size.height),
+                (properties.top(), data.size.height)
+            );
             assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
         }
         assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= tabs.left());
@@ -80,8 +84,12 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
                 );
             }
         });
-        let tip = cx.debug_bounds("right-panel-focus-tip").unwrap();
-        assert!(tip.left() >= tabs.right() && tip.right() <= px(width));
+        // The tab with the keyboard says its name, in it or right below it.
+        let name = cx.debug_bounds("dock-data-title").unwrap();
+        let data = cx.debug_bounds("lower-data").unwrap();
+        assert!(name.right() <= data.right());
+        assert!(data.contains(&name.center()) || name.top() >= data.bottom());
+        assert_eq!(cx.debug_bounds("right-panel-tabs"), Some(tabs));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Data)));
@@ -90,7 +98,7 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
         let nav = cx.debug_bounds("right-panel-tabs").unwrap();
         assert_eq!(nav.center().y, tabs.center().y);
         assert!(canvas.size.width > px(0.) && canvas.right() <= nav.left());
-        assert!(nav.right() <= dock.left());
+        assert!(dock.contains(&nav.center()));
         let camera = cx.debug_bounds("designer-camera-strip").unwrap();
         assert!(
             camera.left() >= canvas.left() && camera.right() <= canvas.right(),
@@ -110,7 +118,9 @@ fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppCo
         cx.simulate_keystrokes("end space");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Results)));
-        assert_eq!(cx.debug_bounds("right-panel-tabs"), Some(nav));
+        // The tabs end at the button of the panel, so each keeps its place.
+        let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
+        assert_eq!((tabs.right(), tabs.top()), (nav.right(), nav.top()));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), None));
@@ -2168,4 +2178,33 @@ fn branch_duplicate_undo_preserves_a_different_live_selection(cx: &mut gpui::Tes
                 .is_focused(w)
         );
     });
+}
+
+/// A press puts the focus where it is needed and draws no ring. The ring comes
+/// with the first key that moves it.
+#[gpui::test]
+fn only_the_keyboard_brings_the_focus_ring(cx: &mut gpui::TestAppContext) {
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let pointer = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.draw(c).clear(c);
+            let (focus, pointer) = studio.read(c).focus_seen.clone();
+            assert_eq!(focus, w.focused(c));
+            pointer
+        })
+    };
+    let place = cx.debug_bounds("toggle-properties").unwrap();
+    cx.simulate_click(place.center(), Default::default());
+    assert!(pointer(cx));
+    cx.simulate_keystrokes("tab");
+    assert!(!pointer(cx));
+    cx.simulate_click(place.center(), Default::default());
+    assert!(pointer(cx));
 }

@@ -1260,7 +1260,7 @@ impl Render for TextInput {
             .when_else(
                 self.inline_slot,
                 |el| el.border_0().px_0().bg(rgb(theme.workspace)),
-                |el| el.focus(move |style| theme.focus_ring(style)),
+                |el| el.focus(move |style| theme.typing(style)),
             )
             .line_height(px(20.))
             .when_else(

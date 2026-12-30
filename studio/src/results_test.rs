@@ -465,7 +465,7 @@ fn results_without_a_final_table_stack_at_the_rendered_content_width(app: &mut T
             assert!(list.right() <= viewer.left());
         }
     };
-    for (column_width, content_width) in [(432, 394), (457, 419), (458, 420)] {
+    for (column_width, content_width) in [(394, 394), (419, 419), (420, 420)] {
         let current = cx.debug_bounds("right-panel-column").unwrap().size.width;
         let from = cx.debug_bounds("right-splitter").unwrap().center();
         let to = point(from.x + current - px(column_width as f32), from.y);
@@ -487,7 +487,7 @@ fn results_without_a_final_table_stack_at_the_rendered_content_width(app: &mut T
     }
     cx.simulate_resize(size(px(1200.), px(800.)));
     settle(cx);
-    check(cx, 458);
+    check(cx, 420);
 }
 
 #[gpui::test]

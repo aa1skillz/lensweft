@@ -1,4 +1,4 @@
-//! Navigation and sheets in the right panel beside the workflow.
+//! The tabs and the sheets of the right panel beside the workflow.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 
@@ -17,42 +17,36 @@ impl Tab {
     }
 }
 
-const NAMES: [Msg; 3] = [Msg::Properties, Tab::Data.name(), Tab::Results.name()];
+pub(super) const NAMES: [Msg; 3] = [Msg::Properties, Tab::Data.name(), Tab::Results.name()];
 pub(super) const COMPACT_RESULTS_WIDTH: f32 = 220.;
 
-#[derive(IntoElement)]
-struct RailHeading {
-    tabs: [FocusHandle; 3],
-    names: [&'static str; 3],
-    title: AnyElement,
-    theme: Theme,
+/// Which tabs in the head of the panel say their name beside the icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TabNames {
+    #[default]
+    All,
+    /// The head has no room for three names, so only the open one says its own.
+    /// The one with the keyboard has its name below it, over the panel: a name
+    /// inside would move the others away from a press that has just begun.
+    Open(Option<usize>),
 }
 
-impl RenderOnce for RailHeading {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        // The close button shares this reserved line. A keyboard label never
-        // needs to cover the canvas or the controls in the sheet.
-        let label = self.tabs.iter().zip(self.names).find_map(|(tab, name)| {
-            (window.last_input_was_keyboard() && tab.is_focused(window)).then_some(name)
-        });
-        div()
-            .flex_1()
-            .min_w_0()
-            .pl_3()
-            .when(label.is_none(), |line| line.child(self.title))
-            .when_some(label, |line, name| {
-                line.child(
-                    div()
-                        .id("right-panel-focus-tip")
-                        .debug_selector(|| "right-panel-focus-tip".into())
-                        .role(Role::Tooltip)
-                        .aria_label(name)
-                        .truncate()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(self.theme.muted))
-                        .child(name),
-                )
-            })
+const TAB: f32 = adaptive::TOGGLE;
+const NAME_IDS: [&str; 3] = ["properties-title", "dock-data-title", "dock-results-title"];
+/// Around a name: the icon, the gap after it, the ends and the outline.
+const TAB_ROOM: f32 = metrics::GLYPH + 4. + 2. * 7. + 2.;
+/// Room for the ring of one tab beside the ground of the next.
+const TAB_GAP: f32 = 3.;
+
+impl TabNames {
+    fn fit(panel: f32, names: [f32; 3], keyed: Option<usize>) -> Self {
+        let tabs = names.iter().map(|name| name + TAB_ROOM).sum::<f32>() + 2. * TAB_GAP;
+        let toggle = adaptive::TOGGLE + metrics::SPACE_4;
+        if tabs + toggle + 2. * adaptive::TOGGLE_INSET <= panel {
+            Self::All
+        } else {
+            Self::Open(keyed)
+        }
     }
 }
 
@@ -280,10 +274,32 @@ impl Studio {
         ]
     }
 
-    pub(super) fn dock_rail(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    /// Settled before a frame is built, where the window is at hand.
+    pub(super) fn fit_dock_tabs(&self, shell: &Shell, window: &Window) {
+        let keyed = window
+            .last_input_was_keyboard()
+            .then(|| {
+                self.dock_stops()
+                    .iter()
+                    .position(|tab| tab.is_focused(window))
+            })
+            .flatten();
+        let panel = shell.layout.panel(Side::Right).size as f32;
+        self.tab_names
+            .set(TabNames::fit(panel, shell.tab_names, keyed));
+    }
+
+    /// Properties, Data and Results: in the head of the open panel, or as
+    /// icons in the corner of the canvas while it is closed.
+    pub(super) fn dock_tabs(
+        &self,
+        opened: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let checking = self.check_open();
-        let open = self.lower_tab().filter(|_| !checking);
+        let open = self.lower_tab().filter(|_| opened && !checking);
         let waits = self.in_memory.is_some() && !self.can_leave_run();
         let mark = self.results.as_ref().filter(|_| self.in_memory.is_none());
         let unread = self.sheet.unread && open != Some(Tab::Results) && mark.is_some();
@@ -298,11 +314,11 @@ impl Studio {
                 format!("{last}: {}", results.heading(locale))
             },
         );
-        let data_hint = format!(
-            "{} · {}",
-            locale.label(super::shell_bar::DATA_HINT),
-            palette::Command::Data.shortcut()
-        );
+        let mut data_hint = locale.label(super::shell_bar::DATA_HINT).to_owned();
+        let keys = palette::Command::Data.shortcut();
+        if !keys.is_empty() {
+            data_hint = format!("{data_hint} · {keys}");
+        }
         let stop_first = locale.label(super::shell_bar::STOP_FIRST);
         let new_results = locale.label(Msg::Source("New results", "Kết quả mới"));
         let results_hint = if unread {
@@ -311,6 +327,22 @@ impl Studio {
             results_hint
         };
         let stops = self.dock_stops();
+        let chosen = match open {
+            None => 0,
+            Some(Tab::Data) => 1,
+            Some(Tab::Results) => 2,
+        };
+        let tagged = match self.tab_names.get() {
+            TabNames::All => None,
+            TabNames::Open(keyed) => keyed,
+        };
+        let says = |index: usize| {
+            opened
+                && match self.tab_names.get() {
+                    TabNames::All => true,
+                    TabNames::Open(_) => chosen == index,
+                }
+        };
         let face = |index: usize,
                     id: &'static str,
                     selected,
@@ -335,22 +367,54 @@ impl Studio {
                 })
                 .tooltip(rail::status_tip(theme, &tip))
                 .relative()
-                .size(px(32.))
+                .h(px(TAB))
+                .min_w(px(TAB))
+                .px(px(7.))
+                .gap(px(4.))
                 .flex_none()
                 .justify_center()
-                .child(glyph(ink))
-                .when(selected, |button| {
-                    button.bg(rgb(theme.selection)).child(
+                // The same slot for each icon, so every tab has one shape.
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .size(px(metrics::GLYPH))
+                        .items_center()
+                        .justify_center()
+                        .child(glyph(ink)),
+                )
+                .when(says(index), |button| {
+                    let heading = NAME_IDS[index];
+                    // The narrowest panel cuts even the one name.
+                    button.flex_shrink(1.).child(
                         div()
-                            .absolute()
-                            .left(px(1.))
-                            .top(px(9.))
-                            .h(px(14.))
-                            .w(px(2.))
-                            .rounded_full()
-                            .bg(rgb(theme.accent)),
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(move || heading.into())
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(!selected, |name| name.text_color(rgb(theme.muted)))
+                            .child(name),
                     )
                 })
+                .when(tagged == Some(index) && !says(index), |button| {
+                    let heading = NAME_IDS[index];
+                    let tag = div()
+                        .debug_selector(move || heading.into())
+                        .absolute()
+                        .top(px(TAB + 6.))
+                        .right_0()
+                        .px(px(9.))
+                        .py(px(6.))
+                        .rounded(px(metrics::CARD_RADIUS))
+                        .shadow(theme.lifted())
+                        .bg(rgb(theme.workspace))
+                        .text_size(px(metrics::CAPTION))
+                        .line_height(px(metrics::CAPTION_LINE))
+                        .whitespace_nowrap()
+                        .child(name);
+                    button.child(gpui::deferred(tag))
+                })
+                .when(selected, |button| button.bg(rgb(theme.selection)))
                 .when(!selected && !waits, |button| {
                     button.hover(move |button| button.bg(rgb(theme.hover)))
                 })
@@ -361,12 +425,18 @@ impl Studio {
         let properties = face(
             0,
             "right-properties-tab",
-            open.is_none() && !checking,
+            opened && open.is_none() && !checking,
             |ink| adjustments(ink).into_any_element(),
             "",
         )
         .when(!waits, |button| {
-            in_memory_run::pressed(button, cx, Self::show_properties_dock)
+            in_memory_run::pressed(button, cx, move |s, w, c| {
+                if opened {
+                    s.show_properties_dock(w, c);
+                } else {
+                    s.toggle_panel(Panel::Properties, w, c);
+                }
+            })
         });
         let data = face(
             1,
@@ -391,8 +461,8 @@ impl Studio {
                     .id("results-mark")
                     .debug_selector(|| "results-mark".into())
                     .absolute()
-                    .right(px(3.))
-                    .top(px(3.))
+                    .left(px(19.))
+                    .top(px(5.))
                     .size(px(6.))
                     .rounded_full()
                     .bg(rgb(theme.accent)),
@@ -403,9 +473,15 @@ impl Studio {
         });
         div()
             .id("right-panel-tabs")
-            .debug_selector(|| "right-panel-tabs".into())
+            .debug_selector(move || {
+                if opened {
+                    "right-panel-tabs".into()
+                } else {
+                    "closed-panel-tabs".into()
+                }
+            })
             .role(Role::TabList)
-            .aria_orientation(gpui::Orientation::Vertical)
+            .aria_orientation(gpui::Orientation::Horizontal)
             .aria_label(locale.label(Msg::Source("Right panel", "Bảng bên phải")))
             .key_context("PanelHeader")
             .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
@@ -417,8 +493,8 @@ impl Studio {
                     return;
                 };
                 let next = match e.keystroke.key.as_str() {
-                    "up" => (index + 2) % 3,
-                    "down" => (index + 1) % 3,
+                    "left" | "up" => (index + 2) % 3,
+                    "right" | "down" => (index + 1) % 3,
                     "home" => 0,
                     "end" => 2,
                     _ => return,
@@ -429,24 +505,17 @@ impl Studio {
                 c.notify();
             }))
             .flex()
-            .flex_col()
-            .flex_none()
+            .min_w(px(3. * TAB + 2. * TAB_GAP))
             .items_center()
-            .gap(px(2.))
-            .py(px(3.))
-            .w(px(crate::workbench::m::RIGHT_NAV_W as f32))
-            .rounded(px(metrics::CARD_RADIUS))
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.workspace))
+            .gap(px(TAB_GAP))
             .child(properties)
             .child(
                 div()
                     .id("lower-tabs")
                     .debug_selector(|| "lower-tabs".into())
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
+                    .min_w(px(2. * TAB + TAB_GAP))
+                    .gap(px(TAB_GAP))
                     .child(data)
                     .child(results),
             )
@@ -476,17 +545,12 @@ impl Studio {
                     .h(px(1.))
                     .bg(rgb(theme.border)),
             )
-            .child(RailHeading {
-                tabs: self.dock_stops().map(Clone::clone),
-                names: NAMES.map(|name| self.locale.label(name)),
-                title: match self.lower_tab() {
-                    None => self.dock_title(Msg::Properties, "properties-title"),
-                    Some(tab @ Tab::Data) => self.dock_title(tab.name(), "dock-data-title"),
-                    Some(tab @ Tab::Results) => self.dock_title(tab.name(), "dock-results-title"),
-                }
-                .into_any_element(),
-                theme,
-            })
+            // The tabs stand at the edge that stays when the panel gets wider,
+            // so another tab does not move away from under the pointer.
+            .justify_end()
+            .gap(px(metrics::SPACE_4))
+            .child(self.dock_heading(NAMES[self.lower_tab().map_or(0, |tab| tab as usize + 1)]))
+            .child(self.dock_tabs(true, theme, cx))
             .pr(px(adaptive::TOGGLE_INSET))
             .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }

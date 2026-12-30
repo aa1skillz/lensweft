@@ -224,7 +224,7 @@ impl Studio {
                     .mr_2()
                     .child(
                         if expand { Icon::Down } else { Icon::Right }
-                            .glyph(theme.accent)
+                            .glyph(theme.ink)
                             .size(px(14.)),
                     )
                     .on_click(cx.listener(move |s, _, w, c| {
@@ -286,7 +286,7 @@ impl Studio {
             .mx_3()
             .px_2()
             .text_size(px(metrics::CAPTION))
-            .child(Icon::Canvas.glyph(theme.accent).size(px(14.)))
+            .child(Icon::Canvas.glyph(theme.ink).size(px(14.)))
             .child(label)
             .on_click(cx.listener(move |s, _, w, c| {
                 s.show_scope_in_designer(&shown, w, c);
@@ -725,7 +725,7 @@ mod tests {
         for (locale, width, height, mode, keyboard) in [
             (Locale::En, 1320., 820., Mode::Docked, true),
             (Locale::Vi, 352., 320., Mode::Docked, false),
-            (Locale::Vi, 480., 320., Mode::Overlay, false),
+            (Locale::Vi, 340., 320., Mode::Overlay, false),
         ] {
             let (studio, cx) =
                 cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));

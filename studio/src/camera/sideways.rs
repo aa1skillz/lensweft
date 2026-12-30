@@ -124,7 +124,7 @@ impl Studio {
         div()
             .absolute()
             .left_0()
-            .right_0()
+            .right(px(self.navigation.edges.get().0))
             .bottom_0()
             .h(px(BAR))
             .when(wide, |bar| {

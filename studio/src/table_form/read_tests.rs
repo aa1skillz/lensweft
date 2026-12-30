@@ -796,7 +796,10 @@ fn the_form_stands_beside_the_step(app: &mut TestAppContext) {
             controls[&format!("node-{}", id.as_str())].bounds.get()
         });
         assert!(card.right() <= form.left(), "{width}: {card:?} {form:?}");
-        assert!(card.left() >= px(0.) && card.top() >= px(0.));
+        assert!(
+            card.left() >= px(0.) && card.top() >= px(0.),
+            "{width}: {card:?} {form:?}"
+        );
         assert!(cx.debug_bounds("saved-read").is_none());
         cx.simulate_keystrokes("escape");
         wait(cx);

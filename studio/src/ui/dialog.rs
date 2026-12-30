@@ -24,7 +24,7 @@ fn action(button: Stateful<Div>) -> Stateful<Div> {
 pub(crate) fn secondary(theme: Theme, button: Stateful<Div>) -> Stateful<Div> {
     action(button)
         .border_1()
-        .border_color(rgb(theme.control_outline))
+        .border_color(rgb(theme.button_edge))
 }
 
 pub(crate) fn primary(theme: Theme, button: Stateful<Div>) -> Stateful<Div> {

@@ -153,7 +153,7 @@ impl Studio {
                 .min_h(px(metrics::BUTTON))
                 .px_3()
                 .py_1()
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .hover(move |s| s.bg(rgb(theme.hover)))
                 .child(div().min_w_0().child(title))
                 .on_click(cx.listener(move |s, _, w, c| {
@@ -200,7 +200,7 @@ impl Studio {
                             .min_h(px(metrics::BUTTON))
                             .px_2()
                             .py_1()
-                            .border_color(rgb(theme.control_outline))
+                            .border_color(rgb(theme.button_edge))
                             .hover(move |d| d.bg(rgb(theme.hover)))
                             .child(caption)
                             .on_click(cx.listener(move |s, _, w, c| {

@@ -109,7 +109,7 @@ impl<'a> Parts<'a> {
         let (hover, pressed) = match solid {
             Some(Button::Primary) => (t.primary_hover(), t.ink),
             Some(Button::Run) => (t.run_hover, t.run_pressed()),
-            _ => (t.hover, t.selection),
+            _ => (t.hover, t.pressed),
         };
         match self.state {
             State::Disabled(reason) | State::Busy(reason) => {
@@ -175,7 +175,7 @@ impl<'a> Parts<'a> {
             .when(kind == Button::Icon, |item| item.w(px(self.height())))
             .when(kind != Button::Icon, |item| item.px(px(self.inset())))
             .when(kind == Button::Secondary, |item| {
-                item.border_color(rgb(t.control_outline))
+                item.border_color(rgb(t.button_edge)).bg(rgb(t.workspace))
             })
             .when(kind == Button::Primary, |item| {
                 item.bg(rgb(t.ink)).text_color(rgb(t.accent_on))
@@ -245,7 +245,7 @@ impl<'a> Parts<'a> {
             .items_center()
             .justify_center()
             .size(px(16.))
-            .rounded(px(4.))
+            .rounded(px(metrics::CHIP_RADIUS))
             .border_1()
             .map(|tick| {
                 if on {
@@ -644,6 +644,18 @@ impl<'a> Parts<'a> {
             )
             .child(format!("{percent}%"))
     }
+}
+
+/// Buttons that belong to the canvas. At rest they are glyphs on its ground;
+/// under the pointer they become one small surface.
+pub(crate) fn quiet_group(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .rounded(px(metrics::CARD_RADIUS))
+        .bg(rgb(theme.canvas))
+        .hover(move |group| group.bg(rgb(theme.workspace)).shadow(theme.lifted()))
 }
 
 /// Compatibility base. Existing screens attach their own names and handlers.

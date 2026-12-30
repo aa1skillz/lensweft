@@ -2964,7 +2964,7 @@ impl Studio {
                                 row.child(
                                     div()
                                         .flex_none()
-                                        .text_color(rgb(theme.accent))
+                                        .text_color(rgb(theme.ink))
                                         .child(locale.label(super::binding_lens::WHERE_USED)),
                                 )
                             })

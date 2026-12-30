@@ -692,7 +692,7 @@ impl Studio {
             .line_height(px(shell.line))
             .rounded(px(metrics::CONTROL_RADIUS))
             .border_1()
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
             .when(zoom, |menu| {
                 menu.rounded(px(metrics::DIALOG_RADIUS))
@@ -859,7 +859,9 @@ impl Studio {
                     })
                     .aria_label(label.clone())
                     .when(active, |d| {
-                        d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
+                        // A row has its check mark. Only a picture needs a ground.
+                        d.when(shape, |d| d.bg(rgb(theme.selection)))
+                            .aria_toggled(Toggled::True)
                     })
                     .when_some(reason, |d, reason| {
                         d.aria_description(reason)
@@ -895,7 +897,7 @@ impl Studio {
                             .when(active, |row| row.child(Icon::Check.glyph(theme.ink)))
                     })
                     .when(!shape && !zoom, |d| {
-                        let ink = if reason.is_none() { theme.accent } else { theme.muted };
+                        let ink = if reason.is_none() { theme.ink } else { theme.muted };
                         let words = div().flex_1().min_w_0();
                         d.child(
                             div()
@@ -978,7 +980,15 @@ impl Studio {
         } else {
             // Keep each trigger's existing side, then clamp the popover to the
             // actual viewport instead of covering/clipping its last choices.
-            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom) {
+            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom)
+                && shell.controls_stand()
+                && self.document.editable().is_some()
+            {
+                (
+                    div().right(gpui::relative(1.)).mr_2().bottom_0(),
+                    gpui::Anchor::BottomRight,
+                )
+            } else if matches!(menu, Menu::Layout | Menu::Zoom) {
                 (
                     div().bottom(px(height + 6.)).right_0(),
                     gpui::Anchor::BottomRight,
@@ -1031,7 +1041,11 @@ impl Studio {
                 .right_2()
                 .when(
                     adaptive::panel_is_closed(&shell.layout, Side::Right),
-                    |tools| tools.right(px(adaptive::TOGGLE + 2. * adaptive::TOGGLE_INSET)),
+                    // Beside the three tabs and the button of the closed panel.
+                    |tools| {
+                        let buttons = 4. * (adaptive::TOGGLE + metrics::SPACE_4);
+                        tools.right(px(buttons + 2. * adaptive::TOGGLE_INSET))
+                    },
                 )
                 .max_w(px((width as f32 * 0.6).max(0.)))
                 .flex()
@@ -1886,7 +1900,7 @@ mod tests {
                 let (_, viewport_height) = large.graph_viewport();
                 assert_eq!(
                     viewport_height,
-                    (large.layout.canvas.h as f32 - large.canvas_bar()).max(0.)
+                    (large.layout.canvas.h as f32 - large.control_edges().1).max(0.)
                 );
             });
             assert!(
