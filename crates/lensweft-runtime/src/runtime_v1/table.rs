@@ -235,7 +235,10 @@ impl<'a> TableOperation<'a> {
 
     /// The first column this step uses that its table does not have. The name
     /// comes from the workflow, never from the table.
-    pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<&str> {
+    pub(super) fn missing_column(
+        &self,
+        values: &HashMap<Id, Value>,
+    ) -> Option<(&str, Option<&Id>)> {
         let table = |source: usize| match values.get(self.sources[source]) {
             Some(Value::Table(table)) => Some(table),
             _ => None,
@@ -244,9 +247,17 @@ impl<'a> TableOperation<'a> {
             table(source).is_some_and(|table| position(table, name).is_err())
         };
         let (left, right): (Vec<&str>, Vec<&str>) = match &self.kind {
-            Kind::Typed(step) => return step.missing_column(table(0)?),
-            Kind::Compare(step) => return step.missing_column([table(0), table(1)]),
-            Kind::TypedJoin(step) => return step.missing_column(table(0), table(1)),
+            Kind::Typed(step) => return step.missing_column(table(0)?).map(|name| (name, None)),
+            Kind::Compare(step) => {
+                return step
+                    .missing_column([table(0), table(1)])
+                    .map(|(name, side)| (name, Some(self.sources[side])));
+            }
+            Kind::TypedJoin(step) => {
+                return step
+                    .missing_column(table(0), table(1))
+                    .map(|name| (name, None));
+            }
             Kind::Filter(rules) | Kind::Validate(rules) => (
                 rules.iter().map(|rule| rule.column.as_str()).collect(),
                 vec![],
@@ -261,7 +272,9 @@ impl<'a> TableOperation<'a> {
             ),
         };
         let missing = left.into_iter().find(|name| absent(0, name));
-        missing.or_else(|| right.into_iter().find(|name| absent(1, name)))
+        missing
+            .or_else(|| right.into_iter().find(|name| absent(1, name)))
+            .map(|name| (name, None))
     }
 
     pub(super) fn evaluate(

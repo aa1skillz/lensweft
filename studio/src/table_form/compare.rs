@@ -1,6 +1,7 @@
 //! Settings for reconciling two tables, using Join's source and pair controls.
 use super::*;
 use crate::ui::parts::Button;
+use lensweft_editor::workflow::column_identity::authoring_provider::SavedColumn;
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareStatus, CompareTables, CompareValue, MAX_COMPARE_VALUES, saved_compare,
 };
@@ -197,6 +198,14 @@ fn default_column(column: &str, table: &str, suffix: &str) -> String {
 
 fn table_name(side: &Side) -> &str {
     file_form::field_anatomy::bare(&side.name)
+}
+
+fn compare_sources(node: &CatalogAction) -> Option<[&Id; 2]> {
+    let source = |key: &str| match node.bindings().inputs.get(key)? {
+        Input::Variable(id) => Some(id),
+        _ => None,
+    };
+    Some([source("left")?, source("right")?])
 }
 
 fn column_name<'a>(pair: &PairRow, sides: &'a [Side; 2], side: usize) -> &'a str {
@@ -816,6 +825,51 @@ impl Join {
 }
 
 impl Studio {
+    /// Missing names in the live schemas, using the same saved-column
+    /// resolution as the form. Recalled names alone cannot confirm a loss.
+    pub(in crate::studio) fn missing_compare_columns(
+        &self,
+        node: &CatalogAction,
+    ) -> Vec<(String, String)> {
+        let Some((saved, sources)) = saved_compare(node).zip(compare_sources(node)) else {
+            return Vec::new();
+        };
+        let Some((draft, attached)) = self.document.editable().zip(
+            self.tabular_metadata
+                .as_ref()
+                .filter(|attached| attached.pin.matches(self)),
+        ) else {
+            return Vec::new();
+        };
+        let known = &attached.attachment;
+        let mut missing = Vec::new();
+        for (table, keys) in sources.into_iter().zip(saved.references()) {
+            if known.told_by_steps(table)
+                || known
+                    .describe_schema(draft.document(), &self.document_session, table)
+                    .is_err()
+            {
+                continue;
+            }
+            let Some(table_name) = predicate_picker::source_caption(draft, table) else {
+                continue;
+            };
+            let (matches, values) = keys.split_at(saved.pairs.len());
+            for group in [matches, values] {
+                let columns: Vec<_> = group.iter().map(|column| (*column).clone()).collect();
+                let resolved = known.find_saved_columns(&columns);
+                for (column, resolution) in columns.iter().zip(resolved) {
+                    if matches!(resolution, SavedColumn::Missing)
+                        && let Some(name) = column.saved_name()
+                    {
+                        missing.push((table_name.clone(), name.to_owned()));
+                    }
+                }
+            }
+        }
+        missing
+    }
+
     pub(in crate::studio) fn open_compare_form(
         &mut self,
         offer: &Rc<Offer>,
@@ -846,21 +900,16 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = saved_compare(node) else {
-            return;
-        };
-        let source = |key: &str| match node.bindings().inputs.get(key)? {
-            Input::Variable(id) => Some(id.clone()),
-            _ => None,
-        };
-        let (Some(left), Some(right), Some(picker), Some(pin)) = (
-            source("left"),
-            source("right"),
+        let (Some(saved), Some(sources), Some(picker), Some(pin)) = (
+            saved_compare(node),
+            compare_sources(node),
             self.picker.as_ref(),
             DraftPin::current(self),
         ) else {
             return;
         };
+        let sources = sources.map(Clone::clone);
+        let left = &sources[0];
         let tables = self.comparison_tables(picker);
         let locale = picker.filter.locale;
         let slot = picker.target.slot.clone();
@@ -874,7 +923,6 @@ impl Studio {
             locale,
             known: lease.map(|lease| (left.clone(), lease)),
         };
-        let sources = [left, right];
         let live = self.visit_two_tables(&sources);
         let (sides, authority, unavailable) = if let Some(live) = live {
             (live.sides, Some(live.authority), [None; 2])

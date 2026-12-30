@@ -2,7 +2,7 @@
 //! no large table stays in memory for them. Only tables come here: the runtime
 //! has no secret values, and a type for them must never be added to this.
 use crate::csv::DataTable;
-use lensweft_editor::Id;
+use lensweft_editor::{Id, Variable, WorkflowDocument};
 
 /// A screen of rows to look through, while the run has used little of its room.
 pub(super) const ROWS: usize = 50;
@@ -82,26 +82,54 @@ impl StepRows {
 /// In execution order. A table that no longer fits is left out, and later
 /// smaller ones can still follow: look for the step and its output.
 #[derive(Default)]
-pub struct FirstRows(Vec<StepRows>, Option<(Id, bool, Vec<String>)>);
+pub struct FirstRows {
+    rows: Vec<StepRows>,
+    duplicate: Option<(Id, bool, Vec<String>)>,
+    missing_column_table: Option<(Variable, bool)>,
+}
 
 impl FirstRows {
+    /// The table of a missing Compare column, with whether its name is shared
+    /// by another data item. For display only, like the row snapshots.
+    pub fn missing_column_table(&self) -> Option<(&Variable, bool)> {
+        self.missing_column_table
+            .as_ref()
+            .map(|(table, shared)| (table, *shared))
+    }
+
+    pub(super) fn set_missing_column_table(&mut self, document: &WorkflowDocument, table: &Id) {
+        let mut variables = std::iter::once(document.variables()).chain(
+            document
+                .subflows()
+                .iter()
+                .map(|subflow| subflow.document.variables()),
+        );
+        self.missing_column_table = variables.find_map(|vars| {
+            let table = vars.iter().find(|var| &var.id == table)?;
+            let shared = vars
+                .iter()
+                .any(|var| var.id != table.id && var.name == table.name);
+            Some((table.clone(), shared))
+        });
+    }
+
     /// A duplicate key for display only, with each cell shortened to 100
     /// characters. True for the second table. Never included in events or logs.
     pub fn duplicate_key(&self, node: &Id) -> Option<(bool, &[String])> {
-        let (step, right, cells) = self.1.as_ref()?;
+        let (step, right, cells) = self.duplicate.as_ref()?;
         (node == step).then_some((*right, cells))
     }
 
     pub(super) fn clear_duplicate(&mut self) {
-        self.1 = None;
+        self.duplicate = None;
     }
 
     pub(super) fn set_duplicate(&mut self, node: &Id, right: bool, key: Vec<String>) {
-        self.1 = Some((node.clone(), right, key));
+        self.duplicate = Some((node.clone(), right, key));
     }
 
     pub fn get(&self, node: &Id, output: &Id) -> Option<&StepRows> {
-        let mut steps = self.0.iter();
+        let mut steps = self.rows.iter();
         steps.find(|step| step.node == *node && step.output == *output)
     }
 
@@ -113,23 +141,23 @@ impl FirstRows {
         ] {
             let step = StepRows::new(node, output, table, most);
             if used + step.bytes <= room {
-                self.0.push(step);
+                self.rows.push(step);
                 return;
             }
         }
     }
 
     fn bytes(&self) -> usize {
-        self.0.iter().map(|step| step.bytes).sum()
+        self.rows.iter().map(|step| step.bytes).sum()
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.rows.len()
     }
 
     pub(super) fn truncate(&mut self, len: usize) {
         self.clear_duplicate();
-        self.0.truncate(len);
+        self.rows.truncate(len);
     }
 }
 

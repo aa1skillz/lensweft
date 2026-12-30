@@ -94,7 +94,7 @@ fn undo(studio: &mut Studio) {
 fn answer(studio: &mut Studio, table: &str, names: &[&str], cx: &mut Context<Studio>) {
     let source = Source::of(studio.document.editable().unwrap(), &id(table));
     let names = names.iter().map(|name| (*name).to_owned()).collect();
-    studio.take_file_columns(id(table), source, names, cx);
+    studio.take_file_columns(id(table), source, Ok(names), cx);
 }
 
 fn given(studio: &Studio, table: &str) -> Vec<String> {

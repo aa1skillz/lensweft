@@ -4,6 +4,7 @@
 //! the workflow changes, and nothing here is saved or written to a log.
 use super::compare_preview::CompareRowsView;
 use super::*;
+use crate::studio::tabular_authoring::given::{long_column, long_column_words};
 use crate::ui::rows::RowsView;
 use gpui::AnyWindowHandle;
 use in_memory_run::files::Files;
@@ -1443,6 +1444,12 @@ impl Studio {
             Ending::Made(made) => {
                 let set = form.kind.config(locale, cx).is_ok();
                 let origins = form.kind.origins();
+                let long_name = match &form.kind {
+                    Kind::Read(_) => {
+                        long_column(made.tables[0][0].columns().map(|column| column.name))
+                    }
+                    _ => None,
+                };
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
                     let rows = RowsView::new(table.clone(), rows, locale, window, cx);
                     match &origins {
@@ -1457,6 +1464,9 @@ impl Studio {
                     }
                     _ => form.kind.shown(made, set, locale, &mut view),
                 };
+                if let Some(column) = long_name {
+                    shown.notes.push(long_column_words(column, locale).into());
+                }
                 if asked_later {
                     shown.notes.push(locale.label(ASKED_LATER).into());
                 }
