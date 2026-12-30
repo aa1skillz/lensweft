@@ -525,8 +525,8 @@ impl CompareForm {
         };
         match error.issue {
             E::Destination => issue(Spot::Result(0), RESULT_GONE),
-            E::Left | E::Right => {
-                let side = usize::from(error.issue == E::Right);
+            E::Left(_) | E::Right(_) => {
+                let side = usize::from(matches!(error.issue, E::Right(_)));
                 join.all_pairs()
                     .enumerate()
                     .find(|(_, pair)| {
@@ -833,7 +833,7 @@ impl Studio {
     }
 
     pub(super) fn unavailable_compare_sources(
-        &self,
+        &mut self,
         sources: &[Id; 2],
         locale: Locale,
     ) -> ([Side; 2], [Option<Msg>; 2]) {
@@ -848,7 +848,7 @@ impl Studio {
         ([left, right], problems)
     }
 
-    fn compare_source_state(&self, id: &Id, locale: Locale) -> (Side, Option<Msg>) {
+    fn compare_source_state(&mut self, id: &Id, locale: Locale) -> (Side, Option<Msg>) {
         let missing = || Side {
             name: locale
                 .label(Msg::Source("Table unavailable", "Bảng không khả dụng"))
@@ -869,14 +869,11 @@ impl Studio {
         if var.ty != Scalar::DataTable {
             return (side, Some(SOURCE_TYPE));
         }
-        if let Some(attached) = &self.tabular_metadata
-            && let Ok(schema) =
-                attached
-                    .attachment
-                    .describe_schema(draft.document(), &self.document_session, id)
-            && let Ok(choices) = schema.typed_column_choices()
+        if let Some(table) = self.columns_of(id, false)
+            && let Some(attached) = self.tabular_metadata.as_mut()
         {
-            side.columns = Column::all(&choices);
+            table.retire(attached);
+            side.columns = table.columns;
         }
         let problem = side.columns.is_empty().then_some(NEED_TABLE);
         (side, problem)
