@@ -1,0 +1,254 @@
+use super::*;
+use crate::csv::Row;
+use lensweft_editor::Scalar;
+
+fn table<const N: usize>(names: [&str; N], rows: &[[&str; N]]) -> DataTable {
+    DataTable {
+        columns: names.map(str::to_owned).into(),
+        kinds: vec![Scalar::Text; N],
+        rows: rows
+            .iter()
+            .enumerate()
+            .map(|(line, row)| Row {
+                line,
+                cells: row.map(str::to_owned).into(),
+            })
+            .collect(),
+    }
+}
+
+fn inspect(a: &DataTable, b: &DataTable) -> Suggestions {
+    suggest(a, b, &AtomicBool::new(false)).unwrap()
+}
+
+#[test]
+fn values_before_names_and_stable_ties() {
+    let a = table(
+        ["Mã đơn", "other", "empty"],
+        &[["x", "x", ""], ["y", "y", ""], ["", "", ""]],
+    );
+    let b = table(["Mã đơn", "order_id"], &[["none", "y"], ["no", "x"]]);
+    let s = inspect(&a, &b);
+    assert_eq!(s.rows_checked, [3, 2]);
+    assert_eq!(s.keys[0].columns, [[0, 1]]);
+    assert_eq!(s.keys[1].columns, [[1, 1]]);
+    assert_eq!(s.keys[0].matched, 2);
+    assert_eq!(s.keys[0].only, [1, 0]);
+    assert!(s.keys.iter().all(|k| k.columns.iter().all(|p| p[0] != 2)));
+    assert_eq!(s, inspect(&a, &b));
+    assert!(suggest(&a, &b, &AtomicBool::new(true)).is_err());
+}
+
+#[test]
+fn duplicate_groups_need_a_second_column() {
+    let a = table(
+        ["a", "b"],
+        &[["x", "1"], ["x", "2"], ["y", "1"], ["", ""], ["", ""]],
+    );
+    let s = inspect(&a, &a);
+    assert_eq!(s.keys[0].columns, [[0, 0], [1, 1]]);
+    assert_eq!(s.keys[0].matched, 3);
+    assert_eq!(s.keys[0].only, [2, 2]);
+    assert_eq!(s.keys[1].duplicates, [1, 1]);
+}
+
+#[test]
+fn reasons_are_independent_and_examples_are_bounded() {
+    let a = table(
+        ["a"],
+        &[
+            ["ĐƠN"],
+            [" a  b "],
+            ["ế"],
+            ["001"],
+            ["9007199254740993.00"],
+            ["31/12/2026"],
+        ],
+    );
+    let b = table(
+        ["b"],
+        &[
+            ["đơn"],
+            ["a b"],
+            ["e\u{302}\u{301}"],
+            ["1"],
+            ["9007199254740993"],
+            ["12/31/2026"],
+        ],
+    );
+    let s = inspect(&a, &b);
+    assert_eq!(s.keys[0].matched, 0);
+    for reason in [
+        Reason::Case,
+        Reason::Spaces,
+        Reason::Unicode,
+        Reason::LeadingZeros,
+        Reason::Number,
+        Reason::Date,
+    ] {
+        let hint = s.hints.iter().find(|h| h.reason == reason).unwrap();
+        assert_eq!(hint.added, if reason == Reason::Number { 2 } else { 1 });
+        assert_eq!(
+            hint.compare.is_none(),
+            matches!(reason, Reason::Unicode | Reason::LeadingZeros)
+        );
+    }
+    let a = table(["id"], &[["A"], ["B"], ["C"], ["D"]]);
+    let b = table(["id"], &[["a"], ["b"], ["c"], ["d"]]);
+    let s = inspect(&a, &b);
+    assert_eq!(s.hints[0].added, 4);
+    assert_eq!(s.hints[0].examples.len(), 3);
+    assert!(inspect(&a, &table(["id"], &[["z"]])).hints.is_empty());
+}
+
+#[test]
+fn large_reordered_tables() {
+    let make = |reverse: bool| DataTable {
+        columns: (0..12).map(|i| format!("c{i}")).collect(),
+        kinds: vec![Scalar::Text; 12],
+        rows: (0..40001)
+            .map(|line| {
+                let n = if reverse { 40000 - line } else { line };
+                Row {
+                    line,
+                    cells: (0..12)
+                        .map(|c| {
+                            if c == 7 {
+                                format!("id-{n}")
+                            } else {
+                                format!("v{c}-{}", n % 100)
+                            }
+                        })
+                        .collect(),
+                }
+            })
+            .collect(),
+    };
+    let a = make(false);
+    let b = make(true);
+    let start = std::time::Instant::now();
+    let s = inspect(&a, &b);
+    let elapsed = start.elapsed();
+    eprintln!("40k x 12 per side: {elapsed:?}");
+    assert_eq!(s.rows_checked, [40000, 40000]);
+    assert_eq!(s.keys[0].columns, [[7, 7]]);
+    assert_eq!(s.keys[0].matched, 39999);
+    assert!(s.keys.len() <= 8);
+    if !cfg!(debug_assertions) {
+        assert!(elapsed.as_millis() < 300);
+    }
+}
+
+#[test]
+fn counts_agree_with_compare_v3() {
+    use super::super::typed_join::compare::Compare;
+    use crate::runtime_v1::StepNotes;
+    use lensweft_editor::{
+        workflow::{
+            column_identity::ColumnRef,
+            typed_join::{CompareRows, CompareStatus, CompareTables, CompareValue, JoinPair},
+        },
+        Id,
+    };
+    let column = |table: &str, serial: usize, name: &str| {
+        ColumnRef::new(
+            Id::new(table).unwrap(),
+            "p".into(),
+            "s".into(),
+            "r".into(),
+            format!("column_p_{serial:016x}:{name}"),
+        )
+        .unwrap()
+    };
+    let a = table(
+        ["key", "v", "date"],
+        &[
+            ["a", "1.00", "31/12/2026"],
+            ["b", "2", "31/12/2026"],
+            ["", "3", "31/12/2026"],
+            ["c", "4", "31/12/2026"],
+        ],
+    );
+    let b = table(
+        ["key", "v", "date"],
+        &[
+            ["b", "2.0", "2026-12-31"],
+            ["a", "1", "2026-12-31"],
+            ["d", "5", "2026-12-31"],
+        ],
+    );
+    let s = inspect(&a, &b);
+    assert!(s
+        .values
+        .iter()
+        .any(|(p, c)| *p == [1, 1] && matches!(c, JoinCompare::Number { .. })));
+    assert!(s
+        .values
+        .iter()
+        .any(|(p, c)| *p == [2, 2] && matches!(c, JoinCompare::Date { .. })));
+    let step = CompareTables {
+        pairs: vec![JoinPair {
+            left: column("a", 1, "key"),
+            right: column("b", 1, "key"),
+            compare: EXACT,
+        }],
+        values: vec![CompareValue {
+            left: column("a", 2, "v"),
+            right: column("b", 2, "v"),
+            compare: EXACT,
+            label: "amount".into(),
+            left_name: "left".into(),
+            right_name: "right".into(),
+        }],
+        rows: CompareRows::All,
+        status: CompareStatus {
+            name: "status".into(),
+            only_left: "A".into(),
+            only_right: "B".into(),
+            same: "same".into(),
+        },
+    };
+    step.check().unwrap();
+    let mut notes = StepNotes::default();
+    Compare::admit(step, &[])
+        .unwrap()
+        .evaluate([&a, &b], &mut notes, &|| Ok(()))
+        .unwrap();
+    let summary = notes.compare.unwrap();
+    assert_eq!(s.keys[0].columns, [[0, 0]]);
+    assert_eq!(s.keys[0].matched, summary.same + summary.different);
+    assert_eq!(s.keys[0].only, [summary.only_left, summary.only_right]);
+}
+
+#[test]
+fn normalization_reports_collisions_and_lost_matches() {
+    let a = table(["key"], &[["A"], ["a"], ["B"], [""]]);
+    let b = table(["key"], &[["A"], ["b"], [""]]);
+    let s = inspect(&a, &b);
+    let hint = &s.hints[0];
+    assert_eq!(hint.reason, Reason::Case);
+    assert_eq!(hint.examples, [[2, 1]]);
+    assert_eq!((hint.added, hint.lost, hint.duplicates), (1, 1, [1, 0]));
+}
+
+#[test]
+fn no_rounding_or_empty_partners() {
+    let a = table(["id"], &[["9007199254740993.00"], [""]]);
+    let b = table(["id"], &[["9007199254740992"], [""]]);
+    let s = inspect(&a, &b);
+    assert!(s.hints.is_empty());
+    assert_eq!(s.keys[0].only, [2, 2]);
+    let empty = table(["id"], &[[""], [""]]);
+    assert!(inspect(&empty, &empty).keys.is_empty());
+    assert!(inspect(&table(["id"], &[]), &a).keys.is_empty());
+}
+
+#[test]
+fn renamed_padded_identifiers_beat_an_unrelated_equal_name() {
+    let a = table(["Mã đơn"], &[["001"], ["002"]]);
+    let b = table(["Mã đơn", "order_id"], &[["abc", "2"], ["def", "1"]]);
+    let s = inspect(&a, &b);
+    assert_eq!(s.keys[0].columns, [[0, 1]]);
+    assert_eq!(s.hints[0].reason, Reason::LeadingZeros);
+    assert_eq!(s.hints[0].added, 2);
+}

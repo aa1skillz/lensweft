@@ -1,5 +1,7 @@
 //! Settings for reconciling two tables, using Join's source and pair controls.
 use super::*;
+#[path = "compare_offer.rs"]
+mod offer;
 use crate::ui::parts::Button;
 use lensweft_editor::workflow::column_identity::authoring_provider::SavedColumn;
 use lensweft_editor::workflow::typed_join::{
@@ -117,6 +119,8 @@ struct ValuePair {
 
 pub(in crate::studio::table_form) struct CompareForm {
     values: Vec<ValuePair>,
+    pub(in crate::studio::table_form) advice: Option<Rc<matching::Advice>>,
+    match_focus: [FocusHandle; 3],
     rows: CompareRows,
     names: [Name; 4],
     names_open: bool,
@@ -361,6 +365,8 @@ impl CompareForm {
             std::array::from_fn(|at| Name::new(&names[at], STATUS_NAMES[at], false, locale, cx));
         Self {
             values: Vec::new(),
+            advice: None,
+            match_focus: std::array::from_fn(|_| new_stop(cx)),
             rows: CompareRows::Different,
             names,
             names_open: false,
@@ -759,35 +765,32 @@ impl Join {
         cx: &App,
     ) -> Vec<Vec<FocusHandle>> {
         let key = |pair: &PairRow| pair.comparison_stops(self.pairs.len() > 1);
-        [
-            self.source_focus.to_vec(),
-            Vec::new(), // Match rows by
-        ]
-        .into_iter()
-        .chain(self.pairs.iter().map(key))
-        .chain([
-            vec![self.add_focus.clone()],
-            self.unaccepted_columns().cloned().into_iter().collect(),
-        ])
-        .chain(
-            compare
-                .values
-                .iter()
-                .map(|one| one.pair.comparison_stops(true)),
-        )
-        .chain([
-            vec![compare.add_value_focus.clone()],
-            compare.show_focus.to_vec(),
-            vec![compare.names_focus.clone()],
-        ])
-        .chain(
-            compare
-                .names_open
-                .then(|| compare.names().map(|field| vec![field.focus(cx)]))
-                .into_iter()
-                .flatten(),
-        )
-        .collect()
+        [self.source_focus.to_vec(), compare.match_stops(self)]
+            .into_iter()
+            .chain(self.pairs.iter().map(key))
+            .chain([
+                vec![self.add_focus.clone()],
+                self.unaccepted_columns().cloned().into_iter().collect(),
+            ])
+            .chain(
+                compare
+                    .values
+                    .iter()
+                    .map(|one| one.pair.comparison_stops(true)),
+            )
+            .chain([
+                vec![compare.add_value_focus.clone()],
+                compare.show_focus.to_vec(),
+                vec![compare.names_focus.clone()],
+            ])
+            .chain(
+                compare
+                    .names_open
+                    .then(|| compare.names().map(|field| vec![field.focus(cx)]))
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect()
     }
 
     fn compare_edited(&self) -> bool {
@@ -1078,11 +1081,7 @@ impl Studio {
         let theme = parts.theme;
         let mut blocks = vec![
             self.join_sources(form, join, parts, cx).into_any_element(),
-            parts
-                .section(
-                    "compare-key-heading",
-                    say("Match rows by", "Ghép hàng theo"),
-                )
+            self.match_heading(join, compare, locale, parts, cx)
                 .into_any_element(),
         ];
         for (at, pair) in join.pairs.iter().enumerate() {
@@ -1338,5 +1337,34 @@ impl Studio {
             }
         }
         blocks
+    }
+}
+
+impl Join {
+    /// When no column names coincide, the user still needs both tables
+    /// before choosing a key. Only stage a probe for that unfinished pair.
+    pub(in crate::studio::table_form) fn compare_probe(&self) -> Option<CompareTables> {
+        let [pair] = self.pairs.as_slice() else {
+            return None;
+        };
+        if pair.columns.iter().all(Option::is_some) || self.authority().is_none() {
+            return None;
+        }
+        let probe = self.probe()?;
+        let mut name = "Status".to_string();
+        while self.sides[0].columns.iter().any(|c| c.caption == name) {
+            name.push('_');
+        }
+        Some(CompareTables {
+            pairs: probe.pairs,
+            values: Vec::new(),
+            rows: CompareRows::Different,
+            status: CompareStatus {
+                name,
+                only_left: "A".into(),
+                only_right: "B".into(),
+                same: "Same".into(),
+            },
+        })
     }
 }

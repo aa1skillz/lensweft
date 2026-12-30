@@ -333,6 +333,7 @@ pub const ON_WINDOW_CLOSE: u32 = 0xffffff;
 pub const PRIMARY: u32 = 0x151719;
 pub const PRIMARY_TEXT: u32 = 0xffffff;
 pub const PRIMARY_HOVER: u32 = 0x323638;
+pub const DIALOG_SCRIM: u32 = 0x00000066;
 
 impl Theme {
     pub fn focus_ring(self, style: StyleRefinement) -> StyleRefinement {

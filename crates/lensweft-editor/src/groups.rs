@@ -29,6 +29,7 @@ pub struct CopiedSteps {
     nodes: Vec<Node>,
     /// What the steps declare or write, as it was.
     variables: Vec<Variable>,
+    pub(crate) new_tables: bool,
     pub(crate) labels: Labels,
     /// The blocks that were taken as a whole.
     pub(crate) blocks: Vec<StepBlock>,
@@ -105,8 +106,9 @@ impl CopiedSteps {
                 variable.scope == Scope::Local
                     && (inner.contains(id)
                         || made.contains(id)
-                            && still.contains(id)
-                            && (variable.ty == Scalar::DataTable || !around.contains(id)))
+                            && ((self.new_tables && variable.ty == Scalar::DataTable)
+                                || still.contains(id)
+                                    && (variable.ty == Scalar::DataTable || !around.contains(id))))
             })
             .collect()
     }
@@ -271,6 +273,7 @@ impl EditorSession {
             callers,
             argument_targets: Arc::new(argument_targets),
             variables: variables.collect(),
+            new_tables: false,
             nodes,
             labels,
             blocks: Vec::new(),

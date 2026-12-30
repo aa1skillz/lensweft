@@ -65,6 +65,8 @@ mod date_parse_properties;
 mod debugger;
 #[path = "disk_conflict.rs"]
 mod disk_conflict;
+#[path = "drop_files.rs"]
+mod drop_files;
 #[path = "empty_workflow.rs"]
 mod empty_workflow;
 #[path = "flow_summary.rs"]
@@ -498,6 +500,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", SearchCommands, Some("Home")),
         KeyBinding::new("ctrl-n", NewWorkflow, Some("Home")),
         KeyBinding::new("ctrl-o", Open, Some("Home")),
+        KeyBinding::new("ctrl-shift-o", drop_files::CompareFiles, Some("Home")),
         KeyBinding::new("tab", Tab, Some("Home")),
         KeyBinding::new("shift-tab", BackTab, Some("Home")),
         KeyBinding::new("down", NextCommand, Some("Home")),
@@ -626,6 +629,10 @@ pub struct Studio {
     home: Option<home::Home>,
     /// The program has just started: there is no workflow to go back to.
     nothing_open: bool,
+    drop_visit: Option<drop_files::Visit>,
+    drop_hint: Option<(bool, Msg)>,
+    drop_chooser: Option<Rc<()>>,
+    compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
     #[cfg(test)]
     lab_run: Option<lab_run::Run>,
@@ -1085,6 +1092,10 @@ impl Studio {
             palette: None,
             home: None,
             nothing_open: false,
+            drop_visit: None,
+            drop_hint: None,
+            drop_chooser: None,
+            compare_files_focus: cx.focus_handle().tab_stop(true),
             settings: None,
             #[cfg(test)]
             lab_run: None,
@@ -1647,6 +1658,8 @@ impl Studio {
         self.looked = None;
         self.given_columns = Default::default();
         self.read_file_choices.clear();
+        self.drop_visit = None;
+        self.drop_chooser = None;
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
@@ -3834,6 +3847,7 @@ impl Studio {
         let lands =
             (!words && matches!(place, GapPlace::Row { .. })).then(steps_place::Lands::default);
         let element = self.reorder_gap(element, &target, lands.clone(), theme, cx);
+        let element = self.file_drop_zone(element, Some(target.slot.clone()), false, cx);
         let description = target.description(self.locale);
         let click_target = target.clone();
         let palette_target = target.clone();
@@ -5257,6 +5271,7 @@ impl Studio {
             .h(px(scroll_height + under))
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            .map(|scroll| self.file_drop_zone(scroll, None, false, cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::step_box_start))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
             .on_scroll(cx.listener(Self::wheel_sideways))
@@ -5334,6 +5349,7 @@ impl Studio {
                 )
             })
             .child(TabPlace::Steps.wrap(scroll))
+            .children(self.drop_message(false))
             .when_some(zoom, |designer, zoom| {
                 let measured = self.navigation.buttons.clone();
                 designer.child(
@@ -5858,7 +5874,19 @@ impl Render for Studio {
         self.settle_window_frame(window);
         self.settle_library(window, cx);
         self.settle_folds(window, cx);
+        if !cx.has_active_drag() {
+            self.drop_hint = None;
+        }
         let screen = self.screen(window, cx);
+        let screen = match self.intake_overlay(cx) {
+            Some(overlay) => div()
+                .relative()
+                .size_full()
+                .child(screen)
+                .child(deferred(overlay))
+                .into_any_element(),
+            None => screen,
+        };
         self.framed(screen, window, cx)
     }
 }
@@ -5926,7 +5954,7 @@ impl Studio {
         }
         if let Some(home) = &self.home {
             self.recheck_height.set(0.);
-            return self.home_view(home, window, cx);
+            return self.with_home_drop(self.home_view(home, window, cx), cx);
         }
         self.reconcile_right_side(window);
         self.reconcile_inline(window, cx);
