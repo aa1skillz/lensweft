@@ -132,9 +132,12 @@ impl Studio {
                 .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                     let key = &event.keystroke;
                     if key.modifiers == gpui::Modifiers::default() && key.key == "escape" {
-                        let closed_find = focus_view.update(cx, |view, cx| view.close_find(w, cx));
-                        if !closed_find {
-                            s.close_results_table(w, cx);
+                        if !event.is_held {
+                            let closed_find =
+                                focus_view.update(cx, |view, cx| view.close_find(w, cx));
+                            if !closed_find {
+                                s.close_results_table(w, cx);
+                            }
                         }
                     } else if key.modifiers.control
                         && !key.modifiers.alt
@@ -431,7 +434,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn full_table_escape_closes_find_before_view_and_restores_real_opener(
+    fn full_table_held_escape_closes_only_find_and_fresh_escape_restores_opener(
         app: &mut gpui::TestAppContext,
     ) {
         use super::*;
@@ -464,13 +467,25 @@ mod tests {
             w.draw(c).clear(c);
         });
         test.update(|w, _| assert!(w.debug_a11y_tree_json().unwrap().contains("1 hàng")));
-        test.simulate_keystrokes("escape");
-        test.run_until_parked();
-        test.update(|w, c| {
-            w.refresh();
-            w.draw(c).clear(c);
-        });
-        assert!(test.debug_bounds("result-full-table").is_some());
+        let keystroke = gpui::Keystroke::parse("escape").unwrap();
+        for is_held in [false, true] {
+            test.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            assert!(
+                test.debug_bounds("result-full-table").is_some(),
+                "one held Escape must leave the table open"
+            );
+            assert!(test.debug_bounds("table-view-next").is_none());
+        }
+        test.simulate_event(gpui::KeyUpEvent { keystroke });
         test.simulate_keystrokes("escape");
         test.run_until_parked();
         test.update(|w, c| {

@@ -125,6 +125,51 @@ fn states_counts_and_explicit_output_indices_with_equal_rows_included_or_omitted
     }
 }
 
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn comparison_facts_are_only_exposed_on_the_results_page(app: &mut gpui::TestAppContext) {
+    use super::super::{
+        Document, DraftPin, Studio,
+        results::{Ended, Page},
+    };
+    use lensweft_runtime::run_control::RunIdentity;
+    use std::{num::NonZeroU64, time::Duration};
+
+    let (draft, report) = fixture("key,value\n1,a", "key,value\n1,b", vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    app.update(crate::ui::init_studio_kit);
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        s.show_ended_run(
+            Ended {
+                pin: DraftPin::current(s).unwrap(),
+                identity: RunIdentity {
+                    run: NonZeroU64::MIN,
+                    attempt: NonZeroU64::MIN,
+                    revision: [0; 32],
+                },
+                report,
+                stopped: false,
+                sent_inputs: Vec::new(),
+                took: Duration::ZERO,
+                until: None,
+            },
+            w,
+            c,
+        );
+        let results = s.results.as_mut().unwrap();
+        assert_eq!(results.page, Page::Results);
+        assert_eq!(results.comparison().unwrap().different, 1);
+        for page in [Page::Steps, Page::Earlier] {
+            results.page = page;
+            assert!(results.comparison().is_none(), "facts exposed on {page:?}");
+        }
+        results.page = Page::Results;
+        assert_eq!(results.comparison().unwrap().different, 1);
+    });
+}
+
 #[test]
 fn all_different_and_empty_outputs() {
     for (a, b, count) in [
@@ -165,10 +210,18 @@ fn later_writer_missing_facts_stale_revision_and_lengths_fall_back() {
 }
 
 #[test]
-fn duplicate_swapped_and_renamed_output_columns_are_refused() {
+fn read_csv_refuses_a_duplicate_input_header_before_comparison() {
     let (draft, report) = fixture("key,key\n1,a", "key,value\n1,b", vec![comparison("all")]);
-    assert!(matches!(report.terminal, Terminal::Failed(_)));
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::File(ReadError::CsvColumnName { column: 2 }))
+    );
+    assert!(report.outputs.is_empty());
     assert!(capture(&draft, &report).is_empty());
+}
+
+#[test]
+fn swapped_and_renamed_output_columns_are_refused() {
     let (draft, mut report) = fixture("key,value\n1,a", "key,value\n1,b", vec![comparison("all")]);
     for header in ["key,second,first,status", "key,renamed,second,status"] {
         report.outputs[0].1 = Value::Table(super::super::result_export::tests::read_table(

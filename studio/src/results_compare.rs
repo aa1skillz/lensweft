@@ -1,7 +1,7 @@
 //! Run-owned comparison facts. Capture once against the final table writer.
 use super::{
     Action, Draft, Node,
-    results::{Item, Results},
+    results::{Item, Page, Results},
 };
 use lensweft_editor::{
     Input,
@@ -200,7 +200,7 @@ pub(super) fn capture(draft: &Draft, report: &RunReport) -> HashMap<usize, Resul
 impl Results {
     /// Facts for the currently displayed full output of this run.
     pub(super) fn comparison(&self) -> Option<&ResultsCompare> {
-        if self.older {
+        if self.older || self.page != Page::Results {
             return None;
         }
         let Item::Output(at) = self.item? else {

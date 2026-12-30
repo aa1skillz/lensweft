@@ -23,7 +23,7 @@ struct Settings {
 enum DraftInput {
     Script(script::DraftInputs),
     Formula(RuleValue),
-    Read(RuleValue),
+    Read(RuleValue, [Option<usize>; 2]),
     Filter(RuleMatch, MatchingRows, Vec<FilterRule>),
     Compare(
         join::compare::DraftInputs,
@@ -50,10 +50,13 @@ impl Settings {
         let input = match &form.kind {
             Kind::Script(script) => DraftInput::Script(script.draft_inputs(cx)),
             Kind::Formula(formula) => DraftInput::Formula(formula.text.value(cx)),
-            Kind::Read(read) => DraftInput::Read(match read.typed_path(cx) {
-                Some(path) => RuleValue::Literal(path),
-                None => read.path.value(cx),
-            }),
+            Kind::Read(read) => DraftInput::Read(
+                match read.typed_path(cx) {
+                    Some(path) => RuleValue::Literal(path),
+                    None => read.path.value(cx),
+                },
+                read.explicit_options(),
+            ),
             Kind::Filter(filter) => DraftInput::Filter(
                 filter.rule_match,
                 filter.rows,
@@ -89,7 +92,6 @@ type PointerPress = std::cell::Cell<Option<(Point<Pixels>, bool)>>;
 pub(super) struct Leaving {
     initial: Option<Settings>,
     results: Vec<RuleValue>,
-    read_options: [Option<usize>; 2],
     pub(super) edited: bool,
     pub(super) pending: Option<Destination>,
     pub(super) blocked_press: bool,
@@ -111,17 +113,8 @@ impl Leaving {
         self.results != results(fields, cx)
     }
 
-    pub(super) fn choose_read_option(&mut self, at: usize, before: usize, now: usize) {
-        let selection = &mut self.read_options[at];
-        let initial = selection.unwrap_or(before);
-        *selection = (now != initial).then_some(initial);
-    }
-
     fn changed(&self, form: &TableForm, cx: &App) -> bool {
-        if form.is_composing(cx)
-            || self.result_changed(&form.result, cx)
-            || self.read_options.iter().any(Option::is_some)
-        {
+        if form.is_composing(cx) || self.result_changed(&form.result, cx) {
             return true;
         }
         let now = Settings::of(form, cx);
