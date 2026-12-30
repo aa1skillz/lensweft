@@ -599,6 +599,14 @@ impl TableReader {
 pub struct TableHeader(TableReader);
 
 impl TableHeader {
+    /// The row number in the sheet when the chosen range specifies one.
+    pub fn range_header_row(&self) -> Option<u32> {
+        match self.0 {
+            TableReader::Sheet { area, .. } => area.and_then(Area::first_row),
+            TableReader::Csv { .. } => None,
+        }
+    }
+
     /// The names in the header of the file that the user has just chosen for
     /// this. Never pass a path from workflow data. The whole file has to be
     /// one that the step could read; its rows are dropped here.

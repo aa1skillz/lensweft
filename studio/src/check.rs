@@ -26,7 +26,7 @@ enum What {
     /// The run would not begin, for this reason.
     Refused(Failure),
     MissingCompareColumn {
-        table: String,
+        file: String,
         column: String,
     },
     /// A run takes the workflow as it would be saved, and it cannot be saved.
@@ -60,7 +60,11 @@ impl Finding {
     fn stops(&self) -> bool {
         !matches!(
             self.what,
-            What::EmptyText | What::EmptyIf | What::EmptyLoop | What::EmptyTry
+            What::EmptyText
+                | What::EmptyIf
+                | What::EmptyLoop
+                | What::EmptyTry
+                | What::MissingCompareColumn { .. }
         )
     }
 
@@ -93,8 +97,13 @@ impl Finding {
                 Locale::Vi => format!("Lượt chạy chưa hỏi được {name}"),
             },
             What::Refused(failure) => refused_title(*failure, locale),
-            What::MissingCompareColumn { table, column } => {
-                run_results::missing_compare_column(table, column, locale)
+            What::MissingCompareColumn { file, column } => {
+                let file = run_results::excerpt(file, false);
+                let column = run_results::excerpt(column, false);
+                match locale {
+                    Locale::En => format!("“{file}” had no column named “{column}” when checked."),
+                    Locale::Vi => format!("Khi kiểm tra, tệp “{file}” không có cột “{column}”."),
+                }
             }
             What::Unsavable(Unsavable::TooDeep) => say(
                 "Too many steps lie inside each other",
@@ -139,9 +148,10 @@ impl Finding {
                 "Lượt chạy hỏi được văn bản, có hay không, số nguyên, ngày và tệp. Hãy lấy giá trị từ một bước đứng trước.",
             ),
             What::Refused(failure) => run_results::refused_advice(*failure, locale),
-            What::MissingCompareColumn { .. } => {
-                Some(locale.label(run_results::FIX_COMPARE_COLUMN).into())
-            }
+            What::MissingCompareColumn { .. } => say(
+                "In Run setup, you can choose a file that has this column.",
+                "Trong Thiết lập lượt chạy, bạn có thể chọn tệp có cột này.",
+            ),
             What::Unsavable(Unsavable::TooDeep) => say(
                 "It can be neither run nor saved like this. Move steps out of the innermost If, loop or Try.",
                 "Quy trình như vậy không chạy và cũng không lưu được. Hãy đưa bớt bước ra khỏi If, vòng lặp hoặc Try nằm trong cùng.",
@@ -531,9 +541,9 @@ impl Studio {
                 else {
                     continue;
                 };
-                for (table, column) in self.missing_compare_columns(node) {
+                for (file, column) in self.missing_compare_columns(node) {
                     let mut finding = refused_step(draft, id, Failure::MissingColumn);
-                    finding.what = What::MissingCompareColumn { table, column };
+                    finding.what = What::MissingCompareColumn { file, column };
                     if !found.contains(&finding) {
                         found.push(finding);
                     }

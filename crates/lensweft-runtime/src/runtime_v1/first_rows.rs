@@ -2,6 +2,7 @@
 //! no large table stays in memory for them. Only tables come here: the runtime
 //! has no secret values, and a type for them must never be added to this.
 use crate::csv::DataTable;
+use lensweft_editor::workflow::typed_table::CellCompare;
 use lensweft_editor::{Id, Variable, WorkflowDocument};
 
 /// A screen of rows to look through, while the run has used little of its room.
@@ -85,31 +86,44 @@ impl StepRows {
 pub struct FirstRows {
     rows: Vec<StepRows>,
     duplicate: Option<(Id, bool, Vec<String>)>,
-    missing_column_table: Option<(Variable, bool)>,
+    compare_column_problem: Option<(Variable, bool, CompareColumnProblem)>,
+}
+
+/// Why Compare tables could not use a column. For display only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompareColumnProblem {
+    Missing,
+    Ambiguous,
+    Format(CellCompare),
 }
 
 impl FirstRows {
-    /// The table of a missing Compare column, with whether its name is shared
-    /// by another data item. For display only, like the row snapshots.
-    pub fn missing_column_table(&self) -> Option<(&Variable, bool)> {
-        self.missing_column_table
+    /// The table of an unusable Compare column, whether its name is shared
+    /// by another data item, and why the comparison could not use it.
+    pub fn compare_column_problem(&self) -> Option<(&Variable, bool, CompareColumnProblem)> {
+        self.compare_column_problem
             .as_ref()
-            .map(|(table, shared)| (table, *shared))
+            .map(|(table, shared, problem)| (table, *shared, *problem))
     }
 
-    pub(super) fn set_missing_column_table(&mut self, document: &WorkflowDocument, table: &Id) {
+    pub(super) fn set_compare_column_problem(
+        &mut self,
+        document: &WorkflowDocument,
+        table: &Id,
+        problem: CompareColumnProblem,
+    ) {
         let mut variables = std::iter::once(document.variables()).chain(
             document
                 .subflows()
                 .iter()
                 .map(|subflow| subflow.document.variables()),
         );
-        self.missing_column_table = variables.find_map(|vars| {
+        self.compare_column_problem = variables.find_map(|vars| {
             let table = vars.iter().find(|var| &var.id == table)?;
             let shared = vars
                 .iter()
                 .any(|var| var.id != table.id && var.name == table.name);
-            Some((table.clone(), shared))
+            Some((table.clone(), shared, problem))
         });
     }
 

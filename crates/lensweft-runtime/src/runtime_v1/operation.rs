@@ -14,7 +14,7 @@ use super::{
     set_scalar::SetScalarV2,
     set_text::SetTextV1,
     structured::{MemoryStructured, StructuredOutput},
-    table::TableOperation,
+    table::{ColumnRefusal, TableOperation},
     text_compare::MemoryTextCompare,
     text_transform::TextTransform,
     web::WebStep,
@@ -516,10 +516,7 @@ impl<'a> Operation<'a> {
         }
     }
 
-    pub(super) fn missing_column(
-        &self,
-        values: &HashMap<Id, Value>,
-    ) -> Option<(&str, Option<&Id>)> {
+    pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<ColumnRefusal<'_>> {
         match self {
             Self::Table(table) => table.missing_column(values),
             _ => None,

@@ -18,7 +18,7 @@ mod set_scalar;
 mod set_text;
 mod stepwise;
 mod structured;
-pub use first_rows::{FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
+pub use first_rows::{CompareColumnProblem, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
 pub use formula::evaluate_formula;
 pub use preview::StepPreview;
 pub use regex_sample::{
@@ -1248,8 +1248,8 @@ struct Trace<'a> {
     failed_step: Option<Id>,
     refused_file: Option<String>,
     refused_column: Option<String>,
-    /// The exact input table when Compare tables could not find a column.
-    refused_column_table: Option<Id>,
+    /// The exact input table and reason when Compare could not use a column.
+    refused_column_table: Option<(Id, CompareColumnProblem)>,
     refused_variable: Option<Id>,
     script_problem: Option<ScriptProblem>,
     caught: &'a mut Vec<Caught>,
@@ -1488,7 +1488,9 @@ fn execute(
                     if *error == Failure::MissingColumn {
                         let missing = operation.missing_column(values);
                         trace.refused_column = missing.map(|(column, _)| column.to_owned());
-                        trace.refused_column_table = missing.and_then(|(_, table)| table.cloned());
+                        trace.refused_column_table = missing.and_then(|(_, table)| {
+                            table.map(|(id, problem)| (id.clone(), problem))
+                        });
                     }
                     if *error == Failure::UnfitCell {
                         let unfit = |key: &&KeyCells| key.unfit > 0;
@@ -2611,8 +2613,10 @@ fn run_inner(
             Ok((Flow::Jump(_), _)) => return Err(Failure::InvalidWorkflow),
             Err(err) => {
                 let table = trace.refused_column_table.as_ref();
-                if let Some(table) = table.filter(|_| err == Failure::MissingColumn) {
-                    trace.first_rows.set_missing_column_table(document, table);
+                if let Some((table, problem)) = table.filter(|_| err == Failure::MissingColumn) {
+                    trace
+                        .first_rows
+                        .set_compare_column_problem(document, table, *problem);
                 }
                 report.refused_file = trace.refused_file;
                 report.refused_column = trace.refused_column;

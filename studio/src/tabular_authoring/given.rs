@@ -32,7 +32,7 @@ use lensweft_runtime::{
 use lensweft_wait::{Deadline, StopSignal};
 
 use super::{AttachedTabularMetadata, DraftPin, Studio};
-use crate::studio::{Locale, Msg, flowchart_node_output, run_results};
+use crate::studio::{Locale, flowchart_node_output, run_results};
 use crate::{model::Draft, studio::Picker};
 
 /// Undo can bring an earlier source back, so its columns stay in the list. The
@@ -135,17 +135,36 @@ enum FileColumnsIssue {
 }
 
 impl FileColumnsIssue {
-    fn words(self, locale: Locale) -> String {
+    fn words(self, row: Option<u32>, locale: Locale) -> String {
         match self {
+            Self::Read(ReadError::InvalidHeader) if row.is_some() => {
+                let header = header_row_words(row, locale);
+                match locale {
+                    Locale::En => format!("Give every column a different name in the {header}."),
+                    Locale::Vi => format!("Đặt tên riêng cho mỗi cột ở {header}."),
+                }
+            }
             Self::Read(error) => run_results::file_message(error, locale),
-            Self::LongName(column) => long_column_words(column, locale),
-            Self::InvalidNames => locale
-                .label(Msg::Source(
-                    "Check the first row and give every column a short name on one line.",
-                    "Kiểm tra dòng đầu và đặt tên ngắn trên một dòng cho mỗi cột.",
-                ))
-                .to_owned(),
+            Self::LongName(column) => long_column_words(column, row, locale),
+            Self::InvalidNames => {
+                let header = header_row_words(row, locale);
+                match locale {
+                    Locale::En => {
+                        format!("Give every column a short name on one line in the {header}.")
+                    }
+                    Locale::Vi => format!("Đặt tên ngắn trên một dòng cho mỗi cột ở {header}."),
+                }
+            }
         }
+    }
+}
+
+fn header_row_words(row: Option<u32>, locale: Locale) -> String {
+    match (row, locale) {
+        (Some(row), Locale::En) => format!("header row (row {row})"),
+        (Some(row), Locale::Vi) => format!("dòng tiêu đề (dòng {row})"),
+        (None, Locale::En) => "header row".into(),
+        (None, Locale::Vi) => "dòng tiêu đề".into(),
     }
 }
 
@@ -158,15 +177,19 @@ pub(in crate::studio) fn long_column<'a>(
         .map(|at| at + 1)
 }
 
-pub(in crate::studio) fn long_column_words(column: usize, locale: Locale) -> String {
+pub(in crate::studio) fn long_column_words(
+    column: usize,
+    row: Option<u32>,
+    locale: Locale,
+) -> String {
     let column = locale.quantity(column);
-    let limit = locale.quantity(MAX_CAPTION_BYTES);
+    let header = header_row_words(row, locale);
     match locale {
-        Locale::En => format!(
-            "The name of column {column} is too long. Shorten it to {limit} bytes or less in the first row."
-        ),
+        Locale::En => {
+            format!("The name of column {column} is too long. Shorten it in the {header}.")
+        }
         Locale::Vi => {
-            format!("Tên cột {column} quá dài. Rút ngắn tên ở dòng đầu xuống tối đa {limit} byte.")
+            format!("Tên cột {column} quá dài. Hãy rút ngắn tên ở {header}.")
         }
     }
 }
@@ -228,6 +251,24 @@ impl GivenColumns {
 }
 
 impl Studio {
+    /// The file behind the live columns, when they came from a successful read.
+    pub(in crate::studio) fn checked_file_name(&self, draft: &Draft, table: &Id) -> Option<String> {
+        let given = &self.given_columns;
+        if !given
+            .all
+            .iter()
+            .any(|entry| &entry.table == table && !entry.by_user && entry.columns.is_ok())
+        {
+            return None;
+        }
+        let source = Source::of(draft, table);
+        given.find(table, &source, false)?;
+        if given.find(table, &source, true).is_some() {
+            return None;
+        }
+        flowchart_node_output::file_name(source.path.as_deref()?).map(str::to_owned)
+    }
+
     /// The columns that count for this table in the present draft.
     fn given_now(&self, table: &Id) -> Option<&[ColumnSpec]> {
         if !self.given_columns.all.iter().any(|g| &g.table == table) {
@@ -306,7 +347,11 @@ impl Studio {
         let path = source.path.as_deref()?;
         let file = flowchart_node_output::file_name(path)?;
         let file = run_results::excerpt(file, false);
-        Some(format!("{file} · {}", issue.words(locale)))
+        let row = source
+            .header
+            .as_ref()
+            .and_then(TableHeader::range_header_row);
+        Some(format!("{file} · {}", issue.words(row, locale)))
     }
 
     fn columns_are_live(&self) -> bool {
