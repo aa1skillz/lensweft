@@ -347,6 +347,8 @@ struct Expected {
     /// same, different, only left, only right
     counts: [usize; 4],
     changed: Vec<u16>,
+    /// Every row of both tables by its place, also the equal ones.
+    pairs: Vec<(Option<usize>, Option<usize>, bool)>,
 }
 
 /// The table that has a key twice, and the second row with it.
@@ -382,12 +384,13 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
         cells.push(state);
         cells.join("¦")
     };
-    for (row, key) in case.rows[0].iter().zip(&known[0]) {
+    for (at, (row, key)) in case.rows[0].iter().zip(&known[0]).enumerate() {
         let partner = key
             .as_ref()
             .and_then(|_| known[1].iter().position(|k| k == key));
         let Some(partner) = partner else {
             out.counts[2] += 1;
+            out.pairs.push((Some(at), None, false));
             out.changed.push(0);
             out.lines
                 .push(line(&row[..n], Some(row), None, "LEFT".into()));
@@ -403,6 +406,7 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
             }
         }
         out.counts[usize::from(mask != 0)] += 1;
+        out.pairs.push((Some(at), Some(partner), mask != 0));
         if mask == 0 {
             if !case.all {
                 continue;
@@ -413,9 +417,10 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
         out.lines
             .push(line(&row[..n], Some(row), Some(other), labels.join(", ")));
     }
-    for (row, key) in case.rows[1].iter().zip(&known[1]) {
+    for (at, (row, key)) in case.rows[1].iter().zip(&known[1]).enumerate() {
         if key.is_none() || !known[0].contains(key) {
             out.counts[3] += 1;
+            out.pairs.push((None, Some(at), false));
             out.changed.push(0);
             out.lines
                 .push(line(&row[..n], None, Some(row), "RIGHT".into()));
@@ -544,6 +549,9 @@ fn check(seed: u64, most_rows: usize) -> Result<Expected, Repeated> {
                 "seed {seed}"
             );
             assert_eq!(info.changed, wanted.changed, "seed {seed}");
+            let places = info.pairs.as_deref().unwrap().iter();
+            let places = places.map(|pair| (pair.left(), pair.right(), pair.differs()));
+            assert!(places.eq(wanted.pairs.iter().copied()), "seed {seed}");
             // Every row of both tables is counted exactly once.
             let pairs = info.same + info.different;
             assert_eq!(pairs + info.only_left, case.rows[0].len(), "seed {seed}");

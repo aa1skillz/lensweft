@@ -68,7 +68,7 @@ pub use registry::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc::SyncSender;
+use std::sync::{mpsc::SyncSender, Arc};
 use std::time::{Duration, Instant};
 pub use stepwise::{Halt, Held, Stepper};
 use structured::{MemoryStructured, StructuredOutput};
@@ -427,9 +427,65 @@ pub struct CompareSummary {
     pub only_left: usize,
     pub only_right: usize,
     pub changed: Vec<u16>,
+    /// Which row of the first table belongs to which one of the second. Every
+    /// row of both is here once, also the equal ones that the step leaves out:
+    /// first the rows of the first table in their order, then those that only
+    /// the second one has. `None` for more than `MOST` of them. Only a run
+    /// holds this: it is never saved and never in events or logs.
+    pub pairs: Option<Arc<[ComparedRows]>>,
     /// One for each compared column with cells that could not be read, in the
     /// order of the pairs, the first table before the second.
     pub unread: Vec<UnreadCells>,
+}
+
+/// Two rows with the same key, or one row without a partner. By their places
+/// in the two tables, from 0, and never with a cell.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ComparedRows {
+    /// The top bit says that a compared value differs.
+    left: u32,
+    right: u32,
+}
+
+impl ComparedRows {
+    /// A comparison of more rows keeps no pairs, and one run keeps no more of
+    /// them for all its steps. So they take 8 MB at most.
+    pub const MOST: usize = 1_000_000;
+    const DIFFERS: u32 = 1 << 31;
+    const ALONE: u32 = Self::DIFFERS - 1;
+
+    fn new(left: Option<usize>, right: Option<usize>, differs: bool) -> Self {
+        let place = |row: Option<usize>| match row {
+            // Never more than `MOST`, far below the sign of an absent row.
+            Some(row) => u32::try_from(row).unwrap_or(Self::ALONE).min(Self::ALONE),
+            None => Self::ALONE,
+        };
+        Self {
+            left: place(left) | if differs { Self::DIFFERS } else { 0 },
+            right: place(right),
+        }
+    }
+
+    pub fn left(self) -> Option<usize> {
+        let left = self.left & !Self::DIFFERS;
+        (left != Self::ALONE).then_some(left as usize)
+    }
+
+    pub fn right(self) -> Option<usize> {
+        (self.right != Self::ALONE).then_some(self.right as usize)
+    }
+
+    /// Never for a row without a partner.
+    pub fn differs(self) -> bool {
+        self.left & Self::DIFFERS != 0
+    }
+}
+
+impl std::fmt::Debug for ComparedRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}/{:?}", self.left(), self.right())?;
+        f.write_str(if self.differs() { " differs" } else { "" })
+    }
 }
 
 /// Compared cells that are not such a number or date. Only cells of rows with
@@ -479,6 +535,22 @@ pub struct StepCells {
 
 impl StepCells {
     fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>, compare: Option<CompareSummary>) {
+        let kept = |summary: &Option<CompareSummary>| {
+            let pairs = summary.as_ref().and_then(|summary| summary.pairs.as_ref());
+            pairs.map_or(0, |pairs| pairs.len())
+        };
+        // The latest comparison is the one to be looked at, so the first one
+        // gives up its pairs first.
+        let mut total = kept(&compare);
+        for step in steps.iter_mut().rev().filter(|step| &step.node != node) {
+            total += kept(&step.compare);
+            if total > ComparedRows::MOST {
+                total -= kept(&step.compare);
+                if let Some(summary) = &mut step.compare {
+                    summary.pairs = None;
+                }
+            }
+        }
         let Some(step) = steps.iter_mut().find(|step| &step.node == node) else {
             steps.push(Self {
                 node: node.clone(),
