@@ -70,6 +70,14 @@ impl Geometry {
         }
     }
 
+    pub(super) fn repin(self, view: &TableView) -> Self {
+        Self::new(view, self.bounds)
+    }
+
+    pub(super) fn pinned(self) -> usize {
+        self.pinned
+    }
+
     fn offset(self) -> Point<Pixels> {
         point(px(self.x), px(self.y))
     }
@@ -391,7 +399,21 @@ impl TableView {
     fn header(&self, col: usize, left: f32, entity: &Entity<Self>, w: &Window) -> Stateful<Div> {
         let theme = self.theme;
         let label = |message| self.locale.label(message);
-        let name = self.source.column_name(col);
+        let raw_name = self.source.column_name(col);
+        let cut = self.source.column_cut(col);
+        let name = if cut {
+            format!("{raw_name}…")
+        } else {
+            raw_name.to_owned()
+        };
+        let accessible_name = if cut {
+            format!(
+                "{name} · {}",
+                label(Msg::Source("shortened preview", "bản xem trước đã rút gọn"))
+            )
+        } else {
+            name.clone()
+        };
         let selected = self
             .selection
             .is_some_and(|s| s.cols().contains(&col) && s.rows().len() == self.source.row_count());
@@ -413,14 +435,17 @@ impl TableView {
             .debug_selector(move || format!("table-view-header-{col}"))
             .role(Role::ColumnHeader)
             .aria_column_index(col + 1)
-            .aria_label(name.to_owned())
+            .aria_label(accessible_name.clone())
             .aria_selected(selected)
             .when(selected, |head| head.bg(rgb(theme.selection)))
             .child(
                 div()
                     .id("select-column")
                     .role(Role::Button)
-                    .aria_label(format!("{} {name}", label(Msg::TableViewSelectColumn)))
+                    .aria_label(format!(
+                        "{} {accessible_name}",
+                        label(Msg::TableViewSelectColumn)
+                    ))
                     .aria_keyshortcuts("Ctrl+Space")
                     .min_w_0()
                     .flex_1()
@@ -446,7 +471,7 @@ impl TableView {
                     .id("sort-column")
                     .debug_selector(move || format!("table-view-sort-{col}"))
                     .role(Role::Button)
-                    .aria_label(format!("{name} · {sort_label}"))
+                    .aria_label(format!("{accessible_name} · {sort_label}"))
                     .aria_keyshortcuts("Alt+S")
                     .tooltip(move |_, cx| {
                         cx.new(|_| TableTip {
@@ -525,7 +550,13 @@ impl TableView {
             .source
             .column_kind(at.col)
             .map_or_else(|| model::numeric(cell), |kind| kind == ColumnKind::Number);
-        let words = cell_words(cell, self.locale);
+        let mut words = cell_words(cell, self.locale);
+        if cut {
+            words.push_str(self.locale.label(Msg::Source(
+                ", shortened preview",
+                ", bản xem trước đã rút gọn",
+            )));
+        }
         grid_mark(left, self.columns.width(at.col), ROW, theme)
             .id(("table-view-cell", at.col))
             .debug_selector(move || format!("table-view-cell-{}-{}", at.row, at.col))
