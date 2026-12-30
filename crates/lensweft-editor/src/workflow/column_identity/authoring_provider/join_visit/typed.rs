@@ -118,7 +118,9 @@ fn incumbent(
         } else {
             matches!(catalog.version, 1 | TYPED_JOIN_VERSION)
         };
-    if !same_sources || !replaceable {
+    // Compare can repair either binding. The new pair is authenticated by
+    // the live visit and lease, and the incumbent is pinned through Apply.
+    if (!compare && !same_sources) || !replaceable {
         return Err(TargetChanged);
     }
     Ok(Some(action.clone()))
