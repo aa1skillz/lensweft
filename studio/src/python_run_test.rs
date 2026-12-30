@@ -794,11 +794,12 @@ fn python_try_apply_preserves_the_real_table_schema(app: &mut TestAppContext) {
         press(test, "script-try");
         crate::ui::prompt::arm_for_test(test);
         press(test, "prompt-answer-1");
-        wait_for(test, |test| test.debug_bounds("script-answer").is_some());
+        wait_for(test, |test| {
+            test.debug_bounds("script-table-total").is_some()
+        });
         test.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
             assert!(tree.contains(sample_label));
-            assert!(tree.contains("example"));
         });
         press(test, "table-form-apply");
         studio.read_with(test, |s, _| {

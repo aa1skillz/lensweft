@@ -1413,6 +1413,10 @@ mod tests {
                     ),
                     lensweft_editor::script::PYTHON_STEP,
                     ("data.join", lensweft_catalog::COMPARE_VERSION),
+                    (
+                        lensweft_catalog::HTTP_REQUEST_ID,
+                        lensweft_catalog::HTTP_GET_VERSION,
+                    ),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
@@ -1432,7 +1436,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 101);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 102);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

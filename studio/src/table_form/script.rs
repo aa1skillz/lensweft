@@ -1848,7 +1848,8 @@ impl Studio {
                 },
             ))
             .when(!script.is_javascript(), |answer| {
-                answer.child(line(say("From sample data", "Từ dữ liệu mẫu")))
+                let sample = say("From sample data", "Từ dữ liệu mẫu");
+                answer.aria_description(sample).child(line(sample))
             })
             .children(old)
             .children(round)

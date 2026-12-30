@@ -235,6 +235,7 @@ fn web_draw(test: &mut VisualTestContext) {
     });
 }
 
+#[track_caller]
 fn web_wait(test: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -692,6 +693,7 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
         crate::ui::init_studio_kit(cx);
         crate::ui::prompt::install(cx);
         bind_keys(cx);
+        crate::input::bind_keys(cx);
     });
     let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
     test.simulate_resize(size(px(1440.), px(900.)));
@@ -713,7 +715,10 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"));
         test.simulate_click(bounds.center(), Modifiers::default());
-        web_draw(test);
+        for _ in 0..3 {
+            web_draw(test);
+            test.update(|w, c| w.simulate_next_frame(c));
+        }
     };
     click(test, "saved-script-edit");
     click(test, "script-try");
@@ -724,14 +729,17 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
         assert!(!tree.contains(WEB_SERVER));
     });
     crate::ui::prompt::arm_for_test(test);
-    test.simulate_keystrokes("tab enter");
+    click(test, "prompt-answer-1");
+    assert!(test.debug_bounds("prompt-card").is_none());
+    studio.read_with(test, |s, _| assert_eq!(s.in_memory_generation, 1));
     web_wait(test, |test| test.debug_bounds("script-answer").is_some());
     assert_eq!(GETS.load(Ordering::Relaxed), 0);
     assert_eq!(python.1.load(Ordering::Relaxed), 1);
 
+    studio.update_in(test, |s, w, c| s.close_picker(w, c));
+    web_draw(test);
     studio.update_in(test, |s, w, c| {
-        s.close_picker(w, c);
-        s.run_as(Reach::UpTo(web_id("python")), None, w, c);
+        s.run_as(Reach::UpTo(web_id("python")), None, w, c)
     });
     web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
     test.update(|w, _| {
