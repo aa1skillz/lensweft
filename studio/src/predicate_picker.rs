@@ -11,7 +11,7 @@ use lensweft_editor::{
             authoring_provider::{
                 MetadataError, NativePredicateOperation, PredicateApplyIssue,
                 PredicateConsumerVisit, PredicateSavedStage, PredicateSchemaLease, PredicateStage,
-                PredicateTargets, StagedPredicate, StagedSavedPredicate,
+                PredicateTargets, StagedPredicate, StagedSavedPredicate, TableMetadata,
             },
             definable_table,
         },
@@ -111,6 +111,15 @@ impl Offered {
         self != Self::Validate
     }
 
+    fn has_readable_column(self, schema: &TableMetadata) -> bool {
+        schema.columns().iter().any(|column| {
+            let spec = column.spec();
+            spec.available
+                && !spec.nullable
+                && (spec.kind == Scalar::Text || (self.is_typed() && spec.kind == Scalar::Integer))
+        })
+    }
+
     /// Whether the search is for this step: its name, its ID or a word that the
     /// catalog knows it by.
     fn found_by(self, query: &str, locale: Locale) -> bool {
@@ -170,6 +179,8 @@ pub(super) struct ColumnsOffer {
     query: String,
     group: Option<Group>,
     locale: Locale,
+    issue: OutputColumnsIssue,
+    selected: Option<Id>,
 }
 
 impl ColumnsOffer {
@@ -188,12 +199,20 @@ impl ColumnsOffer {
             && self.query == other.query
             && self.group == other.group
             && self.locale == other.locale
+            && self.issue == other.issue
+            && self.selected == other.selected
     }
 }
 
-enum MissingOutputColumns<'a> {
-    One(&'a Id),
-    Several,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputColumnsIssue {
+    Undefined,
+    SortKey,
+}
+
+enum OutputColumnsRepair<'a> {
+    One(&'a Id, OutputColumnsIssue),
+    Several { includes_defined: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -441,13 +460,7 @@ impl Studio {
             .attachment
             .describe_schema(draft.document(), &self.document_session, source)
             .ok()?;
-        if !schema.columns().iter().any(|column| {
-            let spec = column.spec();
-            // Such as the count of a Group.
-            let whole = step.is_typed() && spec.kind == Scalar::Integer;
-            let read = spec.kind == Scalar::Text || whole;
-            read && spec.available && !spec.nullable
-        }) {
+        if !step.has_readable_column(schema) {
             return None;
         }
         if !step.is_typed() {
@@ -456,11 +469,11 @@ impl Studio {
         self.table_offer(step, source.clone(), picker, cx)
     }
 
-    fn missing_output_columns<'a>(
+    fn output_columns_repair<'a>(
         &'a self,
         picker: &Picker,
         cx: &App,
-    ) -> Option<MissingOutputColumns<'a>> {
+    ) -> Option<OutputColumnsRepair<'a>> {
         if picker.saved_table.is_some()
             || self.open_file_request.is_some()
             || !self.predicate_search_available(picker, cx)
@@ -473,41 +486,76 @@ impl Studio {
         {
             return None;
         }
+        let for_sort = Offered::Sort.found_by(query, locale);
         let draft = self.document.editable()?;
         let document = draft.document();
         let attached = self
             .tabular_metadata
             .as_ref()
             .filter(|a| a.pin.matches(self));
-        let prior = draft.editor().prior_tables(&picker.target.slot).ok()?;
-        let mut missing = prior.into_iter().filter(|id| {
-            document
-                .variables()
+        if !for_sort
+            && (OFFERED
                 .iter()
-                .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
-                && definable_table(document, id)
-                && attached.is_none_or(|a| {
-                    matches!(
-                        a.attachment
-                            .describe_schema(document, &self.document_session, id),
-                        Err(MetadataError::SchemaUnavailable)
-                    )
-                })
-        });
-        let first = missing.next()?;
-        // The offers area also hosts a table switcher when several sources
-        // have columns. Keep that control tied to actual action offers.
-        if attached.is_some() && self.readable_tables(picker).len() >= 2 {
+                .any(|&step| self.predicate_offer(step, picker, cx).is_some())
+                || (attached.is_some() && self.readable_tables(picker).len() >= 2))
+        {
             return None;
         }
-        Some(if missing.next().is_none() {
-            MissingOutputColumns::One(first)
+        let prior = draft.editor().prior_tables(&picker.target.slot).ok()?;
+        let mut repairs = prior.into_iter().filter_map(|id| {
+            if !document
+                .variables()
+                .iter()
+                .any(|variable| &variable.id == id && variable.scope == Scope::Output)
+                || !definable_table(document, id)
+            {
+                return None;
+            }
+            let schema = attached.map_or(Err(MetadataError::SchemaUnavailable), |a| {
+                a.attachment
+                    .describe_schema(document, &self.document_session, id)
+            });
+            let issue = match schema {
+                Err(MetadataError::SchemaUnavailable) => OutputColumnsIssue::Undefined,
+                Ok(schema) if for_sort && !Offered::Sort.has_readable_column(schema) => {
+                    OutputColumnsIssue::SortKey
+                }
+                _ => return None,
+            };
+            Some((id, issue))
+        });
+        let (first, issue) = repairs.next()?;
+        Some(if let Some((_, second)) = repairs.next() {
+            OutputColumnsRepair::Several {
+                includes_defined: issue == OutputColumnsIssue::SortKey
+                    || second == OutputColumnsIssue::SortKey
+                    || repairs.any(|(_, issue)| issue == OutputColumnsIssue::SortKey),
+            }
         } else {
-            MissingOutputColumns::Several
+            OutputColumnsRepair::One(first, issue)
         })
     }
 
-    fn columns_offer(&self, picker: &Picker, table: &Id, cx: &App) -> Option<ColumnsOffer> {
+    pub(super) fn sort_source_ready(&self, table: &Id) -> bool {
+        self.tabular_metadata
+            .as_ref()
+            .filter(|a| a.pin.matches(self))
+            .zip(self.document.editable())
+            .and_then(|(a, draft)| {
+                a.attachment
+                    .describe_schema(draft.document(), &self.document_session, table)
+                    .ok()
+            })
+            .is_some_and(|schema| Offered::Sort.has_readable_column(schema))
+    }
+
+    fn columns_offer(
+        &self,
+        picker: &Picker,
+        table: &Id,
+        issue: OutputColumnsIssue,
+        cx: &App,
+    ) -> Option<ColumnsOffer> {
         Some(ColumnsOffer {
             pin: DraftPin::current(self)?,
             lease: self
@@ -520,6 +568,8 @@ impl Studio {
             query: picker.value(cx).to_owned(),
             group: picker.filter.group,
             locale: picker.filter.locale,
+            issue,
+            selected: picker.table_choice.clone(),
         })
     }
 
@@ -531,26 +581,55 @@ impl Studio {
     ) -> Option<Stateful<Div>> {
         let locale = picker.filter.locale;
         let mut cache = picker.columns_offer_epoch.borrow_mut();
-        let (words, current) = match self.missing_output_columns(picker, cx) {
-            Some(MissingOutputColumns::One(table)) => {
+        let (words, current, sort_key) = match self.output_columns_repair(picker, cx) {
+            Some(OutputColumnsRepair::One(table, issue)) => {
                 let name = source_caption(self.document.editable()?, table)?;
-                let words = match locale {
-                    Locale::En => format!("No columns defined for “{name}”."),
-                    Locale::Vi => format!("Chưa định nghĩa cột cho “{name}”."),
+                let words = match (issue, locale) {
+                    (OutputColumnsIssue::Undefined, Locale::En) => {
+                        format!("No columns defined for “{name}”.")
+                    }
+                    (OutputColumnsIssue::Undefined, Locale::Vi) => {
+                        format!("Chưa định nghĩa cột cho “{name}”.")
+                    }
+                    (OutputColumnsIssue::SortKey, Locale::En) => {
+                        format!(
+                            "Sort rows needs a Text or Integer column in “{name}” with Allow null off."
+                        )
+                    }
+                    (OutputColumnsIssue::SortKey, Locale::Vi) => {
+                        format!(
+                            "Sắp xếp hàng cần cột Text hoặc Integer trong “{name}” đã tắt Cho phép null."
+                        )
+                    }
                 };
-                (words, self.columns_offer(picker, table, cx))
+                (
+                    words,
+                    self.columns_offer(picker, table, issue, cx),
+                    issue == OutputColumnsIssue::SortKey,
+                )
             }
-            Some(MissingOutputColumns::Several) => {
+            Some(OutputColumnsRepair::Several { includes_defined }) => {
                 let route = locale.label(OUTPUT_COLUMNS_ROUTE);
+                let need = locale.label(if includes_defined {
+                    Msg::Source(
+                        "Several tables need sortable columns.",
+                        "Nhiều bảng cần cột có thể sắp xếp.",
+                    )
+                } else {
+                    Msg::Source(
+                        "Several tables need columns.",
+                        "Nhiều bảng cần định nghĩa cột.",
+                    )
+                });
                 let words = match locale {
                     Locale::En => {
-                        format!("Several tables need columns. Choose a table in Data → {route}.")
+                        format!("{need} Choose a table in Data → {route}.")
                     }
                     Locale::Vi => {
-                        format!("Nhiều bảng cần định nghĩa cột. Chọn bảng trong Dữ liệu → {route}.")
+                        format!("{need} Chọn bảng trong Dữ liệu → {route}.")
                     }
                 };
-                (words, None)
+                (words, None, includes_defined)
             }
             None => {
                 *cache = None;
@@ -596,7 +675,11 @@ impl Studio {
                 .pb_1()
                 .child(crate::ui::dialog::secondary(theme, control))
         });
-        let title = locale.label(Msg::Source("Columns needed", "Cần định nghĩa cột"));
+        let title = locale.label(if sort_key {
+            Msg::Source("Sortable column needed", "Cần cột có thể sắp xếp")
+        } else {
+            Msg::Source("Columns needed", "Cần định nghĩa cột")
+        });
         Some(
             div()
                 .id("picker-columns-repair")
@@ -618,7 +701,9 @@ impl Studio {
                                 .min_w_0()
                                 .text_color(rgb(theme.muted))
                                 .when(action.is_some(), |detail| {
-                                    detail.line_clamp(2).tooltip(commands::tip(theme, &words))
+                                    detail
+                                        .line_clamp(if sort_key { 3 } else { 2 })
+                                        .tooltip(commands::tip(theme, &words))
                                 })
                                 .child(words),
                         ),
@@ -643,17 +728,15 @@ impl Studio {
                 .borrow()
                 .as_ref()
                 .is_none_or(|paint| !Rc::ptr_eq(paint, offer))
-            || !matches!(self.missing_output_columns(picker, cx), Some(MissingOutputColumns::One(id)) if id == &offer.table)
+            || !matches!(self.output_columns_repair(picker, cx), Some(OutputColumnsRepair::One(id, issue)) if id == &offer.table && issue == offer.issue)
             || self
-                .columns_offer(picker, &offer.table, cx)
+                .columns_offer(picker, &offer.table, offer.issue, cx)
                 .is_none_or(|current| !offer.same_paint(&current))
-            || OFFERED
-                .iter()
-                .any(|&step| self.predicate_offer(step, picker, cx).is_some())
         {
             return;
         }
-        self.open_picker_columns(&offer.table, &offer.pin, w, cx);
+        let for_sort = Offered::Sort.found_by(offer.query.trim(), offer.locale);
+        self.open_picker_columns(&offer.table, &offer.pin, for_sort, w, cx);
     }
 
     fn table_offer(
@@ -772,11 +855,7 @@ impl Studio {
                 )
             })
             .collect();
-        if buttons.is_empty() {
-            buttons.extend(self.predicate_columns_needed(picker, theme, cx));
-        } else {
-            picker.columns_offer_epoch.take();
-        }
+        buttons.extend(self.predicate_columns_needed(picker, theme, cx));
         buttons
     }
 

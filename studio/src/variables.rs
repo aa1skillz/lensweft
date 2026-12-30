@@ -310,6 +310,7 @@ struct FormatRecordReview {
 struct PickerColumnsReturn {
     picker: Picker,
     pin: DraftPin,
+    sort_source: Option<Id>,
 }
 
 pub(super) struct Variables {
@@ -611,6 +612,7 @@ impl Studio {
         &mut self,
         table: &Id,
         pin: &DraftPin,
+        for_sort: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -636,6 +638,7 @@ impl Studio {
         form.picker_columns_return = Some(PickerColumnsReturn {
             picker,
             pin: pin.clone(),
+            sort_source: for_sort.then(|| table.clone()),
         });
         let trigger = form.schema_trigger.clone();
         self.open_schema_columns(index, table, &trigger, window, cx);

@@ -619,7 +619,11 @@ fn output_columns_direct_retries_a_schema_with_no_sort_key(app: &mut TestAppCont
     assert_sort(&studio, cx);
     assert_eq!(state(&studio, cx).1, before.1 + 1);
     keys(cx, "ctrl-z");
-    assert_eq!(state(&studio, cx), before);
+    assert_eq!(state(&studio, cx).1, before.1);
+    studio.read_with(cx, |s, _| {
+        let body = s.document.editable().unwrap().document().body();
+        assert_eq!(body, fixture().editor().document().body());
+    });
 }
 
 #[gpui::test]
