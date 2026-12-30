@@ -1185,7 +1185,12 @@ fn match_suggest_keeps_new_sources_when_an_old_preview_returns(app: &mut TestApp
         ["Order\nX\nY\n", "Code\nX\nY\n"],
     );
     wait_for_comparison(cx, "Match by Order = Code");
-    presses::choose(&studio, cx, table_form::Open::Source(0), 1);
+    presses::delay_preview(&studio, cx);
+    presses::press(cx, "compare-all");
+    comparison_pause(cx);
+    // The closest table (Ledger) is first in the selector, second in the form.
+    presses::choose(&studio, cx, table_form::Open::Source(0), 0);
+    assert!(!says(cx, "Match by Order = Code"));
     wait_for_comparison(cx, "Match by Code = Order");
     assert!(!says(cx, "Match by Order = Code"));
     presses::press(cx, "match-use-key");
