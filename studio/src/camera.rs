@@ -3649,7 +3649,7 @@ mod selection_fit_tests {
                 let footer = cx.debug_bounds("designer-camera-strip").unwrap();
                 assert!(!footer.intersects(&pane), "{width}: {bar:?}");
                 assert!(footer.contains(&bar.center()));
-                assert!(bar.right() <= canvas.right() + px(below - footer::EDGE));
+                assert!(bar.right() <= canvas.right() + px(below - 6.));
                 assert!(bar.bottom() <= footer.bottom() && footer.bottom() <= canvas.bottom());
                 assert!(bar.left() >= pane.left(), "{width}: {bar:?} / {pane:?}");
                 let mut order = vec![

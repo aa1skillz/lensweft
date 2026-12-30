@@ -7,9 +7,6 @@ pub(super) const VERTICAL_SPACE: f32 = metrics::SPACE_8;
 /// Between the two groups.
 pub(super) const GAP: f32 = 8.;
 
-/// Between the row and the edge of the canvas.
-pub(super) const EDGE: f32 = 6.;
-
 pub(super) struct Footer {
     pub(super) cell: f32,
     pub(super) percent: f32,
