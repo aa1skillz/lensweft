@@ -3,6 +3,7 @@ use lensweft_connections::{
     Connection, ConnectionId, Host as Server, MemoryStore, Method, SavedConnection, Secret,
     SecretStore,
 };
+use lensweft_editor::script::{Given, Returned, SCRIPT_STEP, ScriptSetting};
 use lensweft_web::{Address, Answer, Limits, WebError, WireAnswer};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
@@ -145,8 +146,6 @@ fn web_fixture(held: bool) -> Draft {
                 "response_text",
             ),
         });
-    }
-    if !held {
         body.push(Node::Action {
             id: web_id("parse_stock"),
             action: Action::catalog(
@@ -159,11 +158,38 @@ fn web_fixture(held: bool) -> Draft {
             )
             .unwrap(),
         });
+        let script = ScriptSetting {
+            code: "return { table: input.rows };".into(),
+            inputs: vec![Given {
+                name: "rows".into(),
+                variable: web_id("response_json"),
+                ty: Scalar::Json,
+            }],
+            results: vec![Returned {
+                name: "table".into(),
+                ty: Scalar::DataTable,
+                columns: vec!["item".into(), "stock".into()],
+            }],
+            seconds: 10,
+        };
+        body.push(Node::Action {
+            id: web_id("stock_as_table"),
+            action: Action::catalog(
+                SCRIPT_STEP.0,
+                SCRIPT_STEP.1,
+                Bindings {
+                    inputs: [("script".into(), Input::Json(script.setting().unwrap()))].into(),
+                    outputs: [("table".into(), web_id("response_table"))].into(),
+                },
+            )
+            .unwrap(),
+        });
     }
     let vars = [
         ("response_path", "Request path", Scalar::Text),
         ("response_text", "Response text", Scalar::Text),
         ("response_json", "Response JSON", Scalar::Json),
+        ("response_table", "Stock table", Scalar::DataTable),
     ]
     .into_iter()
     .map(|(id, name, ty)| Variable {
@@ -323,6 +349,15 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
             assert!(report.outputs.iter().any(
                 |(id, value)| id == &web_id("response_json") && matches!(value, Value::Json(_))
             ));
+            let Some((_, Value::Table(table))) = report
+                .outputs
+                .iter()
+                .find(|(id, _)| id == &web_id("response_table"))
+            else {
+                panic!("Stock table missing");
+            };
+            assert_eq!(table.rows().len(), 1);
+            assert_eq!(table.rows()[0].cells(), ["Paper", "24"]);
             let tree = w.debug_a11y_tree_json().unwrap();
             assert!(!tree.contains(fake_sign_in().as_str()));
             let wire = s.document.editable().unwrap().workflow_bytes();
@@ -401,6 +436,7 @@ fn web_studio_problems_have_both_locales() {
     let problems = [
         P::Refused(WebRefusal::NotConfirmed),
         P::Refused(WebRefusal::NoConnection),
+        P::Refused(WebRefusal::TooManyRequestsEnding),
         P::Address,
         P::Status(429),
         P::NotText,
@@ -418,6 +454,7 @@ fn web_studio_problems_have_both_locales() {
         WebError::UnknownEnd,
         WebError::Packed,
         WebError::Stopped,
+        WebError::TooManyRequestsEnding,
         WebError::System(1),
     ];
     for problem in problems
@@ -429,6 +466,205 @@ fn web_studio_problems_have_both_locales() {
         assert!(!en.is_empty() && !vi.is_empty() && en != vi);
         assert!(!en.contains(fake_sign_in().as_str()) && !vi.contains(fake_sign_in().as_str()));
     }
+}
+
+#[gpui::test]
+fn web_studio_discloses_request_bound_through_a_loop_call(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::json;
+    let flow = json!({
+        "schema_version":1,"workflow_id":"repeated_get","name":"Get a set of records",
+        "revision":0,"resources":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"paths","name":"Paths","type":"List","scope":"local"},
+            {"id":"item","name":"Path","type":"Text","scope":"local"}
+        ],
+        "subflows":[{"id":"read","name":"Read one record","layout":{"positions":{}},
+            "variables":[
+                {"id":"path","name":"Path","type":"Text","scope":"input"},
+                {"id":"text","name":"Text","type":"Text","scope":"local"}
+            ],
+            "body":[{"id":"get","kind":"action","action":"http.request","version":2,
+                "inputs":{
+                    "host":{"kind":"literal","value":{"type":"Text","value":WEB_SERVER}},
+                    "path":{"kind":"variable","id":"path"}
+                },"outputs":{"text":"text"}}]
+        }],
+        "body":[
+            super::loop_split("make_paths", "paths", "/one,/two"),
+            {"id":"repeat","kind":"for_each","items":"paths","item":"item","body":[
+                {"id":"call","kind":"call","version":1,"subflow":"read",
+                    "inputs":{"path":{"kind":"variable","id":"item"}},"outputs":{}}
+            ]}
+        ]
+    });
+    let wire = serde_json::to_vec(&flow).unwrap();
+    let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+        panic!("editable HTTP loop fixture");
+    };
+    let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    studio.update_in(test, |s, w, cx| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, cx);
+        for (locale, phrase) in [
+            (Locale::En, "up to 1,000 requests"),
+            (Locale::Vi, "tối đa 1.000 yêu cầu"),
+        ] {
+            s.locale = locale;
+            let draft = s.document.editable().unwrap();
+            let key = RunKey {
+                workflow_id: draft.document().id().clone(),
+                revision: draft.document().revision(),
+                revision_hash: Sha256::digest(&wire).into(),
+                generation: 1,
+            };
+            let (_, detail) =
+                web_run::WebRun::prepare(s, key, runtime_v1::web_needs(draft.document())).unwrap();
+            assert!(detail.contains("Read one record"));
+            assert!(detail.contains(phrase));
+        }
+    });
+}
+
+#[gpui::test]
+fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
+    use lensweft_editor::script::PYTHON_STEP;
+    use runtime_v1::{PythonDispatch, PythonFailure, PythonHost, PythonInterpreter};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Python(PythonInterpreter, AtomicUsize);
+    impl PythonHost for Python {
+        fn interpreter(&self) -> &PythonInterpreter {
+            &self.0
+        }
+
+        fn execute(
+            &self,
+            _: PythonDispatch<'_>,
+            _: &dyn Fn() -> bool,
+        ) -> Result<lensweft_script::Report, PythonFailure> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            Ok(lensweft_script::Report {
+                outcome: Ok(vec![]),
+                logs: vec![],
+                logs_cut: false,
+            })
+        }
+    }
+
+    fn respond<'a>(
+        _: &Address,
+        auth: Option<(&'a Connection, &'a Secret)>,
+        _: Limits,
+        _: &dyn Fn() -> bool,
+    ) -> Result<WireAnswer<'a>, WebError> {
+        Ok(WireAnswer::new(
+            Answer {
+                status: 200,
+                content_type: None,
+                redirect: None,
+                bytes: WEB_OUTPUT.as_bytes().to_vec(),
+            },
+            auth,
+        ))
+    }
+
+    let python = Arc::new(Python(
+        PythonInterpreter {
+            path: "/example/python.exe".into(),
+            version: [3, 13, 7],
+            file_id: [7; 24],
+        },
+        AtomicUsize::new(0),
+    ));
+    let script = ScriptSetting {
+        code: "output = {}".into(),
+        inputs: vec![],
+        results: vec![],
+        seconds: 10,
+    };
+    let workflow = WorkflowDocument::with_variables(
+        web_id("mixed_run"),
+        0,
+        vec![
+            Node::Action {
+                id: web_id("get"),
+                action: http_action(
+                    WEB_SERVER,
+                    Input::Text(WEB_STATIC_PATH.into()),
+                    false,
+                    "response",
+                ),
+            },
+            Node::Action {
+                id: web_id("python"),
+                action: Action::catalog(
+                    PYTHON_STEP.0,
+                    PYTHON_STEP.1,
+                    Bindings {
+                        inputs: [("script".into(), Input::Json(script.setting().unwrap()))].into(),
+                        ..Bindings::default()
+                    },
+                )
+                .unwrap(),
+            },
+        ],
+        vec![Variable {
+            id: web_id("response"),
+            name: "Response".into(),
+            scope: Scope::Output,
+            ty: Scalar::Text,
+        }],
+    )
+    .unwrap();
+    let draft = Draft::new(WorkflowDraft::new(
+        "Read and process",
+        EditorSession::new(workflow),
+    ));
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        crate::ui::prompt::install(cx);
+        bind_keys(cx);
+    });
+    let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    test.simulate_resize(size(px(1440.), px(900.)));
+    test.simulate_accessibility_activation();
+    studio.update_in(test, |s, w, cx| {
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, cx);
+        s.fake_web = Some(web_run::FakeWeb {
+            send: respond,
+            ..web_host()
+        });
+        s.fake_python = Some(python.clone());
+        s.python_choice.selected = Some(python.0.clone());
+        w.activate_window();
+        w.focus(&s.focus, cx);
+    });
+    web_draw(test);
+    test.simulate_keystrokes("ctrl-f5");
+    web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
+    test.update(|w, _| {
+        let tree = w.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Allow Python and web requests?"));
+        assert!(tree.contains(WEB_SERVER));
+        assert!(tree.contains("python.exe"));
+    });
+    assert_eq!(python.1.load(Ordering::Relaxed), 0);
+    test.simulate_keystrokes("tab enter");
+    web_wait(test, |test| {
+        test.debug_bounds("run-results-status").is_some()
+    });
+    assert_eq!(python.1.load(Ordering::Relaxed), 1);
+    studio.read_with(test, |s, _| {
+        let report = s.last_report().unwrap();
+        assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+        assert!(
+            report
+                .outputs
+                .iter()
+                .any(|(id, value)| id.as_str() == "response"
+                    && matches!(value, Value::Text(text) if text == WEB_OUTPUT))
+        );
+    });
 }
 
 #[cfg(target_os = "linux")]

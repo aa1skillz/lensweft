@@ -128,35 +128,69 @@ impl WebRun {
     }
 }
 
-fn step_in<'a>(body: &'a [Node], id: &Id, number: &mut usize) -> Option<&'a Node> {
+#[derive(Clone, Copy)]
+struct Repeat {
+    each: bool,
+    retry: bool,
+    max: usize,
+}
+
+fn step_in<'a>(
+    body: &'a [Node],
+    id: &Id,
+    number: &mut usize,
+    repeat: Repeat,
+) -> Option<(&'a Node, Repeat)> {
     for node in body {
         *number += 1;
         if node.id() == id {
-            return Some(node);
+            return Some((node, repeat));
         }
-        if let Some(found) = node.arms().find_map(|(_, arm)| step_in(arm, id, number)) {
+        if let Some(found) = node.arms().find_map(|(branch, arm)| {
+            let attempts = match node {
+                Node::ForEach { .. } => runtime_v1::MAX_LOOP_ITEMS,
+                Node::Try { retry, .. } if branch == Branch::Try => usize::from(retry.attempts()),
+                _ => 1,
+            };
+            let repeat = Repeat {
+                each: repeat.each || matches!(node, Node::ForEach { .. }),
+                retry: repeat.retry || (matches!(node, Node::Try { .. }) && attempts > 1),
+                max: repeat
+                    .max
+                    .saturating_mul(attempts)
+                    .min(runtime_v1::MAX_EXECUTED_STEPS),
+            };
+            step_in(arm, id, number, repeat)
+        }) {
             return Some(found);
         }
     }
     None
 }
 
-fn step(draft: &Draft, need: &WebNeed, locale: Locale) -> String {
+fn single_line_name(name: &str) -> String {
+    run_results::readable(name).replace('\n', "[U+000A]")
+}
+
+fn step(draft: &Draft, need: &WebNeed, locale: Locale) -> (String, Repeat) {
     let mut body = draft.document().body();
     let mut places = Vec::new();
+    let mut repeat = Repeat {
+        each: false,
+        retry: false,
+        max: 1,
+    };
     for id in need.calls.iter().chain([&need.node]) {
         let mut number = 0;
-        let Some(node) = step_in(body, id, &mut number) else {
+        let Some((node, found_repeat)) = step_in(body, id, &mut number, repeat) else {
             places.push(id.as_str().to_owned());
             break;
         };
+        repeat = found_repeat;
         if let Node::Call { subflow, .. } = node
             && let Some(subflow) = draft.document().subflow(subflow)
         {
-            places.push(format!(
-                "{number}. {}",
-                run_results::readable(&subflow.name)
-            ));
+            places.push(format!("{number}. {}", single_line_name(&subflow.name)));
             body = subflow.document.body();
         } else {
             let title = if need.calls.is_empty() {
@@ -164,10 +198,10 @@ fn step(draft: &Draft, need: &WebNeed, locale: Locale) -> String {
             } else {
                 locale.label(REQUEST)
             };
-            places.push(format!("{number}. {}", run_results::readable(title)));
+            places.push(format!("{number}. {}", single_line_name(title)));
         }
     }
-    places.join(" / ")
+    (places.join(" / "), repeat)
 }
 
 fn details<'a>(
@@ -177,15 +211,17 @@ fn details<'a>(
     mut connection_name: impl FnMut(&WebNeed) -> Result<&'a str, WebRefusal>,
 ) -> Result<String, WebProblem> {
     use std::fmt::Write as _;
-    let mut detail = locale.label(Msg::Source(
-        "Allow these GET requests for this run only. Steps in loops may send their request more than once.",
-        "Cho phép các yêu cầu GET dưới đây chỉ trong lượt chạy này. Bước trong vòng lặp có thể gửi nhiều lần.",
-    )).to_owned();
+    let mut detail = locale
+        .label(Msg::Source(
+            "Allow these GET requests for this run only.",
+            "Cho phép các yêu cầu GET dưới đây chỉ trong lượt chạy này.",
+        ))
+        .to_owned();
     let connection = locale.label(Msg::Source("Connection", "Kết nối"));
     for need in needs {
-        let step = step(draft, need, locale);
+        let (step, repeat) = step(draft, need, locale);
         let server = &need.server;
-        let name = run_results::readable(connection_name(need).map_err(WebProblem::Refused)?);
+        let name = single_line_name(connection_name(need).map_err(WebProblem::Refused)?);
         let target = match &need.path {
             Some(path) => lensweft_runtime::runtime_v1::web_address(server, path)
                 .ok_or(WebProblem::Address)?
@@ -204,6 +240,26 @@ fn details<'a>(
             let _ = write!(detail, "\n{target}");
         }
         let _ = write!(detail, "\n{connection} · {name}");
+        if repeat.each {
+            let max = locale.quantity(repeat.max);
+            let _ = match locale {
+                Locale::En => write!(
+                    detail,
+                    "\nRepeats for each item, up to {max} requests in this run."
+                ),
+                Locale::Vi => write!(
+                    detail,
+                    "\nLặp lại cho từng mục, tối đa {max} yêu cầu trong lượt chạy này."
+                ),
+            };
+        }
+        if repeat.retry {
+            detail.push('\n');
+            detail.push_str(locale.label(Msg::Source(
+                "A retry may send this request again.",
+                "Khi thử lại, bước này có thể gửi lại yêu cầu.",
+            )));
+        }
     }
     Ok(detail)
 }
