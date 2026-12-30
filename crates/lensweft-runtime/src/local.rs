@@ -35,7 +35,7 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::{
     acquire, acquire_folder, acquire_in, folder_path, open_content, ordinary, presence, read,
-    verify, verify_folder,
+    verify, verify_folder, verify_rememberable,
 };
 #[cfg(not(any(target_os = "linux", windows)))]
 mod other;
