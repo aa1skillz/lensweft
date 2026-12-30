@@ -1,6 +1,6 @@
 //! Leaving a docked form keeps its draft until the user has decided what to do.
 use super::*;
-use lensweft_editor::workflow::typed_table::RuleValue;
+use lensweft_editor::workflow::{typed_join::JoinCompare, typed_table::RuleValue};
 
 #[derive(Clone, Eq, PartialEq)]
 pub(super) enum Destination {
@@ -12,49 +12,68 @@ pub(super) enum Destination {
 /// inspection state. Invalid settings still need protection after user input.
 #[derive(PartialEq)]
 struct Settings {
-    config: Config,
+    input: DraftInput,
     sources: Vec<Id>,
 }
 
+#[derive(PartialEq)]
+enum DraftInput {
+    Script(script::DraftInputs),
+    Formula(RuleValue),
+    Read(RuleValue),
+    Compare(
+        join::compare::DraftInputs,
+        Vec<([Option<ColumnRef>; 2], JoinCompare)>,
+    ),
+    Other(Option<Config>),
+}
+
 impl Settings {
-    fn of(form: &TableForm, cx: &App) -> Option<Self> {
+    fn of(form: &TableForm, cx: &App) -> Self {
         let sources = if let Some(join) = form.join() {
             join.sources().into_iter().cloned().collect()
         } else {
             form.place.known.iter().map(|(id, _)| id.clone()).collect()
         };
-        Some(Self {
-            config: form.kind.config(form.place.locale, cx).ok()?,
-            sources,
-        })
+        let input = match &form.kind {
+            Kind::Script(script) => DraftInput::Script(script.draft_inputs(cx)),
+            Kind::Formula(formula) => DraftInput::Formula(formula.text.value(cx)),
+            Kind::Read(read) => DraftInput::Read(match read.typed_path(cx) {
+                Some(path) => RuleValue::Literal(path),
+                None => read.path.value(cx),
+            }),
+            Kind::Join(join) if join.comparison.is_some() => {
+                let compare = join.comparison.as_ref().expect("the form compares tables");
+                let keys = join
+                    .pairs
+                    .iter()
+                    .map(|pair| (pair.columns.clone(), pair.compare))
+                    .collect();
+                DraftInput::Compare(compare.draft_inputs(cx), keys)
+            }
+            kind => DraftInput::Other(kind.config(form.place.locale, cx).ok()),
+        };
+        Self { input, sources }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Leaving {
     initial: Option<Settings>,
-    saved: bool,
     results: Vec<RuleValue>,
-    script_results: Vec<ScriptResult>,
-    script_kind_changed: bool,
+    read_options: [Option<(usize, usize)>; 2],
     pub(super) edited: bool,
     pub(super) pending: Option<Destination>,
     pub(super) blocked_press: bool,
     pub(super) discard: Option<FocusHandle>,
     previous: Option<FocusHandle>,
-}
-
-struct ScriptResult {
-    field: Open,
-    before: Option<Id>,
-    current: Option<Id>,
+    pub(super) pointer: Rc<std::cell::Cell<Option<(Point<Pixels>, bool)>>>,
 }
 
 impl Leaving {
-    pub(super) fn start(form: &TableForm, saved: bool, cx: &App) -> Self {
+    pub(super) fn start(form: &TableForm, cx: &App) -> Self {
         Self {
-            initial: Settings::of(form, cx),
-            saved,
+            initial: Some(Settings::of(form, cx)),
             results: results(&form.result, cx),
             ..Self::default()
         }
@@ -64,36 +83,25 @@ impl Leaving {
         self.results != results(fields, cx)
     }
 
-    pub(super) fn script_result(&mut self, field: Open, before: Option<Id>, current: Option<Id>) {
-        if let Some(result) = self.script_results.iter_mut().find(|r| r.field == field) {
-            result.current = current;
-        } else {
-            self.script_results.push(ScriptResult {
-                field,
-                before,
-                current,
-            });
+    pub(super) fn choose_read_option(&mut self, at: usize, before: usize, now: usize) {
+        let selection = &mut self.read_options[at];
+        let (initial, current) = selection.get_or_insert((before, now));
+        *current = now;
+        if *initial == now {
+            *selection = None;
         }
-    }
-
-    pub(super) fn script_kind_changed(&mut self) {
-        // A different type clears the binding and learned columns.
-        self.script_kind_changed = true;
     }
 
     fn changed(&self, form: &TableForm, cx: &App) -> bool {
         if form.is_composing(cx)
             || self.result_changed(&form.result, cx)
-            || self.script_kind_changed
-            || self.script_results.iter().any(|r| r.before != r.current)
+            || self.read_options.iter().any(Option::is_some)
         {
             return true;
         }
-        match (&self.initial, Settings::of(form, cx)) {
-            (Some(before), Some(now)) => before != &now || (!self.saved && self.edited),
-            (None, Some(_)) => true,
-            (_, None) => self.edited,
-        }
+        let now = Settings::of(form, cx);
+        self.initial.as_ref() != Some(&now)
+            || matches!(now.input, DraftInput::Other(None)) && self.edited
     }
 }
 
@@ -108,6 +116,71 @@ fn results(fields: &[ValueField], cx: &App) -> Vec<RuleValue> {
 }
 
 impl Studio {
+    fn form_canvas(&self, window: &Window) -> Option<(Bounds<Pixels>, bool)> {
+        self.beside_table_form(window)?;
+        let steps = self.document.editable()?.view == View::Steps;
+        let bounds = if steps {
+            self.scroll.bounds()
+        } else {
+            self.clear_view()
+        };
+        Some((bounds, steps))
+    }
+
+    pub(super) fn scroll_beside_table_form(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((bounds, steps)) = self.form_canvas(window) else {
+            return;
+        };
+        if event.modifiers.control
+            || !bounds.contains(&event.position)
+            || (!steps && self.over_buttons(event.position))
+        {
+            return;
+        }
+        let delta = event.delta.pixel_delta(px(metrics::ROW_COMFORTABLE));
+        let max = self.scroll.max_offset();
+        let next = self.scroll.offset() + delta;
+        self.scroll.set_offset(point(
+            next.x.clamp(-max.x, px(0.)),
+            next.y.clamp(-max.y, px(0.)),
+        ));
+        self.retire_focus_camera_return();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn connection_at(&self, point: Point<Pixels>) -> bool {
+        let Some(draft) = self.document.editable() else {
+            return false;
+        };
+        let Some(origin) = self.world_to_screen((0., 0.)) else {
+            return false;
+        };
+        let Some(unit) = self.world_to_screen((1., 1.)) else {
+            return false;
+        };
+        let scale = f32::from(unit.x - origin.x);
+        let p = point - origin;
+        let (px, py) = (f32::from(p.x), f32::from(p.y));
+        self.flow_graph(draft).segments.iter().any(|line| {
+            let ((ax, ay), (bx, by)) = (line.from, line.to);
+            let (ax, ay, bx, by) = (ax * scale, ay * scale, bx * scale, by * scale);
+            let (dx, dy) = (bx - ax, by - ay);
+            let length = dx * dx + dy * dy;
+            let t = if length == 0. {
+                0.
+            } else {
+                (((px - ax) * dx + (py - ay) * dy) / length).clamp(0., 1.)
+            };
+            (px - ax - dx * t).hypot(py - ay - dy * t) <= 4.
+        })
+    }
+
     pub(super) fn press_beside_table_form(
         &mut self,
         position: Point<Pixels>,
@@ -120,16 +193,7 @@ impl Studio {
         if !window.is_window_active() || !form.place.pin.matches(self) {
             return;
         }
-        let steps = self
-            .document
-            .editable()
-            .is_some_and(|d| d.view == View::Steps);
-        let bounds = if steps {
-            self.scroll.bounds()
-        } else {
-            self.clear_view()
-        };
-        let destination = if self.beside_table_form(window).is_some()
+        let destination = if let Some((bounds, steps)) = self.form_canvas(window)
             && bounds.contains(&position)
             && (steps || !self.over_buttons(position))
         {
@@ -143,7 +207,10 @@ impl Studio {
             let empty = hits.peek().is_none();
             hits.find_map(|control| control.node.clone())
                 .map(Destination::Step)
-                .or_else(|| (!steps && empty).then_some(Destination::Canvas))
+                .or_else(|| {
+                    (!steps && empty && !self.connection_at(position))
+                        .then_some(Destination::Canvas)
+                })
         } else {
             None
         };
@@ -194,21 +261,24 @@ impl Studio {
     }
 
     pub(super) fn keep_table_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        let Some(form) = picker.table_form.as_mut() else {
             return;
         };
         form.leaving.pending = None;
         form.leaving.discard = None;
         form.leaving.blocked_press = false;
-        if let Some(focus) = form
+        let focus = form
             .leaving
             .previous
             .take()
             .filter(|f| f.is_rendered(window))
-        {
-            window.focus(&focus, cx);
-            form.reveal_focus(window, cx);
-        }
+            .or_else(|| form.stops(cx).into_iter().find(|f| f.is_rendered(window)))
+            .unwrap_or_else(|| picker.cancel.clone());
+        window.focus(&focus, cx);
+        form.reveal_focus(window, cx);
         cx.notify();
     }
 

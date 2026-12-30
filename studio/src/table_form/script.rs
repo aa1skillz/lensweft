@@ -21,6 +21,7 @@ use lensweft_editor::{
             authoring_provider::{SavedTableTarget, StagedWire},
             saved::decode_for_run,
         },
+        typed_table::RuleValue,
     },
 };
 use lensweft_runtime::runtime_v1::Value;
@@ -130,6 +131,14 @@ struct Last {
     problem: Option<(String, Option<Fix>)>,
     /// The code is in a loop.
     first_round: bool,
+}
+
+#[derive(PartialEq)]
+pub(super) struct DraftInputs {
+    code: String,
+    seconds: u32,
+    inputs: Vec<(String, Option<(Id, Scalar)>)>,
+    results: Vec<(String, Scalar, RuleValue)>,
 }
 
 pub(super) struct Script {
@@ -464,6 +473,33 @@ impl Script {
         match is_name(&typed(&one.name, cx)) {
             true => one.to.stops(cx).next(),
             false => Some(one.name.input.focus_handle(cx)),
+        }
+    }
+
+    pub(super) fn draft_inputs(&self, cx: &App) -> DraftInputs {
+        DraftInputs {
+            code: self.editor.text(cx),
+            seconds: self.seconds,
+            inputs: self
+                .inputs
+                .iter()
+                .map(|row| (typed(&row.name, cx), row.variable.clone()))
+                .collect(),
+            results: self
+                .results
+                .iter()
+                .map(|row| {
+                    let name = typed(&row.name, cx);
+                    let to = match &row.to.variable {
+                        Some(id) => RuleValue::Variable(id.clone()),
+                        None => {
+                            let to = typed(&row.to, cx);
+                            RuleValue::Literal(if to.is_empty() { name.clone() } else { to })
+                        }
+                    };
+                    (name, row.ty, to)
+                })
+                .collect(),
         }
     }
 

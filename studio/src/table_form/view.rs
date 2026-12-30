@@ -141,10 +141,33 @@ impl Studio {
                     }),
             )
             .child(self.table_form_footer(picker, form, theme, cx));
+        let pointer = form.leaving.pointer.clone();
+        let press = pointer.clone();
+        let motion = pointer.clone();
+        let track = gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let motion = motion.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && let Some((from, false)) = motion.get()
+                    {
+                        let delta = event.position - from;
+                        let slop = px(metrics::SPACE_8);
+                        if delta.x.abs() > slop || delta.y.abs() > slop {
+                            motion.set(Some((from, true)));
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
         deferred(
             div()
                 .absolute()
                 .inset_0()
+                .child(track)
                 .child(
                     div()
                         .id("table-form-back")
@@ -152,17 +175,23 @@ impl Studio {
                         .inset_0()
                         .occlude()
                         .cursor(gpui::CursorStyle::Arrow)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(|studio, event: &gpui::ClickEvent, window, cx| {
-                            if let gpui::ClickEvent::Mouse(mouse) = event {
-                                let travel = mouse.up.position - mouse.down.position;
-                                let slop = px(metrics::SPACE_8);
-                                if travel.x.abs() > slop || travel.y.abs() > slop {
+                        .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                            press.set(Some((event.position, false)));
+                            window.prevent_default();
+                        })
+                        .on_scroll(cx.listener(Self::scroll_beside_table_form))
+                        .on_click(cx.listener(
+                            move |studio, event: &gpui::ClickEvent, window, cx| {
+                                let was_drag = pointer.take().is_some_and(|(_, dragged)| dragged);
+                                if was_drag || matches!(event, gpui::ClickEvent::Mouse(mouse)
+                                    if (mouse.up.position.x - mouse.down.position.x).abs() > px(metrics::SPACE_8)
+                                      || (mouse.up.position.y - mouse.down.position.y).abs() > px(metrics::SPACE_8))
+                                {
                                     return;
                                 }
-                            }
-                            studio.press_beside_table_form(event.position(), window, cx);
-                        })),
+                                studio.press_beside_table_form(event.position(), window, cx);
+                            },
+                        )),
                 )
                 .child(sheet),
         )
@@ -855,22 +884,13 @@ impl Studio {
         let held = chosen
             .map(|at| at.map_or_else(|| named.gone.to_owned(), |at| shown(&named.items[at].1)));
         let known = named.items;
-        let script_result = matches!(
-            (&form.kind, place),
-            (Kind::Script(_), Open::Rule(_, Part::Value(0)))
-        );
         let pick: Pick = Rc::new(move |form, at, window, cx| {
             let Some(field) = find(form) else { return };
-            let before = field.variable.clone();
             field.variable = known.get(at).map(|(id, _)| id.clone());
             let next = match field.variable {
                 Some(_) => field.focus.clone(),
                 None => field.input.focus_handle(cx),
             };
-            if script_result {
-                let current = field.variable.clone();
-                form.leaving.script_result(place, before, current);
-            }
             window.focus(&next, cx);
         });
         let has_choices = !choices.items.is_empty();
@@ -980,10 +1000,10 @@ impl Studio {
     ) -> Dropdown {
         let theme = self.theme();
         let place = choices.place;
-        let script_kind = matches!(
-            (&form.kind, place),
-            (Kind::Script(_), Open::Rule(_, Part::Reading))
-        );
+        let read_option = match (&form.kind, place) {
+            (Kind::Read(_), Open::Option(at)) => Some(at),
+            _ => None,
+        };
         let chosen = choices.chosen;
         let items = choices
             .items
@@ -1026,8 +1046,8 @@ impl Studio {
                             window.focus(&field, cx);
                         }
                         pick(form, at, window, cx);
-                        if script_kind && chosen != Some(at) {
-                            form.leaving.script_kind_changed();
+                        if let (Some(option), Some(before)) = (read_option, chosen) {
+                            form.leaving.choose_read_option(option, before, at);
                         }
                     });
                 });
@@ -1046,7 +1066,11 @@ impl Studio {
         let pending = form.leaving.pending.is_some();
         let label = |en, vi| locale.label(Msg::Source(en, vi));
         let note = if form.leaving.blocked_press {
-            locale.label(Msg::TableFormBlocked)
+            if pending {
+                locale.label(Msg::TableFormAnswerFirst)
+            } else {
+                locale.label(Msg::TableFormBlocked)
+            }
         } else {
             label(
                 "The workflow changes when you press Apply",

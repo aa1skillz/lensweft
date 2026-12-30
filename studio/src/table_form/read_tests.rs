@@ -1043,13 +1043,90 @@ fn form_switch_read_ignores_inferred_separator(app: &mut TestAppContext) {
         draft.selected = Some(Id::new("read-one").unwrap());
         s.edit_step(w, c);
     });
-    cx.executor().allow_parking();
-    wait(cx);
+    settle(cx);
+    browse(cx, &file);
     assert!(form(&studio, cx, |f, c| {
         f.kind.config(f.place.locale, c).ok().is_some_and(|config| {
-            matches!(config, Config::Read(inputs) if inputs.iter().any(|(_, input)| input == &Input::Text("semicolon".to_owned())))
+            matches!(config, Config::Read(inputs) if inputs.iter().any(|(_, input)| input == &Input::Text(";".to_owned())))
         })
     }));
+    press_step_for_switch(&studio, cx, "read-two");
+    assert_read_switch_step(&studio, cx, "read-two");
+}
+
+#[gpui::test]
+fn form_switch_read_keeps_the_form_during_a_return_drag_and_blocked_press(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    let blank = studio.read_with(cx, |s, _| {
+        let b = s.clear_view();
+        point(b.left() + px(18.), b.center().y)
+    });
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: blank,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    for position in [blank + point(px(32.), px(0.)), blank] {
+        cx.simulate_event(gpui::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: Modifiers::default(),
+        });
+    }
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: blank,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    settle(cx);
+    assert_read_switch_step(&studio, cx, "read-one");
+    write_switch_path(&studio, cx, "/orders.csv");
+    press_step_for_switch(&studio, cx, "read-two");
+    cx.simulate_click(point(px(16.), px(24.)), Modifiers::default());
+    settle(cx);
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Answer the question first."));
+    assert!(!tree.contains("Apply or cancel first."));
+    assert!(prompt_for_switch(cx));
+}
+
+#[gpui::test]
+fn form_switch_read_scrolls_to_a_step_outside_the_viewport(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Steps, (1440., 900.));
+    exit(cx);
+    studio.update_in(cx, |s, w, c| {
+        let mut wire: Value =
+            serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap();
+        let body = wire["body"].as_array_mut().unwrap();
+        let second = body.remove(1);
+        body.extend((0..30).map(|at| json!({"kind":"stop","version":1,"id":format!("step-{at}")})));
+        body.push(second);
+        s.replace_document(
+            fresh_document(&serde_json::to_vec(&wire).unwrap()),
+            "Orders",
+            w,
+            c,
+        );
+        let draft = s.document.editable_mut().unwrap();
+        draft.view = View::Steps;
+        draft.selected = Some(Id::new("read-one").unwrap());
+        s.edit_step(w, c);
+    });
+    settle(cx);
+    let (position, before) =
+        studio.read_with(cx, |s, _| (s.scroll.bounds().center(), s.scroll.offset()));
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.scroll.offset().y < before.y));
     press_step_for_switch(&studio, cx, "read-two");
     assert_read_switch_step(&studio, cx, "read-two");
 }

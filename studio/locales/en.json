@@ -446,6 +446,7 @@
   ["StepPosition", "Step {row}"],
   ["Steps", "Steps"],
   ["Stop", "Stop"],
+  ["TableFormAnswerFirst", "Answer the question first."],
   ["TableFormBlocked", "Apply or cancel first."],
   ["TableFormDiscard", "Discard"],
   ["TableFormKeepEditing", "Keep editing"],

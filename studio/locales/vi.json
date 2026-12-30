@@ -446,6 +446,7 @@
   ["StepPosition", "Bước {row}"],
   ["Steps", "Các bước"],
   ["Stop", "Dừng"],
+  ["TableFormAnswerFirst", "Hãy trả lời câu hỏi trước."],
   ["TableFormBlocked", "Hãy áp dụng hoặc hủy trước."],
   ["TableFormDiscard", "Bỏ thay đổi"],
   ["TableFormKeepEditing", "Sửa tiếp"],

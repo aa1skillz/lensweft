@@ -644,11 +644,7 @@ impl Studio {
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             leaving: leaving::Leaving::default(),
         };
-        let saved = self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.saved_table.is_some());
-        form.leaving = leaving::Leaving::start(&form, saved, cx);
+        form.leaving = leaving::Leaving::start(&form, cx);
         // The first thing that has to be chosen.
         let first = match &form.kind {
             Kind::Join(join) => join.first_focus(),
@@ -752,8 +748,7 @@ impl Studio {
     /// for no rows with it, so those that were stopped do not start again.
     pub(super) fn table_form_settled(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
-            form.leaving.edited |= matches!(&form.kind, Kind::Script(_))
-                || form.leaving.result_changed(&form.result, cx);
+            form.leaving.edited |= form.leaving.result_changed(&form.result, cx);
             form.problem = None;
             if !matches!(form.preview.state, preview::State::Stopped(_)) {
                 self.refresh_preview(cx);
