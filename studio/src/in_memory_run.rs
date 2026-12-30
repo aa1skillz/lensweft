@@ -695,6 +695,7 @@ impl Studio {
 
     pub(super) fn can_open_in_memory(&self, c: &App) -> bool {
         self.in_memory.is_none()
+            && !self.python_trial
             && !self.blocked(c)
             && self.document.editable().is_some()
             && self.binding_lens.is_none()

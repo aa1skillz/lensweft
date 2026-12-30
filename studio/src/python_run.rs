@@ -133,13 +133,23 @@ impl Review {
             .clone()
             .filter(|_| !studio.python_choice.busy)
             .ok_or(python_choice::CHOOSE_BASE)?;
+        Self::from_draft(draft, key, mode, selected, studio.locale)
+    }
+
+    pub(super) fn from_draft(
+        draft: &Draft,
+        key: RunKey,
+        mode: PythonMode,
+        selected: PythonInterpreter,
+        locale: Locale,
+    ) -> Result<Self, Msg> {
         let needs = mode
             .needs(draft.document(), &selected)
             .map_err(|_| BAD_STEP)?;
         if needs.is_empty() {
             return Err(BAD_STEP);
         }
-        let detail = details(draft, &mode, &needs, studio.locale);
+        let detail = details(draft, &mode, &needs, locale);
         Ok(Self {
             key,
             mode,

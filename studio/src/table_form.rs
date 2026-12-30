@@ -616,7 +616,7 @@ impl Studio {
         // The code is what the user came for.
         let shows_rows = matches!(kind, Kind::Script(_));
         let mut preview = Preview::new(window, cx);
-        preview.script = matches!(&kind, Kind::Script(script) if script.can_try());
+        preview.script = matches!(&kind, Kind::Script(script) if script.is_javascript());
         let source = cx.focus_handle().tab_stop(true);
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
