@@ -230,6 +230,22 @@ fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestA
         cx,
         "1 same · 1 different · 1 only in Unpaid · 1 only in Ledger",
     );
+    let first = "compare-preview-cell-0-0";
+    let last = "compare-preview-cell-0-25";
+    let visible = |cx: &mut VisualTestContext, selector| {
+        let grid = cx.debug_bounds("table-form-table").unwrap();
+        cx.debug_bounds(selector)
+            .is_some_and(|cell| cell.size.width > px(0.) && grid.intersect(&cell) == cell)
+    };
+    assert!(visible(cx, first) && !visible(cx, last));
+    click(cx, first);
+    keys(cx, "right end");
+    assert!(
+        visible(cx, last),
+        "the keyboard reaches the Difference column"
+    );
+    keys(cx, "home");
+    assert!(visible(cx, first) && !visible(cx, last));
     click(cx, "table-form-apply");
 
     let rows = run_comparison(&studio, cx);
