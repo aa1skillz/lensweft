@@ -676,3 +676,73 @@ fn held_report(app: &mut TestAppContext, answer: Answer) {
         })
     });
 }
+
+fn press(test: &mut VisualTestContext, name: &'static str) {
+    let button = test
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    test.simulate_click(button.center(), Modifiers::default());
+    draw(test);
+}
+
+fn open_trial(studio: &Entity<Studio>, test: &mut VisualTestContext, host: &Arc<Fake>) {
+    studio.update_in(test, |s, w, c| configure(s, host, Locale::En, false, w, c));
+    draw(test);
+    press(test, "saved-script-edit");
+    assert!(host.started.lock().unwrap().is_empty());
+    press(test, "script-try");
+    assert!(test.debug_bounds("prompt-card").is_some());
+}
+
+#[gpui::test]
+fn python_try_discloses_samples_and_needs_fresh_consent(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Success);
+    open_trial(&studio, test, &host);
+    let before = studio.read_with(test, |s, _| s.document.editable().unwrap().workflow_bytes());
+    test.update(|w, _| {
+        let tree = w.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Try only this step"));
+        assert!(tree.contains("item ← \\\"Sample\\\""));
+        assert!(tree.contains(PYTHON_NOTICE_EN));
+    });
+    test.simulate_keystrokes("enter");
+    draw(test);
+    assert!(host.started.lock().unwrap().is_empty());
+    for generation in 1..=2 {
+        press(test, "script-try");
+        test.simulate_keystrokes("tab enter");
+        wait_for(test, |test| {
+            test.debug_bounds("script-answer").is_some()
+                && host.started.lock().unwrap().len() == generation
+        });
+        let calls = host.started.lock().unwrap();
+        let call = &calls[generation - 1];
+        assert_eq!(call.generation, generation as u64);
+        assert_eq!(call.code, CODE);
+        assert_eq!(call.inputs, [("item".into(), Data::Text("Sample".into()))]);
+    }
+    studio.read_with(test, |s, _| {
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), before)
+    });
+}
+
+#[gpui::test]
+fn python_try_stop_keeps_late_uncertain(app: &mut TestAppContext) {
+    let (studio, test) = mounted(app);
+    let host = Fake::new(Answer::Uncertain);
+    let hold = host.release.lock().unwrap();
+    open_trial(&studio, test, &host);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    press(test, "table-form-rows-stop");
+    drop(hold);
+    wait_for(test, |test| {
+        test.update(|w, _| {
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains(Locale::En.label(python_run::UNCERTAIN))
+        })
+    });
+    assert_eq!(host.started.lock().unwrap().len(), 1);
+}
