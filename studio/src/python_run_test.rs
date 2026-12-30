@@ -104,6 +104,7 @@ enum Answer {
     LineError,
     Shortcut,
     Uncertain,
+    Crash,
 }
 
 struct Started {
@@ -118,6 +119,7 @@ struct Fake {
     interpreter: PythonInterpreter,
     answer: Answer,
     started: Mutex<Vec<Started>>,
+    release: Mutex<()>,
 }
 
 impl Fake {
@@ -130,6 +132,7 @@ impl Fake {
             },
             answer,
             started: Mutex::default(),
+            release: Mutex::default(),
         })
     }
 }
@@ -153,6 +156,7 @@ impl PythonHost for Fake {
             seconds: request.script.time.as_secs(),
             generation: request.run.generation,
         });
+        let _release = self.release.lock().unwrap();
         let outcome = match self.answer {
             Answer::Success => Ok(vec![Data::Whole(5)]),
             Answer::Stop => {
@@ -170,6 +174,7 @@ impl PythonHost for Fake {
                 line: Some(2),
             }),
             Answer::Shortcut => return Err(PythonFailure::Shortcut),
+            Answer::Crash => panic!("worker disconnected"),
             Answer::Uncertain => return Err(PythonFailure::Uncertain),
         };
         Ok(Report {
@@ -414,7 +419,7 @@ fn python_studio_stop_line_error_and_uncertain_have_distinct_results(app: &mut T
                             .contains(Locale::En.label(python_run::UNCERTAIN))
                     );
                 }
-                Answer::Success | Answer::Shortcut => unreachable!(),
+                Answer::Success | Answer::Shortcut | Answer::Crash => unreachable!(),
             }
         });
         assert_eq!(host.started.lock().unwrap().len(), 1);
@@ -536,4 +541,138 @@ fn python_studio_capture_native() {
         }
     }
     assert!(host.started.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn python_history_survives_stop_then_escape(app: &mut TestAppContext) {
+    leave_before_report(app, Answer::Stop);
+}
+
+#[gpui::test]
+fn python_history_late_uncertain(app: &mut TestAppContext) {
+    leave_before_report(app, Answer::Uncertain);
+}
+
+fn leave_before_report(app: &mut TestAppContext, answer: Answer) {
+    use crate::run_log::{End, Keeper};
+    let (studio, test) = mounted(app);
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(Keeper::open(dir.path().into()));
+    let host = Fake::new(answer);
+    let hold = host.release.lock().unwrap();
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::En, false, w, c);
+        s.run_log = Some(log.clone());
+    });
+    draw(test);
+    prompt(test);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    test.simulate_keystrokes("shift-f5");
+    draw(test);
+    test.simulate_keystrokes("escape");
+    draw(test);
+    studio.read_with(test, |s, _| assert!(s.in_memory.is_none()));
+    assert!(log.flush(Duration::from_secs(3)));
+    let runs = log.snapshot().runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].end, End::Failed);
+    assert_eq!(runs[0].error, Some(crate::run_log::Error::PythonUncertain));
+    assert!(runs[0].pending.is_some());
+    drop(hold);
+    wait_for(test, |_| {
+        let runs = log.snapshot().runs;
+        matches!(runs.as_slice(),[run] if run.end == if matches!(answer, Answer::Stop) { End::Stopped } else { End::Failed } && run.pending.is_none())
+    });
+}
+
+#[test]
+fn python_integer_range_message_names_the_correct_language() {
+    let problem = Problem::InexactNumber("count".into());
+    for locale in [Locale::En, Locale::Vi] {
+        let detail = python_run::Outcome::ScriptError
+            .detail(Some(&problem), locale)
+            .unwrap();
+        assert!(
+            detail.contains("count") && detail.contains("Python") && !detail.contains("JavaScript")
+        );
+        assert!(crate::script::words(&problem, locale).contains("JavaScript"));
+    }
+}
+
+#[gpui::test]
+fn python_history_is_on_disk_before_window_close(app: &mut TestAppContext) {
+    use crate::run_log::{Error, Keeper};
+    let (studio, test) = mounted(app);
+    let dir = tempfile::tempdir().unwrap();
+    let host = Fake::new(Answer::Uncertain);
+    let hold = host.release.lock().unwrap();
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::En, false, w, c);
+        s.run_log = Some(Rc::new(Keeper::open(dir.path().into())));
+    });
+    draw(test);
+    prompt(test);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    let before = Instant::now();
+    test.update(|w, _| w.remove_window());
+    drop(studio);
+    test.run_until_parked();
+    assert!(before.elapsed() < Duration::from_secs(3));
+    let log = Keeper::open(dir.path().into());
+    assert!(log.flush(Duration::from_secs(3)));
+    assert!(
+        matches!(log.snapshot().runs.as_slice(), [run] if run.error == Some(Error::PythonUncertain))
+    );
+    drop(hold);
+}
+
+#[gpui::test]
+fn python_history_late_verified_success(app: &mut TestAppContext) {
+    held_report(app, Answer::Success);
+}
+
+#[gpui::test]
+fn python_history_worker_crash(app: &mut TestAppContext) {
+    held_report(app, Answer::Crash);
+}
+
+fn held_report(app: &mut TestAppContext, answer: Answer) {
+    use crate::run_log::{End, Error, Keeper};
+    let (studio, test) = mounted(app);
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(Keeper::open(dir.path().into()));
+    let host = Fake::new(answer);
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::En, false, w, c);
+        s.run_log = Some(log.clone());
+    });
+    draw(test);
+    studio.update_in(test, |s, w, c| {
+        s.run_and_hold(w, c);
+    });
+    draw(test);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    wait_for(test, |test| {
+        let runs = log.snapshot().runs;
+        if runs.first().is_some_and(|run| run.pending.is_none()) {
+            return true;
+        }
+        studio.read_with(test, |s, _| {
+            s.running_mark(&id("count"))
+                .is_some_and(|mark| matches!(mark, in_memory_run::RunningMark::Done))
+        })
+    });
+    test.simulate_keystrokes("shift-f5");
+    draw(test);
+    test.simulate_keystrokes("escape");
+    draw(test);
+    wait_for(test, |_| {
+        matches!(log.snapshot().runs.as_slice(),[run] if run.pending.is_none() && match answer {
+            Answer::Success => run.end == End::Finished,
+            _ => run.error == Some(Error::PythonUncertain),
+        })
+    });
 }

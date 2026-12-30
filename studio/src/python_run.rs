@@ -391,6 +391,9 @@ impl Outcome {
             Self::Failure(PythonFailure::Uncertain) => UNCERTAIN,
             Self::Failure(failure) => python_choice::selection_problem(failure),
             Self::ScriptError => match problem? {
+                Problem::InexactNumber(name) => {
+                    return Some(crate::script::python_integer(name, locale));
+                }
                 Problem::TimeLimit => Msg::Source(
                     "Python reached its time limit before starting.",
                     "Python đã hết thời gian cho phép trước khi bắt đầu.",

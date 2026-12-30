@@ -154,6 +154,7 @@ pub(crate) fn words(problem: &Problem, locale: Locale) -> String {
                 ),
             )
         }
+        Problem::PythonInexactNumber(name) => python_integer(name, locale),
         Problem::InexactNumber(name) => {
             let name = readable(name);
             say(
@@ -200,3 +201,15 @@ pub(crate) fn words(problem: &Problem, locale: Locale) -> String {
 #[cfg(test)]
 #[path = "script_tests.rs"]
 mod tests;
+
+pub(crate) fn python_integer(name: &str, locale: Locale) -> String {
+    let name = readable(name);
+    match locale {
+        Locale::En => format!(
+            "The number in \"{name}\" exceeds the exact integer range Studio can send to Python. Use text for it."
+        ),
+        Locale::Vi => format!(
+            "Số trong \"{name}\" vượt phạm vi số nguyên Studio có thể gửi chính xác sang Python. Hãy dùng văn bản cho số này."
+        ),
+    }
+}
