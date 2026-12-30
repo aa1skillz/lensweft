@@ -188,6 +188,57 @@ fn exact_values_across_formats_and_composite_keys() {
     );
 }
 
+/// Only cells of rows with a partner are compared, so only those are told. The
+/// table of the step stays as it was without the counts.
+#[test]
+fn unread_compared_cells_are_counted_with_one_example() {
+    let long = "ả".repeat(101);
+    let values = [
+        value("n", [number(".", ","), number(",", ".")]),
+        value("t", exact()),
+        value("d", [date("yyyy-MM-dd"), date("dd/MM/yyyy")]),
+    ];
+    let a =
+        format!("k,n,t,d\n1,5,?,2026-01-02\n2,,,\n3,n/a,x,\n4,{long},x,2026-01-02\n9,??,x,??\n");
+    let b = "k,n,t,d\n1,5,?,02/01/2026\n2,,,\n3,n/a,x,\n4,1.5,x,2026-01-02\n8,??,x,??\n";
+    for (rows, shown) in [("all", 6), ("different", 3)] {
+        let report = run(&a, b, vec![compare(&[pair("k", exact())], &values, rows)]);
+        assert_eq!(output(&report, "out").len(), 1 + shown);
+        let info = report.cells[0].compare.as_ref().unwrap();
+        assert_eq!((info.same, info.different), (3, 1));
+        let unread: Vec<_> = info
+            .unread
+            .iter()
+            .map(|one| {
+                (
+                    one.side,
+                    one.column.as_str(),
+                    one.count,
+                    one.example.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            unread,
+            [
+                // "5" fits, the empty cell of row 2 is no unread one.
+                (0, "n", 2, "n/a"),
+                (1, "n", 2, "n/a"),
+                (1, "d", 1, "2026-01-02"),
+            ]
+        );
+        // The match cells are counted apart from these, as before.
+        assert_eq!(report.cells[0].keys.len(), 2);
+    }
+    let report = run(
+        &format!("k,n\n4,{long}\n"),
+        "k,n\n4,1\n",
+        vec![compare(&[pair("k", exact())], &values[..1], "all")],
+    );
+    let info = report.cells[0].compare.as_ref().unwrap();
+    assert_eq!(info.unread[0].example, format!("{}…", "ả".repeat(100)));
+}
+
 #[test]
 fn key_only_and_missing_value_columns() {
     let key = pair("k", exact());
