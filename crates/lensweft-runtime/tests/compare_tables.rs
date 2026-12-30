@@ -119,6 +119,65 @@ fn invoices_keep_their_original_text_and_order() {
     assert_eq!(info.changed, [1, 0, 0]);
 }
 
+/// The places of both rows, and whether a value differs.
+fn pairs(report: &RunReport) -> Vec<(Option<usize>, Option<usize>, bool)> {
+    let info = report.cells.last().unwrap().compare.as_ref().unwrap();
+    let pairs = info.pairs.as_deref().unwrap().iter();
+    pairs
+        .map(|pair| (pair.left(), pair.right(), pair.differs()))
+        .collect()
+}
+
+/// Counted by hand. Both tables have rows without a key, which never have a
+/// partner, and three equal rows that the step leaves out of its table.
+#[test]
+fn every_row_of_both_tables_has_its_place_also_the_equal_ones() {
+    let left = "k,v\n\
+        a,1\n\
+        b,2\n\
+        ,3\n\
+        c,4\n\
+        d,5\n\
+        e,6";
+    let right = "k,v\n\
+        x,0\n\
+        d,5\n\
+        b,9\n\
+        ,3\n\
+        a,1\n\
+        e,6\n\
+        y,0";
+    let wanted = [
+        (Some(0), Some(4), false),
+        (Some(1), Some(2), true),
+        (Some(2), None, false),
+        (Some(3), None, false),
+        (Some(4), Some(1), false),
+        (Some(5), Some(5), false),
+        (None, Some(0), false),
+        (None, Some(3), false),
+        (None, Some(6), false),
+    ];
+    for (rows, given) in [("different", 6), ("all", 9)] {
+        let node = compare(&[pair("k", exact())], &[value("v", exact())], rows);
+        let report = run(left, right, vec![node]);
+        assert_eq!(output(&report, "out").len(), 1 + given, "{rows}");
+        // Which rows the step gives on changes nothing.
+        assert_eq!(pairs(&report), wanted, "{rows}");
+    }
+}
+
+#[test]
+fn a_refused_or_empty_comparison_has_no_pairs() {
+    let node = compare(&[pair("k", exact())], &[], "all");
+    let report = run("k\na\na", "k\na", vec![node.clone()]);
+    assert_eq!(report.terminal, Terminal::Failed(Failure::DuplicateKey));
+    assert!(report.cells.iter().all(|step| step.compare.is_none()));
+    let report = run("k", "k", vec![node]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert!(pairs(&report).is_empty());
+}
+
 #[test]
 fn duplicates_are_refused_even_without_a_partner() {
     let node = compare(&[pair("id", exact())], &[], "all");
