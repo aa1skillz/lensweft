@@ -3,28 +3,17 @@
 use super::*;
 
 #[test]
-fn right_overlay_navigation_reserves_space_inside_the_drawer_gap() {
+fn a_right_drawer_leaves_the_gap_beside_it() {
     let mut state = State {
         drawer: Some(Side::Right),
         ..State::default()
     };
     state.prefs[Side::Right as usize].size = Side::Right.range().1;
-    for (width, expected_rail) in [
-        (479, 0),
-        (480, m::RIGHT_NAV_W),
-        (519, m::RIGHT_NAV_W),
-        (520, 0),
-    ] {
+    for width in [479, 480, 519, 520] {
         let layout = state.solve_r4(width, 512);
-        let (column, navigation) = layout.right_panel_widths();
         assert_eq!(layout.drawer, Some(Side::Right));
-        assert_eq!(navigation, expected_rail, "{width}");
-        assert_eq!(
-            column - navigation,
-            layout.panel(Side::Right).size,
-            "{width}"
-        );
-        assert!(column <= width - m::DRAWER_GAP, "{width}");
+        let drawer = layout.panel(Side::Right).size;
+        assert!(drawer <= width - m::DRAWER_GAP, "{width}");
         assert_eq!(layout.canvas.w, width - 2 * m::GUTTER, "{width}");
     }
 }

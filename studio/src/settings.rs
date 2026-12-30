@@ -250,7 +250,7 @@ impl Settings {
             .bg(rgb(theme.panel))
             .text_color(rgb(theme.ink))
             .text_size(px(metrics::BODY))
-            .child(icon.glyph(theme.accent))
+            .child(icon.glyph(theme.ink))
             .child(
                 div()
                     .id("appearance-sample-caption")
@@ -1154,7 +1154,7 @@ impl Studio {
                 .track_focus(&settings.controls[index])
                 .aria_label(label)
                 .justify_center()
-                .border_color(rgb(theme.control_outline))
+                .border_color(rgb(theme.button_edge))
                 .when(index != APPLY, |item| {
                     item.hover(move |style| style.bg(rgb(theme.hover)))
                 })
@@ -1366,7 +1366,7 @@ impl Studio {
                             .debug_selector(|| "about-close".into())
                             .track_focus(close)
                             .aria_label(dismiss)
-                            .border_color(rgb(theme.control_outline))
+                            .border_color(rgb(theme.button_edge))
                             .hover(move |style| style.bg(rgb(theme.hover)))
                             .justify_center()
                             .min_w(px(88.))
@@ -1397,7 +1397,7 @@ pub(super) fn dialog_shell(
         .max_h_full()
         .bg(rgb(theme.workspace))
         .border_1()
-        .border_color(rgb(theme.control_outline))
+        .border_color(rgb(theme.border))
         .rounded(px(metrics::DIALOG_RADIUS))
         .shadow_lg()
 }

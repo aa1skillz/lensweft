@@ -517,7 +517,7 @@ fn a_filter_of_version_1_opens_in_the_form_and_is_saved_as_version_2(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_form_stays_in_the_window_and_only_its_buttons_close_it(cx: &mut TestAppContext) {
+fn the_form_stays_in_the_window_and_keeps_edits_until_decided(cx: &mut TestAppContext) {
     let (studio, cx) = fixture(cx, Locale::En);
     open(cx);
     for _ in 0..4 {
@@ -554,8 +554,11 @@ fn the_form_stays_in_the_window_and_only_its_buttons_close_it(cx: &mut TestAppCo
         cx.debug_bounds("table-form").is_some(),
         "a press beside it keeps the work"
     );
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
     cx.simulate_keystrokes("escape");
     settle(cx);
+    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    click(cx, "cancel-insert");
     assert!(cx.debug_bounds("table-form").is_none());
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
@@ -957,4 +960,104 @@ fn values_of_a_list_are_added_with_the_keyboard(cx: &mut TestAppContext) {
     click(cx, APPLY);
     let rule = saved_filter(&studio, cx).1.rules.remove(0);
     assert_eq!(rule.values, [RuleValue::Literal("North".into())]);
+}
+
+#[gpui::test]
+fn form_switch_filter_keeps_invalid_text_until_discard(app: &mut TestAppContext) {
+    let (studio, cx) = fixture(app, Locale::En);
+    exit(cx);
+    let column = json!({"table_id":"source","provider_id":"prior","schema_id":"source",
+        "schema_revision":"old","column_id":"old_column"});
+    let mut wire: Value = serde_json::from_slice(&saved_wire(
+        1,
+        json!({"all":[{"column":column,"op":"contains","text":"North"}]}),
+    ))
+    .unwrap();
+    wire["body"].as_array_mut().unwrap().push(json!({
+        "id":"finish","kind":"stop","version":1
+    }));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            from_a_file(&serde_json::to_vec(&wire).unwrap()),
+            "Orders",
+            w,
+            c,
+        );
+        s.document.editable_mut().unwrap().selected = Some(Id::new("keep").unwrap());
+        s.open_variables(w, c);
+    });
+    settle(cx);
+    cx.simulate_keystrokes("alt-i");
+    settle(cx);
+    define(cx);
+    exit(cx);
+    let open = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("keep").unwrap());
+            s.edit_step(w, c);
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("table-form").is_some());
+    };
+    let finish = |cx: &mut VisualTestContext| {
+        let at = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["node-finish"]
+                .bounds
+                .get()
+                .center()
+        });
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    };
+    let before = body(&studio, cx);
+    open(cx);
+    finish(cx);
+    assert!(cx.debug_bounds("table-form").is_none());
+    open(cx);
+    write(&studio, cx, 0, 0, "South");
+    finish(cx);
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    click(cx, APPLY);
+    let field = form(&studio, cx, |f, _| {
+        f.field_focus(part(0, Part::Column)).unwrap()
+    });
+    assert!(cx.update(|w, _| field.is_focused(w)));
+    assert!(form(&studio, cx, |f, _| f.problem.is_some()));
+    click(cx, "table-form-discard");
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert_eq!(body(&studio, cx), before);
+}
+
+fn press_step_for_switch(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
+    let point = studio.read_with(cx, |s, _| {
+        let at = s.canvas_controls.borrow()[&format!("node-{id}")]
+            .bounds
+            .get()
+            .center();
+        assert!(s.scroll.bounds().contains(&at), "{id} at {at:?}");
+        at
+    });
+    assert!(!cx.debug_bounds("table-form").unwrap().contains(&point));
+    cx.simulate_click(point, Modifiers::default());
+    settle(cx);
+}
+
+#[gpui::test]
+fn form_switch_filter_closes_after_restoring_incomplete_defaults(app: &mut TestAppContext) {
+    let (studio, cx) = fixture(app, Locale::En);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    settle(cx);
+    open(cx);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    click(cx, "filter-add-rule");
+    click(cx, "rule-1-remove");
+    let blank = studio.read_with(cx, |s, _| {
+        let b = s.clear_view();
+        point(b.left() + px(18.), b.center().y)
+    });
+    cx.simulate_click(blank, Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }

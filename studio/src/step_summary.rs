@@ -101,7 +101,7 @@ impl Studio {
             .px_3()
             .justify_center()
             .bg(rgb(theme.workspace))
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.button_edge))
             .child(Icon::Edit.glyph(theme.ink))
             .child(label)
             .on_click(cx.listener(move |studio, _, window, cx| open(studio, window, cx)))

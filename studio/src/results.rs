@@ -1,6 +1,5 @@
 //! What a finished run gave. It stays while the user goes on editing, until the
-//! next report arrives or another workflow opens. Both the sheet and its
-//! expanded view stay within the workflow column.
+//! next report arrives or another workflow opens.
 use super::*;
 use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};
@@ -101,6 +100,7 @@ struct Peek {
 pub(super) struct Results {
     pin: DraftPin,
     identity: RunIdentity,
+    pub(super) comparisons: HashMap<usize, super::results_compare::ResultsCompare>,
     report: Arc<RunReport>,
     stopped: bool,
     sent_inputs: Vec<SentInput>,
@@ -116,10 +116,11 @@ pub(super) struct Results {
     repeated_key: Option<(String, String)>,
     pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
-    item: Option<Item>,
+    pub(super) item: Option<Item>,
     has_final_table: bool,
     show_items: bool,
     show_export_options: bool,
+    pub(super) table_view: Option<FullTable>,
     rows: Option<RowsView>,
     /// The chosen value as it is read, when it is no table.
     text: String,
@@ -149,6 +150,118 @@ struct ResultsFocus {
     /// What stands between two values in a saved table.
     separators: [FocusHandle; Separator::ALL.len()],
     copy: FocusHandle,
+    full_table: FocusHandle,
+    close_table: FocusHandle,
+}
+
+gpui::actions!(result_table, [OpenFullTable]);
+
+pub(super) fn bind_table_view_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        "ctrl-enter",
+        OpenFullTable,
+        Some("ResultTable"),
+    )]);
+}
+
+pub(super) struct FullTable {
+    pub title: String,
+    pub detail: Option<String>,
+    pub view: Entity<table_view::TableView>,
+    pub return_focus: FocusHandle,
+    pub close: FocusHandle,
+}
+
+/// Borrow a completed table or the bounded prefix already kept by the run.
+struct ResultTable {
+    report: Arc<RunReport>,
+    item: Item,
+}
+
+impl ResultTable {
+    fn table(&self) -> Option<&lensweft_runtime::csv::DataTable> {
+        match self.item {
+            Item::Output(at) | Item::Previous(at) => match &self.report.outputs.get(at)?.1 {
+                Value::Table(table) => Some(table),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn prefix(&self) -> Option<&lensweft_runtime::runtime_v1::StepRows> {
+        let Item::Rows(at) = self.item else {
+            return None;
+        };
+        let table = self.report.tables.get(at)?;
+        self.report.first_rows.get(&table.node, &table.output)
+    }
+}
+
+impl table_view::Source for ResultTable {
+    fn column_count(&self) -> usize {
+        self.table().map_or_else(
+            || self.prefix().map_or(0, |rows| rows.columns.len()),
+            |table| table.columns().len(),
+        )
+    }
+
+    fn column_name(&self, col: usize) -> &str {
+        self.table()
+            .and_then(|table| table.columns().nth(col).map(|column| column.name))
+            .or_else(|| {
+                self.prefix()?
+                    .columns
+                    .get(col)
+                    .map(|name| name.text.as_str())
+            })
+            .unwrap_or_default()
+    }
+
+    fn column_cut(&self, col: usize) -> bool {
+        self.prefix()
+            .and_then(|rows| rows.columns.get(col))
+            .is_some_and(|name| name.cut)
+    }
+
+    fn row_count(&self) -> usize {
+        self.table().map_or_else(
+            || self.prefix().map_or(0, |rows| rows.rows.len()),
+            |table| table.rows().len(),
+        )
+    }
+
+    fn cell(&self, row: usize, col: usize) -> &str {
+        self.table()
+            .and_then(|table| Some(table.rows().get(row)?.cells().get(col)?.as_str()))
+            .or_else(|| {
+                self.prefix()?
+                    .rows
+                    .get(row)?
+                    .get(col)
+                    .map(|cell| cell.text.as_str())
+            })
+            .unwrap_or_default()
+    }
+
+    fn column_kind(&self, col: usize) -> Option<table_view::ColumnKind> {
+        match self.table()?.columns().nth(col)?.ty {
+            lensweft_editor::Scalar::Integer => Some(table_view::ColumnKind::Number),
+            // CSV and worksheet cells can all have the Text tag.
+            lensweft_editor::Scalar::Text => None,
+            _ => Some(table_view::ColumnKind::Text),
+        }
+    }
+
+    fn cell_cut(&self, row: usize, col: usize) -> bool {
+        self.prefix()
+            .and_then(|rows| rows.rows.get(row)?.get(col))
+            .is_some_and(|cell| cell.cut)
+    }
+
+    fn allows_copy(&self) -> bool {
+        matches!(self.item, Item::Output(_))
+    }
 }
 
 /// What a step writes. A loop writes the item of the round.
@@ -350,6 +463,7 @@ impl Results {
             names: names(draft),
             summary,
             rounds: rounds(draft, &report),
+            comparisons: super::results_compare::capture(draft, &report),
             report: Arc::new(report),
             stopped,
             sent_inputs,
@@ -361,6 +475,7 @@ impl Results {
             has_final_table: final_table.is_some(),
             show_items,
             show_export_options: false,
+            table_view: None,
             rows: None,
             text: String::new(),
             too_large_to_copy: false,
@@ -379,6 +494,8 @@ impl Results {
                 export_options: stop(),
                 separators: std::array::from_fn(|_| stop()),
                 copy: stop(),
+                full_table: stop(),
+                close_table: stop(),
             },
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
         }
@@ -495,8 +612,49 @@ impl Results {
         }
     }
 
+    fn reader_words(&self, item: Item, locale: Locale) -> (String, Option<String>) {
+        let (_, title, caption) = self.item_words(item, locale);
+        let detail = match item {
+            Item::Rows(at) => {
+                let total = &self.report.tables[at];
+                let kept = self.report.first_rows.get(&total.node, &total.output);
+                Some(preview_limits(
+                    locale,
+                    kept.map_or(0, |r| r.rows.len()),
+                    total.rows,
+                    kept.map_or(0, |r| r.columns.len()),
+                    total.columns,
+                ))
+            }
+            Item::Previous(_) => Some(caption),
+            _ => None,
+        };
+        (title, detail)
+    }
+
+    fn table_source(&self, item: Item) -> Option<ResultTable> {
+        let report = match item {
+            Item::Previous(_) => &self.previous.as_ref()?.report,
+            Item::Output(_) | Item::Rows(_) => &self.report,
+            _ => return None,
+        };
+        let source = ResultTable {
+            report: Arc::clone(report),
+            item,
+        };
+        (source.table().is_some() || source.prefix().is_some()).then_some(source)
+    }
+
     /// The table that is open now, for Save and Copy.
-    fn open_table(&self) -> Option<usize> {
+    pub(super) fn export_focus(&self) -> FocusHandle {
+        self.focus.save.clone()
+    }
+
+    pub(super) fn run_identity(&self) -> RunIdentity {
+        self.identity
+    }
+
+    pub(super) fn open_table(&self) -> Option<usize> {
         match self.item? {
             Item::Output(at) => {
                 matches!(self.report.outputs.get(at)?.1, Value::Table(_)).then_some(at)
@@ -592,6 +750,7 @@ impl Results {
             return true;
         }
         self.item = Some(item);
+        self.table_view = None;
         self.show_export_options = false;
         self.open_rows(locale, window, cx);
         self.scroll[1].set_offset(point(px(0.), px(0.)));
@@ -688,7 +847,68 @@ fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<
     Some((names(draft).remove(table)?, run_results::quoted_key(key)))
 }
 
+fn preview_limits(
+    locale: Locale,
+    rows: usize,
+    total_rows: usize,
+    columns: usize,
+    total_columns: usize,
+) -> String {
+    let rows = first_rows_words(rows, total_rows, locale);
+    let columns = locale.quantity(columns);
+    let total_columns = locale.quantity(total_columns);
+    match locale {
+        Locale::En => format!(
+            "Step preview · {rows} · First {columns} of {total_columns} columns · Up to 100 characters per cell or column name; … marks shortened text"
+        ),
+        Locale::Vi => format!(
+            "Xem trước bước · {rows} · {columns} cột đầu trong {total_columns} cột · Tối đa 100 ký tự mỗi ô hoặc tên cột; … đánh dấu nội dung rút gọn"
+        ),
+    }
+}
+
 impl Studio {
+    fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx) {
+            return;
+        }
+        let theme = self.theme();
+        let locale = self.locale;
+        let Some(results) = &mut self.results else {
+            return;
+        };
+        let Some(item) = results.item else { return };
+        let Some(source) = results.table_source(item) else {
+            return;
+        };
+        let (title, detail) = results.reader_words(item, locale);
+        let return_focus = window
+            .focused(cx)
+            .unwrap_or_else(|| results.focus.full_table.clone());
+        let view =
+            cx.new(|cx| table_view::TableView::new(Arc::new(source), 0, locale, theme, window, cx));
+        window.focus(&view.read(cx).focus_handle(), cx);
+        results.table_view = Some(FullTable {
+            view,
+            title,
+            detail,
+            return_focus,
+            close: results.focus.close_table.clone(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_results_table(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(table) = self
+            .results
+            .as_mut()
+            .and_then(|results| results.table_view.take())
+        {
+            w.focus(&table.return_focus, cx);
+            cx.notify();
+        }
+    }
+
     fn reveal_results_dock(&mut self) {
         self.close_data();
         self.show_properties_tab();
@@ -754,7 +974,23 @@ impl Studio {
     pub(super) fn results_change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         if let Some(results) = &mut self.results {
-            results.open_rows(locale, window, cx);
+            if results.table_view.is_some() {
+                if let Some(rows) = &mut results.rows {
+                    rows.set_locale(locale, cx);
+                }
+                if let Some(item) = results.item {
+                    let (title, detail) = results.reader_words(item, locale);
+                    if let Some(table) = &mut results.table_view {
+                        table.title = title;
+                        table.detail = detail;
+                        table
+                            .view
+                            .update(cx, |view, cx| view.change_locale(locale, window, cx));
+                    }
+                }
+            } else {
+                results.open_rows(locale, window, cx);
+            }
             if let Some(peek) = results.peek.take() {
                 results.open_peek(&peek.step, locale, window, cx);
             }
@@ -1001,7 +1237,7 @@ impl Studio {
         });
     }
 
-    fn save_open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
             return;
         };
@@ -1076,5 +1312,27 @@ impl Studio {
     #[cfg(all(test, debug_assertions))]
     pub(super) fn last_report(&self) -> Option<&RunReport> {
         Some(&self.results.as_ref()?.report)
+    }
+}
+
+#[cfg(test)]
+mod table_preview_tests {
+    use super::*;
+    #[test]
+    fn step_preview_names_the_retained_extent_and_text_limit_in_both_languages() {
+        let en = preview_limits(Locale::En, 5, 100_000, 20, 40);
+        let vi = preview_limits(Locale::Vi, 5, 100_000, 20, 40);
+        assert!(
+            en.contains("Step preview")
+                && en.contains("First 5 of 100,000 rows")
+                && en.contains("20 of 40 columns")
+        );
+        assert!(
+            vi.contains("Xem trước bước")
+                && vi.contains("5 hàng đầu trong 100.000 hàng")
+                && vi.contains("20 cột đầu trong 40 cột")
+        );
+        assert!(en.contains("100 characters") && vi.contains("100 ký tự"));
+        assert!(en.contains('…') && vi.contains('…'));
     }
 }

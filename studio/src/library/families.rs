@@ -94,7 +94,7 @@ impl FilterView<'_> {
             .when(self.only.is_some() || self.show_all, |button| {
                 button
                     .bg(rgb(theme.selection))
-                    .border_color(rgb(theme.control_outline))
+                    .border_color(rgb(theme.accent))
             })
             .hover(move |style| style.bg(rgb(theme.hover)))
             .focus_visible(move |style| style.border_color(rgb(theme.accent)))

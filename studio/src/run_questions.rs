@@ -562,8 +562,7 @@ impl Studio {
                         .justify_center()
                         .size(px(22.))
                         .rounded_full()
-                        .bg(rgb(theme.accent))
-                        .text_color(rgb(theme.accent_on))
+                        .bg(rgb(theme.pressed))
                         .text_size(px(metrics::CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(locale.quantity(at + 1)),

@@ -139,7 +139,7 @@ pub(in crate::studio) fn held(
             .min_w_0()
             .min_h(px(CHIP))
             .px(px(7.))
-            .rounded(px(6.))
+            .rounded(px(metrics::CHIP_RADIUS))
             .bg(rgb(tone.fill))
             .text_color(rgb(tone.ink))
             .child(tile.icon.glyph(tone.ink).size(px(14.)).flex_none())

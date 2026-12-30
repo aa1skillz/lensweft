@@ -46,7 +46,7 @@ pub(super) fn badge(theme: Theme, title: impl Into<SharedString>, tone: u32) -> 
     div()
         .flex_none()
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(px(metrics::CHIP_RADIUS))
         .bg(rgb(theme.hover))
         .text_size(px(metrics::CAPTION))
         .text_color(rgb(tone))

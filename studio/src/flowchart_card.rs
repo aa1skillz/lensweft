@@ -7,7 +7,8 @@ use super::*;
 use crate::style::Family;
 
 const RING: f32 = 2.;
-/// How far the soft edge of the selection reaches.
+/// The line around a chosen card, and how far its soft edge reaches.
+const LINE: f32 = 2.;
 const SOFT: f32 = 3.;
 const MARK: f32 = 16.;
 
@@ -115,25 +116,26 @@ pub(super) fn state(
         })
 }
 
-/// Over the border and one DIP outside it, so nothing inside the card moves
-/// and the focus ring still shows as a second line.
+/// In place of the border, so nothing inside the card moves. The keyboard adds
+/// its outline right behind this line: the two read as one line that is wider,
+/// never as a frame in a frame.
 fn selection(step: &str, zoom: f32, theme: Theme) -> Div {
     let selector = format!("flowchart-selection-{step}");
     div()
         .debug_selector(move || selector)
         .absolute()
-        .inset(px(-RING))
+        .inset(px(-LINE))
         .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1.))
-        .border(px(RING))
+        .border(px(LINE))
         .border_color(rgb(theme.accent))
         // A shadow would also tint the card, because this line has no ground.
         .child(
             div()
                 .absolute()
-                .inset(px(-RING - SOFT))
+                .inset(px(-LINE - SOFT))
                 .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1. + SOFT))
                 .border(px(SOFT))
-                .border_color(gpui::rgba((theme.accent << 8) | 0x24)),
+                .border_color(gpui::rgba((theme.accent << 8) | 0x2b)),
         )
 }
 

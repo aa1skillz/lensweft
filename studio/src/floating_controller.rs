@@ -63,7 +63,7 @@ pub(crate) fn unavailable_stop(locale: Locale, theme: Theme) -> Stateful<Div> {
         .aria_description(stop_unavailable(locale))
         .text_color(rgb(theme.muted))
         .border_1()
-        .border_color(rgb(theme.control_outline))
+        .border_color(rgb(theme.button_edge))
         .rounded(px(metrics::CONTROL_RADIUS))
         .min_h(px(metrics::BUTTON))
         .px_3()
@@ -127,7 +127,7 @@ pub(crate) fn observation(
         .text_size(px(metrics::BODY))
         .line_height(px(18.))
         .border_1()
-        .border_color(rgb(theme.control_outline))
+        .border_color(rgb(theme.button_edge))
         .rounded(px(metrics::DIALOG_RADIUS * 2.))
         .shadow_lg()
         .child(

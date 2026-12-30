@@ -99,12 +99,17 @@ struct Grid {
 
 /// One line of text, with no sign that could turn the line around.
 fn one_line(text: &str) -> String {
-    let shown = text.chars().take(SHOWN_TEXT).map(|c| match c {
+    let mut characters = text.chars();
+    let shown = characters.by_ref().take(SHOWN_TEXT).map(|c| match c {
         '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
         c if c.is_control() => ' ',
         c => c,
     });
-    shown.collect()
+    let mut shown: String = shown.collect();
+    if characters.next().is_some() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// A number is read from its end. A code such as 007 is no number.
@@ -181,7 +186,13 @@ pub(crate) fn cell_text(cell: &str, number: bool, warning: Hsla) -> Div {
 
 /// What a screen reader says of a cell.
 pub(crate) fn cell_words(cell: &str, locale: Locale) -> String {
-    let text = one_line(cell.trim());
+    let mut text = one_line(cell.trim());
+    if cell.trim().chars().nth(SHOWN_TEXT).is_some() {
+        text.push_str(locale.label(Msg::Source(
+            ", shortened for display",
+            ", rút gọn khi hiển thị",
+        )));
+    }
     let around = match outer_spaces(cell) {
         (0, 0) => return text,
         _ if text.is_empty() => {
@@ -446,6 +457,15 @@ impl RowsView {
         self
     }
 
+    /// Language changes keep the reader's scroll, widths and native focus.
+    pub(crate) fn set_locale(&mut self, locale: Locale, cx: &mut App) {
+        self.locale = locale;
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().locale = locale;
+            table.refresh(cx);
+        });
+    }
+
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.table.focus_handle(cx)
     }
@@ -523,6 +543,16 @@ impl RowsView {
 #[cfg(test)]
 mod tests {
     use super::{Locale, cell_words, is_number, number_columns, outer_spaces};
+
+    #[test]
+    fn shortened_cells_are_marked_visually_and_for_accessibility() {
+        let exact = "Đ".repeat(200);
+        let longer = format!("{exact}x");
+        assert_eq!(super::one_line(&exact), exact);
+        assert_eq!(super::one_line(&longer), format!("{exact}…"));
+        assert!(cell_words(&longer, Locale::En).ends_with("…, shortened for display"));
+        assert!(cell_words(&longer, Locale::Vi).ends_with("…, rút gọn khi hiển thị"));
+    }
 
     #[test]
     fn numbers_and_spaces_are_told_apart_from_text() {

@@ -796,7 +796,10 @@ fn the_form_stands_beside_the_step(app: &mut TestAppContext) {
             controls[&format!("node-{}", id.as_str())].bounds.get()
         });
         assert!(card.right() <= form.left(), "{width}: {card:?} {form:?}");
-        assert!(card.left() >= px(0.) && card.top() >= px(0.));
+        assert!(
+            card.left() >= px(0.) && card.top() >= px(0.),
+            "{width}: {card:?} {form:?}"
+        );
         assert!(cx.debug_bounds("saved-read").is_none());
         cx.simulate_keystrokes("escape");
         wait(cx);
@@ -804,4 +807,386 @@ fn the_form_stands_beside_the_step(app: &mut TestAppContext) {
         // The keyboard is where it was.
         cx.update(|w, c| assert!(studio.read(c).edit_all_focus.is_focused(w), "{width}"));
     }
+}
+
+fn read_switch_fixture(
+    app: &mut TestAppContext,
+    locale: Locale,
+    view: View,
+    bounds: (f32, f32),
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(crate::ui::init_studio_kit);
+    let (studio, cx) = fixture(app, locale);
+    cx.simulate_accessibility_activation();
+    exit(cx);
+    let steps = ["read-one", "read-two"].map(|id| {
+        let label = if id == "read-one" {
+            "Read CSV 1"
+        } else {
+            "Read CSV 2"
+        };
+        json!({"id":id,"kind":"action","label":label,"action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"variable","id":"path"}},
+            "outputs":{"table":format!("{id}-rows")}})
+    });
+    let wire = json!({"schema_version":1,"workflow_id":"switch-steps","name":"Orders","revision":1,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[{"id":"path","name":"CSV path","type":"FilePath","scope":"input"},
+                     {"id":"read-one-rows","name":"First rows","type":"DataTable","scope":"local"},
+                     {"id":"read-two-rows","name":"Second rows","type":"DataTable","scope":"local"}],
+        "body":[&steps[0],&steps[1],&json!({"id":"finish","kind":"stop","version":1})]});
+    cx.simulate_resize(size(px(bounds.0), px(bounds.1)));
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(
+            fresh_document(&serde_json::to_vec(&wire).unwrap()),
+            "Orders",
+            w,
+            c,
+        );
+        let draft = s.document.editable_mut().unwrap();
+        draft.view = view;
+        draft.selected = Some(Id::new("read-one").unwrap());
+        c.notify();
+    });
+    settle(cx);
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    settle(cx);
+    assert_read_switch_step(&studio, cx, "read-one");
+    (studio, cx)
+}
+
+fn assert_read_switch_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
+    let focus = studio.read_with(cx, |s, c| {
+        assert_eq!(
+            s.document
+                .editable()
+                .unwrap()
+                .selected
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            id
+        );
+        let saved = s.picker.as_ref().unwrap().saved_table.as_ref().unwrap();
+        assert_eq!(saved.node_id.as_str(), id);
+        let form = s.table_form().unwrap();
+        assert!(matches!(form.kind, Kind::Read(_)));
+        form.stops(c)
+    });
+    assert!(cx.update(|w, _| focus.iter().any(|f| f.is_focused(w))));
+}
+
+fn write_switch_path(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    path: &str,
+) -> FocusHandle {
+    let field = form(studio, cx, |f, c| {
+        let Kind::Read(read) = &f.kind else {
+            unreachable!()
+        };
+        read.path.input.focus_handle(c)
+    });
+    // Switch away from the variable binding through the path choice first.
+    let typed = form(studio, cx, |f, _| match &f.kind {
+        Kind::Read(read) => read.path.variable.is_none(),
+        _ => false,
+    });
+    if !typed {
+        choose(studio, cx, Open::File, 1);
+    }
+    cx.update(|w, c| w.focus(&field, c));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(path);
+    settle(cx);
+    assert!(cx.update(|w, _| field.is_focused(w)));
+    field
+}
+
+fn prompt_for_switch(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("table-form-leave-question").is_some()
+}
+
+#[gpui::test]
+fn form_switch_read_clean_flowchart_and_steps_keep_history(app: &mut TestAppContext) {
+    for view in [View::Flowchart, View::Steps] {
+        let (studio, cx) = read_switch_fixture(app, Locale::En, view, (1440., 900.));
+        let (wire, history, depth, _) = studio.read_with(cx, |s, _| snapshot(s));
+        let focus = cx.update(|w, c| w.focused(c).unwrap());
+        press_step_for_switch(&studio, cx, "read-one");
+        assert!(cx.update(|w, _| focus.is_focused(w)));
+        assert!(!prompt_for_switch(cx));
+        press_step_for_switch(&studio, cx, "read-two");
+        assert_read_switch_step(&studio, cx, "read-two");
+        assert!(!prompt_for_switch(cx));
+        let (after, head, count, _) = studio.read_with(cx, |s, _| snapshot(s));
+        assert_eq!((after, head, count), (wire, history, depth));
+    }
+}
+
+#[gpui::test]
+fn form_switch_read_protects_an_explicit_default_separator(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Steps, (1440., 900.));
+    assert!(
+        chosen_wire(&studio, cx)["body"][0]["inputs"]
+            .get("delimiter")
+            .is_none()
+    );
+    choose(&studio, cx, Open::Option(0), 1);
+    choose(&studio, cx, Open::Option(0), 0);
+    press_step_for_switch(&studio, cx, "read-two");
+    assert!(
+        prompt_for_switch(cx),
+        "the explicitly chosen comma still changes the saved step"
+    );
+    click(cx, APPLY);
+    assert_read_switch_step(&studio, cx, "read-two");
+    assert_eq!(
+        chosen_wire(&studio, cx)["body"][0]["inputs"]["delimiter"]["value"]["value"],
+        ","
+    );
+}
+
+#[gpui::test]
+fn form_switch_read_keep_escape_then_discard(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::Vi, View::Steps, (1280., 720.));
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    let focus = write_switch_path(&studio, cx, "/orders.csv");
+    press_step_for_switch(&studio, cx, "read-two");
+    assert!(prompt_for_switch(cx));
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Giữ thay đổi cho Read CSV 1?"), "{tree}");
+    assert!(cx.update(|w, c| studio.read(c).picker.as_ref().unwrap().cancel.is_focused(w)));
+    click(cx, "table-form-keep");
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    assert!(!prompt_for_switch(cx));
+    press_step_for_switch(&studio, cx, "read-two");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!prompt_for_switch(cx));
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+    press_step_for_switch(&studio, cx, "read-two");
+    click(cx, "table-form-discard");
+    assert_read_switch_step(&studio, cx, "read-two");
+    let (after, history, depth, _) = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after, history, depth), (before.0, before.1, before.2));
+}
+
+#[gpui::test]
+fn form_switch_read_refuses_then_applies_as_one_undo(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    let focus = write_switch_path(&studio, cx, "orders.csv");
+    press_step_for_switch(&studio, cx, "read-two");
+    click(cx, APPLY);
+    assert!(prompt_for_switch(cx));
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    assert!(form(&studio, cx, |f, _| f.problem.is_some()));
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+    write_switch_path(&studio, cx, "/orders.csv");
+    click(cx, APPLY);
+    assert_read_switch_step(&studio, cx, "read-two");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s).2), before.2 + 1);
+    click(cx, "cancel-insert");
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    let restored = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!(restored.2, before.2);
+    let nodes = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap()["body"].clone();
+    assert_eq!(nodes(&restored.0), nodes(&before.0));
+}
+
+#[gpui::test]
+fn form_switch_read_blank_blocked_and_properties(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    let blank = studio.read_with(cx, |s, _| {
+        let bounds = s.clear_view();
+        point(bounds.left() + px(18.), bounds.center().y)
+    });
+    let bar = point(px(16.), px(24.));
+    cx.simulate_click(bar, Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("table-form-blocked").is_some());
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Apply or cancel first."));
+    assert_read_switch_step(&studio, cx, "read-one");
+    cx.simulate_click(blank, Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(cx.update(|w, c| studio.read(c).focus.is_focused(w)));
+
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    settle(cx);
+    write_switch_path(&studio, cx, "/orders.csv");
+    cx.simulate_click(blank, Modifiers::default());
+    settle(cx);
+    assert!(prompt_for_switch(cx));
+    click(cx, "table-form-discard");
+    assert!(cx.debug_bounds("table-form").is_none());
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    settle(cx);
+    press_step_for_switch(&studio, cx, "finish");
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(cx.update(|w, c| {
+        let studio = studio.read(c);
+        assert_eq!(
+            studio
+                .document
+                .editable()
+                .unwrap()
+                .selected
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "finish"
+        );
+        studio.show_panel(Panel::Properties, w) && studio.properties_trigger.is_focused(w)
+    }));
+}
+
+#[gpui::test]
+fn form_switch_read_ignores_inferred_separator(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("orders.csv");
+    std::fs::write(&file, "Order;Amount\nA-1;1500\n").unwrap();
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Steps, (1440., 900.));
+    exit(cx);
+    studio.update_in(cx, |s, w, c| {
+        let mut wire: Value =
+            serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap();
+        wire["body"][0]["inputs"]["path"] =
+            json!({"kind":"literal","value":{"type":"FilePath","value":file}});
+        s.replace_document(
+            fresh_document(&serde_json::to_vec(&wire).unwrap()),
+            "Orders",
+            w,
+            c,
+        );
+        let draft = s.document.editable_mut().unwrap();
+        draft.view = View::Steps;
+        draft.selected = Some(Id::new("read-one").unwrap());
+        s.edit_step(w, c);
+    });
+    settle(cx);
+    browse(cx, &file);
+    assert!(form(&studio, cx, |f, c| {
+        f.kind.config(f.place.locale, c).ok().is_some_and(|config| {
+            matches!(config, Config::Read(inputs) if inputs.iter().any(|(_, input)| matches!(input, lensweft_editor::Input::Text(delimiter) if delimiter == ";")))
+        })
+    }));
+    press_step_for_switch(&studio, cx, "read-two");
+    assert_read_switch_step(&studio, cx, "read-two");
+}
+
+#[gpui::test]
+fn form_switch_read_keeps_the_form_during_a_return_drag_and_blocked_press(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    let blank = studio.read_with(cx, |s, _| {
+        let b = s.clear_view();
+        point(b.left() + px(18.), b.center().y)
+    });
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: blank,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    for position in [blank + point(px(32.), px(0.)), blank] {
+        cx.simulate_event(gpui::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: Modifiers::default(),
+        });
+    }
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: blank,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    settle(cx);
+    assert_read_switch_step(&studio, cx, "read-one");
+    write_switch_path(&studio, cx, "/orders.csv");
+    press_step_for_switch(&studio, cx, "read-two");
+    cx.simulate_click(point(px(16.), px(24.)), Modifiers::default());
+    settle(cx);
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Answer the question first."));
+    assert!(!tree.contains("Apply or cancel first."));
+    assert!(prompt_for_switch(cx));
+}
+
+#[gpui::test]
+fn form_switch_read_scrolls_to_a_step_outside_the_viewport(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Steps, (1440., 900.));
+    exit(cx);
+    studio.update_in(cx, |s, w, c| {
+        let mut wire: Value =
+            serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap();
+        let body = wire["body"].as_array_mut().unwrap();
+        let second = body.remove(1);
+        body.extend((0..30).map(|at| json!({"kind":"stop","version":1,"id":format!("step-{at}")})));
+        body.push(second);
+        s.replace_document(
+            fresh_document(&serde_json::to_vec(&wire).unwrap()),
+            "Orders",
+            w,
+            c,
+        );
+        let draft = s.document.editable_mut().unwrap();
+        draft.view = View::Steps;
+        draft.selected = Some(Id::new("read-one").unwrap());
+        s.edit_step(w, c);
+    });
+    settle(cx);
+    let (position, before) =
+        studio.read_with(cx, |s, _| (s.scroll.bounds().center(), s.scroll.offset()));
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.scroll.offset().y < before.y));
+    press_step_for_switch(&studio, cx, "read-two");
+    assert_read_switch_step(&studio, cx, "read-two");
+}
+
+#[gpui::test]
+fn form_switch_read_connection_is_not_blank_canvas(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    let sheet = cx.debug_bounds("table-form").unwrap();
+    let point = studio.read_with(cx, |s, _| {
+        let graph = s.flow_graph(s.document.editable().unwrap());
+        let controls = s.canvas_controls.borrow();
+        graph
+            .segments
+            .iter()
+            .flat_map(|segment| {
+                let ((ax, ay), (bx, by)) = (segment.from, segment.to);
+                (1..20).map(move |at| {
+                    let t = at as f32 / 20.;
+                    (ax + (bx - ax) * t, ay + (by - ay) * t)
+                })
+            })
+            .filter_map(|position| s.world_to_screen(position))
+            .find(|at| {
+                s.clear_view().contains(at)
+                    && !sheet.contains(at)
+                    && !s.over_buttons(*at)
+                    && !controls
+                        .values()
+                        .any(|control| control.drawn && control.bounds.get().contains(at))
+            })
+            .expect("a visible connector outside all cards and controls")
+    });
+    cx.simulate_click(point, Modifiers::default());
+    settle(cx);
+    assert_read_switch_step(&studio, cx, "read-one");
+    assert!(cx.debug_bounds("table-form-blocked").is_some());
 }

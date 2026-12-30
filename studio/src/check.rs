@@ -587,7 +587,7 @@ impl Studio {
                 .rounded_full()
                 .bg(rgb(theme.danger))
                 .text_color(rgb(theme.panel))
-                .text_size(px(10.))
+                .text_size(px(metrics::CAPTION))
                 .line_height(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(self.locale.quantity(count))
@@ -872,6 +872,8 @@ impl Studio {
             .flex_col()
             .size_full()
             .flex_none()
+            // The list stands in for Properties, so the tabs stay above it.
+            .child(self.dock_bar(theme, c))
             .child(
                 div()
                     .flex()

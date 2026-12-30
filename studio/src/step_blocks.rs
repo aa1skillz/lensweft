@@ -436,7 +436,7 @@ impl Studio {
                     .justify_center()
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(theme.control_outline))
+                    .border_color(rgb(theme.button_edge))
                     .bg(rgb(theme.workspace))
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
@@ -625,7 +625,7 @@ impl Studio {
                 }))
         };
         let size = px(16. * zoom.max(0.75));
-        let icon = Icon::Block.glyph(theme.accent).size(size);
+        let icon = Icon::Block.glyph(theme.ink).size(size);
         let element = element
             .aria_label(aloud)
             .aria_selected(chosen)
@@ -897,7 +897,7 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(Icon::Block.glyph(theme.accent).size(px(18.)))
+                        .child(Icon::Block.glyph(theme.ink).size(px(18.)))
                         .child(
                             div()
                                 .id("block-heading")

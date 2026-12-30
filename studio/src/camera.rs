@@ -79,6 +79,25 @@ impl Camera {
 }
 
 impl Shell {
+    /// The size of one canvas control while they stand in a column.
+    fn control_column(&self) -> Option<(f32, f32)> {
+        let canvas = self.layout.canvas;
+        footer::column((canvas.w as f32, canvas.h as f32), self.line)
+    }
+
+    pub(super) fn controls_stand(&self) -> bool {
+        self.control_column().is_some()
+    }
+
+    /// What the canvas controls take at its right edge, and at the lower one.
+    pub(super) fn control_edges(&self) -> (f32, f32) {
+        match self.control_column() {
+            Some((width, _)) => (width + 2. * footer::EDGE, 0.),
+            None => (0., self.canvas_bar()),
+        }
+    }
+
+    /// The controls in a row, with the room under them.
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
@@ -86,7 +105,7 @@ impl Shell {
     pub(super) fn camera_footer_gap(&self) -> Pixels {
         // At the smallest docked width, tighten the gaps to keep the full
         // Layout and zoom controls within the canvas at their normal sizes.
-        if self.layout.right_navigation > 0 && self.layout.canvas.w < 160 {
+        if self.layout.panel(Side::Right).mode == Mode::Docked && self.layout.canvas.w < 160 {
             px(0.)
         } else {
             px(footer::GAP)
@@ -95,7 +114,11 @@ impl Shell {
 
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
-        (rect.w as f32, (rect.h as f32 - self.canvas_bar()).max(0.))
+        let (right, under) = self.control_edges();
+        (
+            (rect.w as f32 - right).max(0.),
+            (rect.h as f32 - under).max(0.),
+        )
     }
 }
 
@@ -126,9 +149,9 @@ pub(super) struct Navigation {
     pub(super) rows: Cell<Option<f32>>,
     /// Width available to a single vertical lane beside the right dock.
     pub(super) dock_lane: Cell<Option<f32>>,
-    /// The part of the canvas behind its footer.
-    pub(super) under: Cell<f32>,
-    /// The bounds of that footer, as painted last.
+    /// The part of the canvas behind its controls: at the right, or below.
+    pub(super) edges: Cell<(f32, f32)>,
+    /// The bounds of those controls, as painted last.
     pub(super) buttons: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -481,7 +504,9 @@ impl Studio {
     /// Where a step has to be to be seen, clear of the footer.
     pub(super) fn clear_view(&self) -> Bounds<Pixels> {
         let mut bounds = self.scroll.bounds();
-        bounds.size.height = (bounds.size.height - px(self.navigation.under.get())).max(px(0.));
+        let (right, under) = self.navigation.edges.get();
+        bounds.size.width = (bounds.size.width - px(right)).max(px(0.));
+        bounds.size.height = (bounds.size.height - px(under)).max(px(0.));
         bounds
     }
 
@@ -2154,7 +2179,13 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         // Leave a small gap for the focus ring.
-        let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE - 2.);
+        // A workflow that can only be read has no canvas to stand beside.
+        let column = shell.control_column().filter(|_| scale.is_some());
+        let stands = column.is_some();
+        let height = px(column.map_or(
+            shell.canvas_bar() - footer::VERTICAL_SPACE - 2.,
+            |(_, height)| height,
+        ));
         let canvas_width = shell.layout.canvas.w as f32;
         let fit_feedback = self.current_fit_feedback(scale, shell, cx);
         let partial = fit_feedback.filter(|(_, partial)| *partial);
@@ -2167,12 +2198,14 @@ impl Studio {
         } else {
             canvas_width - self.footer_controls_width(shell)
         };
-        let footer = footer::Footer::measure(room, shell.percent);
+        let footer = match column {
+            Some((cell, _)) => footer::Footer::column(cell, shell.percent),
+            None => footer::Footer::measure(room, shell.percent),
+        };
         let overview = self.overview_hud(
             scale.is_some(),
             shell.graph_viewport(),
-            height,
-            footer.cell,
+            (stands, height, footer.cell),
             theme,
             cx,
         );
@@ -2182,7 +2215,8 @@ impl Studio {
                 + usize::from(overview.is_some()),
         );
         let parent = self.flow_parent_button(
-            scale.is_some() && parent_reveal::has_room(room, used),
+            scale.is_some() && (stands || parent_reveal::has_room(room, used)),
+            stands.then_some(footer.cell),
             height,
             theme,
             cx,
@@ -2193,19 +2227,25 @@ impl Studio {
             .debug_selector(|| "camera-footer".into())
             .relative()
             .track_focus(&self.camera_focus)
-            // Nothing between the two groups reaches the canvas either.
-            .occlude()
             .child(Self::pinch_events(cx))
             .child(self.restore_retired_camera_focus(scale, cx))
             .flex()
             .flex_nowrap()
             .items_center()
-            .gap(shell.camera_footer_gap())
+            .when_else(
+                stands,
+                |bar| {
+                    bar.flex_col()
+                        .gap(px(footer::EDGE))
+                        .text_color(rgb(theme.muted))
+                },
+                |bar| bar.gap(shell.camera_footer_gap()),
+            )
             .text_size(px(shell.font))
             .line_height(px(shell.line))
             .when_some(scale, |bar, z| {
                 bar.child(
-                    footer::group()
+                    footer::group(stands)
                         .children(parent)
                         .when_some(partial, |bar, (message, _)| {
                             bar.child(
@@ -2275,6 +2315,24 @@ impl Studio {
                                     cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c)),
                                 ),
                         )
+                        .when(stands, |group| {
+                            let fit = self
+                                .locale
+                                .label(Msg::Source("Fit workflow", "Vừa quy trình"));
+                            group.child(
+                                button(theme, "canvas-fit")
+                                    .debug_selector(|| "canvas-fit".into())
+                                    .h(height)
+                                    .w(px(footer.cell))
+                                    .justify_center()
+                                    .aria_label(fit)
+                                    .tooltip(commands::tip(theme, fit))
+                                    .child(Icon::FitWorkflow.glyph(theme.muted))
+                                    .on_click(cx.listener(|this, _, w, c| {
+                                        this.execute(palette::Command::Fit, w, c);
+                                    })),
+                            )
+                        })
                         .when(self.menu == Some(Menu::Layout), |d| {
                             d.child(self.choice_menu(Menu::Layout, shell, theme, cx))
                         }),
@@ -2282,8 +2340,10 @@ impl Studio {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(1.))
-                        .h(px(metrics::GLYPH))
+                        .map(|line| match stands {
+                            true => line.w(px(metrics::GLYPH)).h(px(1.)),
+                            false => line.w(px(1.)).h(px(metrics::GLYPH)),
+                        })
                         .bg(rgb(theme.border)),
                 )
                 .child(self.zoom_group(
@@ -2418,8 +2478,11 @@ impl Studio {
         }
         let label = self.locale.label(ZOOM);
         let open = self.menu == Some(Menu::Zoom);
-        footer::group()
-            .child(self.zoom_step(false, z, height, footer.cell, theme, cx))
+        // In a column plus stands above minus, as on every map.
+        let stands = shell.controls_stand();
+        let step = |inward| self.zoom_step(inward, z, height, footer.cell, theme, cx);
+        footer::group(stands)
+            .child(step(stands))
             .child(
                 button(theme, "zoom-reset")
                     .debug_selector(|| "zoom-reset".into())
@@ -2459,7 +2522,7 @@ impl Studio {
                         button.child(Icon::Expanded.glyph(theme.muted))
                     }),
             )
-            .child(self.zoom_step(true, z, height, footer.cell, theme, cx))
+            .child(step(!stands))
             .when(open, |pill| {
                 pill.child(self.choice_menu(Menu::Zoom, shell, theme, cx))
             })
@@ -3340,6 +3403,7 @@ mod selection_fit_tests {
             (1600., 820., "flowchart-overview-inset"),
             (800., 620., "flowchart-overview-map"),
             (420., 560., "flowchart-overview-bottom-strip"),
+            (420., 400., "flowchart-overview-bottom-strip"),
         ] {
             let (studio, cx) = mount_block(cx, false);
             cx.simulate_resize(size(px(width), px(height)));
@@ -3501,28 +3565,49 @@ mod selection_fit_tests {
                 )
             });
             let locale = if compact { Locale::Vi } else { Locale::En };
-            for width in [352., 480., 640., 800., 1024., 1280., 1600.] {
-                cx.simulate_resize(size(px(width), px(if width < 500. { 430. } else { 820. })));
+            for (width, height) in [
+                (352., 430.),
+                (480., 430.),
+                (480., 390.),
+                (800., 390.),
+                (640., 820.),
+                (800., 820.),
+                (1024., 820.),
+                (1280., 820.),
+                (1600., 820.),
+            ] {
+                cx.simulate_resize(size(px(width), px(height)));
                 draw(cx);
+                let stands = cx.update(|w, c| {
+                    let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
+                    shell.controls_stand()
+                });
+                // A low canvas and a narrow one have them in a row.
+                assert_eq!(stands, height > 400. && width > 352., "{width}");
                 let (pane, canvas) =
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();
                 // Camera controls occupy a small region at the end of the aperture.
                 assert!(cx.debug_bounds("lower-bar").is_none());
                 let footer = cx.debug_bounds("designer-camera-strip").unwrap();
-                assert_eq!(footer.top(), pane.bottom(), "{width}: {bar:?}");
+                assert!(!footer.intersects(&pane), "{width}: {bar:?}");
                 assert!(footer.contains(&bar.center()));
-                assert!(bar.right() <= canvas.right() - px(metrics::SPACE_8));
-                assert!(bar.bottom() <= footer.bottom());
+                assert!(bar.right() <= canvas.right() - px(footer::EDGE));
+                assert!(bar.bottom() <= footer.bottom() && footer.bottom() <= canvas.bottom());
                 assert!(bar.left() >= pane.left(), "{width}: {bar:?} / {pane:?}");
-                let mut last = bar.left();
-                for selector in [
+                let mut order = vec![
                     "flowchart-overview-toggle",
                     "canvas-layout",
                     "zoom-out",
                     "zoom-reset",
                     "zoom-in",
-                ] {
+                ];
+                if stands {
+                    order[2..].reverse();
+                    order.insert(2, "canvas-fit");
+                }
+                let mut last = bar.origin;
+                for selector in order {
                     let Some(target) = cx.debug_bounds(selector) else {
                         assert_eq!(selector, "flowchart-overview-toggle");
                         continue;
@@ -3531,12 +3616,19 @@ mod selection_fit_tests {
                         target.size.width >= px(28.) && target.size.height >= px(28.),
                         "{selector} at {width}: {target:?}"
                     );
-                    assert!(target.left() >= last && target.right() <= bar.right());
-                    last = target.right();
+                    assert!(target.right() <= bar.right() && target.bottom() <= bar.bottom());
+                    if stands {
+                        assert!(target.top() >= last.y, "{selector} at {width}");
+                    } else {
+                        assert!(target.left() >= last.x, "{selector} at {width}");
+                    }
+                    last = target.bottom_right();
                 }
                 // The small band has room for a strip of its own only when a
                 // usable canvas remains.
-                let available = if pane.size.width <= px(460.) {
+                let available = if stands {
+                    true
+                } else if pane.size.width <= px(460.) {
                     pane.size.width >= px(224.) && pane.size.height >= px(192.)
                 } else {
                     pane.size.height >= px(230.)
@@ -3546,8 +3638,8 @@ mod selection_fit_tests {
                     available,
                     "{width}"
                 );
-                // Fit lives in the percentage menu only.
-                assert!(cx.debug_bounds("canvas-fit").is_none());
+                // A row has no room for Fit, which is in the menu as well.
+                assert_eq!(cx.debug_bounds("canvas-fit").is_some(), stands);
                 // Every choice of the menu is in the window and works.
                 for id in [
                     "view.fit",
@@ -3562,7 +3654,7 @@ mod selection_fit_tests {
                     cx.update(|w, _| {
                         assert!(row.left() >= px(0.) && row.top() >= px(0.));
                         assert!(row.right() <= w.viewport_size().width);
-                        assert!(row.bottom() <= bar.top());
+                        assert!(row.bottom() <= bar.top() || row.right() <= bar.left());
                     });
                 }
                 cx.update(|w, c| {
@@ -3637,7 +3729,13 @@ mod selection_fit_tests {
             let bar = cx.debug_bounds("designer-camera-strip").unwrap();
             studio.read_with(cx, |s, _| {
                 let end = s.world_to_screen(s.navigation.extent.get()).unwrap();
-                assert!((end.y - bar.top()).abs() <= px(1.), "{end:?} / {bar:?}");
+                let pane = s.flow_bounds().unwrap();
+                assert!(!bar.intersects(&pane), "{bar:?} / {pane:?}");
+                let left = [end.x - pane.right(), end.y - pane.bottom()];
+                assert!(
+                    left.map(|gap| gap.abs() <= px(1.)) == [true; 2],
+                    "{end:?} / {pane:?}"
+                );
             });
         }
     }
@@ -5045,7 +5143,18 @@ mod r3_aperture_producer_witness {
                 w.focus(&readout, c);
             });
             draw(test);
-            test.simulate_keystrokes("shift-tab");
+            // In a column plus stands above the percentage, in a row after it.
+            let stands = test.update(|w, c| {
+                let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
+                shell.controls_stand()
+            });
+            assert_eq!(stands, !compact);
+            let (to_minus, to_plus) = if stands {
+                ("tab", "shift-tab")
+            } else {
+                ("shift-tab", "tab")
+            };
+            test.simulate_keystrokes(to_minus);
             draw(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -5064,7 +5173,7 @@ mod r3_aperture_producer_witness {
                 w.focus(&readout, c);
             });
             draw(test);
-            test.simulate_keystrokes("tab");
+            test.simulate_keystrokes(to_plus);
             draw(test);
             test.update(|w, _| {
                 let tree: serde_json::Value =
@@ -5125,8 +5234,10 @@ mod r3_aperture_producer_witness {
             let ret = test.debug_bounds("view.return-from-local-fit").unwrap();
             assert!(ret.size.width >= px(28.) && ret.size.height >= px(28.));
             let bar = test.debug_bounds("camera-footer").unwrap();
-            let pane = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
-            assert!(bar.left() >= pane.left() && bar.right() <= pane.right());
+            // At the edge of the canvas and beside what can be seen of it.
+            let (pane, canvas) =
+                studio.read_with(test, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
+            assert!(!bar.intersects(&pane) && bar.right() <= canvas.right());
             test.simulate_click(ret.center(), Default::default());
             draw(test);
             assert!(test.debug_bounds("view.return-from-local-fit").is_none());
@@ -5196,8 +5307,8 @@ mod r3_aperture_producer_witness {
         cx.simulate_keystrokes("alt-1 ctrl-0");
         draw(cx);
         let bar = cx.debug_bounds("camera-footer").unwrap();
-        let reset = cx.debug_bounds("zoom-out").unwrap();
-        let gap = point(reset.left() - px(5.), bar.center().y);
+        let plus = cx.debug_bounds("zoom-in").unwrap();
+        let gap = point(bar.center().x, plus.top() - px(3.));
         // Bring what has this key behind the point.
         let behind = |cx: &mut VisualTestContext, key: &str, at: Point<Pixels>| {
             studio.update_in(cx, |s, w, _| {
@@ -5341,7 +5452,8 @@ mod r3_aperture_producer_witness {
         });
         for locale in [Locale::En, Locale::Vi] {
             let (studio, test, _) = open_real_fit_floor(cx, locale, true);
-            test.simulate_resize(size(px(420.), px(520.)));
+            // Too low for the column, so the controls lie in a row.
+            test.simulate_resize(size(px(420.), px(400.)));
             draw(test);
             draw(test);
             test.update(|w, c| {
@@ -5439,6 +5551,72 @@ mod r3_aperture_producer_witness {
                     .is_none()
             );
         }
+    }
+
+    /// The way to go on with the workflow stays in sight while the map is open,
+    /// at every width, and the buttons beside it stay under the pointer.
+    #[gpui::test]
+    fn the_map_never_lies_over_add_a_step(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test, _) = open_real_fit_floor(cx, Locale::Vi, false);
+        let settle = |test: &mut VisualTestContext| {
+            for _ in 0..3 {
+                test.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.draw(c).clear(c);
+                });
+            }
+        };
+        let mut seen = [false; 2];
+        for width in (0..12).map(|at| 640. + 40. * at as f32) {
+            test.simulate_resize(size(px(width), px(720.)));
+            settle(test);
+            test.simulate_keystrokes("alt-1 ctrl-0");
+            settle(test);
+            let before = ["flowchart-overview-toggle", "zoom-reset"]
+                .map(|name| test.debug_bounds(name).expect(name));
+            test.simulate_click(before[0].center(), Default::default());
+            settle(test);
+            studio.update_in(test, |s, w, _| {
+                let max = s.scroll.max_offset();
+                s.scroll_to(point(px(0.), -max.y), w);
+            });
+            settle(test);
+            let after = ["flowchart-overview-toggle", "zoom-reset"]
+                .map(|name| test.debug_bounds(name).expect(name));
+            let stands = test.update(|w, c| {
+                let s = studio.read(c);
+                s.measure_shell(w, c.text_scale_factor()).controls_stand()
+            });
+            let strip = test.debug_bounds("flowchart-overview-bottom-strip");
+            let map = strip
+                .or_else(|| test.debug_bounds("flowchart-overview-inset"))
+                .expect("the map is open");
+            seen[usize::from(strip.is_none())] |= stands;
+            let add = studio.read_with(test, |s, _| {
+                let all = s.canvas_controls.borrow();
+                let adds = all.iter().filter(|(key, _)| key.starts_with("insert/"));
+                adds.map(|(_, control)| control.bounds.get())
+                    .filter(|place| place.size.width > px(40.))
+                    .max_by_key(|place| f32::from(place.top()) as i32)
+                    .expect("Add a step at the end")
+            });
+            let pane = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
+            assert!(pane.contains(&add.center()), "{width}: {add:?} {pane:?}");
+            assert!(!map.intersects(&add), "{width}: {map:?} over {add:?}");
+            if stands {
+                assert_eq!(before, after, "{width}");
+                let column = test.debug_bounds("designer-camera-strip").unwrap();
+                assert!(!map.intersects(&column), "{width}: {map:?} {column:?}");
+            }
+            test.simulate_click(after[0].center(), Default::default());
+            settle(test);
+        }
+        assert_eq!(seen, [true; 2], "both places of the map beside the column");
     }
 
     #[gpui::test]
@@ -5714,7 +5892,7 @@ mod r3_aperture_producer_witness {
                 .debug_bounds("flowchart-end")
                 .expect("painted End bounds");
             assert!(initial_end.bottom() > aperture.bottom());
-            assert_eq!(strip.top(), aperture.bottom());
+            assert!(!strip.intersects(&aperture));
             assert!(toolbar.top() >= strip.top() && toolbar.bottom() <= strip.bottom());
             test.simulate_event(ScrollEvent {
                 position: aperture.center(),
@@ -5858,7 +6036,8 @@ mod r3_aperture_producer_witness {
                 assert_eq!(s.scroll.offset(), Point::default());
                 let shell = s.measure_shell(w, c.text_scale_factor());
                 let width = shell.layout.canvas.w as f32;
-                let camera_height = shell.canvas_bar();
+                let (camera_width, camera_height) = shell.control_edges();
+                let width = width - camera_width;
                 let height = shell.layout.canvas.h as f32 - camera_height;
                 let canvas = s.flow_bounds().unwrap();
                 let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);
@@ -5875,9 +6054,8 @@ mod r3_aperture_producer_witness {
                 .debug_bounds("zoom-reset")
                 .expect("mounted zoom control");
             assert!(camera_strip.contains(&zoom.center()));
-            assert!(camera_strip.left() >= canvas.left() && camera_strip.right() <= canvas.right());
-            assert_eq!(camera_strip.top(), canvas.bottom());
-            assert_eq!(camera_strip.bottom(), shell_bottom);
+            assert!(!camera_strip.intersects(&canvas));
+            assert!(camera_strip.bottom() <= shell_bottom);
             let start = point(canvas.left() + px(16.), canvas.center().y);
             let end = start - point(px(0.), px(38.));
             test.simulate_mouse_down(zoom.center(), MouseButton::Middle, Default::default());
