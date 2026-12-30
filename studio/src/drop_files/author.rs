@@ -114,7 +114,7 @@ pub(super) fn author(
             nodes: nodes.iter().map(|id| (id.clone(), id.clone())).collect(),
             locals: locals.into_iter().map(|v| (v.id.clone(), v)).collect(),
         })
-        .map_err(super::super::model::bounded_authoring_error)?;
+        .map_err(crate::model::bounded_authoring_error)?;
     target.selected = nodes.last().cloned();
     target.additional_steps.clear();
     Ok(nodes)
