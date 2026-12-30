@@ -377,6 +377,20 @@ pub struct RowsView {
     locale: Locale,
 }
 
+#[derive(IntoElement)]
+struct ResultGrid {
+    table: Entity<TableState<Grid>>,
+    view: Div,
+}
+
+impl RenderOnce for ResultGrid {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.table
+            .update(cx, |table, _| table.col_selectable = true);
+        self.view
+    }
+}
+
 impl RowsView {
     pub fn new(
         table: Arc<DataTable>,
@@ -446,8 +460,16 @@ impl RowsView {
             })
     }
 
+    /// Result readers can use the Kit's column selection keys to reveal offscreen cells.
+    pub(crate) fn result_view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+        ResultGrid {
+            table: self.table.clone(),
+            view: self.view(name, cx),
+        }
+    }
+
     /// `name` is what a screen reader calls the table.
-    pub fn view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+    pub fn view(&self, name: &str, cx: &App) -> Div {
         let table = KitTable::new(&self.table)
             .with_size(px(metrics::ROW_COMPACT))
             .accessibility_label(name.to_owned())

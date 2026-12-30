@@ -313,6 +313,15 @@ fn keyboard_reaches_the_last_column_of_a_wide_result_and_returns(app: &mut TestA
     assert!(visible(cx, "result-row-cell-0-1") && says(cx, "r0c0"));
     assert!(!visible(cx, last_cell));
     assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+
+    cx.simulate_keystrokes("down down");
+    settle(cx);
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"]
+        .as_str()
+        .expect("focused row");
+    assert_eq!(tree["nodes"][active]["aria"]["row_index"], 2);
 }
 
 #[gpui::test]

@@ -790,7 +790,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .overflow_hidden()
-                    .child(rows.view(&name, cx))
+                    .child(rows.result_view(&name, cx))
                     .into_any_element(),
                 None => {
                     let text = results.text.clone();
