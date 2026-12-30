@@ -649,6 +649,10 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         assert!(row.size.width >= px(160.), "{extent:?}: {row:?}");
         let ended = inside(cx, "run-list-ended-0").size.width;
         assert!(ended >= px(88.), "{extent:?}: {ended:?}");
+        // The numbers stand below their names.
+        if let Some(name) = cx.debug_bounds("run-list-took") {
+            assert_eq!(inside(cx, "run-list-took-0").right(), name.right());
+        }
         inside(cx, "run-list-details");
         press(cx, "run-list-row-0");
         cx.simulate_keystrokes("tab");

@@ -22,8 +22,9 @@ const LOWEST: f32 = 150.;
 const DETAILS: f32 = 72.;
 /// In a low sheet the settings of the list stand beside it.
 const DETAILS_LOW: f32 = 112.;
-const WITH_FILES: f32 = 930.;
-const WITH_TIME: f32 = 700.;
+const WITH_FILES: f32 = 1020.;
+const WITH_TIME: f32 = 800.;
+const WITH_COUNTS: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
 const WITH_SEPARATE_TIMESTAMP: f32 = 380.;
 /// Another window can add a run at any time.
@@ -1005,7 +1006,7 @@ impl Studio {
         let tight = low && width < WITH_ROWS;
         let files = width >= WITH_FILES;
         let with_time = width >= WITH_TIME;
-        let counts = width >= WITH_ROWS;
+        let counts = width >= WITH_COUNTS;
         let end = if low { DETAILS_LOW } else { DETAILS };
         let compact = width < WITH_SEPARATE_TIMESTAMP;
         let cell = |width: f32| div().flex_none().w(px(width)).truncate();
@@ -1062,7 +1063,11 @@ impl Studio {
                     .child(number(84.).child(say("Rows made", "Hàng ra")))
             })
             .when(with_time, |row| {
-                row.child(number(84.).child(say("Took", "Chạy trong")))
+                row.child(
+                    number(84.)
+                        .debug_selector(|| "run-list-took".into())
+                        .child(say("Took", "Chạy trong")),
+                )
             })
             .child(
                 div()
@@ -1071,7 +1076,7 @@ impl Studio {
                     .justify_end()
                     .items_center()
                     .gap_2()
-                    .when(with_time, |cell| cell.w(px(end)))
+                    .when(counts, |cell| cell.w(px(end)))
                     .child(in_memory_run::pressed(
                         details.flex_none(),
                         cx,
@@ -1182,9 +1187,14 @@ impl Studio {
                                 .child(number(84.).children(made))
                         })
                         .when(with_time, |row| {
-                            row.child(number(84.).text_color(rgb(theme.muted)).child(took))
-                                .child(cell(end))
+                            row.child(
+                                number(84.)
+                                    .debug_selector(move || format!("run-list-took-{at}"))
+                                    .text_color(rgb(theme.muted))
+                                    .child(took),
+                            )
                         })
+                        .when(counts, |row| row.child(cell(end)))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(move |s, _, w, c| s.choose_run(at, w, c)))
                 })
