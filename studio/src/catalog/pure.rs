@@ -18,8 +18,15 @@ impl Entry {
         (self.id, self.version) == lensweft_editor::formula::FORMULA_STEP
     }
 
+    pub(crate) fn compares_tables(&self) -> bool {
+        lensweft_editor::workflow::typed_join::is_compare(self.id, self.version)
+    }
+
     pub(crate) fn has_own_form(&self) -> bool {
-        self.composes_text() || self.calculates_value() || self.has_script_form()
+        self.composes_text()
+            || self.calculates_value()
+            || self.has_script_form()
+            || self.compares_tables()
     }
 
     pub(crate) fn typed_pure_form(&self) -> bool {
