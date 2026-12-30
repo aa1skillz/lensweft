@@ -61,6 +61,31 @@ pub struct Connection {
     method: Method,
 }
 
+/// Display metadata for a credential managed by Studio.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavedConnection {
+    connection: Connection,
+    name: String,
+}
+
+impl SavedConnection {
+    pub fn new(connection: Connection, name: String) -> Option<Self> {
+        let name = name.trim();
+        (!name.is_empty() && name.len() <= MAX_NAME_BYTES && !has_control(name)).then(|| Self {
+            connection,
+            name: name.into(),
+        })
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 /// Why a secret is not sent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refused {

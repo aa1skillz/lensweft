@@ -53,3 +53,28 @@ pub(crate) fn test_viewports() -> impl Iterator<Item = (crate::catalog::Locale, 
         })
     })
 }
+
+/// Start on Cancel and return a single answer for the caller's pinned run.
+pub(crate) fn confirm_run(
+    locale: crate::catalog::Locale,
+    title: &str,
+    detail: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> impl Future<Output = bool> + use<> {
+    use crate::catalog::Msg;
+    use gpui::{PromptButton, PromptLevel};
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        title,
+        Some(detail),
+        &[
+            PromptButton::cancel(locale.label(Msg::Cancel)),
+            PromptButton::new(
+                locale.label(Msg::Source("Allow this run", "Cho phép lượt chạy này")),
+            ),
+        ],
+        cx,
+    );
+    async move { matches!(answer.await, Ok(1)) }
+}

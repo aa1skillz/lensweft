@@ -125,6 +125,7 @@ pub(super) struct Panel {
     #[cfg(test)]
     worker_pause: Rc<RefCell<Option<progress::WorkerPause>>>,
     active: Option<Active>,
+    pending_web: Option<Rc<()>>,
 }
 
 /// Single presentation projection of the current RunVisit. No inferred
@@ -819,6 +820,7 @@ impl Studio {
             #[cfg(test)]
             worker_pause: Rc::default(),
             active: None,
+            pending_web: None,
         });
         w.focus(&focused, c);
         self.restore_run_files(restore, w, c);
@@ -1006,10 +1008,20 @@ impl Studio {
 
     /// Callers prove the painted control first: the setup's own Run.
     fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.start_confirmed_run(None, w, c);
+    }
+
+    fn start_confirmed_run(
+        &mut self,
+        web: Option<web_run::WebRun>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let Some(mut panel) = self.in_memory.take() else {
             return;
         };
         if panel.active.is_some()
+            || panel.pending_web.is_some()
             || panel.unsupported_inputs
             || !panel.pin.matches(self)
             || !w.is_window_active()
@@ -1079,6 +1091,70 @@ impl Studio {
             self.in_memory = Some(panel);
             return;
         };
+        let key = RunKey {
+            workflow_id: workflow.clone(),
+            revision,
+            revision_hash: hash,
+            generation: next.get(),
+        };
+        let part = match &panel.reach {
+            Reach::UpTo(step) => {
+                let Some(part) = draft.document().up_to(step) else {
+                    return;
+                };
+                Some(part)
+            }
+            Reach::All | Reach::StepByStep => None,
+        };
+        let needs = runtime_v1::web_needs(part.as_ref().unwrap_or(draft.document()));
+        let web = match web {
+            Some(web) if web.matches(&key, &needs) => Some(web),
+            Some(_) => {
+                self.report_stale_document_action();
+                c.notify();
+                return;
+            }
+            None if needs.is_empty() => None,
+            None if self.web_available() => {
+                match web_run::WebRun::prepare(self, key, needs) {
+                    Ok((web, detail)) => {
+                        let request = Rc::new(());
+                        panel.pending_web = Some(request.clone());
+                        self.in_memory = Some(panel);
+                        let consent = crate::ui::dialog::confirm_run(
+                            self.locale,
+                            self.locale.label(Msg::Source(
+                                "Allow web requests?",
+                                "Cho phép gửi yêu cầu web?",
+                            )),
+                            &detail,
+                            w,
+                            c,
+                        );
+                        c.spawn_in(w, async move |this, cx| {
+                            let allowed = consent.await;
+                            let _ = this.update_in(cx, |this, w, c| {
+                                this.answer_web_consent(&request, allowed.then_some(web), w, c);
+                            });
+                        })
+                        .detach();
+                    }
+                    Err(problem) => {
+                        let words = web_run::problem(problem, self.locale);
+                        self.set_status(words, true);
+                        w.focus(&panel.origin, c);
+                        c.notify();
+                    }
+                }
+                return;
+            }
+            None => {
+                self.set_status(self.locale.label(web_run::WINDOWS_ONLY), true);
+                w.focus(&panel.origin, c);
+                c.notify();
+                return;
+            }
+        };
         let Some((visit, receipt, control)) = in_memory_run_visit::RunVisit::capture(self, next)
         else {
             self.in_memory = Some(panel);
@@ -1088,12 +1164,7 @@ impl Studio {
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
         let entry = entry::Entry::begin(&self.document, &panel.files);
-        let (grants, chosen) = match panel.files.grant(RunKey {
-            workflow_id: workflow.clone(),
-            revision,
-            revision_hash: hash,
-            generation: next.get(),
-        }) {
+        let (grants, chosen) = match panel.files.grant(key) {
             Ok(granted) => granted,
             Err(focus) => {
                 w.focus(&focus, c);
@@ -1128,10 +1199,6 @@ impl Studio {
         let stepping =
             (reach == Reach::StepByStep).then(|| stepping::Stepping::new(results::names(draft), c));
         let walker = { stepping.as_ref() }.map(|stepping| stepping.walker(draft, self.locale));
-        let part = match &reach {
-            Reach::UpTo(step) => draft.document().up_to(step),
-            Reach::All | Reach::StepByStep => None,
-        };
         let gate = stepping.as_ref().map(stepping::Stepping::gate);
         let mut progress = progress::Progress::new(draft, part.as_ref(), self.locale, c);
         // It waits at once, so there is no short run that would blink.
@@ -1204,7 +1271,7 @@ impl Studio {
         let held = false;
         // A person can look at a stop for an hour. That must not take one of
         // the threads that everything else in the background shares.
-        let threaded = held || walker.is_some();
+        let threaded = held || walker.is_some() || web.is_some();
         let worker = move || {
             let request = Request {
                 workflow: &wire,
@@ -1216,12 +1283,16 @@ impl Studio {
                 control: &control,
                 deadline,
             };
+            let stopped = || control.check().is_err();
+            let web_host = web.as_ref().and_then(|web| web.host(&stopped));
             let host = Host {
                 columns: &columns,
                 files: &grants,
                 today: crate::today::today(),
                 person: None,
-                web: None,
+                web: web_host
+                    .as_ref()
+                    .map(|host| host as &dyn runtime_v1::WebHost),
                 script: crate::script::runner(),
                 stepper: { walker.as_ref() }.map(|walker| walker as &dyn runtime_v1::Stepper),
             };
@@ -1297,6 +1368,35 @@ impl Studio {
             }
         })
         .detach();
+    }
+
+    fn answer_web_consent(
+        &mut self,
+        request: &Rc<()>,
+        approved: Option<web_run::WebRun>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(panel) = &mut self.in_memory else {
+            return;
+        };
+        if panel
+            .pending_web
+            .take_if(|pending| Rc::ptr_eq(pending, request))
+            .is_none()
+        {
+            return;
+        }
+        let same = panel.pin.clone().matches(self);
+        if !same || approved.is_none() || !w.is_window_active() {
+            self.close_in_memory(w, c);
+            if !same {
+                self.report_stale_document_action();
+                c.notify();
+            }
+            return;
+        }
+        self.start_confirmed_run(approved, w, c);
     }
 
     fn apply_in_memory_observation(

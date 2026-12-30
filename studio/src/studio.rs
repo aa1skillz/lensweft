@@ -252,6 +252,10 @@ mod typed_json_binding;
 mod typed_json_editor;
 #[path = "variables.rs"]
 mod variables;
+#[path = "web_connections.rs"]
+mod web_connections;
+#[path = "web_run.rs"]
+mod web_run;
 #[path = "window_frame.rs"]
 pub(crate) mod window_frame;
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -626,6 +630,8 @@ pub struct Studio {
     runtime_run_trigger: FocusHandle,
     run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
+    #[cfg(test)]
+    fake_web: Option<web_run::FakeWeb>,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
@@ -1075,6 +1081,8 @@ impl Studio {
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             run_menu_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
+            #[cfg(test)]
+            fake_web: None,
             results: None,
             in_memory_generation: 0,
             run_list: None,
