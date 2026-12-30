@@ -4,6 +4,8 @@ use crate::workflow::group_join::exact_label_token;
 pub use lensweft_catalog::COMPARE_VERSION;
 
 pub const MAX_COMPARE_VALUES: usize = 16;
+/// Between the labels of a row that differs in several values.
+pub const LABEL_SEPARATOR: &str = ", ";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompareRows {
@@ -37,6 +39,40 @@ pub struct CompareTables {
     pub status: CompareStatus,
 }
 
+/// Follow two lists of labels, each in order, as long as they read the same.
+/// `rest` is what the longer one has and the shorter one still needs.
+fn reads_two_ways(labels: &[String], states: &[String]) -> bool {
+    let end = labels.len();
+    // The next label of the shorter list, that of the longer one, and `rest`.
+    let mut open: Vec<(usize, usize, &str)> =
+        states.iter().map(|text| (0, end, text.as_str())).collect();
+    for (i, longer) in labels.iter().enumerate() {
+        for (k, shorter) in labels.iter().enumerate() {
+            match longer.strip_prefix(shorter.as_str()) {
+                Some(rest) if i != k => open.push((k + 1, i + 1, rest)),
+                _ => {}
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    while let Some(state @ (short, long, rest)) = open.pop() {
+        if !seen.insert(state) {
+            continue;
+        }
+        for (k, label) in labels.iter().enumerate().skip(short) {
+            if label == rest {
+                return true;
+            }
+            if let Some(rest) = rest.strip_prefix(label.as_str()) {
+                open.push((k + 1, long, rest));
+            } else if let Some(rest) = label.strip_prefix(rest) {
+                open.push((long, k + 1, rest));
+            }
+        }
+    }
+    false
+}
+
 impl CompareTables {
     /// Key columns followed by value columns, for each source.
     pub fn references(&self) -> [Vec<&ColumnRef>; 2] {
@@ -68,8 +104,10 @@ impl CompareTables {
 
     fn check_names<'a>(&'a self, keys: impl Iterator<Item = &'a str>) -> Checked<()> {
         let mut taken = HashSet::new();
+        let keys_end = self.pairs.len();
         for (i, name) in self.result_names(keys).enumerate() {
-            if !exact_label_token(name) {
+            // The name of a key comes from the source, which has its own limit.
+            if i >= keys_end && !exact_label_token(name) {
                 return Err(at(TypedJoinIssue::Shape, i));
             }
             if !taken.insert(name) {
@@ -117,7 +155,25 @@ impl CompareTables {
                 return Err(at(E::Repeated, i));
             }
         }
+        if let Some(i) = self.confusing_label() {
+            return Err(at(E::Repeated, i));
+        }
         self.check_names(self.pairs.iter().filter_map(|p| p.left.saved_name()))
+    }
+
+    /// A row can carry several labels, with a separator between them. This is
+    /// the first label with which such a list reads like another list of labels
+    /// or like the text of another state.
+    fn confusing_label(&self) -> Option<usize> {
+        let ended = |text: &String| format!("{text}{LABEL_SEPARATOR}");
+        let labels: Vec<_> = self.values.iter().map(|v| ended(&v.label)).collect();
+        let s = &self.status;
+        let states = [&s.only_left, &s.only_right, &s.same].map(ended);
+        let several = |text: &String| text.matches(LABEL_SEPARATOR).count() > 1;
+        if !labels.iter().chain(&states).any(several) {
+            return None;
+        }
+        (0..labels.len()).find(|&last| reads_two_ways(&labels[..=last], &states))
     }
 
     fn encode(&self, columns: &[ColumnRef]) -> Checked<JsonLiteral> {

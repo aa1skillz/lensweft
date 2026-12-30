@@ -122,6 +122,9 @@ pub(in crate::studio::table_form) struct CompareForm {
     names_focus: FocusHandle,
     add_value_focus: FocusHandle,
     show_focus: [FocusHandle; 2],
+    /// The button that accepts the suggested columns, while the tables share
+    /// more than one step can compare and nobody has accepted that.
+    too_many: Option<FocusHandle>,
     /// Both table selectors remain usable if a saved binding loses its source.
     pub(super) unavailable: [Option<Msg>; 2],
 }
@@ -139,7 +142,7 @@ fn unique_columns(columns: &[Column]) -> HashMap<&str, Option<usize>> {
 
 /// Exact, unambiguous names in first-table order. A one-column table can
 /// still be reconciled by key, with no separate values.
-fn default_pairs(sides: &[Side; 2]) -> Vec<[usize; 2]> {
+fn shared_columns(sides: &[Side; 2]) -> Vec<[usize; 2]> {
     let [first, second] = sides.each_ref().map(|side| unique_columns(&side.columns));
     sides[0]
         .columns
@@ -151,8 +154,18 @@ fn default_pairs(sides: &[Side; 2]) -> Vec<[usize; 2]> {
             let other = second.get(name).copied().flatten()?;
             Some([index, other])
         })
-        .take(1 + MAX_COMPARE_VALUES)
         .collect()
+}
+
+/// A few names, and how many more there are.
+fn some_names(names: &[&str], locale: Locale) -> String {
+    const SHOWN: usize = 6;
+    let shown = names[..names.len().min(SHOWN)].join(", ");
+    match (names.len().saturating_sub(SHOWN), locale) {
+        (0, _) => shown,
+        (more, Locale::En) => format!("{shown} and {more} more"),
+        (more, Locale::Vi) => format!("{shown} và {more} cột khác"),
+    }
 }
 
 fn short(text: &str, bytes: usize) -> &str {
@@ -320,6 +333,7 @@ impl CompareForm {
             names_focus: new_stop(cx),
             add_value_focus: new_stop(cx),
             show_focus: std::array::from_fn(|_| new_stop(cx)),
+            too_many: None,
             unavailable,
         }
     }
@@ -639,11 +653,15 @@ impl Join {
     }
 
     fn begin_comparison(&mut self, locale: Locale, cx: &mut Context<Studio>) {
-        let common = default_pairs(&self.sides);
+        let mut common = shared_columns(&self.sides);
+        let too_many = common.len() > 1 + MAX_COMPARE_VALUES;
+        common.truncate(1 + MAX_COMPARE_VALUES);
         let key = self.comparison_pair(false, common.first().copied(), cx);
         self.pairs.clear();
         self.pairs.push(key);
-        self.comparison.as_mut().unwrap().values.clear();
+        let compare = self.comparison.as_mut().unwrap();
+        compare.values.clear();
+        compare.too_many = too_many.then(|| new_stop(cx));
         for columns in common.into_iter().skip(1) {
             let value = self.comparison_pair(true, Some(columns), cx);
             self.comparison
@@ -652,6 +670,33 @@ impl Join {
                 .add_value(value, None, locale, cx);
         }
         self.suggest_names(locale, cx);
+    }
+
+    /// Columns that both tables have and that no pair uses. The result says
+    /// nothing about them, so the form has to.
+    fn not_compared(&self) -> Vec<&str> {
+        let used: [HashSet<usize>; 2] = [0, 1].map(|side| {
+            let columns = &self.sides[side].columns;
+            self.all_pairs()
+                .filter_map(|pair| {
+                    let column = pair.columns[side].as_ref()?;
+                    columns
+                        .iter()
+                        .position(|one| one.reference.same_column(column))
+                })
+                .collect()
+        });
+        shared_columns(&self.sides)
+            .into_iter()
+            .filter(|at| (0..2).all(|side| !used[side].contains(&at[side])))
+            .map(|[first, _]| self.sides[0].columns[first].caption.as_str())
+            .collect()
+    }
+
+    /// The button to press before Apply, when columns were left out unasked.
+    pub(in crate::studio::table_form) fn unaccepted_columns(&self) -> Option<&FocusHandle> {
+        let stop = self.comparison.as_ref()?.too_many.as_ref()?;
+        (!self.not_compared().is_empty()).then_some(stop)
     }
 
     pub(in crate::studio::table_form) fn compare_blocks(
@@ -666,7 +711,10 @@ impl Join {
         ]
         .into_iter()
         .chain(self.pairs.iter().map(key))
-        .chain([vec![self.add_focus.clone()], Vec::new()])
+        .chain([
+            vec![self.add_focus.clone()],
+            self.unaccepted_columns().cloned().into_iter().collect(),
+        ])
         .chain(
             compare
                 .values
@@ -1005,9 +1053,67 @@ impl Studio {
                 ))
                 .into_any_element(),
         );
+        let left_out = join.not_compared();
+        let names = some_names(&left_out, locale);
+        let unaccepted = join.unaccepted_columns();
         blocks.push(
-            parts
-                .section("compare-values-heading", say("Compare", "So sánh"))
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap_2()
+                .child(parts.section("compare-values-heading", say("Compare", "So sánh")))
+                .when(!left_out.is_empty() && unaccepted.is_none(), |block| {
+                    let words = match locale {
+                        Locale::En => format!("In both tables but not compared: {names}."),
+                        Locale::Vi => format!("Có ở cả hai bảng nhưng chưa so sánh: {names}."),
+                    };
+                    block.child(
+                        div()
+                            .id("compare-left-out")
+                            .debug_selector(|| "compare-left-out".into())
+                            .role(Role::Label)
+                            .aria_label(words.clone())
+                            .text_size(px(metrics::CAPTION))
+                            .line_height(px(metrics::CAPTION_LINE))
+                            .text_color(rgb(theme.muted))
+                            .child(words),
+                    )
+                })
+                .children(unaccepted.map(|_| {
+                    let words = match locale {
+                        Locale::En => format!(
+                            "One step compares up to {MAX_COMPARE_VALUES} columns. Not compared: {names}. Change the columns below if you need one of these."
+                        ),
+                        Locale::Vi => format!(
+                            "Một bước so sánh tối đa {MAX_COMPARE_VALUES} cột. Chưa so sánh: {names}. Hãy đổi cột bên dưới nếu bạn cần cột nào trong số này."
+                        ),
+                    };
+                    problem_line("compare-too-many", words, theme)
+                }))
+                .children(unaccepted.map(|stop| {
+                    let accept = Parts::new(theme, Density::Compact)
+                        .button(
+                            "compare-accept-columns",
+                            Button::Secondary,
+                            say("Use the columns below", "Dùng các cột bên dưới"),
+                            None,
+                        )
+                        .debug_selector(|| "compare-accept-columns".into())
+                        .track_focus(stop)
+                        .on_click(cx.listener(|studio, _, window, cx| {
+                            studio.change_table_form(window, cx, |form, window, cx| {
+                                let Some(join) = form.join_mut() else { return };
+                                // Else a new choice of table would ask again.
+                                join.pair_edited = true;
+                                if let Some(compare) = join.comparison.as_mut() {
+                                    compare.too_many = None;
+                                    window.focus(&compare.add_value_focus, cx);
+                                }
+                            });
+                        }));
+                    div().flex().flex_none().child(accept)
+                }))
                 .into_any_element(),
         );
         for (at, value) in compare.values.iter().enumerate() {

@@ -421,6 +421,37 @@ fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn compare_tables_never_leaves_out_a_shared_column_unasked(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    // The amount is the 18th shared column, and the only one that differs.
+    let names: Vec<_> = (1..=16).map(|n| format!("v{n}")).collect();
+    let file = |amount| {
+        format!(
+            "id,{},amount\n0001{},{amount}\n",
+            names.join(","),
+            ",x".repeat(16)
+        )
+    };
+    let files = [file("100"), file("999")];
+    compare_fresh(&studio, cx, directory.path(), files.each_ref().map(|f| &**f));
+    wait_for_comparison(cx, "1 same · 0 different");
+    assert!(says(cx, "Not compared: amount."));
+    let before = bytes(&studio, cx);
+    click(cx, "table-form-apply");
+    assert_eq!(bytes(&studio, cx), before);
+    assert!(cx.debug_bounds("table-form").is_some());
+    // Apply has moved the keyboard to the button that accepts it.
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("compare-too-many").is_none());
+    assert!(says(cx, "In both tables but not compared: amount."));
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
+    assert_ne!(bytes(&studio, cx), before);
+}
+
+#[gpui::test]
 fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppContext) {
     let directory = folder();
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);

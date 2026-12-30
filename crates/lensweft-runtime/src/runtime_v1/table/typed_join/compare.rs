@@ -4,7 +4,9 @@ use super::{
     Scalar,
 };
 use crate::runtime_v1::{CompareSummary, StepNotes};
-use lensweft_editor::workflow::typed_join::{CompareRows, CompareTables, JoinCompare};
+use lensweft_editor::workflow::typed_join::{
+    CompareRows, CompareTables, JoinCompare, LABEL_SEPARATOR,
+};
 use std::collections::{HashMap, HashSet};
 
 struct Pair {
@@ -171,7 +173,9 @@ impl Compare {
                         (None, None) => {
                             a == b || matches!(self.pairs[i].compare, JoinCompare::Text { .. })
                         }
-                        _ => a == b,
+                        // The same text means something else to each side when
+                        // only one of them can read it.
+                        _ => false,
                     };
                     if !equal {
                         line.changed |= 1 << (i - n);
@@ -272,7 +276,7 @@ impl Compare {
                     if mask & (1 << i) != 0 {
                         emit(separator);
                         emit(&value.label);
-                        separator = ", ";
+                        separator = LABEL_SEPARATOR;
                     }
                 }
             }

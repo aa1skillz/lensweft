@@ -807,6 +807,11 @@ impl Studio {
                 }
                 return;
             }
+            if let Some(stop) = form.join().and_then(Join::unaccepted_columns) {
+                window.focus(stop, cx);
+                form.reveal_focus(window, cx);
+                return;
+            }
             match form.kind {
                 Kind::Read(_) => self.edit_with_read_form(window, cx),
                 Kind::Compose(_) => self.edit_with_compose_form(window, cx),

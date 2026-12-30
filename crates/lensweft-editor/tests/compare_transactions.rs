@@ -325,6 +325,40 @@ fn options_are_closed_and_names_unique() {
         second["right_name"] = json!("fourth");
         o["values"].as_array_mut().unwrap().push(second);
     });
+    // A row can differ in several values. Their labels must not read together
+    // like one label, like other labels or like another state.
+    let labelled = |labels: &[&str], same: &str| {
+        let mut copy = wire.clone();
+        let options = &mut copy["body"][0]["inputs"]["options"]["value"]["value"];
+        let value = options["values"][0].clone();
+        options["status"]["same"] = json!(same);
+        options["values"] = labels
+            .iter()
+            .enumerate()
+            .map(|(at, label)| {
+                let mut value = value.clone();
+                value["label"] = json!(label);
+                value["left_name"] = json!(format!("first {at}"));
+                value["right_name"] = json!(format!("second {at}"));
+                value
+            })
+            .collect();
+        matches!(
+            decode_for_run(&serde_json::to_vec(&copy).unwrap()),
+            Ok(OpenedWorkflow::Editable(_))
+        )
+    };
+    assert!(labelled(&["Amount", "Date"], "same"));
+    assert!(labelled(
+        &["Amount, VND", "Fee, VND", "Date"],
+        "same, exactly"
+    ));
+    // "Amount, VND" can only come from these two in their own order.
+    assert!(labelled(&["VND", "Amount", "Amount, VND"], "same"));
+    assert!(!labelled(&["Amount", "VND", "Amount, VND"], "same"));
+    assert!(!labelled(&["Amount, VND", "Amount", "VND"], "same"));
+    assert!(!labelled(&["Amount", "Date"], "Amount, Date"));
+    assert!(!labelled(&["a", "b, c", "a, b", "c"], "same"));
     reject(&|o| o["values"][0]["right"]["table_id"] = json!("a"));
     reject(&|o| o["pairs"] = json!([]));
     reject(&|o| o["values"] = json!(vec![o["values"][0].clone(); 17]));
