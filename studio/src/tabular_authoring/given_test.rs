@@ -476,7 +476,7 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
         };
         assert_sort_columns(cx, "Invoice number");
 
-        for step in ["other_navigation", "later", "earlier"] {
+        let edit_url = |cx: &mut VisualTestContext, step| {
             studio.update(cx, |s, c| {
                 s.document
                     .editable_mut()
@@ -486,6 +486,9 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
                 assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
                 c.notify();
             });
+        };
+        for step in ["other_navigation", "later", "earlier"] {
+            edit_url(cx, step);
             assert_sort_columns(cx, "Invoice number");
             studio.update(cx, |s, c| {
                 undo(s);
@@ -493,19 +496,7 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
             });
         }
 
-        studio.update_in(cx, |s, w, c| {
-            s.document
-                .editable_mut()
-                .unwrap()
-                .select_steps(&id("navigate"), false, false);
-            s.show_properties_dock(w, c);
-        });
-        cx.run_until_parked();
-        click(cx, "file-edit-1");
-        cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_input(PAYMENTS_URL);
-        cx.run_until_parked();
-        click(cx, "commit-insert");
+        edit_url(cx, "navigate");
         let changed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(s.picker.is_none());
