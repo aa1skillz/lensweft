@@ -8,6 +8,8 @@ use gpui_component::{
 use lensweft_runtime::csv::DataTable;
 use std::sync::Arc;
 
+const HEADER_HEIGHT: f32 = 44.;
+
 pub(super) struct CompareGrid {
     table: Arc<DataTable>,
     headers: Vec<(String, Option<String>)>,
@@ -15,6 +17,9 @@ pub(super) struct CompareGrid {
     masks: Vec<u16>,
     keys: usize,
     locale: Locale,
+    widths: Vec<f32>,
+    last_width: f32,
+    theme: Theme,
 }
 
 impl CompareGrid {
@@ -52,18 +57,12 @@ impl TableDelegate for CompareGrid {
         let name = source
             .as_ref()
             .map_or_else(|| heading.clone(), |source| format!("{heading} ({source})"));
-        let longest = self
-            .table
-            .rows()
-            .iter()
-            .take(40)
-            .filter_map(|row| row.cells().get(column))
-            .map(|cell| cell.chars().take(30).count())
-            .max()
-            .unwrap_or_default()
-            .max(heading.chars().count());
-        let measured = longest as f32 * 7. + 22.;
-        Column::new(format!("compare-column-{column}"), name).width(px(measured.clamp(82., 150.)))
+        let width = if column + 1 == self.headers.len() {
+            self.last_width
+        } else {
+            self.widths[column]
+        };
+        Column::new(format!("compare-column-{column}"), name).width(px(width))
     }
 
     fn render_th(
@@ -73,9 +72,14 @@ impl TableDelegate for CompareGrid {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let (title, source) = &self.headers[column];
+        let label = source
+            .as_ref()
+            .map_or_else(|| title.clone(), |source| format!("{title} ({source})"));
         div()
+            .id(("compare-preview-heading", column))
             .w_full()
             .min_w_0()
+            .tooltip(commands::tip(self.theme, &label))
             .child(div().truncate().child(title.clone()))
             .children(source.as_ref().map(|source| {
                 div()
@@ -104,12 +108,17 @@ impl TableDelegate for CompareGrid {
             .items_center()
             .gap_1()
             .when(changed, |cell| {
-                cell.text_color(warning).child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("≠"),
-                )
+                cell.bg(rgb(self.theme.warning).opacity(0.13))
+                    .text_color(rgb(self.theme.ink))
+                    .rounded(px(metrics::SPACE_4))
+                    .px_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("≠"),
+                    )
             })
             .child(cell_text(
                 self.raw(row, column),
@@ -132,17 +141,56 @@ impl TableDelegate for CompareGrid {
     }
 }
 
-pub(super) struct CompareRowsView(Entity<TableState<CompareGrid>>);
+pub(super) struct CompareRowsView {
+    table: Entity<TableState<CompareGrid>>,
+    height: Pixels,
+    pub(super) counts: [String; 4],
+}
+
+#[derive(IntoElement)]
+pub(super) struct CompareSurface {
+    table: Entity<TableState<CompareGrid>>,
+    width: Pixels,
+    label: String,
+}
+
+impl RenderOnce for CompareSurface {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.table.update(cx, |table, cx| {
+            let grid = table.delegate_mut();
+            let Some((&last, leading)) = grid.widths.split_last() else {
+                return;
+            };
+            let desired = last.max(f32::from(self.width) - leading.iter().sum::<f32>());
+            if grid.last_width != desired {
+                grid.last_width = desired;
+                table.refresh(cx);
+            }
+        });
+        div()
+            .key_context("LensweftKit")
+            .size_full()
+            .text_size(px(metrics::BODY))
+            .child(
+                KitTable::new(&self.table)
+                    .with_size(px(metrics::ROW_COMPACT))
+                    .header_row_height(px(HEADER_HEIGHT))
+                    .accessibility_label(self.label),
+            )
+    }
+}
 
 impl CompareRowsView {
     pub(super) fn new(
         table: Arc<DataTable>,
         join: &Join,
         masks: Vec<u16>,
-        locale: Locale,
+        counts: [String; 4],
+        appearance: (Locale, Theme),
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Studio>,
     ) -> Self {
+        let (locale, theme) = appearance;
         let keys = join.pairs.len();
         let headers: Vec<_> = table
             .columns()
@@ -161,6 +209,28 @@ impl CompareRowsView {
             })
             .collect();
         let numbers = number_columns(headers.len(), table.rows().iter().map(|row| row.cells()));
+        let widths: Vec<_> = headers
+            .iter()
+            .enumerate()
+            .map(|(at, (title, source))| {
+                let heading = title
+                    .chars()
+                    .count()
+                    .max(source.as_ref().map_or(0, |source| source.chars().count()));
+                let cells = table
+                    .rows()
+                    .iter()
+                    .take(40)
+                    .map(|row| row.cells()[at].chars().take(30).count())
+                    .max()
+                    .unwrap_or_default();
+                (f32::max(heading as f32 * 8. + 20., cells as f32 * 7. + 22.))
+                    .clamp(82., if at + 1 == headers.len() { 260. } else { 176. })
+            })
+            .collect();
+        let height =
+            px(HEADER_HEIGHT + metrics::ROW_COMPACT * table.rows().len().clamp(1, 14) as f32 + 2.);
+        let last_width = widths.last().copied().unwrap_or_default();
         let grid = CompareGrid {
             table,
             headers,
@@ -168,30 +238,35 @@ impl CompareRowsView {
             masks,
             keys,
             locale,
+            widths,
+            last_width,
+            theme,
         };
-        Self(cx.new(|cx| {
-            TableState::new(grid, window, cx)
-                .col_movable(false)
-                .col_selectable(false)
-                .sortable(false)
-                .loop_selection(false)
-        }))
+        Self {
+            table: cx.new(|cx| {
+                TableState::new(grid, window, cx)
+                    .col_movable(false)
+                    .sortable(false)
+                    .loop_selection(false)
+            }),
+            height,
+            counts,
+        }
     }
 
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.0.focus_handle(cx)
+        self.table.focus_handle(cx)
     }
 
-    pub(super) fn view(&self, name: &str) -> Div {
-        div()
-            .key_context("LensweftKit")
-            .size_full()
-            .text_size(px(metrics::BODY))
-            .child(
-                KitTable::new(&self.0)
-                    .with_size(px(metrics::ROW_COMPACT))
-                    .header_row_height(px(44.))
-                    .accessibility_label(name.to_owned()),
-            )
+    pub(super) fn height(&self) -> Pixels {
+        self.height
+    }
+
+    pub(super) fn view(&self, name: &str, width: Pixels) -> CompareSurface {
+        CompareSurface {
+            table: self.table.clone(),
+            width,
+            label: name.to_owned(),
+        }
     }
 }

@@ -842,6 +842,7 @@ fn comparison_rows(
     join: &Join,
     made: Made,
     locale: Locale,
+    theme: Theme,
     window: &mut Window,
     cx: &mut Context<Studio>,
 ) -> Shown {
@@ -862,21 +863,36 @@ fn comparison_rows(
         count(summary.only_left),
         count(summary.only_right),
     );
-    let total = match locale {
-        Locale::En => format!(
-            "{same} same · {different} different · {only_left} only in {left} · {only_right} only in {right}"
-        ),
-        Locale::Vi => format!(
-            "{same} giống · {different} khác · {only_left} chỉ trong {left} · {only_right} chỉ trong {right}"
-        ),
+    let counts = match locale {
+        Locale::En => [
+            format!("{same} same"),
+            format!("{different} different"),
+            format!("{only_left} only in {left}"),
+            format!("{only_right} only in {right}"),
+        ],
+        Locale::Vi => [
+            format!("{same} giống"),
+            format!("{different} khác"),
+            format!("{only_left} chỉ trong {left}"),
+            format!("{only_right} chỉ trong {right}"),
+        ],
     };
     let table = made.tables.into_iter().flatten().next();
     Shown {
-        total,
+        total: counts.join(" · "),
         piles: Vec::new(),
         every: None,
-        compare: table
-            .map(|table| CompareRowsView::new(table, join, summary.changed, locale, window, cx)),
+        compare: table.map(|table| {
+            CompareRowsView::new(
+                table,
+                join,
+                summary.changed,
+                counts,
+                (locale, theme),
+                window,
+                cx,
+            )
+        }),
         notes,
     }
 }
@@ -1346,6 +1362,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let theme = self.theme();
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
@@ -1445,7 +1462,7 @@ impl Studio {
                 let rounds = made.rounds;
                 let mut shown = match &form.kind {
                     Kind::Join(join) if join.comparison.is_some() => {
-                        comparison_rows(join, made, locale, window, cx)
+                        comparison_rows(join, made, locale, theme, window, cx)
                     }
                     _ => form.kind.shown(made, set, locale, &mut view),
                 };

@@ -1176,6 +1176,7 @@ impl Studio {
         };
         let name = format!("{word} {ordinal}");
         let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(at));
+        let comparing = join.comparison.is_some();
         let id = |part: &str| SharedString::from(format!("pair-{key}-{part}"));
         let side_name = |side: usize| {
             let table = file_form::field_anatomy::bare(&join.sides[side].name).to_owned();
@@ -1218,7 +1219,19 @@ impl Studio {
                     }
                 }
             });
-            let list = self.choice(form, choices, &pair.focus[side], parts, pick, cx);
+            let field = if comparing {
+                if pair.missing[side].is_some() {
+                    compact.state(crate::ui::parts::State::Error(say(
+                        "Choose a column that is still in the table.",
+                        "Chọn một cột vẫn còn trong bảng.",
+                    )))
+                } else {
+                    compact
+                }
+            } else {
+                parts
+            };
+            let list = self.choice(form, choices, &pair.focus[side], field, pick, cx);
             div().flex_1().min_w_0().child(list)
         };
         let reading = |side: usize| {
@@ -1280,7 +1293,6 @@ impl Studio {
             }
             _ => reading(1),
         };
-        let comparing = join.comparison.is_some();
         let can_remove = !comparing || at >= join.pairs.len() || join.pairs.len() > 1;
         let remove = can_remove.then(|| {
             self.item_button(
@@ -1311,7 +1323,13 @@ impl Studio {
             )
         });
         let details = pair.details.as_ref().map(|(open, focus)| {
-            let how = say("How to compare cells", "Cách so sánh ô");
+            let columns = &join.sides[0].columns;
+            let heading = Column::find(columns, pair.columns[0].as_ref())
+                .map(|at| columns[at].caption.as_str());
+            let how = heading.map_or_else(
+                || say("How to compare cells", "Cách so sánh ô").to_owned(),
+                |column| format!("{} {column}", say("How to compare", "Cách so sánh")),
+            );
             self.item_button(
                 format!("pair-{key}-options"),
                 format!("{name}, {how}"),
@@ -1328,7 +1346,13 @@ impl Studio {
             .aria_expanded(*open)
         });
         let reading_open = pair.details.as_ref().is_none_or(|(open, _)| *open);
-        let line = || div().flex().items_center().gap_2();
+        let line = || {
+            div()
+                .flex()
+                .items_center()
+                .when(comparing, |line| line.gap_1())
+                .when(!comparing, |line| line.gap_2())
+        };
         let gap = || div().w(px(REMOVE)).flex_none();
         item_card(
             format!("pair-{key}"),
@@ -1336,7 +1360,7 @@ impl Studio {
             problem.is_some(),
             theme,
         )
-        .when(comparing, |card| card.p_2())
+        .when(comparing, |card| card.px_0().py_1().border_0())
         .child(
             line()
                 .child(column(0))
