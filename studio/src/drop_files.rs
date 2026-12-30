@@ -182,7 +182,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.drop_hint = None;
-        if !window.is_window_active() || self.drop_chooser.is_some() {
+        if self.drop_chooser.is_some() {
             return;
         }
         if let Some(destination) = self.intake_destination(gap, cx) {
