@@ -85,7 +85,7 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
         assert!(says(cx, words), "{words}");
     }
     assert!(!says(cx, "0001"));
-    assert!(!says(cx, "Name of the difference column"));
+    assert!(!says(cx, "Status column"));
     click(cx, "table-form-apply");
 
     let before = bytes(&studio, cx);
@@ -117,6 +117,23 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
             ["0003", "30000", "", "Only in Unpaid"],
             ["0005", "", "7200", "Only in Ledger"],
         ]
+    );
+    let exported = directory.path().join("differences.csv");
+    click(cx, "run-export-save");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(exported.clone()));
+    for _ in 0..200 {
+        if studio.read_with(cx, |s, _| s.result_export.active.is_none()) {
+            break;
+        }
+        comparison_pause(cx);
+    }
+    assert_eq!(
+        std::fs::read_to_string(&exported).unwrap(),
+        "\u{feff}invoice,amount_minor (Unpaid),amount_minor (Ledger),Difference\r\n\
+         0002,25000,24999,amount_minor\r\n\
+         0003,30000,,Only in Unpaid\r\n\
+         0005,,7200,Only in Ledger\r\n"
     );
 }
 
@@ -238,6 +255,33 @@ fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
     );
     assert!(says(cx, "0002") && says(cx, "0003"));
     assert!(!says(cx, "Comparison pair 1"));
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
+}
+
+#[gpui::test]
+fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContext) {
+    let directory = folder();
+    app.update(gpui_component::init);
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+
+    let wire: Wire = serde_json::from_slice(&bytes(&studio, cx)).unwrap();
+    let first = wire["body"][2]["inputs"]["left"]["id"].as_str().unwrap();
+    let source = Box::leak(format!("data-item-{first}").into_boxed_str());
+    click(cx, "lower-data");
+    click(cx, source);
+    click(cx, "data-rename");
+    cx.simulate_input("Outstanding invoices awaiting payment");
+    keys(cx, "enter");
+    click(cx, "right-properties-tab");
+    click(cx, "saved-table-edit");
+    wait_for_comparison(cx, "1 only in Outstanding invoices awaiting payment");
+    assert!(says(cx, "First table"));
+    assert!(says(cx, "amount_minor"));
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("table-form").is_none());
 }
