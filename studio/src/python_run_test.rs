@@ -535,39 +535,45 @@ fn python_studio_capture_native() {
 
 #[gpui::test]
 fn python_history_survives_stop_then_escape(app: &mut TestAppContext) {
+    leave_before_report(app, Answer::Stop);
+}
+
+#[gpui::test]
+fn python_history_late_uncertain(app: &mut TestAppContext) {
+    leave_before_report(app, Answer::Uncertain);
+}
+
+fn leave_before_report(app: &mut TestAppContext, answer: Answer) {
     use crate::run_log::{End, Keeper};
     let (studio, test) = mounted(app);
-    for answer in [Answer::Stop, Answer::Uncertain] {
-        test.executor().advance_clock(Duration::from_millis(900));
-        let dir = tempfile::tempdir().unwrap();
-        let log = Rc::new(Keeper::open(dir.path().into()));
-        let host = Fake::new(answer);
-        let hold = host.release.lock().unwrap();
-        studio.update_in(test, |s, w, c| {
-            configure(s, &host, Locale::En, false, w, c);
-            s.run_log = Some(log.clone());
-        });
-        draw(test);
-        prompt(test);
-        test.simulate_keystrokes("tab enter");
-        wait_for(test, |_| !host.started.lock().unwrap().is_empty());
-        test.simulate_keystrokes("shift-f5");
-        draw(test);
-        test.simulate_keystrokes("escape");
-        draw(test);
-        studio.read_with(test, |s, _| assert!(s.in_memory.is_none()));
-        assert!(log.flush(Duration::from_secs(3)));
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(Keeper::open(dir.path().into()));
+    let host = Fake::new(answer);
+    let hold = host.release.lock().unwrap();
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::En, false, w, c);
+        s.run_log = Some(log.clone());
+    });
+    draw(test);
+    prompt(test);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    test.simulate_keystrokes("shift-f5");
+    draw(test);
+    test.simulate_keystrokes("escape");
+    draw(test);
+    studio.read_with(test, |s, _| assert!(s.in_memory.is_none()));
+    assert!(log.flush(Duration::from_secs(3)));
+    let runs = log.snapshot().runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].end, End::Failed);
+    assert_eq!(runs[0].error, Some(crate::run_log::Error::PythonUncertain));
+    assert!(runs[0].pending.is_some());
+    drop(hold);
+    wait_for(test, |_| {
         let runs = log.snapshot().runs;
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].end, End::Failed);
-        assert_eq!(runs[0].error, Some(crate::run_log::Error::PythonUncertain));
-        assert!(runs[0].pending.is_some());
-        drop(hold);
-        wait_for(test, |_| {
-            let runs = log.snapshot().runs;
-            matches!(runs.as_slice(),[run] if run.end == if matches!(answer, Answer::Stop) { End::Stopped } else { End::Failed } && run.pending.is_none())
-        });
-    }
+        matches!(runs.as_slice(),[run] if run.end == if matches!(answer, Answer::Stop) { End::Stopped } else { End::Failed } && run.pending.is_none())
+    });
 }
 
 #[test]
@@ -613,40 +619,50 @@ fn python_history_is_on_disk_before_window_close(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn python_history_crash_and_late_verified_success(app: &mut TestAppContext) {
+fn python_history_late_verified_success(app: &mut TestAppContext) {
+    held_report(app, Answer::Success);
+}
+
+#[gpui::test]
+fn python_history_worker_crash(app: &mut TestAppContext) {
+    held_report(app, Answer::Crash);
+}
+
+fn held_report(app: &mut TestAppContext, answer: Answer) {
     use crate::run_log::{End, Error, Keeper};
     let (studio, test) = mounted(app);
-    for answer in [Answer::Success, Answer::Crash] {
-        let dir = tempfile::tempdir().unwrap();
-        let log = Rc::new(Keeper::open(dir.path().into()));
-        let host = Fake::new(answer);
-        studio.update_in(test, |s, w, c| {
-            configure(s, &host, Locale::En, false, w, c);
-            s.run_log = Some(log.clone());
-            s.run_and_hold(w, c);
-        });
-        draw(test);
-        test.simulate_keystrokes("tab enter");
-        wait_for(test, |_| !host.started.lock().unwrap().is_empty());
-        wait_for(test, |test| {
-            let runs = log.snapshot().runs;
-            if runs.first().is_some_and(|run| run.pending.is_none()) {
-                return true;
-            }
-            studio.read_with(test, |s, _| {
-                s.running_mark(&id("count"))
-                    .is_some_and(|mark| matches!(mark, in_memory_run::RunningMark::Done))
-            })
-        });
-        test.simulate_keystrokes("shift-f5");
-        draw(test);
-        test.simulate_keystrokes("escape");
-        draw(test);
-        wait_for(test, |_| {
-            matches!(log.snapshot().runs.as_slice(),[run] if run.pending.is_none() && match answer {
-                Answer::Success => run.end == End::Finished,
-                _ => run.error == Some(Error::PythonUncertain),
-            })
-        });
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(Keeper::open(dir.path().into()));
+    let host = Fake::new(answer);
+    studio.update_in(test, |s, w, c| {
+        configure(s, &host, Locale::En, false, w, c);
+        s.run_log = Some(log.clone());
+    });
+    draw(test);
+    studio.update_in(test, |s, w, c| {
+        s.run_and_hold(w, c);
+    });
+    draw(test);
+    test.simulate_keystrokes("tab enter");
+    wait_for(test, |_| !host.started.lock().unwrap().is_empty());
+    wait_for(test, |test| {
+        let runs = log.snapshot().runs;
+        if runs.first().is_some_and(|run| run.pending.is_none()) {
+            return true;
+        }
+        studio.read_with(test, |s, _| {
+            s.running_mark(&id("count"))
+                .is_some_and(|mark| matches!(mark, in_memory_run::RunningMark::Done))
+        })
+    });
+    test.simulate_keystrokes("shift-f5");
+    draw(test);
+    test.simulate_keystrokes("escape");
+    draw(test);
+    wait_for(test, |_| {
+        matches!(log.snapshot().runs.as_slice(),[run] if run.pending.is_none() && match answer {
+            Answer::Success => run.end == End::Finished,
+            _ => run.error == Some(Error::PythonUncertain),
+        })
+    });
 }
