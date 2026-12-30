@@ -105,7 +105,7 @@ pub(super) fn author(
     }
     let steps = staged
         .workflow_draft()
-        .copy_steps(&[], &nodes)
+        .copy_staged_table_steps(&nodes)
         .map_err(|_| INSERT_FAILED)?;
     target
         .edit_steps(Command::InsertSteps {

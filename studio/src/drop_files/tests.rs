@@ -192,12 +192,14 @@ fn sheet_and_separator_questions_are_explicit() {
 }
 
 fn mounted_frame(cx: &mut gpui::VisualTestContext) {
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-        window.simulate_next_frame(cx);
-    });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+    }
 }
 
 #[gpui::test]
@@ -320,11 +322,13 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
         );
         studio
     });
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    cx.update(|window, _| window.activate_window());
     mounted_frame(cx);
     let bounds = cx.debug_bounds("designer-scroll").unwrap();
-    let position = bounds.center();
+    let position = point(bounds.center().x, bounds.top() + px(24.));
     cx.update(|window, cx| {
-        window.activate_window();
+        assert!(Bounds::new(point(px(0.), px(0.)), window.viewport_size()).contains(&position));
         window.dispatch_event(
             FileDropEvent::Entered {
                 position,
@@ -333,6 +337,7 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
             .to_platform_input(),
             cx,
         );
+        window.dispatch_event(FileDropEvent::Pending { position }.to_platform_input(), cx);
     });
     mounted_frame(cx);
     assert!(cx.debug_bounds("file-drop-message").is_some());
