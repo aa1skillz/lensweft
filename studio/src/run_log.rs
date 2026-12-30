@@ -96,10 +96,11 @@ pub(crate) enum Error {
     Time,
     /// The run ended without saying how.
     Lost,
+    PythonUncertain,
 }
 
 impl Error {
-    const ALL: [(Self, &str); 9] = [
+    const ALL: [(Self, &str); 10] = [
         (Self::Step, "step"),
         (Self::File, "file"),
         (Self::FileTooLarge, "file_too_large"),
@@ -109,6 +110,7 @@ impl Error {
         (Self::Limit, "limit"),
         (Self::Time, "time"),
         (Self::Lost, "lost"),
+        (Self::PythonUncertain, "python_uncertain"),
     ];
 
     fn key(self) -> &'static str {
@@ -151,6 +153,8 @@ pub(crate) struct Step {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
+    /// Random correlation ID only while a Python report is outstanding.
+    pub(crate) pending: Option<u64>,
     pub(crate) workflow: String,
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
@@ -206,6 +210,7 @@ pub(crate) struct Unsaved {
 /// Requests of the user carry the time at which they were made.
 enum Command {
     Record(Run),
+    Settle(u64, Run),
     Recording(bool, u64),
     Clear(u64),
     Refresh,
@@ -221,7 +226,38 @@ pub(crate) struct RunLog {
     shared: Arc<Mutex<Snapshot>>,
 }
 
+/// A worker may outlive its window. It can only replace its own provisional row.
+#[derive(Clone)]
+pub(crate) struct Receipt {
+    id: u64,
+    commands: mpsc::Sender<Command>,
+}
+
+impl Receipt {
+    pub(crate) fn settle(&self, run: Run) {
+        let _ = self.commands.send(Command::Settle(self.id, run));
+    }
+
+    pub(crate) fn await_record(&self) {
+        let (done, answer) = mpsc::channel();
+        if self.commands.send(Command::Flush(done)).is_ok() {
+            let _ = answer.recv_timeout(LAST_WAIT);
+        }
+    }
+}
+
 impl RunLog {
+    pub(crate) fn begin_python(&self, mut run: Run) -> Receipt {
+        use std::hash::{BuildHasher, RandomState};
+        let id = RandomState::new().hash_one(run.started);
+        run.pending = Some(id);
+        self.record(run);
+        Receipt {
+            id,
+            commands: self.commands.clone(),
+        }
+    }
+
     /// `dir` is the folder that already holds the preferences of this user.
     /// Returns at once: the file is read on the list's own thread.
     pub(crate) fn open(dir: PathBuf) -> Self {
@@ -417,6 +453,7 @@ impl Run {
     /// The form in which the file gives it back: tidy names, whole milliseconds.
     fn stored(self) -> Self {
         Self {
+            pending: self.pending,
             workflow: tidy(&self.workflow),
             started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
@@ -457,6 +494,9 @@ impl Run {
             "rows_made": self.rows_made,
         });
         // Older readers recognize an extra field as a newer file.
+        if let Some(id) = self.pending {
+            value["pending_python"] = json!(id);
+        }
         if self.end == End::WorkflowStopped {
             value["stop_id"] = json!(self.stop_id.as_ref().map(Id::as_str));
         }
@@ -465,7 +505,16 @@ impl Run {
 
     fn decode(value: &Value) -> Result<Self, Problem> {
         let authored = value["end"] == End::WorkflowStopped.key();
-        fields(value, if authored { 12 } else { 11 })?;
+        let pending = value.get("pending_python").map(number).transpose()?;
+        if pending.is_some()
+            && (value["end"] != End::Failed.key() || value["error"] != Error::PythonUncertain.key())
+        {
+            return Err(Problem::Damaged);
+        }
+        fields(
+            value,
+            11 + usize::from(authored) + usize::from(pending.is_some()),
+        )?;
         // Every field is there, also one without a value.
         let given = |key: &str| match value.get(key) {
             None => Err(Problem::Damaged),
@@ -486,6 +535,7 @@ impl Run {
             _ => return Err(Problem::Damaged),
         };
         Ok(Self {
+            pending,
             workflow: text(&value["workflow"])?.into(),
             started: UNIX_EPOCH
                 .checked_add(Duration::from_millis(number(&value["started"])?))
@@ -616,11 +666,15 @@ struct Pending {
     clear: Option<u64>,
     recording: Option<(bool, u64)>,
     runs: Vec<Run>,
+    settlements: Vec<(u64, Run)>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.clear.is_none() && self.recording.is_none() && self.runs.is_empty()
+        self.clear.is_none()
+            && self.recording.is_none()
+            && self.runs.is_empty()
+            && self.settlements.is_empty()
     }
 
     fn is_off(&self) -> bool {
@@ -645,6 +699,16 @@ impl Pending {
             let cleared = past(log.cleared);
             let runs = self.runs.iter().filter(|run| run.ended() >= cleared);
             log.runs.extend(runs.cloned());
+        }
+        // Never recreate a row removed by Clear, retention, or recording being off.
+        for (id, run) in &self.settlements {
+            if let Some(old) = log.runs.iter_mut().find(|old| {
+                old.pending == Some(*id)
+                    && old.started == run.started
+                    && old.workflow == run.workflow
+            }) {
+                *old = run.clone();
+            }
         }
         log.bound(now);
     }
@@ -679,6 +743,11 @@ impl Writer {
                         let extra = self.pending.runs.len().saturating_sub(MAX_RUNS);
                         self.pending.runs.drain(..extra);
                     }
+                }
+                Ok(Command::Settle(id, run)) => {
+                    self.pending.settlements.push((id, run.stored()));
+                    let extra = self.pending.settlements.len().saturating_sub(MAX_RUNS);
+                    self.pending.settlements.drain(..extra);
                 }
                 Ok(Command::Recording(on, at)) => {
                     self.handled += 1;
@@ -889,6 +958,7 @@ mod tests {
 
     fn at(started: u64, workflow: &str) -> Run {
         Run {
+            pending: None,
             workflow: workflow.into(),
             started: UNIX_EPOCH + Duration::from_millis(started),
             // Real entries arrive after their end, never before it.

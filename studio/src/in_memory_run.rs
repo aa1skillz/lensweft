@@ -101,12 +101,20 @@ struct Part {
 }
 
 struct Completed {
+    record: Option<entry::PythonRecord>,
     report: RunReport,
     part: Option<Part>,
     python_failure: Option<runtime_v1::PythonFailure>,
 }
 
+struct PythonWire {
+    snapshot: lensweft_editor::workflow::WireSnapshot,
+    bytes: Arc<Vec<u8>>,
+    hash: [u8; 32],
+}
+
 pub(super) struct Panel {
+    python_wire: Option<Box<PythonWire>>,
     pin: DraftPin,
     reach: Reach,
     origin: FocusHandle,
@@ -817,6 +825,7 @@ impl Studio {
                 }
             });
         self.in_memory = Some(Panel {
+            python_wire: None,
             pin,
             reach,
             origin: w.focused(c).unwrap_or_else(|| self.focus.clone()),
@@ -1079,9 +1088,23 @@ impl Studio {
             return;
         }
         let draft = self.document.editable().expect("matching draft pin");
-        let Ok(wire) = draft.portable_test_wire() else {
-            self.in_memory = Some(panel);
+        let (wire, hash) = if let Some(captured) = &panel.python_wire {
+            if !captured.snapshot.matches(draft.workflow_draft()) {
+                return self.reject_python_setup(panel, python_run::CHANGED, w, c);
+            }
+            (captured.bytes.clone(), captured.hash)
+        } else if python.is_some() {
+            return self.reject_python_setup(panel, python_run::CHANGED, w, c);
+        } else if python_run::contains(draft.document()) {
+            self.capture_python_wire(panel, w, c);
             return;
+        } else {
+            let Ok(wire) = draft.portable_test_wire() else {
+                self.in_memory = Some(panel);
+                return;
+            };
+            let hash = Sha256::digest(&wire).into();
+            (Arc::new(wire), hash)
         };
         for (id, name) in &panel.saved {
             // The pin says that this is still the workflow the setup is for.
@@ -1099,7 +1122,6 @@ impl Studio {
             ));
             inputs.insert(id.clone(), data_page::saved::for_a_run(value));
         }
-        let hash: [u8; 32] = Sha256::digest(&wire).into();
         let workflow = draft.document().id().clone();
         let revision = draft.document().revision();
         let Some(next) = self
@@ -1140,6 +1162,7 @@ impl Studio {
             }
             None => None,
         };
+        panel.python_wire = None;
         let Some((visit, receipt, control)) = in_memory_run_visit::RunVisit::capture(self, next)
         else {
             self.in_memory = Some(panel);
@@ -1206,6 +1229,8 @@ impl Studio {
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
         self.own_runs.begin(entry.started(), entry.workflow());
+        let mut entry = entry.listed(self.run_log.as_ref().filter(|_| reach == Reach::All));
+        let mut record = python.as_ref().and_then(|_| entry.begin_python());
         panel.active = Some(Active {
             visit,
             receipt: receipt.clone(),
@@ -1222,7 +1247,7 @@ impl Studio {
             waiting: None,
             sent_inputs,
             // The history tells of whole runs, one after the other.
-            entry: entry.listed(self.run_log.as_ref().filter(|_| reach == Reach::All)),
+            entry,
             requested_stop: false,
             stopped_at: None,
             disconnected: false,
@@ -1265,6 +1290,9 @@ impl Studio {
         // the threads that everything else in the background shares.
         let threaded = held || walker.is_some() || python.is_some();
         let worker = move || {
+            if let Some(record) = &record {
+                record.before_dispatch();
+            }
             let request = Request {
                 workflow: &wire,
                 workflow_id: &workflow,
@@ -1298,7 +1326,14 @@ impl Studio {
                 (Some((consent, python)), _) => {
                     let ran =
                         runtime_v1::run_with_python(request, host, consent, &*python, &deliver);
+                    if let Some(record) = &mut record {
+                        record.reported(
+                            &ran.report,
+                            ran.failure == Some(runtime_v1::PythonFailure::Uncertain),
+                        );
+                    }
                     Completed {
+                        record,
                         report: ran.report,
                         part: None,
                         python_failure: ran.failure,
@@ -1308,12 +1343,14 @@ impl Studio {
                     let ran = runtime_v1::run_up_to(request, host, step, &deliver);
                     let (reached, rounds) = (ran.reached, ran.rounds);
                     Completed {
+                        record: None,
                         report: ran.report,
                         part: Some(Part { reached, rounds }),
                         python_failure: None,
                     }
                 }
                 (None, Reach::All | Reach::StepByStep) => Completed {
+                    record: None,
                     report: runtime_v1::run_with_waits(request, host, &deliver),
                     part: None,
                     python_failure: None,
@@ -1369,6 +1406,48 @@ impl Studio {
                 }
                 executor.timer(Duration::from_millis(16)).await;
             }
+        })
+        .detach();
+    }
+
+    fn capture_python_wire(&mut self, mut panel: Panel, w: &mut Window, c: &mut Context<Self>) {
+        let draft = self.document.editable().expect("matching pin");
+        let snapshot = draft.workflow_draft().wire_snapshot();
+        let ticket = Rc::new(());
+        panel.pending_python = Some(ticket.clone());
+        self.in_memory = Some(panel);
+        c.notify();
+        let work = c.background_spawn(async move {
+            let bytes = snapshot.to_bytes().ok()?;
+            let hash = Sha256::digest(&bytes).into();
+            Some(Box::new(PythonWire {
+                snapshot,
+                bytes: Arc::new(bytes),
+                hash,
+            }))
+        });
+        c.spawn_in(w, async move |this, cx| {
+            let captured = work.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                let Some(panel) = s.in_memory.as_mut() else {
+                    return;
+                };
+                if !panel
+                    .pending_python
+                    .as_ref()
+                    .is_some_and(|held| Rc::ptr_eq(held, &ticket))
+                {
+                    return;
+                }
+                panel.pending_python = None;
+                if captured.is_none() || !s.in_memory.as_ref().is_some_and(|p| p.current(s)) {
+                    s.close_in_memory(w, c);
+                    s.set_notice(python_run::CHANGED, true);
+                    return;
+                }
+                s.in_memory.as_mut().expect("held panel").python_wire = captured;
+                s.start_in_memory(w, c);
+            });
         })
         .detach();
     }
@@ -1555,6 +1634,7 @@ impl Studio {
         changed |= active.progress.tick(took, active.requested_stop);
         changed |= self.step_arrived(active, stop, w, c);
         if let Some(Completed {
+            record,
             report: mut finished,
             part,
             python_failure,
@@ -1591,6 +1671,9 @@ impl Studio {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
             };
+            if let Some(record) = record {
+                active.entry.accept(record);
+            }
             active.entry.finish(
                 self.document.editable(),
                 &finished,

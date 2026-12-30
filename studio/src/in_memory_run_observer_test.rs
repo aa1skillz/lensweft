@@ -102,7 +102,10 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
             }
         };
         tick(test, 3);
-        assert!(test.debug_bounds("run-progress").is_none(), "it would blink");
+        assert!(
+            test.debug_bounds("run-progress").is_none(),
+            "it would blink"
+        );
         assert!(test.debug_bounds("toolbar-run-time").is_none());
         // Two steps ended and the third began.
         limit.set(1);
@@ -129,7 +132,9 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
                 let s = studio.read(c);
                 let draft = s.document.editable().unwrap();
                 let node = Id::new("trim_0").unwrap();
-                draft.localized_title(draft.node(&node).unwrap(), locale).to_owned()
+                draft
+                    .localized_title(draft.node(&node).unwrap(), locale)
+                    .to_owned()
             };
             for (number, stage) in [
                 (1, progress::Stage::Done),
@@ -154,7 +159,10 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
             let clock = test.debug_bounds("toolbar-run-time").unwrap();
             let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
             assert!(clock.right() <= stop.left());
-            assert_eq!(studio.read_with(test, |s, _| s.toolbar_run_time()), Some(time));
+            assert_eq!(
+                studio.read_with(test, |s, _| s.toolbar_run_time()),
+                Some(time)
+            );
         }
         // Escape is no way to lose a run. Nor is a key of the workbench.
         test.simulate_keystrokes("escape delete");
@@ -182,23 +190,23 @@ fn a_round_of_a_loop_begins_with_none_of_its_steps_done(app: &mut TestAppContext
     app.update(crate::ui::init_studio_kit);
     let id = |s: &str| Id::new(s).unwrap();
     let wire = serde_json::json!({"schema_version":1,"workflow_id":"rounds","name":"Rounds",
-        "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
-        "variables":[{"id":"list","name":"List","type":"List","scope":"local"},
-            {"id":"item","name":"Item","type":"Text","scope":"local"},
-            {"id":"clean","name":"Clean","type":"Text","scope":"local"}],
-        "body":[{"id":"split","kind":"action","action":"text.split","version":1,
-                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a, b"}},
-                    "delimiter":{"kind":"literal","value":{"type":"Text","value":", "}}},
-                "outputs":{"parts":"list"}},
-            {"id":"each","kind":"for_each","items":"list","item":"item","body":[
-            {"id":"trim","kind":"action","action":"text.trim","version":1,
-                "inputs":{"text":{"kind":"variable","id":"item"}},"outputs":{"text":"clean"}},
-            {"id":"check","kind":"if","version":2,"condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
-                "then":[{"id":"yes","kind":"action","action":"text.trim","version":1,
-                    "inputs":{"text":{"kind":"variable","id":"item"}},"outputs":{"text":"clean"}}],
-                "else":[{"id":"no","kind":"action","action":"text.trim","version":1,
-                    "inputs":{"text":{"kind":"variable","id":"item"}},"outputs":{"text":"clean"}}]}
-        ]}]});
+    "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
+    "variables":[{"id":"list","name":"List","type":"List","scope":"local"},
+        {"id":"item","name":"Item","type":"Text","scope":"local"},
+        {"id":"clean","name":"Clean","type":"Text","scope":"local"}],
+    "body":[{"id":"split","kind":"action","action":"text.split","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a, b"}},
+                "delimiter":{"kind":"literal","value":{"type":"Text","value":", "}}},
+            "outputs":{"parts":"list"}},
+        {"id":"each","kind":"for_each","items":"list","item":"item","body":[
+        {"id":"trim","kind":"action","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"variable","id":"item"}},"outputs":{"text":"clean"}},
+        {"id":"check","kind":"if","version":2,"condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+            "then":[{"id":"yes","kind":"action","action":"text.trim","version":1,
+                "inputs":{"text":{"kind":"variable","id":"item"}},"outputs":{"text":"clean"}}],
+            "else":[{"id":"no","kind":"action","action":"text.trim","version":1,
+                "inputs":{"text":{"kind":"variable","id":"item"}},"outputs":{"text":"clean"}}]}
+    ]}]});
     let wire = serde_json::to_vec(&wire).unwrap();
     let opened = lensweft_editor::workflow::decode(&wire).unwrap();
     let lensweft_editor::workflow::OpenedWorkflow::Editable(document) = opened else {
@@ -226,7 +234,14 @@ fn a_round_of_a_loop_begins_with_none_of_its_steps_done(app: &mut TestAppContext
     use Stage::{Done, NotNeeded, Now, Waiting};
     assert_eq!(stages(&progress), [Waiting; 5]);
     say(&mut progress, "each", Phase::Started);
-    say(&mut progress, "each", Phase::Iteration { number: 1, total: 2 });
+    say(
+        &mut progress,
+        "each",
+        Phase::Iteration {
+            number: 1,
+            total: 2,
+        },
+    );
     assert_eq!(stages(&progress), [Now, Waiting, Waiting, Waiting, Waiting]);
     for (node, phase) in [
         ("trim", Phase::Started),
@@ -241,7 +256,14 @@ fn a_round_of_a_loop_begins_with_none_of_its_steps_done(app: &mut TestAppContext
     say(&mut progress, "yes", Phase::Completed);
     say(&mut progress, "check", Phase::Completed);
     assert_eq!(stages(&progress), [Now, Done, Done, Done, NotNeeded]);
-    say(&mut progress, "each", Phase::Iteration { number: 2, total: 2 });
+    say(
+        &mut progress,
+        "each",
+        Phase::Iteration {
+            number: 2,
+            total: 2,
+        },
+    );
     assert_eq!(stages(&progress), [Now, Waiting, Waiting, Waiting, Waiting]);
     say(&mut progress, "each", Phase::Completed);
     assert_eq!(stages(&progress)[0], Done);
@@ -279,29 +301,54 @@ fn a_try_shows_what_failed_and_what_took_its_place(app: &mut TestAppContext) {
         });
         ordinal += 1;
     };
-    let stages =
-        |progress: &Progress| ["tried", "risky", "instead"].map(|n| progress.stage(&id(n)).unwrap());
+    let stages = |progress: &Progress| {
+        ["tried", "risky", "instead"].map(|n| progress.stage(&id(n)).unwrap())
+    };
     use Stage::{Done, Failed, NotNeeded, Now, Waiting};
     let (first, second) = (
-        Phase::Attempt { number: 1, total: 2 },
-        Phase::Attempt { number: 2, total: 2 },
+        Phase::Attempt {
+            number: 1,
+            total: 2,
+        },
+        Phase::Attempt {
+            number: 2,
+            total: 2,
+        },
     );
     say(&mut progress, "each", Phase::Started);
-    say(&mut progress, "each", Phase::Iteration { number: 1, total: 2 });
+    say(
+        &mut progress,
+        "each",
+        Phase::Iteration {
+            number: 1,
+            total: 2,
+        },
+    );
     say(&mut progress, "tried", first);
     say(&mut progress, "risky", Phase::Started);
     assert_eq!(stages(&progress), [Now, Now, Waiting]);
     say(&mut progress, "tried", second);
     assert_eq!(stages(&progress), [Now, Waiting, Waiting]);
     say(&mut progress, "risky", Phase::Started);
-    say(&mut progress, "tried", Phase::Selected(lensweft_editor::Branch::Catch));
+    say(
+        &mut progress,
+        "tried",
+        Phase::Selected(lensweft_editor::Branch::Catch),
+    );
     assert_eq!(stages(&progress), [Now, Failed, Waiting]);
     say(&mut progress, "instead", Phase::Started);
     say(&mut progress, "instead", Phase::Completed);
     say(&mut progress, "tried", Phase::Completed);
     assert_eq!(stages(&progress), [Done, Failed, Done]);
     // The next item begins with a clean list, and this time nothing fails.
-    say(&mut progress, "each", Phase::Iteration { number: 2, total: 2 });
+    say(
+        &mut progress,
+        "each",
+        Phase::Iteration {
+            number: 2,
+            total: 2,
+        },
+    );
     assert_eq!(stages(&progress), [Waiting; 3]);
     say(&mut progress, "tried", first);
     say(&mut progress, "risky", Phase::Started);
@@ -395,7 +442,10 @@ fn a_lost_run_can_be_closed_and_nothing_else(app: &mut TestAppContext) {
         assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
         // Nobody knows what became of the step that ran last.
         let shown = test.update(|w, _| w.debug_a11y_tree_json().unwrap());
-        assert!(!shown.contains(progress::Stage::Now.label(locale)), "{shown}");
+        assert!(
+            !shown.contains(progress::Stage::Now.label(locale)),
+            "{shown}"
+        );
         let on_close = |test: &mut VisualTestContext| {
             test.update(|w, c| {
                 let panel = studio.read(c).in_memory.as_ref().unwrap();
@@ -665,14 +715,24 @@ fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppCont
         assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
         if count == 3 {
             assert!(panel.size.height <= px(210.), "{panel:?}");
-            assert!(list.contains(&test.debug_bounds("run-progress-step-trim_2").unwrap().center()));
+            assert!(
+                list.contains(
+                    &test
+                        .debug_bounds("run-progress-step-trim_2")
+                        .unwrap()
+                        .center()
+                )
+            );
         } else {
             assert!(list.size.height < px(30. * metrics::ROW_COMPACT));
             test.update(|w, c| {
                 let focus = studio.read(c).progress_list_focus();
                 w.focus(&focus, c);
             });
-            for (key, row) in [("home", "run-progress-step-trim_0"), ("end", "run-progress-step-trim_29")] {
+            for (key, row) in [
+                ("home", "run-progress-step-trim_0"),
+                ("end", "run-progress-step-trim_29"),
+            ] {
                 test.simulate_keystrokes(key);
                 loop_draw(test);
                 loop_draw(test);
@@ -683,4 +743,38 @@ fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppCont
         hold.set(false);
         wait_for(test, "run-results-status");
     }
+}
+
+#[gpui::test]
+fn leaving_without_python_still_records_stopped(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = open_setup(
+        app,
+        trims(1, Input::Text("test".into())),
+        Locale::En,
+        (1440., 900.),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let log = Rc::new(crate::run_log::Keeper::open(dir.path().into()));
+    studio.update(test, |s, _| {
+        s.run_log = Some(log.clone());
+        s.in_memory
+            .as_ref()
+            .unwrap()
+            .hold_terminal_delivery
+            .set(true);
+    });
+    click_on(test, "runtime-v1-submit");
+    test.simulate_keystrokes("shift-f5");
+    test.run_until_parked();
+    test.simulate_keystrokes("escape");
+    test.run_until_parked();
+    assert!(log.flush(Duration::from_secs(3)));
+    assert!(
+        matches!(log.snapshot().runs.as_slice(), [run] if run.end == crate::run_log::End::Stopped && run.pending.is_none())
+    );
 }

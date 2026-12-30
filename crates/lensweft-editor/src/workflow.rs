@@ -324,6 +324,22 @@ struct RedoEdit {
     declarations: std::collections::HashMap<Id, std::sync::Arc<()>>,
 }
 
+/// Immutable input to the normal encoder, without history or source file data.
+pub struct WireSnapshot {
+    document: crate::WorkflowDocument,
+    metadata: v1::Metadata,
+}
+
+impl WireSnapshot {
+    pub fn matches(&self, draft: &WorkflowDraft) -> bool {
+        &self.document == draft.editor.document() && self.metadata.same_wire_fields(&draft.metadata)
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, WorkflowError> {
+        v1::encode(&EditorSession::new(self.document.clone()), &self.metadata)
+    }
+}
+
 pub struct WorkflowDraft {
     editor: Box<EditorSession>,
     metadata: Box<v1::Metadata>,
@@ -782,6 +798,13 @@ impl WorkflowDraft {
     /// Exact comparison baseline from Open or the last visible publication.
     pub fn source_bytes(&self) -> Option<&[u8]> {
         self.source.as_ref().map(|source| source.bytes.as_slice())
+    }
+
+    pub fn wire_snapshot(&self) -> WireSnapshot {
+        WireSnapshot {
+            document: self.editor.document().clone(),
+            metadata: self.metadata.without_nodes(&[]),
+        }
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, WorkflowError> {
