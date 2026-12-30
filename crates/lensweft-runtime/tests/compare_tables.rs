@@ -1,0 +1,304 @@
+//! Compare through two CSV reads and the normal workflow admission path.
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/tables.rs"]
+mod tables;
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/typed.rs"]
+mod typed;
+
+use lensweft_runtime::{runtime_v1::*, ReadError};
+use lensweft_wait::StopSignal;
+use serde_json::{json, Value as Json};
+use std::collections::HashMap;
+use tables::*;
+use typed::{date, number, text, token};
+
+struct Files(HashMap<&'static str, String>);
+
+impl FileHost for Files {
+    fn grants(&self, _: &RunKey, _: FileClaim<'_>) -> bool {
+        true
+    }
+
+    fn content(
+        &self,
+        read: FileRead<'_>,
+        _: usize,
+        _: &ReadCheck<'_>,
+    ) -> Result<Vec<u8>, ReadError> {
+        Ok(self.0[read.path].clone().into_bytes())
+    }
+}
+
+/// Read both files, then run these steps.
+fn run(left: &str, right: &str, steps: Vec<Json>) -> RunReport {
+    let table = |name, scope| (name, "DataTable", scope);
+    let variables = [
+        table("orders", "local"),
+        table("customers", "local"),
+        table("counted", "local"),
+        table("kept", "local"),
+        table("sorted", "local"),
+        table("out", "output"),
+        ("row", "Text", "local"),
+        ("reason", "Text", "local"),
+    ];
+
+    let mut body = vec![
+        read("read1", "orders.csv", "orders"),
+        read("read2", "customers.csv", "customers"),
+    ];
+    body.extend(steps);
+    Run {
+        wire: &wire(&variables, body),
+        columns: &[],
+        files: &Files(HashMap::from([
+            ("orders.csv", left.to_owned()),
+            ("customers.csv", right.to_owned()),
+        ])),
+        stop: &StopSignal::default(),
+        inputs: HashMap::new(),
+    }
+    .report()
+}
+
+fn exact() -> [Json; 2] {
+    [text(false), text(false)]
+}
+
+fn pair(name: &str, [a, b]: [Json; 2]) -> Json {
+    let column = |table: &str| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":token(name)});
+    json!({"left":column("orders"),"right":column("customers"),"compare":{"left":a,"right":b,"ignore_spaces":false}})
+}
+
+fn value(name: &str, rules: [Json; 2]) -> Json {
+    let mut v = pair(name, rules);
+    v["label"] = json!(name);
+    v["left_name"] = json!(format!("{name}_a"));
+    v["right_name"] = json!(format!("{name}_b"));
+    v
+}
+
+fn compare(keys: &[Json], values: &[Json], rows: &str) -> Json {
+    let options = json!({"pairs":keys,"values":values,"rows":rows,
+        "status":{"name":"difference","only_left":"only_unpaid","only_right":"only_ledger","same":"same"}});
+    let mut node = step(
+        "compare",
+        "data.join",
+        json!({"left":from("orders"),"right":from("customers"),"options":literal("JSON",options)}),
+        json!({"table":"out"}),
+    );
+    node["version"] = json!(3);
+    node
+}
+
+#[test]
+fn invoices_keep_their_original_text_and_order() {
+    let a = "invoice,amount_minor\n0001,12000\n0002,25000\n0003,30000\n0004,10\n";
+    let b = "invoice,amount_minor\n0004,10\n0002,24999\n0005,7200\n0001,12000\n";
+    let mut amount = value("amount_minor", exact());
+    amount["label"] = json!("amount");
+    amount["left_name"] = json!("unpaid_minor");
+    amount["right_name"] = json!("ledger_minor");
+    let node = compare(&[pair("invoice", exact())], &[amount], "different");
+    let report = run(a, b, vec![node]);
+    assert_eq!(
+        output(&report, "out"),
+        [
+            "invoice|unpaid_minor|ledger_minor|difference",
+            "0002|25000|24999|amount",
+            "0003|30000||only_unpaid",
+            "0005||7200|only_ledger"
+        ]
+    );
+    let info = report.cells[0].compare.as_ref().unwrap();
+    assert_eq!(
+        (info.same, info.different, info.only_left, info.only_right),
+        (2, 1, 1, 1)
+    );
+    assert_eq!(info.changed, [1, 0, 0]);
+}
+
+#[test]
+fn duplicates_are_refused_even_without_a_partner() {
+    let node = compare(&[pair("id", exact())], &[], "all");
+    let many = "id\n0001\n0001";
+    let one = "id\n1";
+    for (a, b, right) in [(many, one, false), (one, many, true)] {
+        let report = run(a, b, vec![node.clone()]);
+        assert_eq!(report.terminal, Terminal::Failed(Failure::DuplicateKey));
+        let (side, cells) = report.first_rows.duplicate_key(&id("compare")).unwrap();
+        assert_eq!(side, right);
+        assert_eq!(cells, ["0001"]);
+        assert!(report.outputs.is_empty());
+    }
+}
+
+#[test]
+fn empty_and_unreadable_keys_stay_separate() {
+    let key = pair("k", [number(".", ","), number(",", ".")]);
+    let node = compare(&[key], &[value("v", exact())], "different");
+    let csv = "k,v\n,a\n?,b\n,c\n?,d\n1,e";
+    let report = run(csv, csv, vec![node]);
+    assert_eq!(
+        output(&report, "out"),
+        [
+            "k|v_a|v_b|difference",
+            "|a||only_unpaid",
+            "?|b||only_unpaid",
+            "|c||only_unpaid",
+            "?|d||only_unpaid",
+            "||a|only_ledger",
+            "?||b|only_ledger",
+            "||c|only_ledger",
+            "?||d|only_ledger"
+        ]
+    );
+    for key in &report.cells[0].keys {
+        assert_eq!((key.empty, key.unfit), (2, 2));
+    }
+}
+
+#[test]
+fn exact_values_across_formats_and_composite_keys() {
+    let keys = [pair("k", exact()), pair("sub", exact())];
+    let values = [
+        value("n", [number(".", ","), number(",", ".")]),
+        value("d", [date("yyyy-MM-dd"), date("dd/MM/yyyy")]),
+    ];
+    let node = compare(&keys, &values, "all");
+    let a="k,sub,n,d\nx,1,,\nx,2,?,bad\nx,3,1.5,2026-01-02\nx,4,9007199254740993,?\nx,5,,2025-01-01\nx,6,1.234,";
+    let b="k,sub,n,d\nx,1,,\nx,2,?,bad\nx,3,\"1,50\",02/01/2026\nx,4,9007199254740992,02/01/2026\nx,5,?,\nx,6,1.234,";
+    let report = run(a, b, vec![node]);
+    assert_eq!(
+        output(&report, "out"),
+        [
+            "k|sub|n_a|n_b|d_a|d_b|difference",
+            "x|1|||||same",
+            "x|2|?|?|bad|bad|same",
+            "x|3|1.5|1,50|2026-01-02|02/01/2026|same",
+            "x|4|9007199254740993|9007199254740992|?|02/01/2026|n, d",
+            "x|5||?|2025-01-01||n, d",
+            "x|6|1.234|1.234|||n"
+        ]
+    );
+    assert_eq!(
+        report.cells[0].compare.as_ref().unwrap().changed,
+        [0, 0, 0, 3, 3, 1]
+    );
+}
+
+#[test]
+fn key_only_and_missing_value_columns() {
+    let key = pair("k", exact());
+    let keys = std::slice::from_ref(&key);
+    let node = compare(keys, &[], "different");
+    assert_eq!(
+        output(&run("k\n01", "k\n01", vec![node]), "out"),
+        ["k|difference"]
+    );
+    let node = compare(keys, &[value("v", exact())], "different");
+    for (a, b) in [("k\n1", "k,v\n1,x"), ("k,v\n1,x", "k\n1")] {
+        let report = run(a, b, vec![node.clone()]);
+        assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+        assert_eq!(report.refused_column.as_deref(), Some("v"));
+    }
+}
+
+#[test]
+fn small_tables_agree_with_nested_loops() {
+    let node = compare(&[pair("k", exact())], &[value("v", exact())], "different");
+    let table = |bits: u32, reverse: bool| {
+        let mut rows = vec![];
+        for k in 0..3 {
+            let digit = (bits >> (k * 2)) & 3;
+            if digit != 0 {
+                rows.push((k, ["", " a ", "b", ""][digit as usize]));
+            }
+        }
+        if reverse {
+            rows.reverse();
+        }
+        rows
+    };
+    let csv = |rows: &[(u32, &str)]| {
+        rows.iter()
+            .fold("k,v".to_owned(), |s, (k, v)| format!("{s}\n{k},{v}"))
+    };
+    for seed in 0..256 {
+        let left = table(seed % 64, false);
+        let right = table((seed * 37 + seed / 64) % 64, true);
+        let mut expected = vec!["k|v_a|v_b|difference".to_owned()];
+        for &(key, a) in &left {
+            match right.iter().find(|(k, _)| *k == key) {
+                None => expected.push(format!("{key}|{a}||only_unpaid")),
+                Some((_, b)) if *b != a => expected.push(format!("{key}|{a}|{b}|v")),
+                _ => {}
+            }
+        }
+        for &(key, b) in &right {
+            if !left.iter().any(|(k, _)| *k == key) {
+                expected.push(format!("{key}||{b}|only_ledger"));
+            }
+        }
+        let report = run(&csv(&left), &csv(&right), vec![node.clone()]);
+        assert_eq!(output(&report, "out"), expected, "case {seed}");
+    }
+}
+
+#[test]
+fn result_columns_feed_typed_filter_sort_and_map() {
+    use typed::{cell, rule, typed, typed_columns, typed_filter, typed_sort};
+    let mut node = compare(&[pair("k", exact())], &[value("v", exact())], "all");
+    node["outputs"]["table"] = json!("counted");
+    let rules = [rule(
+        "counted",
+        "difference",
+        &text(false),
+        "eq",
+        &[typed("v")],
+    )];
+    let body = vec![
+        node,
+        typed_filter("filter", "counted", ["all", "keep"], &rules, "kept"),
+        typed_sort(
+            "sort",
+            "kept",
+            &[("v_a", "desc", number(".", ""))],
+            "sorted",
+        ),
+        typed_columns(
+            "map",
+            "sorted",
+            ["leave_out", "empty"],
+            &[
+                ("Invoice", cell("sorted", "k")),
+                ("Amount", cell("sorted", "v_b")),
+            ],
+            "out",
+        ),
+    ];
+    let report = run("k,v\n01,2\n02,10\n03,3", "k,v\n03,3\n01,4\n02,20", body);
+    assert_eq!(output(&report, "out"), ["Invoice|Amount", "02|20", "01|4"]);
+}
+
+#[test]
+fn repeat_for_each_row_reads_the_status() {
+    let mut node = compare(&[pair("k", exact())], &[], "all");
+    node["outputs"]["table"] = json!("counted");
+    let log = step(
+        "log",
+        "system.log",
+        json!({"message":from("reason")}),
+        json!({}),
+    );
+    let mut rows = each("every", "counted", "row", vec![log]);
+    rows["version"] = json!(2);
+    rows["cells"] = json!([{"column":{"table_id":"counted","provider_id":"p","schema_id":"s",
+        "schema_revision":"r","column_id":token("difference")},"item":"reason"}]);
+    let sort = typed::typed_sort("sort", "counted", &[("k", "asc", text(false))], "out");
+    let report = run("k\n1\n2", "k\n2\n3", vec![node, rows, sort]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let messages: Vec<_> = report.log.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(messages, ["only_unpaid", "same", "only_ledger"]);
+}

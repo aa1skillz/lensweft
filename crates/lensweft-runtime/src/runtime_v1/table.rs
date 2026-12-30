@@ -12,7 +12,7 @@ use lensweft_editor::workflow::{
     },
     predicate::saved_predicate_rules,
     sort_binding::saved_sort_keys,
-    typed_join::{is_typed_join, saved_typed_join},
+    typed_join::{is_compare, is_typed_join, saved_compare, saved_typed_join},
     typed_table::{is_typed_table, saved_typed_table},
 };
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
@@ -56,6 +56,7 @@ enum Kind {
     },
     Typed(Typed),
     TypedJoin(typed_join::Join),
+    Compare(Box<typed_join::compare::Compare>),
 }
 
 pub(super) struct TableOperation<'a> {
@@ -123,6 +124,21 @@ impl<'a> TableOperation<'a> {
                     None => &["table"][..],
                 };
                 (Kind::Typed(step), &["table"][..], output)
+            }
+            id if is_compare(id, version) => {
+                let step = saved_compare(node).ok_or(Failure::InvalidBinding)?;
+                let left = source("left")?;
+                let right = source("right")?;
+                if left == right || [left, right].contains(&output("table")?) {
+                    return Err(Failure::InvalidBinding);
+                }
+                (
+                    Kind::Compare(Box::new(typed_join::compare::Compare::admit(
+                        step, columns,
+                    )?)),
+                    &["left", "right"][..],
+                    &["table"][..],
+                )
             }
             id if is_typed_join(id, version) => {
                 let step = saved_typed_join(node).ok_or(Failure::InvalidBinding)?;
@@ -229,6 +245,7 @@ impl<'a> TableOperation<'a> {
         };
         let (left, right): (Vec<&str>, Vec<&str>) = match &self.kind {
             Kind::Typed(step) => return step.missing_column(table(0)?),
+            Kind::Compare(step) => return step.missing_column([table(0), table(1)]),
             Kind::TypedJoin(step) => return step.missing_column(table(0), table(1)),
             Kind::Filter(rules) | Kind::Validate(rules) => (
                 rules.iter().map(|rule| rule.column.as_str()).collect(),
@@ -270,6 +287,7 @@ impl<'a> TableOperation<'a> {
                 }
                 vec![step.evaluate(source, given, notes, &check)?]
             }
+            Kind::Compare(step) => vec![step.evaluate([source, table(1)?], notes, &check)?],
             Kind::TypedJoin(step) => {
                 let joined = step.evaluate(source, table(1)?, &check)?;
                 notes.cells = joined.cells;
@@ -295,6 +313,13 @@ impl<'a> TableOperation<'a> {
         // Rows that a step only passes on stay the rows of its source.
         let bytes = match (&self.kind, &tables[..]) {
             (Kind::TypedJoin(_), [table, unmatched]) => held_bytes(table) + passed_bytes(unmatched),
+            (Kind::Compare(_), [table]) => {
+                let masks = notes
+                    .compare
+                    .as_ref()
+                    .map_or(0, |summary| summary.changed.capacity());
+                held_bytes(table) + allocated(masks * size_of::<u16>())
+            }
             (Kind::Group { .. } | Kind::Join { .. }, _) => tables.iter().map(held_bytes).sum(),
             (Kind::Typed(step), _) if step.makes_rows() => tables.iter().map(held_bytes).sum(),
             _ => tables.iter().map(passed_bytes).sum(),
