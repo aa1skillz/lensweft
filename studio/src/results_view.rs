@@ -1063,7 +1063,11 @@ impl Studio {
             table.and_then(|table| self.result_export.feedback_for((results.identity, table)));
         let save = table.map(|_| self.result_csv_button(results, theme, cx));
         let full_view = results.table_source(item).filter(|_| !running).map(|_| {
-            let label = locale.label(Msg::TableViewOpen);
+            let label = locale.label(if matches!(item, Item::Rows(_)) {
+                Msg::Source("Open step preview", "Mở xem trước bước")
+            } else {
+                Msg::TableViewOpen
+            });
             let button = table_view::toolbar_button(
                 Parts::new(theme, Density::Compact),
                 "result-open-full-view",
@@ -1341,8 +1345,8 @@ impl Studio {
                 save.tooltip(rail::status_tip(
                     theme,
                     say(
-                        "Save the whole table. Spreadsheet apps may run formula-like values.",
-                        "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                        "Save the whole table in the original order. Spreadsheet apps may run formula-like values.",
+                        "Lưu toàn bộ bảng theo thứ tự gốc. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
                     ),
                 ))
             })

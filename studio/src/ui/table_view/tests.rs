@@ -188,8 +188,8 @@ mod mounted {
     use super::{super::TableView, *};
     use crate::{catalog::Locale, style::Theme};
     use gpui::{
-        Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
-        ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+        Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
     };
     use std::{
         sync::{
@@ -360,6 +360,109 @@ mod mounted {
         assert_eq!(view.read_with(cx, |v, _| v.selection.unwrap().count()), 9);
     }
 
+    #[gpui::test]
+    fn grid_and_value_copy_preserve_one_raw_cell_after_sort(app: &mut TestAppContext) {
+        let (view, cx) = mount(
+            Arc::new(Rows {
+                names: &["Value"],
+                rows: &[&["z"], &["a\t\"Đặng\"\r\nb"]],
+            }),
+            0,
+            app,
+        );
+        keys(cx, "alt-s");
+        cx.run_until_parked();
+        draw(cx);
+        keys(cx, "ctrl-c");
+        assert_eq!(
+            cx.update(|_, c| c.read_from_clipboard().unwrap().text().unwrap()),
+            "a\t\"Đặng\"\r\nb"
+        );
+        let focus = view.read_with(cx, |v, c| v.value.focus_handle(c));
+        cx.update(|w, c| w.focus(&focus, c));
+        keys(cx, "ctrl-a ctrl-c");
+        assert_eq!(
+            cx.update(|_, c| c.read_from_clipboard().unwrap().text().unwrap()),
+            "a\t\"Đặng\"\r\nb"
+        );
+        keys(cx, "ctrl-f");
+        assert!(view.read_with(cx, |v, _| v.finding));
+        keys(cx, "escape");
+        assert!(!view.read_with(cx, |v, _| v.finding));
+    }
+
+    #[gpui::test]
+    fn preview_has_no_copyable_value_field_and_marks_cut_content(app: &mut TestAppContext) {
+        struct Preview;
+        impl Source for Preview {
+            fn column_count(&self) -> usize {
+                1
+            }
+            fn column_name(&self, _: usize) -> &str {
+                "Column prefix"
+            }
+            fn column_cut(&self, _: usize) -> bool {
+                true
+            }
+            fn row_count(&self) -> usize {
+                1
+            }
+            fn cell(&self, _: usize, _: usize) -> &str {
+                "Cell prefix"
+            }
+            fn cell_cut(&self, _: usize, _: usize) -> bool {
+                true
+            }
+            fn allows_copy(&self) -> bool {
+                false
+            }
+        }
+        let (view, cx) = mount(Arc::new(Preview), 0, app);
+        cx.update(|_, c| c.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into())));
+        keys(cx, "ctrl-c");
+        let field = view.read_with(cx, |v, c| v.value.focus_handle(c));
+        assert!(!cx.update(|w, _| field.is_rendered(w)));
+        // An old field focus cannot expose Kit's native Copy action either.
+        cx.update(|w, c| w.focus(&field, c));
+        keys(cx, "ctrl-a ctrl-c");
+        assert_eq!(
+            cx.update(|_, c| c.read_from_clipboard().unwrap().text().unwrap()),
+            "sentinel"
+        );
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Column prefix…"));
+        assert!(tree.contains("Cell prefix…"));
+        assert!(tree.contains("bản xem trước đã rút gọn"));
+        assert!(view.read_with(cx, |v, c| !v.tab_stops(c).contains(&field)));
+    }
+
+    #[gpui::test]
+    fn freeze_limit_keeps_the_active_cell_visible_after_resize(app: &mut TestAppContext) {
+        let (view, cx) = mount(Arc::new(Large(0.into())), 0, app);
+        keys(cx, "ctrl-end alt-right");
+        let selected = view.read_with(cx, |v, _| v.selection.unwrap());
+        assert_eq!(
+            selected.active,
+            Cell {
+                row: 99_999,
+                col: 39
+            }
+        );
+        click(cx, "table-view-pin", Modifiers::default());
+        let grid = cx.debug_bounds("table-view-grid").unwrap();
+        let cell = cx
+            .debug_bounds("table-view-cell-99999-39")
+            .expect("active cell visible");
+        assert!(grid.contains(&cell.center()));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selection, Some(selected));
+            assert!(v.pinned > 0 && v.pinned < 40);
+            assert!(v.pin_limit.is_some());
+        });
+        click(cx, "table-view-pin", Modifiers::default());
+        assert!(cx.debug_bounds("table-view-cell-99999-39").is_some());
+    }
+
     struct Large(AtomicUsize);
     impl Source for Large {
         fn row_count(&self) -> usize {
@@ -440,4 +543,62 @@ mod mounted {
         draw(cx);
         assert_eq!(cx.debug_bounds("table-view-header-0"), Some(header));
     }
+}
+
+#[test]
+fn single_cell_copy_is_raw_including_empty_and_unicode() {
+    let values = [
+        "",
+        "a\tb",
+        "c\"d",
+        "a\r\nb",
+        "  Đặng  ",
+        "=SUM(A1)",
+        "e\u{301}",
+    ];
+    let rows = Rows {
+        names: &["Value"],
+        rows: &[
+            &[""],
+            &["a\tb"],
+            &["c\"d"],
+            &["a\r\nb"],
+            &["  Đặng  "],
+            &["=SUM(A1)"],
+            &["e\u{301}"],
+        ],
+    };
+    let order = [6, 5, 4, 3, 2, 1, 0];
+    for (row, &from) in order.iter().enumerate() {
+        let (text, _) =
+            model::copy(&rows, &order, Selection::single(Cell { row, col: 0 })).unwrap();
+        assert_eq!(text, values[from]);
+    }
+    assert_eq!(
+        model::copy(&rows, &[], Selection::single(Cell { row: 5, col: 0 }))
+            .unwrap()
+            .1,
+        1
+    );
+}
+
+#[test]
+fn find_matches_both_unicode_forms_without_changing_the_value() {
+    let rows = Rows {
+        names: &["Tiếng"],
+        rows: &[&["TIẾNG VIỆT"], &["Tie\u{302}\u{301}ng Vie\u{323}\u{302}t"]],
+    };
+    let stop = AtomicBool::new(false);
+    for query in ["tiếng việt", "tie\u{302}\u{301}ng vie\u{323}\u{302}t"] {
+        assert_eq!(
+            model::matches(&rows, &[1, 0], query, &stop),
+            [Cell { row: 0, col: 0 }, Cell { row: 1, col: 0 }]
+        );
+    }
+    assert_eq!(
+        model::copy(&rows, &[1, 0], Selection::single(Cell::default()))
+            .unwrap()
+            .0,
+        rows.rows[1][0]
+    );
 }
