@@ -212,6 +212,12 @@ mod reorder;
 mod result_export;
 #[path = "results.rs"]
 mod results;
+#[allow(
+    dead_code,
+    reason = "Comparison facts are consumed by the Results view in the next increment"
+)]
+#[path = "results_compare.rs"]
+mod results_compare;
 #[path = "results_sheet.rs"]
 mod results_sheet;
 #[path = "right_side.rs"]
