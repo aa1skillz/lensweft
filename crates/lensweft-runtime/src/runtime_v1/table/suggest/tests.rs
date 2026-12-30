@@ -252,3 +252,82 @@ fn renamed_padded_identifiers_beat_an_unrelated_equal_name() {
     assert_eq!(s.hints[0].reason, Reason::LeadingZeros);
     assert_eq!(s.hints[0].added, 2);
 }
+
+#[test]
+fn every_row_is_once_among_the_partners() {
+    let a = table(["id"], &[["A"], ["b"], ["C"], [""]]);
+    let b = table(["id"], &[["C"], ["B"], ["A"], ["D"]]);
+    let cancel = AtomicBool::new(false);
+    let with = |rule| partners([&a, &b], &[([0, 0], rule)], &cancel);
+    let alone = |row| [Some(row), None];
+    let found = with(EXACT).unwrap();
+    let wanted = [
+        [Some(0), Some(2)],
+        alone(1),
+        [Some(2), Some(0)],
+        alone(3),
+        [None, Some(1)],
+        [None, Some(3)],
+    ];
+    assert_eq!(found, wanted);
+    let matched = found.iter().filter(|pair| !pair.contains(&None)).count();
+    assert_eq!(matched, inspect(&a, &b).keys[0].matched);
+    // One rule more ties one more thread.
+    let found = with(JoinCompare::Text {
+        ignore_case: true,
+        ignore_spaces: false,
+    });
+    assert_eq!(found.unwrap()[1], [Some(1), Some(1)]);
+    // Compare refuses a key that is there twice.
+    let twice = table(["id"], &[["A"], ["A"]]);
+    assert!(partners([&twice, &b], &[([0, 0], EXACT)], &cancel).is_none());
+    assert!(partners([&a, &b], &[([1, 0], EXACT)], &cancel).is_none());
+    assert!(partners([&a, &b], &[], &cancel).is_none());
+}
+
+#[test]
+fn numbers_and_dates_find_their_partners_too() {
+    let a = table(["no", "day"], &[["001", "03/12/2026"], ["2", "x"]]);
+    let b = table(["no", "day"], &[["2", "12/03/2026"], ["1", "y"]]);
+    let cancel = AtomicBool::new(false);
+    let plain = JoinCompare::Number {
+        left: NumberFormat::PLAIN,
+        right: NumberFormat::PLAIN,
+    };
+    let found = partners([&a, &b], &[([0, 0], plain)], &cancel).unwrap();
+    assert_eq!(found, [[Some(0), Some(1)], [Some(1), Some(0)]]);
+    let day = |text| DatePattern::new(text).unwrap();
+    let dates = JoinCompare::Date {
+        left: day("dd/MM/yyyy"),
+        right: day("MM/dd/yyyy"),
+    };
+    let found = partners([&a, &b], &[([1, 1], dates)], &cancel).unwrap();
+    assert_eq!(found[0], [Some(0), Some(0)]);
+    assert_eq!(found.len(), 3);
+}
+
+#[test]
+fn one_column_that_finds_most_rows_goes_before_two() {
+    let a = table(
+        ["No", "Amount", "Day"],
+        &[
+            ["1", "5", "x"],
+            ["2", "5", "y"],
+            ["3", "7", "x"],
+            ["04", "7", "y"],
+        ],
+    );
+    let b = table(
+        ["No", "Amount", "Day"],
+        &[
+            ["1", "5", "x"],
+            ["2", "5", "y"],
+            ["3", "7", "x"],
+            ["4", "7", "y"],
+        ],
+    );
+    let s = inspect(&a, &b);
+    assert_eq!(s.keys[0].columns, [[0, 0]]);
+    assert_eq!(s.keys[0].matched, 3);
+    assert_eq!(s.keys[1].matched, 4);
+}

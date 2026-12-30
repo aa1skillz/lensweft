@@ -9,7 +9,7 @@ use lensweft_editor::{
 };
 use lensweft_runtime::{
     csv::DataTable,
-    runtime_v1::{CompareSummary, ComparedRows, RunReport, Terminal, Value},
+    runtime_v1::{CompareSummary, ComparedRows, RunReport, Terminal, Value, suggest::Partners},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -69,6 +69,8 @@ pub(super) struct ResultsCompare {
 #[derive(Clone)]
 pub(super) enum Strands {
     Pairs(Arc<[ComparedRows]>),
+    /// Before a run: which rows find each other, and no word about the rest.
+    Partners(Arc<[Partners]>),
     Rows(Arc<[RowState]>),
 }
 
@@ -90,6 +92,7 @@ impl Strands {
     pub fn len(&self) -> usize {
         match self {
             Self::Pairs(pairs) => pairs.len(),
+            Self::Partners(pairs) => pairs.len(),
             Self::Rows(rows) => rows.len(),
         }
     }
@@ -99,6 +102,14 @@ impl Strands {
             Self::Pairs(pairs) => pairs.get(at).map(|pair| Strand {
                 rows: [pair.left(), pair.right()],
                 state: state(*pair),
+            }),
+            Self::Partners(pairs) => pairs.get(at).map(|pair| Strand {
+                rows: pair.map(|row| row.map(|row| row as usize)),
+                state: match pair {
+                    [Some(_), Some(_)] => RowState::Same,
+                    [Some(_), None] => RowState::OnlyFirst,
+                    [None, _] => RowState::OnlySecond,
+                },
             }),
             Self::Rows(rows) => rows.get(at).map(|state| Strand {
                 rows: [

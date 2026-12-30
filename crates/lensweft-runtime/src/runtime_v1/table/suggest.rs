@@ -304,10 +304,14 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        // An amount and a date can meet a few rows more than the number of the
+        // order does. One column that finds most rows is still the better name.
+        let most = self.rows[0].min(self.rows[1]).div_ceil(2);
         keys.sort_by_cached_key(|k| {
             Reverse((
                 k.matched > 0,
                 k.duplicates == [0, 0],
+                k.columns.len() == 1 && k.matched >= most,
                 k.matched,
                 Reverse(k.columns.len()),
                 // Stable sort preserves the shortlist's value evidence
@@ -592,6 +596,70 @@ pub fn suggest(
         hints,
         values,
     })
+}
+
+/// Two rows with one key, or one row without a partner, by their places.
+pub type Partners = [Option<u32>; 2];
+
+/// Where each checked row finds its partner under these rules: first the rows
+/// of the first table in their order, then those that only the second one has.
+/// None when a key occurs twice, because Compare refuses that.
+pub fn partners(
+    tables: [&DataTable; 2],
+    pairs: &[(Pair, JoinCompare)],
+    cancel: &AtomicBool,
+) -> Option<Vec<Partners>> {
+    let widths = tables.map(|t| t.columns.len());
+    if pairs.is_empty() || pairs.iter().any(|(p, _)| (0..2).any(|s| p[s] >= widths[s])) {
+        return None;
+    }
+    let search = Search {
+        tables,
+        rows: tables.map(|t| t.rows.len().min(ROWS)),
+        widths,
+        cancel,
+    };
+    let part = |side: usize, text, rule| match rule {
+        JoinCompare::Text {
+            ignore_case,
+            ignore_spaces,
+        } => {
+            let text = text_part(text, ignore_case, ignore_spaces);
+            (!text.is_empty()).then(|| Sample::Text(text.into_owned()))
+        }
+        JoinCompare::Number { left, right } => {
+            ExactNumber::parse([left, right][side], text).map(Sample::Number)
+        }
+        JoinCompare::Date { left, right } => {
+            let how = CellCompare::Date([left, right][side]);
+            let Reader::Date(pattern) = Reader::new(how).ok()? else {
+                return None;
+            };
+            Reader::day(pattern, text).map(Sample::Date)
+        }
+    };
+    let counts = search
+        .count(|side, row| {
+            { pairs.iter() }
+                .map(|(columns, rule)| part(side, search.cell(side, row, columns[side]), *rule))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok()?;
+    if counts.duplicates != [0, 0] {
+        return None;
+    }
+    let mut partner = vec![None; search.rows[0]];
+    let mut taken = vec![false; search.rows[1]];
+    for [first, second] in counts.matches {
+        partner[first] = u32::try_from(second).ok();
+        taken[second] = true;
+    }
+    let place = |row: usize| u32::try_from(row).ok();
+    let first = { partner.into_iter().enumerate() }.map(|(row, partner)| [place(row), partner]);
+    let alone = { taken.into_iter().enumerate() }
+        .filter(|(_, taken)| !taken)
+        .map(|(row, _)| [None, place(row)]);
+    Some(first.chain(alone).collect())
 }
 
 /// Measure one rule change on the same bounded rows used for suggestions.

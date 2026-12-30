@@ -1,6 +1,7 @@
 //! Advice about a pair of in-memory tables, shared by Compare and file intake.
 //! Run on a worker. Names are evidence from the snapshots, never column IDs.
 use super::*;
+use crate::studio::results_compare::Strands;
 use lensweft_editor::workflow::typed_join::JoinCompare;
 use lensweft_runtime::{
     csv::DataTable,
@@ -24,6 +25,8 @@ pub(in crate::studio) struct Advice {
     pub rule_base: Vec<Choice>,
     pub info: Option<String>,
     pub values: Vec<Choice>,
+    /// Which rows find each other by the key, and with the rule. For the eye.
+    pub partners: [Option<Strands>; 2],
 }
 
 pub(in crate::studio) fn suggest(
@@ -120,6 +123,7 @@ pub(super) fn with_current_rules(
         advice.rule_base = current.to_vec();
         advice.rule = Some((label, choices));
         advice.after = None;
+        advice.partners[1] = None;
     }
     Some(advice)
 }
@@ -207,6 +211,7 @@ fn describe(
         rule_base: vec![],
         info: None,
         values: vec![],
+        partners: [None, None],
     };
     let Some(best) = result.keys.first() else {
         return Some(advice);
@@ -250,6 +255,13 @@ fn describe(
         .filter(|h| h.compare.is_some())
         .max_by_key(|h| h.added);
     advice.percentage = (best.matched * 100).checked_div(a);
+    let partners = |rules: &[JoinCompare]| {
+        let pairs: Vec<_> = { best.columns.iter().copied().zip(rules.iter().copied()) }.collect();
+        let found = suggest::partners(tables, &pairs, cancel)?;
+        Some(Strands::Partners(found.into()))
+    };
+    let rules = vec![exact; best.columns.len()];
+    advice.partners[0] = partners(&rules);
     let matched = count(best.matched);
     let checked = count(a);
     if best.duplicates == [0, 0] && best.matched > 0 {
@@ -303,6 +315,8 @@ fn describe(
         let mut changed = keys;
         let at = best.columns.iter().position(|p| *p == h.columns)?;
         changed[at].1 = h.compare?;
+        let rules: Vec<_> = changed.iter().map(|(_, rule)| *rule).collect();
+        advice.partners[1] = partners(&rules);
         advice.rule = Some((
             if en {
                 format!("{action} · {more} more")

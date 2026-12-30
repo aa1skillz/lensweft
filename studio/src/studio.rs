@@ -630,7 +630,9 @@ pub struct Studio {
     /// The program has just started: there is no workflow to go back to.
     nothing_open: bool,
     drop_visit: Option<drop_files::Visit>,
-    drop_hint: Option<(bool, Msg)>,
+    drop_hint: Option<drop_files::Hint>,
+    /// The comparison of two dropped files is on its way to its first run.
+    drop_runs: bool,
     drop_chooser: Option<Rc<()>>,
     compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
@@ -1094,6 +1096,7 @@ impl Studio {
             nothing_open: false,
             drop_visit: None,
             drop_hint: None,
+            drop_runs: false,
             drop_chooser: None,
             compare_files_focus: cx.focus_handle().tab_stop(true),
             settings: None,

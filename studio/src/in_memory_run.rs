@@ -961,6 +961,29 @@ impl Studio {
         }
     }
 
+    /// "Compare" was pressed for two files that were dropped just now. They are
+    /// the only ones that this workflow reads, so nothing is left to ask. If
+    /// one of them cannot be opened again, the usual questions show.
+    pub(super) fn run_dropped(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.drop_runs = true;
+        self.run_as(Reach::All, None, w, c);
+        self.drop_runs &= self.in_memory.is_some();
+        self.settle_dropped_run(w, c);
+    }
+
+    fn settle_dropped_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let Some(panel) = self.in_memory.as_ref().filter(|_| self.drop_runs) else {
+            return;
+        };
+        if panel.files.opening().next().is_some() {
+            return;
+        }
+        self.drop_runs = false;
+        if panel.active.is_none() && panel.files.all_chosen() {
+            self.start_in_memory(w, c);
+        }
+    }
+
     fn close_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if let Some(panel) = self.in_memory.take() {
             if panel.pin.matches(self) {

@@ -12,6 +12,7 @@ mod author;
 mod inspect;
 #[path = "drop_files/view.rs"]
 mod view;
+pub(super) use view::Hint;
 
 #[cfg(test)]
 #[path = "drop_files/tests.rs"]
@@ -82,6 +83,8 @@ enum Pick {
     Separator(usize, lensweft_runtime::csv::Delimiter),
     Sheet(usize, String),
     Apply(Vec<Choice>),
+    /// Ties more rows, or not.
+    Rule,
     ReviewKey,
     KeyColumn(usize, String),
 }
@@ -96,6 +99,7 @@ pub(super) struct Visit {
     advice: Option<Advice>,
     question: Option<Question>,
     manual_left: Option<String>,
+    ruled: bool,
     page: view::Page,
 }
 
@@ -207,12 +211,13 @@ impl Studio {
                 .into_iter()
                 .zip(kinds)
                 .map(|(path, kind)| Source::new(path, kind))
-                .collect()
+                .collect::<Result<Vec<_>, _>>()
         });
         let sources = match sources {
             Ok(sources) => sources,
             Err(words) => return self.intake_notice(words, cx),
         };
+        let page = view::Page::reading(&sources, self.locale, cx);
         self.drop_visit = Some(Visit {
             token: Rc::new(()),
             destination,
@@ -223,7 +228,8 @@ impl Studio {
             advice: None,
             question: None,
             manual_left: None,
-            page: view::Page::reading(self.locale, cx),
+            ruled: false,
+            page,
         });
         self.inspect_intake(window, cx);
     }
@@ -232,7 +238,7 @@ impl Studio {
         let Some(visit) = self.drop_visit.as_mut() else {
             return;
         };
-        visit.page = view::Page::reading(self.locale, cx);
+        visit.page = view::Page::reading(&visit.sources, self.locale, cx);
         visit.page.focus(window, cx);
         let mut sources = visit.sources.clone();
         let cancel = visit.cancel.clone();
@@ -334,6 +340,12 @@ impl Studio {
                 self.inspect_intake(window, cx);
             }
             Pick::Apply(key) => self.apply_intake(key, window, cx),
+            Pick::Rule => {
+                visit.ruled = !visit.ruled;
+                visit.page = view::Page::review(visit, self.locale, cx);
+                visit.page.focus_rule(window, cx);
+                cx.notify();
+            }
             Pick::ReviewKey => {
                 visit.manual_left = None;
                 visit.page = view::Page::key(visit, 0, self.locale, cx);
@@ -367,7 +379,7 @@ impl Studio {
                 return;
             }
         }
-        visit.page = view::Page::reading(self.locale, cx);
+        visit.page = view::Page::reading(&visit.sources, self.locale, cx);
         visit.page.focus(window, cx);
         let sources = visit.sources.clone();
         let cancel = visit.cancel.clone();
@@ -442,6 +454,9 @@ impl Studio {
                 if self.nothing_open {
                     self.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
                     self.intake_published(visit, &ids, window, cx);
+                    if !key.is_empty() {
+                        cx.on_next_frame(window, Self::run_dropped);
+                    }
                 } else {
                     let choices = Self::intake_files(visit, &ids);
                     let locale = self.locale;

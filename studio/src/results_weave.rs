@@ -61,7 +61,7 @@ impl Weave {
         let size = |side: usize| strands.iter().filter(|s| s.rows[side].is_some()).count();
         // Without the pairs a place in the result is all that is known.
         let sizes = match &strands {
-            Strands::Pairs(_) => [size(0), size(1)],
+            Strands::Pairs(_) | Strands::Partners(_) => [size(0), size(1)],
             Strands::Rows(rows) => [rows.len(); 2],
         };
         let of_places = { strands.iter().enumerate() }
@@ -81,7 +81,7 @@ impl Weave {
     /// Every row of both tables is in it, also the ones that the result leaves
     /// out.
     pub(super) fn is_known(&self) -> bool {
-        matches!(self.strands, Strands::Pairs(_))
+        !matches!(self.strands, Strands::Rows(_))
     }
 
     fn gap(&self, width: f32) -> f32 {
@@ -278,6 +278,34 @@ fn loose(x: f32, from: f32, to: f32, sway: f32) -> Vec<(f32, f32)> {
         (x + swing, from + (to - from) * t)
     });
     points.collect()
+}
+
+/// Before anything is known of the rows: what hangs from each table is loose.
+pub(super) fn paint_loose_ends(
+    bounds: Bounds<Pixels>,
+    sides: usize,
+    yarn: Yarn,
+    window: &mut Window,
+) {
+    const APART: f32 = 18.;
+    let (width, bottom) = (
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height) - EDGE,
+    );
+    let mut brush = Brush {
+        origin: bounds.origin,
+        window,
+    };
+    let edges = [(EDGE, 15., 0.5), (bottom, -15., 1.)];
+    for (side, (edge, reach, shift)) in edges.into_iter().enumerate().take(sides) {
+        let count = ((width - APART) / APART).max(0.) as usize;
+        let ends: Vec<_> = (0..count)
+            .map(|at| (at as f32 + shift) * APART)
+            .map(|x| loose(x, edge, edge + reach, reach.signum() * 3.5))
+            .collect();
+        brush.lines(&ends, 1.5, ink(yarn.tables[side], 0.6));
+        brush.block((0., edge - 1.), (width, 2.), 1., ink(yarn.tables[side], 1.));
+    }
 }
 
 impl Weave {
