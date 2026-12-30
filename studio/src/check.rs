@@ -422,7 +422,7 @@ fn refused_at(draft: &Draft, finding: &runtime_v1::Finding) -> Finding {
 /// Everything there is to say about the workflow. The runner is asked itself,
 /// so the two never differ: it goes over every step, opens no file, waits for
 /// nothing and leaves nothing behind.
-fn look(draft: &Draft, columns: &[(ColumnRef, String)], python_setup: PythonSetup) -> Vec<Finding> {
+fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
     let mut found = Vec::new();
     known(draft, &mut found);
     not_asked(draft, &mut found);
@@ -468,7 +468,7 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)], python_setup: PythonSetu
         if finding.failure == Failure::UnsupportedAction
             && finding.node.as_ref().is_some_and(|id| python.contains(id))
         {
-            refused.what = What::Python(python_setup);
+            refused.what = What::Python(PythonSetup::Interpreter);
         }
         // The list has said it already, with the input that has to change.
         let same = |one: &Finding| {
@@ -585,7 +585,12 @@ impl Studio {
         {
             return;
         }
-        let mut found = look(draft, &self.run_columns(), python);
+        let mut found = look(draft, &self.run_columns());
+        for finding in &mut found {
+            if matches!(finding.what, What::Python(_)) {
+                finding.what = What::Python(python);
+            }
+        }
         if schema.is_some() {
             for node in subflow_steps::reached(draft) {
                 let Node::Action {

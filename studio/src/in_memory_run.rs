@@ -1586,6 +1586,7 @@ impl Studio {
                 &finished,
                 stop_id,
                 active.requested_stop,
+                python.is_some_and(python_run::Outcome::uncertain),
                 self.locale,
             );
             let ended = results::Ended {

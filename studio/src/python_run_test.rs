@@ -8,7 +8,7 @@ use lensweft_editor::{
     workflow::WorkflowDraft,
 };
 use lensweft_runtime::runtime_v1::{
-    PYTHON_NOTICE_EN, PYTHON_NOTICE_VI, PythonDispatch, PythonFailure, PythonHost,
+    Failure, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI, PythonDispatch, PythonFailure, PythonHost,
     PythonInterpreter, Terminal, Value,
 };
 use lensweft_script::{Data, Problem, Report};
@@ -381,7 +381,7 @@ fn python_studio_stop_line_error_and_uncertain_have_distinct_results(app: &mut T
             match answer {
                 Answer::Stop => assert_eq!(report.terminal, Terminal::Stopped),
                 Answer::LineError => {
-                    assert!(matches!(report.terminal, Terminal::Rejected(_)));
+                    assert_eq!(report.terminal, Terminal::Failed(Failure::Script));
                     assert_eq!(report.log.entries[0].text, "Paper");
                     let tree = w.debug_a11y_tree_json().unwrap();
                     assert!(tree.contains("Line 2") && tree.contains("sample label"));
@@ -441,7 +441,6 @@ fn python_studio_capture_native() {
         png.save(output.join(format!("{name}.png"))).unwrap();
     }
 
-    let entry = crate::catalog::registered_entry(PYTHON_STEP.0, PYTHON_STEP.1).unwrap();
     let host = Fake::new(Answer::Success);
     for (width, height) in [(1440, 900), (1280, 720)] {
         for (locale, dark, theme) in [
@@ -461,7 +460,13 @@ fn python_studio_capture_native() {
             cx.run_until_parked();
             window
                 .update(&mut cx, |s, w, cx| {
-                    s.edit_every_field(entry, s.focus.clone(), w, cx);
+                    let pin = DraftPin::current(s).unwrap();
+                    s.reopen_script_form(&pin, &id("count"), s.edit_all_focus.clone(), w, cx);
+                    assert!(
+                        s.picker
+                            .as_ref()
+                            .is_some_and(|picker| picker.table_form.is_some())
+                    );
                 })
                 .unwrap();
             frame(

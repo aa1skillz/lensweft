@@ -202,9 +202,11 @@ impl Entry {
         report: &RunReport,
         stop_id: Option<Id>,
         stopped: bool,
+        uncertain: bool,
         locale: Locale,
     ) {
         let (end, error) = match end(report.terminal) {
+            _ if uncertain => (End::Failed, Some(Error::Lost)),
             (End::Finished, _) if stopped => (End::Stopped, None),
             (End::Finished, _) if report.caught.iter().any(|caught| caught.gave_up > 0) => {
                 (End::FinishedAfterErrors, None)

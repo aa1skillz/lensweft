@@ -80,10 +80,10 @@ impl Studio {
         let choice = &self.python_choice;
         let detail = match &choice.selected {
             Some(interpreter) => description(interpreter),
-            None if cfg!(windows) => locale.label(CHOOSE_BASE).into(),
+            None if self.python_available() => locale.label(CHOOSE_BASE).into(),
             None => locale.label(WINDOWS_ONLY).into(),
         };
-        let can_choose = cfg!(windows) && !choice.busy && self.in_memory.is_none();
+        let can_choose = self.python_available() && !choice.busy && self.in_memory.is_none();
         let button = parts
             .button(
                 "python-interpreter-choose",
