@@ -12,6 +12,7 @@ on:
       - '.cargo/**'
       - '.github/workflows/studio-linux.yml'
       - 'ci/studio_linux*'
+      - 'ci/test_studio_linux.py'
   workflow_dispatch:
     inputs:
       ref:
