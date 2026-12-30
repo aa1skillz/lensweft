@@ -509,6 +509,120 @@ fn sort_search(cx: &mut VisualTestContext, query: &str) {
 }
 
 #[gpui::test]
+fn output_columns_direct_keeps_sort_and_repair_for_different_tables(app: &mut TestAppContext) {
+    use super::super::table_form::presses;
+
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1440., 900.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    show_output(cx);
+    manage_data(cx);
+    click(cx, "define-columns-local_rows");
+    click(cx, "schema-add");
+    cx.simulate_input("Summary number");
+    click(cx, "schema-apply");
+    keys(cx, "escape");
+
+    click(cx, "designer-canvas-steps");
+    click(cx, "steps-row-insert/extract_local");
+    search(cx, "Sort rows");
+    assert!(cx.debug_bounds("picker-sort-authorized").is_some());
+    assert!(says(cx, "No columns defined for “Invoice rows”"));
+    click(cx, "picker-define-columns");
+    assert!(says(cx, "Invoice rows"));
+    click(cx, "schema-add");
+    cx.simulate_input("Discarded");
+    click(cx, "schema-cancel");
+    assert!(cx.debug_bounds("picker-sort-authorized").is_some());
+    click(cx, "picker-define-columns");
+    click(cx, "schema-add");
+    cx.simulate_input("Invoice number");
+    click(cx, "schema-apply");
+    assert!(cx.debug_bounds("picker-define-columns").is_none());
+    assert!(says(cx, "Table to read: Invoice rows"));
+    click(cx, "picker-table-choice");
+    assert!(says(cx, "Table to read: Invoice summary"));
+    click(cx, "picker-table-choice");
+    click(cx, "picker-sort-authorized");
+    assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+    assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
+fn output_columns_direct_retries_a_schema_with_no_sort_key(app: &mut TestAppContext) {
+    use super::super::table_form::presses;
+
+    bind_keys(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invoice.lwflow");
+    fs::write(&path, fixture().to_bytes().unwrap()).unwrap();
+    let (studio, cx) = mount(app, (1280., 720.));
+    open(cx, &path);
+    let before = state(&studio, cx);
+    sort_search(cx, "Sort rows");
+    let (slot, search_focus, first_offer) = studio.read_with(cx, |s, c| {
+        let picker = s.picker.as_ref().unwrap();
+        (
+            picker.target.slot.clone(),
+            picker.phase.focus_handle(c),
+            picker.columns_offer_epoch.borrow().clone().unwrap(),
+        )
+    });
+    keys(cx, "down enter");
+    for (name, setting) in [
+        ("Invoice number", "schema-nullable"),
+        ("Invoice date", "schema-type-2"),
+        ("Paid", "schema-type-1"),
+    ] {
+        click(cx, "schema-add");
+        cx.simulate_input(name);
+        click(cx, setting);
+    }
+    click(cx, "schema-apply");
+    assert!(cx.debug_bounds("picker-sort-authorized").is_none());
+    assert!(says(cx, "Sort rows needs a Text or Integer column"));
+    assert!(says(cx, "Invoice rows"));
+    assert_eq!(state(&studio, cx), before);
+    cx.update(|w, c| {
+        let picker = studio.read(c).picker.as_ref().unwrap();
+        assert_eq!(picker.target.slot, slot);
+        assert_eq!(picker.value(c), "Sort rows");
+        assert!(search_focus.is_focused(w));
+    });
+    studio.update_in(cx, |s, w, c| s.begin_picker_columns(&first_offer, w, c));
+    assert!(cx.debug_bounds("define-columns-dialog").is_none());
+
+    keys(cx, "down enter");
+    assert!(cx.debug_bounds("define-columns-dialog").is_some());
+    assert!(says(cx, "Invoice number") && says(cx, "Invoice date") && says(cx, "Paid"));
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("picker-define-columns").is_some());
+    keys(cx, "down space");
+    click(cx, "schema-nullable");
+    click(cx, "schema-apply");
+    assert!(cx.debug_bounds("picker-define-columns").is_none());
+    assert_eq!(state(&studio, cx), before);
+    keys(cx, "down enter");
+    assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
+    for selector in ["sort-0-column", "table-form-result-variable"] {
+        presses::press(cx, selector);
+        keys(cx, "home enter");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_sort(&studio, cx);
+    assert_eq!(state(&studio, cx).1, before.1 + 1);
+    keys(cx, "ctrl-z");
+    assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
 fn output_columns_direct_mouse_apply_and_sort(app: &mut TestAppContext) {
     use super::super::table_form::presses;
 
