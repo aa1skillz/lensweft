@@ -309,7 +309,10 @@ impl Studio {
             let (en, vi) = run_results::WENT_ON;
             heading = format!("{heading}, {}", locale.label(Msg::Source(en, vi)));
         }
-        let old = if results.older {
+        if self.in_memory.is_none() {
+            results.showed_previous_status.set(results.older);
+        }
+        let old = if results.showed_previous_status.get() {
             // The one after it ended without a report.
             Some(locale.label(Msg::Source(PREVIOUS.0, PREVIOUS.1)))
         } else {

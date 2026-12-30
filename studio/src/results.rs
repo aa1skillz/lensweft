@@ -125,6 +125,8 @@ pub(super) struct Results {
     peek: Option<Peek>,
     /// Another run began after this one.
     pub(super) older: bool,
+    /// The previous-run caption that was visible before a rerun started.
+    showed_previous_status: Cell<bool>,
     previous: Option<Previous>,
     focus: ResultsFocus,
     /// The list, what is chosen in it, and the steps.
@@ -356,6 +358,7 @@ impl Results {
             too_large_to_copy: false,
             peek: None,
             older: false,
+            showed_previous_status: Cell::new(false),
             previous,
             focus: ResultsFocus {
                 pages: std::array::from_fn(|_| stop()),
