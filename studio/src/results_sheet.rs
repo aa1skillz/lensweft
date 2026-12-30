@@ -258,10 +258,13 @@ mod tests {
     #[gpui::test]
     fn full_table_background_cannot_receive_focus_or_run(app: &mut gpui::TestAppContext) {
         use super::*;
+        use gpui::Modifiers;
         use lensweft_editor::{
             Bindings, EditorSession, Input, Scalar, Scope, Variable, WorkflowDocument,
             workflow::WorkflowDraft,
         };
+        use lensweft_runtime::runtime_v1::Value;
+        use std::time::Duration;
         app.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
