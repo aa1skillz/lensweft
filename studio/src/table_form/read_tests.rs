@@ -1047,7 +1047,7 @@ fn form_switch_read_ignores_inferred_separator(app: &mut TestAppContext) {
     browse(cx, &file);
     assert!(form(&studio, cx, |f, c| {
         f.kind.config(f.place.locale, c).ok().is_some_and(|config| {
-            matches!(config, Config::Read(inputs) if inputs.iter().any(|(_, input)| input == &Input::Text(";".to_owned())))
+            matches!(config, Config::Read(inputs) if inputs.iter().any(|(_, input)| matches!(input, lensweft_editor::Input::Text(delimiter) if delimiter == ";")))
         })
     }));
     press_step_for_switch(&studio, cx, "read-two");
@@ -1129,4 +1129,38 @@ fn form_switch_read_scrolls_to_a_step_outside_the_viewport(app: &mut TestAppCont
     assert!(studio.read_with(cx, |s, _| s.scroll.offset().y < before.y));
     press_step_for_switch(&studio, cx, "read-two");
     assert_read_switch_step(&studio, cx, "read-two");
+}
+
+#[gpui::test]
+fn form_switch_read_connection_is_not_blank_canvas(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    let sheet = cx.debug_bounds("table-form").unwrap();
+    let point = studio.read_with(cx, |s, _| {
+        let graph = s.flow_graph(s.document.editable().unwrap());
+        let controls = s.canvas_controls.borrow();
+        graph
+            .segments
+            .iter()
+            .flat_map(|segment| {
+                let ((ax, ay), (bx, by)) = (segment.from, segment.to);
+                (1..20).map(move |at| {
+                    let t = at as f32 / 20.;
+                    (ax + (bx - ax) * t, ay + (by - ay) * t)
+                })
+            })
+            .filter_map(|position| s.world_to_screen(position))
+            .find(|at| {
+                s.clear_view().contains(at)
+                    && !sheet.contains(at)
+                    && !s.over_buttons(*at)
+                    && !controls
+                        .values()
+                        .any(|control| control.drawn && control.bounds.get().contains(at))
+            })
+            .expect("a visible connector outside all cards and controls")
+    });
+    cx.simulate_click(point, Modifiers::default());
+    settle(cx);
+    assert_read_switch_step(&studio, cx, "read-one");
+    assert!(cx.debug_bounds("table-form-blocked").is_some());
 }

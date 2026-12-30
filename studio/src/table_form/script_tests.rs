@@ -654,3 +654,22 @@ fn form_switch_javascript_closes_after_restoring_new_defaults(app: &mut TestAppC
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
 }
+
+#[gpui::test]
+fn form_switch_javascript_keep_falls_back_after_the_focused_field_is_removed(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = switch_from_script(app);
+    fill_in(cx, "script-0-to", "Another result");
+    let former = cx.update(|w, c| w.focused(c).unwrap());
+    press_step_for_switch(&studio, cx, "trim");
+    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    click(cx, "script-0-remove");
+    assert!(!cx.update(|w, _| former.is_rendered(w)));
+    click(cx, "table-form-keep");
+    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    assert!(cx.update(|w, c| {
+        w.focused(c)
+            .is_some_and(|f| f.is_rendered(w) && f != former)
+    }));
+}

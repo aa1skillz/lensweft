@@ -57,6 +57,8 @@ impl Settings {
     }
 }
 
+type PointerPress = std::cell::Cell<Option<(Point<Pixels>, bool)>>;
+
 #[derive(Default)]
 pub(super) struct Leaving {
     initial: Option<Settings>,
@@ -67,7 +69,7 @@ pub(super) struct Leaving {
     pub(super) blocked_press: bool,
     pub(super) discard: Option<FocusHandle>,
     previous: Option<FocusHandle>,
-    pub(super) pointer: Rc<std::cell::Cell<Option<(Point<Pixels>, bool)>>>,
+    pub(super) pointer: Rc<PointerPress>,
 }
 
 impl Leaving {
