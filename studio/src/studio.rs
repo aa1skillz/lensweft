@@ -214,9 +214,12 @@ mod result_export;
 mod results;
 #[allow(
     dead_code,
-    reason = "Comparison facts are consumed by the Results view in the next increment"
+    reason = "The view of the differences needs no status column"
 )]
+#[path = "results_compare.rs"]
 mod results_compare;
+#[path = "results_differences.rs"]
+mod results_differences;
 #[path = "results_sheet.rs"]
 mod results_sheet;
 #[path = "right_side.rs"]
@@ -721,6 +724,9 @@ pub struct Studio {
     drag_start: Pixels,
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
+    /// The reader chose the plain table over the differences. It holds while
+    /// the app is open.
+    plain_comparison: bool,
     properties_trigger: FocusHandle,
     /// What had the keyboard in the last frame, and whether a press gave it.
     focus_seen: (Option<FocusHandle>, bool),
@@ -1157,6 +1163,7 @@ impl Studio {
             drag_start: px(0.),
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
+            plain_comparison: false,
             properties_trigger: cx.focus_handle().tab_stop(true),
             focus_seen: (None, false),
             dock_properties_tab: cx.focus_handle().tab_stop(true),

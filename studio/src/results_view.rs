@@ -591,11 +591,16 @@ impl Studio {
             LIST_NARROW
         };
         let beside = width - side_width;
+        let pairs = results.differences().filter(|_| !self.plain_comparison);
         let grid_fits = |room: f32| {
-            results
-                .rows
-                .as_ref()
-                .is_none_or(|rows| rows.result_width(cx) <= room - 2. * (GRID_INSET + GRID_BORDER))
+            let width = match pairs {
+                Some(pairs) => pairs.width(cx),
+                None => results
+                    .rows
+                    .as_ref()
+                    .map_or(0., |rows| rows.result_width(cx)),
+            };
+            width <= room - 2. * (GRID_INSET + GRID_BORDER)
         };
         let stacked = foldable || (list_open && (width < 420. || !grid_fits(beside)));
         let room = if list_open && !stacked { beside } else { width };
@@ -605,8 +610,10 @@ impl Studio {
             };
             let count = table.rows().len();
             // Include the header and room for the grid's note about visible spaces.
-            (self.last_height >= 720 && count <= 5 && grid_fits(room))
-                .then(|| px((count + 1) as f32 * metrics::ROW_COMPACT + 24.))
+            (self.last_height >= 720 && count <= 5 && grid_fits(room)).then(|| match pairs {
+                Some(pairs) => px(pairs.height(cx) + 2. * GRID_BORDER),
+                None => px((count + 1) as f32 * metrics::ROW_COMPACT + 24.),
+            })
         });
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
@@ -916,7 +923,9 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = self.locale;
         let (_, name, caption) = results.item_words(item, locale);
+        let pairs = results.differences().filter(|_| !self.plain_comparison);
         let caption = match results.open_table().map(|at| &results.report.outputs[at].1) {
+            _ if let Some(pairs) = pairs => pairs.caption(locale, cx),
             Some(Value::Table(table)) => {
                 let columns = ["column", "columns", "cột"];
                 format!(
@@ -936,7 +945,10 @@ impl Studio {
                         Some(height) => grid.h(height),
                         None => grid.flex_1(),
                     })
-                    .max_w(px(rows.result_width(cx) + 2. * GRID_BORDER))
+                    .max_w(px(match pairs {
+                        Some(pairs) => pairs.width(cx) + 2. * GRID_BORDER,
+                        None => rows.result_width(cx) + 2. * GRID_BORDER,
+                    }))
                     .min_h_0()
                     .min_w_0()
                     .mx(px(GRID_INSET))
@@ -946,7 +958,10 @@ impl Studio {
                     .bg(rgb(theme.workspace))
                     .rounded(px(metrics::CONTROL_RADIUS))
                     // Leave space for the table's outset keyboard focus ring.
-                    .child(rows.result_view(&name, cx))
+                    .map(|grid| match pairs {
+                        Some(pairs) => grid.child(pairs.view(&name, theme, cx)),
+                        None => grid.child(rows.result_view(&name, cx)),
+                    })
                     .into_any_element(),
                 None => {
                     let text = results.text.clone();
@@ -995,6 +1010,10 @@ impl Studio {
             })
             .when(output, |viewer| {
                 viewer.child(self.viewer_bar(results, item, (name, caption), room, theme, cx))
+            })
+            .when(results.differences().is_some(), |viewer| {
+                let bar = self.differences_bar(results.differences(), theme, cx);
+                viewer.child(bar.mx(px(GRID_INSET)).mb_2())
             })
             .child(body)
     }

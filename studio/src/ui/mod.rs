@@ -16,7 +16,7 @@ use gpui_component::Theme as KitTheme;
 use herogpui_components::{Input, InputState};
 use herogpui_theme::{Theme as HeroTheme, ThemeProvider};
 
-const KIT_SURFACE: &str = "LensweftKit";
+pub(crate) const KIT_SURFACE: &str = "LensweftKit";
 const LOCAL_TABLE_ESCAPE: &str = "LensweftLocalTableEscape";
 const KIT_WIDGETS: [&str; 3] = ["Input", "DataTable", "Dialog"];
 

@@ -122,6 +122,8 @@ pub(super) struct Results {
     show_export_options: bool,
     pub(super) table_view: Option<FullTable>,
     rows: Option<RowsView>,
+    /// The open table read in pairs, where Compare tables made it.
+    differences: Option<results_differences::Differences>,
     /// The chosen value as it is read, when it is no table.
     text: String,
     /// The open table does not fit in the clipboard.
@@ -471,6 +473,7 @@ impl Results {
             show_export_options: false,
             table_view: None,
             rows: None,
+            differences: None,
             text: String::new(),
             too_large_to_copy: false,
             peek: None,
@@ -577,11 +580,17 @@ impl Results {
     }
 
     /// Focus the selected row when the list is visible, or the reader otherwise.
-    fn first_focus(&self, sheet: &results_sheet::Sheet, cx: &App) -> FocusHandle {
+    fn first_focus(&self, sheet: &results_sheet::Sheet, plain: bool, cx: &App) -> FocusHandle {
         if self.shows_item_list(sheet.full || sheet.low)
             && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
         {
             return focus.clone();
+        }
+        let differences = self
+            .differences()
+            .filter(|shown| !plain && !shown.is_empty(cx));
+        if let Some(differences) = differences {
+            return differences.focus_handle(cx);
         }
         match &self.rows {
             Some(rows) => rows.focus_handle(cx),
@@ -637,7 +646,16 @@ impl Results {
         }
     }
 
+    pub(super) fn differences(&self) -> Option<&results_differences::Differences> {
+        self.differences.as_ref()
+    }
+
     fn open_rows(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
+        self.differences = self.open_table().and_then(|at| {
+            let report = Arc::clone(&self.report);
+            let compare = self.comparison()?;
+            results_differences::Differences::new(report, at, compare, locale, window, cx)
+        });
         let of = |cells, window: &mut Window, cx: &mut App| {
             Some(RowsView::of(cells, None, locale, window, cx))
         };
@@ -891,7 +909,7 @@ impl Studio {
         if !self.lower_is_full() {
             results.page = Page::Results;
         }
-        let focus = results.first_focus(&self.sheet, cx);
+        let focus = results.first_focus(&self.sheet, self.plain_comparison, cx);
         window.focus(&focus, cx);
         self.results = Some(results);
         cx.notify();
@@ -914,7 +932,8 @@ impl Studio {
         }
         let has_keys = self.sheet.results && self.results_have_keys(window, cx);
         let results = self.results.as_ref().filter(|_| has_keys);
-        let focus = results.map(|results| results.first_focus(&self.sheet, cx));
+        let focus =
+            results.map(|results| results.first_focus(&self.sheet, self.plain_comparison, cx));
         if let Some(focus) = &focus {
             window.focus(focus, cx);
         }
@@ -1071,7 +1090,7 @@ impl Studio {
         if let Some(results) = &self.results {
             results.show_item();
             let focus = match results.page {
-                Page::Results => results.first_focus(&self.sheet, cx),
+                Page::Results => results.first_focus(&self.sheet, self.plain_comparison, cx),
                 page => results.focus.pages[page as usize].clone(),
             };
             window.focus(&focus, cx);
@@ -1117,7 +1136,7 @@ impl Studio {
         let focus = if results.shows_item_list(self.sheet.full || self.sheet.low) {
             focus
         } else {
-            results.first_focus(&self.sheet, cx)
+            results.first_focus(&self.sheet, self.plain_comparison, cx)
         };
         window.focus(&focus, cx);
         cx.notify();

@@ -1,0 +1,68 @@
+use super::*;
+
+fn parts(first: &str, second: &str) -> [String; 2] {
+    let [a, b] = marks(first, second);
+    [first[a].to_owned(), second[b].to_owned()]
+}
+
+#[test]
+fn only_the_letters_that_differ_are_marked() {
+    for (first, second, one, two) in [
+        ("2634817", "2634818", "7", "8"),
+        ("2634859", "2634860", "59", "60"),
+        ("Riverside Food Hall", "Riverside Food Halls", "", "s"),
+        ("Khu A, Bắc Ninh", "Khu B, Bắc Ninh", "A", "B"),
+        ("K-01 ", "K-01", " ", ""),
+        ("Halls Halls", "Halls", "Halls Halls", "Halls"),
+    ] {
+        assert_eq!(parts(first, second), [one, two], "{first} / {second}");
+    }
+}
+
+#[test]
+fn a_vietnamese_letter_and_its_marks_are_one_character() {
+    // One code point against another, and a letter with a mark of its own.
+    assert_eq!(parts("Bến Thành", "Bên Thành"), ["ế", "ê"]);
+    let apart = "Be\u{302}\u{301}n Thành";
+    assert_eq!(parts(apart, "Bên Thành"), ["e\u{302}\u{301}", "ê"]);
+    // The same letter, written in two ways, is still a difference to show.
+    assert_eq!(parts(apart, "Bến Thành"), ["e\u{302}\u{301}", "ế"]);
+}
+
+#[test]
+fn a_value_that_differs_in_most_letters_is_marked_whole() {
+    assert_eq!(parts("Hải Phòng", "Hà Nội"), ["Hải Phòng", "Hà Nội"]);
+    assert_eq!(parts("", "gọi trước"), ["", "gọi trước"]);
+    // The engine could not read either, so they differ with the same letters.
+    assert_eq!(parts("n/a", "n/a"), ["n/a", "n/a"]);
+}
+
+#[test]
+fn a_difference_far_inside_a_long_text_comes_into_sight() {
+    let first = "Giao hàng tại kho số 3, đường Trần Hưng Đạo, trước 9 giờ";
+    let second = "Giao hàng tại kho số 3, đường Trần Hưng Đạo, trước 8 giờ";
+    let [mark, _] = marks(first, second);
+    let (text, mark) = reveal(first, mark, 20);
+    assert_eq!((&text[mark], text.as_str()), ("9", "…, trước 9 giờ"));
+    // What fits stays as it is.
+    let [mark, _] = marks(first, second);
+    assert_eq!(reveal(first, mark.clone(), 80), (first.to_owned(), mark));
+}
+
+#[test]
+fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
+    let mut facts = Facts {
+        tables: ["One".into(), "Two".into()],
+        keys: Vec::new(),
+        pairs: Vec::new(),
+        rows: Vec::new(),
+        counts: [3, 0, 2, 5],
+        left_out: true,
+    };
+    let kinds = |facts: &Facts| facts.kinds().map(|(state, _)| state).collect::<Vec<_>>();
+    assert_eq!(kinds(&facts), [RowState::Different, RowState::OnlySecond]);
+    facts.left_out = false;
+    assert_eq!(kinds(&facts).last(), Some(&RowState::Same));
+    let say = |state| facts.state_words(state, Locale::Vi);
+    assert_eq!(say(RowState::OnlySecond), "Chỉ có ở Two");
+}

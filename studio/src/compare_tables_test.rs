@@ -429,6 +429,54 @@ fn compare_tables_read_csv_preview_names_the_column_with_a_long_header(app: &mut
     assert!(says(cx, "Shorten it in the header row."));
 }
 
+/// The result of a comparison is read in pairs. The plain table is one press
+/// away, and the choice stays for the next run.
+#[gpui::test]
+fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    let rows = run_comparison(&studio, cx);
+    assert_eq!(rows.len(), 3);
+    // Both names are said, and a row of one table is not an empty value.
+    for words in [
+        "Unpaid and Ledger, matched by",
+        "amount_minor: Unpaid 25000, Ledger 24999, different",
+        "amount_minor: 30000",
+        "Only in Unpaid",
+        "Only in Ledger",
+        "2 same, left out",
+    ] {
+        assert!(says(cx, words), "{words}");
+    }
+    // A short table takes the room of its rows, and shows all of them.
+    let last = cx.debug_bounds("difference-row-2").unwrap();
+    let grid = cx.debug_bounds("result-rows").unwrap();
+    assert!(grid.contains(&last.center()) && last.bottom() <= grid.bottom());
+    assert!(grid.bottom() - last.bottom() < px(20.), "{grid:?} {last:?}");
+    // Equal rows are a number: the table does not hold them.
+    assert!(cx.debug_bounds("difference-kind-0").is_some());
+    assert!(cx.debug_bounds("difference-kind-3").is_none());
+    click(cx, "difference-kind-1");
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+    assert!(cx.debug_bounds("difference-row-1").is_none());
+    assert!(says(cx, "amount_minor: 30000") && !says(cx, "Ledger 24999"));
+    click(cx, "difference-all");
+    assert!(cx.debug_bounds("difference-row-2").is_some());
+
+    click(cx, "result-view-table");
+    assert!(cx.debug_bounds("difference-row-0").is_none());
+    assert!(cx.debug_bounds("result-row-cell-0-1").is_some());
+    // Whatever is on screen, the same table is saved and copied.
+    assert_eq!(run_comparison(&studio, cx), rows);
+    assert!(cx.debug_bounds("result-row-cell-0-1").is_some(), "it is remembered");
+    click(cx, "result-view-differences");
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+}
+
 #[gpui::test]
 fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     let directory = folder();
