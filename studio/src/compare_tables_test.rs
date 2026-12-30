@@ -771,7 +771,8 @@ fn compare_tables_accepts_omitted_columns_by_key(app: &mut TestAppContext, key: 
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     settle(cx);
     assert!(cx.debug_bounds("compare-too-many").is_none());
-    assert!(says(cx, "In both tables but not compared: amount."));
+    assert!(says(cx, "Left out of the first table (1) · amount"));
+    assert!(says(cx, "Left out of the second table (1) · amount"));
     assert_eq!(focused_label(cx), "Add comparison column");
     assert_eq!(bytes(&studio, cx), before);
     click(cx, "table-form-apply");
@@ -1209,9 +1210,17 @@ fn compare_tables_previews_and_saves_both_new_key_switches(app: &mut TestAppCont
     wait_for_comparison(cx, "1 same · 0 different");
     let before = bytes(&studio, cx);
     presses::press(cx, "pair-0-options");
-    keys(cx, "tab tab tab space");
+    let toggle = |cx: &mut VisualTestContext| {
+        keys(cx, "space");
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    };
+    keys(cx, "tab tab tab");
+    toggle(cx);
     wait_for_comparison(cx, "2 same · 0 different");
-    keys(cx, "tab space");
+    keys(cx, "tab");
+    toggle(cx);
     wait_for_comparison(cx, "3 same · 0 different");
     assert_eq!(bytes(&studio, cx), before);
     click(cx, "table-form-apply");

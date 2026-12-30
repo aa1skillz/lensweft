@@ -101,7 +101,7 @@ fn drop_suggests_leading_zeros_for_keys_even_if_number_would_match_more() {
     let mut sources = [csv(&folder, "before.csv"), csv(&folder, "after.csv")];
     for (source, data) in sources.iter_mut().zip(["ID\n0001\n2.0\n", "ID\n1\n2\n"]) {
         std::fs::write(&source.path, data).unwrap();
-        *source = Source::new(source.path.clone(), Kind::Csv).unwrap();
+        *source = Source::new(source.path.clone().into(), Kind::Csv).unwrap();
     }
     let (_, advice) = prepared(&mut sources);
     let advice = advice.unwrap();
@@ -117,7 +117,7 @@ fn drop_suggests_leading_zeros_for_keys_even_if_number_would_match_more() {
     ));
 
     std::fs::write(&sources[0].path, "ID\n0001\n1\n2.0\n").unwrap();
-    sources[0] = Source::new(sources[0].path.clone(), Kind::Csv).unwrap();
+    sources[0] = Source::new(sources[0].path.clone().into(), Kind::Csv).unwrap();
     let (_, advice) = prepared(&mut sources);
     let advice = advice.unwrap();
     assert!(advice.rule.is_none());

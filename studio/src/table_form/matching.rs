@@ -172,7 +172,7 @@ fn text_rule_words(reason: Reason, locale: Locale) -> &'static str {
 
 /// For a finished run, prefer full outputs. Intermediate tables may only
 /// retain a prefix. Never treat clipped text or a reused variable as a key.
-pub(in crate::studio) fn finished(
+pub(super) fn finished(
     report: &RunReport,
     sources: [&Id; 2],
     current: &Current,
@@ -304,7 +304,7 @@ fn describe(
     }
     if complete {
         let base = current_keys.as_deref().unwrap_or(&keys);
-        let mut verified = None;
+        let mut verified: Option<(usize, usize, usize, Reason, JoinCompare)> = None;
         for (at, &(columns, rule)) in base.iter().enumerate() {
             for reason in Reason::TEXT_RULES {
                 let Some(changed) = reason.add_to(rule) else {

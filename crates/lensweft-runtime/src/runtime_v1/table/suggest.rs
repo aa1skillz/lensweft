@@ -718,10 +718,7 @@ impl<'a> Search<'a> {
                     if self.tables.map(|t| t.rows.len()) != self.rows {
                         let modes: Vec<_> = key.columns.iter().map(|&p| (p, EXACT)).collect();
                         let at = key.columns.iter().position(|&pair| pair == p).unwrap();
-                        if !matches!(
-                            rule_effect(self.tables, &modes, at, reason, self.cancel),
-                            Some(RuleEffect::Gain { .. })
-                        ) {
+                        if rule_gain(self.tables, &modes, at, compare, self.cancel).is_none() {
                             continue;
                         }
                     }
@@ -782,8 +779,25 @@ pub fn suggest_with(
     })
 }
 
-/// Check one text-rule change against every row using the same readers as
-/// Compare. An offer requires more matches, no lost pairs, and unique keys.
+/// Check a proposed rule against the same readers used by Compare. A gain
+/// requires more matches, no lost pairs, and no duplicate keys.
+pub fn rule_gain(
+    tables: [&DataTable; 2],
+    pairs: &[(Pair, JoinCompare)],
+    at: usize,
+    rule: JoinCompare,
+    cancel: &AtomicBool,
+) -> Option<(usize, usize)> {
+    match check_rule_change(tables, pairs, at, rule, false, cancel)? {
+        RuleEffect::Gain { before, after } => Some((before, after)),
+        RuleEffect::Collision(_) => None,
+    }
+}
+
+pub use rule_gain as text_rule_gain;
+
+/// Evaluate one additive text rule for authoring, retaining a collision
+/// example when removing leading zeros would merge distinct original keys.
 pub fn rule_effect(
     tables: [&DataTable; 2],
     pairs: &[(Pair, JoinCompare)],
@@ -791,12 +805,29 @@ pub fn rule_effect(
     reason: Reason,
     cancel: &AtomicBool,
 ) -> Option<RuleEffect> {
+    let (_, original) = *pairs.get(at)?;
+    check_rule_change(
+        tables,
+        pairs,
+        at,
+        reason.add_to(original)?,
+        reason == Reason::LeadingZeros,
+        cancel,
+    )
+}
+
+fn check_rule_change(
+    tables: [&DataTable; 2],
+    pairs: &[(Pair, JoinCompare)],
+    at: usize,
+    rule: JoinCompare,
+    leading_zeros: bool,
+    cancel: &AtomicBool,
+) -> Option<RuleEffect> {
     let (positions, original) = *pairs.get(at)?;
-    let rule = reason.add_to(original)?;
     let rows = tables.map(|t| t.rows.len());
     let widths = tables.map(|t| t.columns.len());
-    if at >= pairs.len()
-        || pairs.len() > MAX_JOIN_PAIRS
+    if pairs.len() > MAX_JOIN_PAIRS
         || rows.iter().any(|&n| n > MAX_RULE_ROWS)
         || pairs.iter().any(|(p, _)| (0..2).any(|s| p[s] >= widths[s]))
     {
@@ -809,7 +840,7 @@ pub fn rule_effect(
         cancel,
         deadline: Some(Instant::now() + RULE_TIME),
     };
-    if reason == Reason::LeadingZeros {
+    if leading_zeros {
         let trim = matches!(
             original,
             JoinCompare::Text {
@@ -859,7 +890,7 @@ pub fn rule_effect(
         search
             .count(
                 |side, first, second| {
-                    if !changed || reason != Reason::LeadingZeros {
+                    if !changed || !leading_zeros {
                         return false;
                     }
                     let [a, b] = [first, second].map(|row| search.cell(side, row, positions[side]));

@@ -676,12 +676,7 @@ impl Join {
             }
         }
         if value && matches!(pair.compare, JoinCompare::Text { .. }) {
-            pair.compare = JoinCompare::Text {
-                ignore_case: false,
-                ignore_spaces: false,
-                normalize_nfc: false,
-                ignore_leading_zeros: false,
-            };
+            pair.compare = matching::EXACT;
         }
         pair
     }
@@ -689,7 +684,7 @@ impl Join {
     fn begin_comparison(&mut self, locale: Locale, cx: &mut Context<Studio>) {
         let mut common = shared_columns(&self.sides);
         common.retain(|pair| {
-            (0..2).all(|side| self.sides[side].columns[pair[side]].kind == Scalar::Text)
+            (0..2).all(|side| self.sides[side].columns[pair[side]].kind != Scalar::Integer)
         });
         let too_many = common.len() > 1 + MAX_COMPARE_VALUES;
         common.truncate(1 + MAX_COMPARE_VALUES);

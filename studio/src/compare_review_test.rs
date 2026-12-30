@@ -593,8 +593,9 @@ fn review_forty_shared_columns(app: &mut TestAppContext) {
         texts.each_ref().map(String::as_str),
     );
     counted(cx, [1, 0, 0, 0], ["One", "Two"]);
-    let left_out = "Cột số 17, Cột số 18, Cột số 19, Cột số 20, Cột số 21, Cột số 22 and 17 more";
-    assert!(hears(cx, &format!("Not compared: {left_out}")));
+    let left_out = (17..40).map(|at| format!("Cột số {at}")).collect::<Vec<_>>().join(", ");
+    assert!(hears(cx, &format!("Left out of the first table (23) · {left_out}")));
+    assert!(hears(cx, &format!("Left out of the second table (23) · {left_out}")));
     let before = bytes(&studio, cx);
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before, "Apply waits");
@@ -616,7 +617,7 @@ fn review_forty_shared_columns(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("compare-too-many").is_none());
     assert!(hears(
         cx,
-        "In both tables but not compared: Cột số 1, Cột số 17"
+        "Left out of the first table (23) · Cột số 1, Cột số 17"
     ));
     keys(cx, "escape");
     assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
