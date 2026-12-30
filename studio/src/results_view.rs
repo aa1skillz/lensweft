@@ -645,6 +645,27 @@ impl Studio {
                     }))
                 })
                 .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
+                .when(on, |row| {
+                    let scroll = results.scroll[0].clone();
+                    let previous_height = scroll.bounds().size.height;
+                    let focus = focus.clone();
+                    row.child(
+                        canvas(
+                            move |_, window, _| {
+                                // The list has its new bounds before its rows prepaint.
+                                if scroll.bounds().size.height < previous_height
+                                    && focus.is_focused(window)
+                                {
+                                    scroll.scroll_to_item(at);
+                                    window.on_next_frame(|w, _| w.refresh());
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
+                })
                 .h_auto()
                 .min_h(px(if compact { COMPACT_ITEM } else { ITEM }))
                 .w_full()

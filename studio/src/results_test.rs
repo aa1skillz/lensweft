@@ -370,6 +370,18 @@ fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mu
         "height-only resize reveals the focused result"
     );
     assert!(focused(cx));
+
+    cx.simulate_event(gpui::ScrollEvent {
+        position: shorter.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(500.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let row = cx.debug_bounds(selected).unwrap();
+    assert!(
+        shorter.bottom() < row.bottom(),
+        "manual scrolling is still possible"
+    );
 }
 
 #[gpui::test]
