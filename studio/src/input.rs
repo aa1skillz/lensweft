@@ -1247,13 +1247,13 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .border_1()
             .rounded(px(metrics::CONTROL_RADIUS))
-            .border_color(rgb(theme.border))
+            // Its edge is what says that one can type here.
+            .border_color(rgb(theme.control_outline))
             .bg(rgb(theme.canvas))
             .when_some(self.field, |input, room| {
                 input
                     .pl(px(self.lead))
                     .pr(px(room))
-                    .border_color(rgb(theme.control_outline))
                     .bg(rgb(theme.workspace))
                     .hover(move |style| style.border_color(rgb(theme.ink)))
             })

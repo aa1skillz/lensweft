@@ -73,6 +73,17 @@ fn adjustments(ink: u32) -> Div {
     div().flex().gap(px(5.)).child(slider(3.)).child(slider(9.))
 }
 
+/// On the icon of a tab: something waits behind it.
+fn mark_dot(theme: Theme) -> Div {
+    div()
+        .absolute()
+        .left(px(19.))
+        .top(px(5.))
+        .size(px(6.))
+        .rounded_full()
+        .bg(rgb(theme.accent))
+}
+
 impl Studio {
     pub(super) fn lower_tab(&self) -> Option<Tab> {
         if self.data_open() {
@@ -266,7 +277,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn dock_stops(&self) -> [&FocusHandle; 3] {
+    pub(super) fn dock_stops(&self) -> [&FocusHandle; 3] {
         [
             &self.dock_properties_tab,
             &self.sheet.tabs[0],
@@ -327,10 +338,10 @@ impl Studio {
             results_hint
         };
         let stops = self.dock_stops();
+        // None while the list of Check stands in for Properties.
         let chosen = match open {
-            None => 0,
-            Some(Tab::Data) => 1,
-            Some(Tab::Results) => 2,
+            None => (opened && !checking).then_some(0),
+            Some(tab) => Some(tab as usize + 1),
         };
         let tagged = match self.tab_names.get() {
             TabNames::All => None,
@@ -340,7 +351,7 @@ impl Studio {
             opened
                 && match self.tab_names.get() {
                     TabNames::All => true,
-                    TabNames::Open(_) => chosen == index,
+                    TabNames::Open(_) => chosen == Some(index),
                 }
         };
         let face = |index: usize,
@@ -414,7 +425,20 @@ impl Studio {
                         .child(name);
                     button.child(gpui::deferred(tag))
                 })
-                .when(selected, |button| button.bg(rgb(theme.selection)))
+                // The ground alone is too faint to say which one is open.
+                .when(selected, |button| {
+                    button.bg(rgb(theme.selection)).child(
+                        div()
+                            .debug_selector(|| "open-tab-line".into())
+                            .absolute()
+                            .left(px(7.))
+                            .right(px(7.))
+                            .bottom(px(2.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(rgb(theme.accent)),
+                    )
+                })
                 .when(!selected && !waits, |button| {
                     button.hover(move |button| button.bg(rgb(theme.hover)))
                 })
@@ -422,13 +446,23 @@ impl Studio {
                     button.cursor_default().tab_stop(false).opacity(0.65)
                 })
         };
+        // Closed, the panel still says that there is a step to look at.
+        let waiting =
+            !opened && { self.document.editable() }.is_some_and(|draft| draft.selected.is_some());
         let properties = face(
             0,
             "right-properties-tab",
-            opened && open.is_none() && !checking,
+            chosen == Some(0),
             |ink| adjustments(ink).into_any_element(),
-            "",
+            if waiting {
+                locale.label(Msg::Source("A step is chosen", "Đang chọn một bước"))
+            } else {
+                ""
+            },
         )
+        .when(waiting, |face| {
+            face.child(mark_dot(theme).debug_selector(|| "r4-properties-selected-dot".into()))
+        })
         .when(!waits, |button| {
             in_memory_run::pressed(button, cx, move |s, w, c| {
                 if opened {
@@ -457,15 +491,9 @@ impl Studio {
         )
         .when(unread, |face| {
             face.child(
-                div()
+                mark_dot(theme)
                     .id("results-mark")
-                    .debug_selector(|| "results-mark".into())
-                    .absolute()
-                    .left(px(19.))
-                    .top(px(5.))
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(theme.accent)),
+                    .debug_selector(|| "results-mark".into()),
             )
         })
         .when(!waits, |button| {
@@ -549,7 +577,11 @@ impl Studio {
             // so another tab does not move away from under the pointer.
             .justify_end()
             .gap(px(metrics::SPACE_4))
-            .child(self.dock_heading(NAMES[self.lower_tab().map_or(0, |tab| tab as usize + 1)]))
+            .child(self.dock_heading(if self.check_open() {
+                check::TITLE
+            } else {
+                NAMES[self.lower_tab().map_or(0, |tab| tab as usize + 1)]
+            }))
             .child(self.dock_tabs(true, theme, cx))
             .pr(px(adaptive::TOGGLE_INSET))
             .child(self.panel_toggle(Panel::Properties, true, theme, cx))

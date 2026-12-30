@@ -872,6 +872,8 @@ impl Studio {
             .flex_col()
             .size_full()
             .flex_none()
+            // The list stands in for Properties, so the tabs stay above it.
+            .child(self.dock_bar(theme, c))
             .child(
                 div()
                     .flex()
