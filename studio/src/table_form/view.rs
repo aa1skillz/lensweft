@@ -2,6 +2,7 @@
 //! the buttons that stay. Every control names itself for a screen reader.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
+use gpui_component::live_region::LiveRegion;
 use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
 
 const WIDTH: f32 = 468.;
@@ -1077,12 +1078,10 @@ impl Studio {
                 div()
                     .id("table-form-leave-question")
                     .debug_selector(|| "table-form-leave-question".into())
-                    .role(Role::Alert)
-                    .aria_label(words.clone())
                     .text_size(px(metrics::BODY))
                     .line_height(px(metrics::BODY_LINE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(words)
+                    .child(LiveRegion::new("leave-question", words))
             }))
             .child(
                 div()
@@ -1099,10 +1098,8 @@ impl Studio {
                                 side.child(
                                     div()
                                         .id("table-form-blocked")
-                                        .role(Role::Alert)
                                         .debug_selector(|| "table-form-blocked".into())
-                                        .aria_label(note)
-                                        .child(note),
+                                        .child(LiveRegion::new("blocked-press", note)),
                                 )
                             })
                             .when(!notice && problem.is_none(), |side| side.child(note))
