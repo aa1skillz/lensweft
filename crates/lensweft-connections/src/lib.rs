@@ -158,7 +158,11 @@ impl Connection {
 
     /// Replace every credential length, even when this masks ordinary words.
     /// Pass decoded UTF-8 before exposing text to a workflow. Matches literal
-    /// and JSON- or URL-escaped text, standard Base64 of the secret and Basic payload.
+    /// and JSON- or URL-escaped text, including mixed escapes for ASCII. Also
+    /// matches standard Base64 of the secret and standard or URL-safe Basic
+    /// payloads with or without padding.
+    /// JSON nested inside JSON text, HTML escapes, repeated URL escaping and
+    /// text decoded with the wrong charset are outside this masking contract.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
         self.hide_checked(secret, answer, || Ok::<_, std::convert::Infallible>(()))
             .unwrap()
@@ -178,18 +182,28 @@ impl Connection {
             Method::BasicKey => Some(joined(&[secret, ":"])),
             Method::Bearer | Method::Header { .. } => None,
         };
-        let coded = coded.map(|pair| base64(pair.as_bytes()));
+        let basic = coded.as_ref().map(|pair| base64(pair.as_bytes()));
+        let basic_url = coded.as_ref().map(|pair| {
+            base64_with(
+                pair.as_bytes(),
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+            )
+        });
         let encoded = base64(secret.as_bytes());
         let mut forms: Vec<&str> = [
             Some(secret),
             Some(encoded.as_str()),
-            coded.as_ref().map(|coded| coded.as_str()),
+            basic.as_deref().map(String::as_str),
+            basic.as_deref().map(|text| text.trim_end_matches('=')),
+            basic_url.as_deref().map(String::as_str),
+            basic_url.as_deref().map(|text| text.trim_end_matches('=')),
         ]
         .into_iter()
         .flatten()
         .collect();
         // Where one form is the start of the other, the longer one goes.
         forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        forms.dedup();
         let found = |rest: &[u8]| {
             forms.iter().find_map(|form| {
                 // In plain text a literal backslash can look like a JSON escape.
@@ -252,7 +266,7 @@ fn length_at(rest: &[u8], text: &str) -> Option<usize> {
 }
 
 /// Percent escapes name UTF-8 bytes. In form data a space can also be '+'.
-/// Keep this scan separate so a literal JSON backslash is unambiguous.
+/// Also recognize ASCII JSON escapes around URL text embedded in JSON.
 fn url_length(rest: &[u8], text: &str) -> Option<usize> {
     let mut left = rest;
     for byte in text.bytes() {
@@ -265,6 +279,8 @@ fn url_length(rest: &[u8], text: &str) -> Option<usize> {
             }
             [b'+', tail @ ..] if byte == b' ' => tail,
             [first, tail @ ..] if *first == byte => tail,
+            [b'\\', b'/', tail @ ..] if byte == b'/' => tail,
+            [b'\\', b'u', ..] if byte.is_ascii() => unit_at(left, u16::from(byte))?,
             _ => return None,
         };
     }
@@ -320,13 +336,19 @@ fn joined(parts: &[&str]) -> Zeroizing<String> {
 }
 
 fn base64(bytes: &[u8]) -> Zeroizing<String> {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    base64_with(
+        bytes,
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+    )
+}
+
+fn base64_with(bytes: &[u8], letters: &[u8; 64]) -> Zeroizing<String> {
     let mut text = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(3) * 4));
     for three in bytes.chunks(3) {
         let at = |index: usize| u32::from(three.get(index).copied().unwrap_or(0));
         let bits = at(0) << 16 | at(1) << 8 | at(2);
         for place in 0..4 {
-            let letter = LETTERS[(bits >> (18 - 6 * place) & 63) as usize];
+            let letter = letters[(bits >> (18 - 6 * place) & 63) as usize];
             text.push(if place <= three.len() {
                 letter.into()
             } else {

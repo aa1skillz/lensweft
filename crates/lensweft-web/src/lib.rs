@@ -41,6 +41,8 @@ pub enum WebError {
     /// No server has this name.
     NoSuchHost,
     NoConnection,
+    /// Too many requests are still ending.
+    TooManyRequestsEnding,
     /// The certificate is missing, too old, or for another name.
     Certificate,
     /// The service requires mutual TLS, which this host does not offer.

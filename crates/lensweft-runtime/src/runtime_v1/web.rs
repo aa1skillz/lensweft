@@ -63,6 +63,8 @@ pub enum WebRefusal {
     NotConfirmed,
     /// This computer has no connection with this ID, or no secret for it.
     NoConnection,
+    /// Too many requests are still ending.
+    TooManyRequestsEnding,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,7 +84,10 @@ impl WebProblem {
     pub(super) fn can_be_caught(self) -> bool {
         !matches!(
             self,
-            Self::Refused(_) | Self::Failed(WebError::Refused(_) | WebError::Stopped)
+            Self::Refused(_)
+                | Self::Failed(
+                    WebError::Refused(_) | WebError::Stopped | WebError::TooManyRequestsEnding
+                )
         )
     }
 }
@@ -266,6 +271,7 @@ fn address(server: &Server, path: &str) -> Option<Address> {
 fn decode(answer: &Answer) -> Option<String> {
     let bytes = &answer.bytes[..];
     let mut declared = None;
+    let mut utf16 = false;
     for part in answer
         .content_type
         .as_deref()
@@ -288,12 +294,18 @@ fn decode(answer: &Answer) -> Option<String> {
         if name.eq_ignore_ascii_case("us-ascii") && !bytes.is_ascii() {
             return None;
         }
+        utf16 = name.eq_ignore_ascii_case("utf-16");
         declared = Some(encoding_rs::Encoding::for_label_no_replacement(
             name.as_bytes(),
         )?);
     }
     let (encoding, bytes) = match encoding_rs::Encoding::for_bom(bytes) {
-        Some((encoding, mark)) if declared.is_none_or(|name| name == encoding) => {
+        Some((encoding, mark))
+            if declared.is_none_or(|name| name == encoding)
+                || (utf16
+                    && (encoding == encoding_rs::UTF_16LE
+                        || encoding == encoding_rs::UTF_16BE)) =>
+        {
             (encoding, &bytes[mark..])
         }
         Some(_) => return None,
@@ -301,6 +313,29 @@ fn decode(answer: &Answer) -> Option<String> {
     };
     let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
     (!text.contains('\0')).then(|| text.into_owned())
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn a_generic_utf16_label_takes_its_endianness_from_the_bom() {
+        let mut answer = Answer {
+            status: 200,
+            bytes: vec![0xfe, 0xff, 0, b'a'],
+            content_type: Some(r#"text/plain; charset="UTF-16""#.into()),
+            redirect: None,
+        };
+        assert_eq!(decode(&answer).as_deref(), Some("a"));
+        answer.content_type = Some("text/plain; charset=utf-16le".into());
+        assert_eq!(decode(&answer), None);
+        answer.content_type = Some("text/plain; charset=utf-16".into());
+        answer.bytes = vec![0xff, 0xfe, b'a', 0];
+        assert_eq!(decode(&answer).as_deref(), Some("a"));
+        answer.bytes = vec![0xef, 0xbb, 0xbf, b'a'];
+        assert_eq!(decode(&answer), None);
+    }
 }
 
 /// Every step that would ask a server, in document order, once for each call of a

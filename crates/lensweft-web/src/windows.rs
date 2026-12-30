@@ -28,7 +28,7 @@ impl<'a> Slot<'a> {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 16).then_some(n + 1)
             })
-            .map_err(|_| WebError::NoConnection)?;
+            .map_err(|_| WebError::TooManyRequestsEnding)?;
         Ok(Self(active))
     }
 }
@@ -198,7 +198,7 @@ impl Work<'_> {
     fn wait_at_most(&self, handle: &Handle) -> Result<(), WebError> {
         let rest = self.rest()?;
         // SAFETY: the handle is open.
-        done(unsafe { WinHttpSetTimeouts(handle.0, rest, rest, rest, rest) })
+        done(unsafe { WinHttpSetTimeouts(handle.0, rest, connect_timeout(rest), rest, rest) })
     }
 
     fn run(
@@ -206,6 +206,7 @@ impl Work<'_> {
         address: &Address,
         header: Option<Zeroizing<Vec<u16>>>,
     ) -> Result<Answer, WebError> {
+        let signed_in = header.is_some();
         let agent = wide("Lensweft");
         let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
         // SAFETY: `agent` ends with zero; without a named proxy both are null.
@@ -290,11 +291,13 @@ impl Work<'_> {
         if packed.is_some_and(|how| !how.eq_ignore_ascii_case("identity")) {
             return Err(WebError::Packed);
         }
-        let redirect = match status {
-            300..400 => {
-                says(WINHTTP_QUERY_LOCATION)?.and_then(|to| target_host(&to, address.host()))
-            }
-            _ => None,
+        let redirect = if !signed_in && (300..400).contains(&status) {
+            says(WINHTTP_QUERY_LOCATION)
+                .ok()
+                .flatten()
+                .and_then(|to| target_host(&to, address.host()))
+        } else {
+            None
         };
         let bytes = self.content(&request)?;
         // WinHTTP calls it a success when the server goes away before the end.
@@ -338,6 +341,10 @@ impl Work<'_> {
             content.extend_from_slice(read);
         }
     }
+}
+
+fn connect_timeout(remaining_ms: i32) -> i32 {
+    remaining_ms.min(30_000)
 }
 
 fn target_host(to: &str, own: &Host) -> Option<Host> {
@@ -416,9 +423,18 @@ mod tests {
     fn stopped_workers_hold_their_slots_until_they_exit() {
         let active = AtomicUsize::new(0);
         let mut workers: Vec<_> = (0..16).map(|_| Slot::take(&active).unwrap()).collect();
-        assert!(matches!(Slot::take(&active), Err(WebError::NoConnection)));
+        assert!(matches!(
+            Slot::take(&active),
+            Err(WebError::TooManyRequestsEnding)
+        ));
         workers.pop();
         assert!(Slot::take(&active).is_ok());
+    }
+
+    #[test]
+    fn connect_wait_is_capped_by_both_the_step_and_thirty_seconds() {
+        assert_eq!(connect_timeout(250), 250);
+        assert_eq!(connect_timeout(300_000), 30_000);
     }
 
     const LIMITS: Limits = Limits {
@@ -517,6 +533,24 @@ mod tests {
         let found = get(&address, None, LIMITS, &|| false).unwrap();
         assert_eq!((found.status, &found.bytes[..]), (401, &b"no"[..]));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn redirect_status_survives_an_unreadable_location_and_signed_in_omits_it() {
+        let long_location = format!("https://b.example/{}", "a".repeat(4096));
+        for (location, signed_in) in [
+            (long_location.as_str(), false),
+            (long_location.as_str(), true),
+            ("https://b.example/x", true),
+        ] {
+            let head = format!("302 Found\r\nLocation: {location}");
+            let (address, server) = serve(answer(&head, b""), Duration::ZERO);
+            let (connection, secret) = connection(address.host());
+            let pair = signed_in.then_some((&connection, &secret));
+            let found = get(&address, pair, LIMITS, &|| false).unwrap();
+            assert_eq!((found.status, found.redirect), (302, None));
+            server.join().unwrap();
+        }
     }
 
     #[test]
