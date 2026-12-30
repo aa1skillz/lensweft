@@ -315,6 +315,16 @@ fn options_are_closed_and_names_unique() {
     reject(&|o| o["status"]["name"] = json!("invoice"));
     reject(&|o| o["values"][0]["left_name"] = json!("second"));
     reject(&|o| o["values"][0]["label"] = json!(" "));
+    // A difference must not read like another state or another value.
+    for state in ["A", "B", "same"] {
+        reject(&|o| o["values"][0]["label"] = json!(state));
+    }
+    reject(&|o| {
+        let mut second = o["values"][0].clone();
+        second["left_name"] = json!("third");
+        second["right_name"] = json!("fourth");
+        o["values"].as_array_mut().unwrap().push(second);
+    });
     reject(&|o| o["values"][0]["right"]["table_id"] = json!("a"));
     reject(&|o| o["pairs"] = json!([]));
     reject(&|o| o["values"] = json!(vec![o["values"][0].clone(); 17]));

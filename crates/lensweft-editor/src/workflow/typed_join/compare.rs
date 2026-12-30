@@ -111,6 +111,11 @@ impl CompareTables {
             if !exact_label_token(&v.label) {
                 return Err(at(E::Shape, i));
             }
+            // A row that differs only here carries just this label, so it must
+            // not read like "same", like a one-sided row or like another value.
+            if !states.insert(&v.label) {
+                return Err(at(E::Repeated, i));
+            }
         }
         self.check_names(self.pairs.iter().filter_map(|p| p.left.saved_name()))
     }
