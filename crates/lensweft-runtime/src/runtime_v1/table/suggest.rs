@@ -177,8 +177,13 @@ impl<'a> Search<'a> {
         let mut hits = [[0; WIDTH]; WIDTH];
         for i in 0..self.rows[1] {
             self.check()?;
-            for j in 0..self.widths[1] {
-                if let Some((mask, seen)) = probes.get_mut(self.cell(1, i, j)) {
+            for (j, cell) in self.tables[1].rows[i]
+                .cells
+                .iter()
+                .take(self.widths[1])
+                .enumerate()
+            {
+                if let Some((mask, seen)) = probes.get_mut(cell.as_str()) {
                     if *seen & (1 << j) != 0 {
                         continue;
                     }
