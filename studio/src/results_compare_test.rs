@@ -5,11 +5,9 @@ use lensweft_wait::StopSignal;
 use serde_json::{Value as Json, json};
 
 #[allow(dead_code, reason = "Shared runtime fixture builders")]
+#[rustfmt::skip]
 #[path = "../../crates/lensweft-runtime/tests/support/tables.rs"]
 mod tables;
-#[allow(dead_code, reason = "Shared typed comparison fixture builders")]
-#[path = "../../crates/lensweft-runtime/tests/support/typed.rs"]
-mod typed;
 use tables::*;
 
 struct Files([String; 2]);
@@ -31,8 +29,8 @@ impl FileHost for Files {
 
 fn comparison(rows: &str) -> Json {
     let pair = |name| {
-        let column = |table| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":typed::token(name)});
-        json!({"left":column("a"),"right":column("b"),"compare":{"left":typed::text(false),"right":typed::text(false),"ignore_spaces":false}})
+        let column = |table| json!({"table_id":table,"provider_id":"p","schema_id":"s","schema_revision":"r","column_id":format!("column_p_0000000000000001:{name}")});
+        json!({"left":column("a"),"right":column("b"),"compare":{"left":json!({"kind":"text","ignore_case":false}),"right":json!({"kind":"text","ignore_case":false}),"ignore_spaces":false}})
     };
     let mut value = pair("value");
     value["label"] = json!("Value");
@@ -60,6 +58,7 @@ fn fixture(a: &str, b: &str, steps: Vec<Json>) -> (Draft, RunReport) {
             ("b", "DataTable", "local"),
             ("out", "DataTable", "output"),
             ("item", "Text", "local"),
+            ("items", "List", "local"),
         ],
         body,
     );
@@ -176,8 +175,20 @@ fn latest_completed_loop_comparison_owns_its_summary() {
     // has an extra one-sided row, so the retained summary cannot be round one.
     compare["id"] = json!("compare_loop");
     let read_loop = read_from("round_input", "csv.read", from("item"), "a");
-    let loop_node = json!({"id":"loop","kind":"for_each","items":literal("List",json!([{"type":"Text","value":"a.csv"},{"type":"Text","value":"b.csv"}])),"item":"item","body":[read_loop,compare]});
-    let (draft, report) = fixture("key,value\n1,a", "key,value\n1,b\n2,c", vec![loop_node]);
+    let loop_node = json!({"id":"loop","kind":"for_each","items":"items","item":"item","body":[read_loop,compare]});
+    let (draft, report) = fixture(
+        "key,value\n1,a",
+        "key,value\n1,b\n2,c",
+        vec![
+            step(
+                "paths",
+                "text.split",
+                json!({"text":literal("Text",json!("a.csv,b.csv")),"delimiter":literal("Text",json!(","))}),
+                json!({"parts":"items"}),
+            ),
+            loop_node,
+        ],
+    );
     assert_eq!(report.terminal, Terminal::Succeeded);
     let cells = report
         .cells
