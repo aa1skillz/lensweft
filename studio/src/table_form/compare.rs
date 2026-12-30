@@ -213,6 +213,23 @@ fn column_name<'a>(pair: &PairRow, sides: &'a [Side; 2], side: usize) -> &'a str
     Column::find(columns, pair.columns[side].as_ref()).map_or("", |at| &columns[at].caption)
 }
 
+/// What a pair compares: "Amount", or "Amount = Total" where the names differ.
+fn pair_words(pair: &PairRow, sides: &[Side; 2], ordinal: usize, locale: Locale) -> String {
+    let [first, second] = [0, 1].map(|side| match &pair.missing[side] {
+        Some(words) => words.as_str(),
+        None => column_name(pair, sides, side),
+    });
+    match (first, second) {
+        ("", "") => match locale {
+            Locale::En => format!("Comparison pair {ordinal}"),
+            Locale::Vi => format!("Cặp so sánh {ordinal}"),
+        },
+        (one, "") | ("", one) => run_results::readable(one),
+        (first, second) if first == second => run_results::readable(first),
+        (first, second) => run_results::readable(&format!("{first} = {second}")),
+    }
+}
+
 fn value_names(
     value: &ValuePair,
     sides: &[Side; 2],
@@ -637,6 +654,12 @@ impl Join {
                 .iter()
                 .flat_map(|compare| compare.values.iter().map(|value| &value.pair)),
         )
+    }
+
+    /// Whether this pair names a column that its table does not have now.
+    pub(in crate::studio::table_form) fn is_lost(&self, key: usize, side: usize) -> bool {
+        self.all_pairs()
+            .any(|pair| pair.key == key && pair.missing[side].is_some())
     }
 
     fn comparison_pair(
@@ -1254,7 +1277,22 @@ impl Studio {
             let labels = (0..compare.values.len())
                 .flat_map(|_| VALUE_NAMES)
                 .chain(STATUS_NAMES);
+            let compact = Parts::new(theme, Density::Compact);
             for (at, (field, label)) in compare.names().zip(labels).enumerate() {
+                // The heading is in the block of the first field, so that the
+                // keyboard brings both into view.
+                let heading = (at % VALUE_NAMES.len() == 0)
+                    .then(|| at / VALUE_NAMES.len())
+                    .filter(|&value| value <= compare.values.len())
+                    .map(|value| {
+                        let words = compare.values.get(value).map_or_else(
+                            || say("Status of each row", "Trạng thái của mỗi hàng").to_owned(),
+                            |one| pair_words(&one.pair, &join.sides, value + 1, locale),
+                        );
+                        compact
+                            .section(("compare-name-heading", value), words)
+                            .debug_selector(move || format!("compare-name-heading-{value}"))
+                    });
                 let problem = form
                     .problem
                     .as_ref()
@@ -1269,6 +1307,7 @@ impl Studio {
                 blocks.push(
                     div()
                         .flex_none()
+                        .children(heading)
                         .child(group)
                         .children(problem.map(|problem| {
                             problem_line("compare-name-problem", problem.words, theme)

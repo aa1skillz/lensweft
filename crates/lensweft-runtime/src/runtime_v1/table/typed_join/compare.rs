@@ -3,7 +3,7 @@ use super::{
     caption, fits, key, position, text, Check, Columns, DataTable, Failure, KeyCells, Read, Row,
     Scalar,
 };
-use crate::runtime_v1::{CompareSummary, StepNotes};
+use crate::runtime_v1::{CompareSummary, StepNotes, UnreadCells};
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareTables, JoinCompare, LABEL_SEPARATOR,
 };
@@ -21,6 +21,15 @@ pub(in crate::runtime_v1::table) struct Compare {
 }
 
 type Reads = Vec<(usize, Read)>;
+
+/// A cell for display only.
+fn shortened(cell: &str) -> String {
+    let mut short: String = cell.chars().take(100).collect();
+    if short.len() != cell.len() {
+        short.push('…');
+    }
+    short
+}
 
 #[derive(Clone, Copy)]
 struct Line {
@@ -123,17 +132,11 @@ impl Compare {
         // None means a left row has already used that key, even if unpaired.
         let mut index = HashMap::new();
         let mut matched = vec![false; right.rows.len()];
+        let mut examples = vec![[None, None]; self.pairs.len()];
         let duplicate = |side: usize, row: &Row, notes: &mut StepNotes| {
             let cells = reads[side][..n]
                 .iter()
-                .map(|&(at, _)| {
-                    let value = &row.cells[at];
-                    let mut short: String = value.chars().take(100).collect();
-                    if short.len() != value.len() {
-                        short.push('…');
-                    }
-                    short
-                })
+                .map(|&(at, _)| shortened(&row.cells[at]))
                 .collect();
             notes.duplicate = Some((side == 1, cells));
             Failure::DuplicateKey
@@ -169,6 +172,11 @@ impl Compare {
                     let (a, b) = (&row.cells[a], &right.rows[other].cells[b]);
                     let x = read_a.part(a, &mut counts[0][i]);
                     let y = read_b.part(b, &mut counts[1][i]);
+                    for (side, cell) in [a, b].into_iter().enumerate() {
+                        if counts[side][i].unfit == 1 && examples[i][side].is_none() {
+                            examples[i][side] = Some(shortened(cell));
+                        }
+                    }
                     let equal = match (x, y) {
                         (Some(x), Some(y)) => x == y,
                         (None, None) => {
@@ -225,6 +233,24 @@ impl Compare {
                 cells: cells.into(),
             });
             summary.changed.push(line.changed);
+        }
+        for (i, sides) in examples.into_iter().enumerate() {
+            for (side, example) in sides.into_iter().enumerate() {
+                let Some(example) = example else { continue };
+                let KeyCells {
+                    column,
+                    compare,
+                    unfit,
+                    ..
+                } = counts[side][i].clone();
+                summary.unread.push(UnreadCells {
+                    side,
+                    column,
+                    compare,
+                    count: unfit,
+                    example,
+                });
+            }
         }
         let [a, b] = counts;
         notes.cells = a

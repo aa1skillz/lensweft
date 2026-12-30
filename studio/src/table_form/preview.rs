@@ -21,8 +21,8 @@ use lensweft_runtime::{
     csv::DataTable,
     file_grants::FileGrants,
     runtime_v1::{
-        ColumnSummary, Failure, Host, Request, RunKey, StepCells, StepPreview, Terminal, Value,
-        column_summary, preview_step,
+        ColumnSummary, Failure, Host, Request, RunKey, StepCells, StepPreview, Terminal,
+        UnreadCells, Value, column_summary, preview_step,
     },
 };
 use lensweft_wait::{Deadline, StopSignal, WaitError};
@@ -851,12 +851,13 @@ fn comparison_rows(
         .sides
         .each_ref()
         .map(|side| run_results::readable(&side.name));
-    let notes = compare_key_notes(&made.cells, [&left, &right], locale);
+    let mut notes = compare_key_notes(&made.cells, [&left, &right], locale);
     let summary = made
         .cells
         .into_iter()
         .find_map(|cells| cells.compare)
         .unwrap_or_default();
+    notes.extend(unread_notes(&summary.unread, [&left, &right], locale));
     let count = |number| locale.quantity(number);
     let (same, different, only_left, only_right) = (
         count(summary.same),
@@ -930,6 +931,51 @@ fn compare_key_notes(cells: &[StepCells], tables: [&str; 2], locale: Locale) -> 
             format!("{table} · {}. {next}", counts.join(" · ")).into()
         })
         .collect()
+}
+
+/// The compared numbers and dates that could not be read, by table and column.
+fn unread_notes(cells: &[UnreadCells], tables: [&str; 2], locale: Locale) -> Vec<SharedString> {
+    // The rows below have to stay in view.
+    const SHOWN: usize = 3;
+    let mut notes: Vec<_> = cells
+        .iter()
+        .take(SHOWN)
+        .map(|one| {
+            let count = locale.quantity(one.count as usize);
+            let column = run_results::readable(&one.column);
+            let table = tables[one.side];
+            let how = rules::reading_words(one.compare, locale);
+            let example = run_results::readable(&one.example).replace('\n', " ");
+            match locale {
+                Locale::En => format!(
+                    "{count} {} of {column} in {table} cannot be read {how}. Example: “{example}”.",
+                    if one.count == 1 { "cell" } else { "cells" }
+                ),
+                Locale::Vi => format!(
+                    "{count} ô của {column} trong {table} không đọc được {how}. Ví dụ: “{example}”."
+                ),
+            }
+        })
+        .collect();
+    let more = cells.len().saturating_sub(SHOWN);
+    if more > 0 {
+        notes.push(match locale {
+            Locale::En if more == 1 => "1 more column has cells that cannot be read.".into(),
+            Locale::En => format!("{more} more columns have cells that cannot be read."),
+            Locale::Vi => format!("Còn {more} cột khác có ô không đọc được."),
+        });
+    }
+    if !notes.is_empty() {
+        notes.push(
+            locale
+                .label(Msg::Source(
+                    "Such a cell never equals a number or date. Change how the column is read, or correct the file.",
+                    "Ô như vậy không bao giờ bằng một số hay ngày. Hãy đổi cách đọc cột hoặc sửa tệp.",
+                ))
+                .into(),
+        );
+    }
+    notes.into_iter().map(SharedString::from).collect()
 }
 
 fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {

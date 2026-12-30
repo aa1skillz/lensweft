@@ -896,13 +896,22 @@ impl Studio {
         let selector = choices.id.to_string();
         let compact_pair = matches!(choices.place, Open::Pair(_, PairPart::Column(_)))
             && form.join().is_some_and(|join| join.comparison.is_some());
-        let trigger = parts
-            .choice_field(
-                choices.id.clone(),
-                choices.label.clone(),
-                choices.words.clone(),
-                open,
-            )
+        // The end of these words says which format it is, or that the column is
+        // lost, so they may take more lines.
+        let whole = matches!(choices.place, Open::Pair(_, PairPart::Reading(_)))
+            || matches!(choices.place, Open::Pair(key, PairPart::Column(side))
+                if form.join().is_some_and(|join| join.is_lost(key, side)));
+        let (id, label, words) = (
+            choices.id.clone(),
+            choices.label.clone(),
+            choices.words.clone(),
+        );
+        let field = if whole {
+            parts.whole_choice_field(id, label, words, open)
+        } else {
+            parts.choice_field(id, label, words, open)
+        };
+        let trigger = field
             .debug_selector(move || selector)
             .track_focus(focus)
             .when(compact_pair, |field| field.gap_1().px_2())

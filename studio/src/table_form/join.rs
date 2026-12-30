@@ -1140,6 +1140,12 @@ impl Studio {
                 .aria_label(older)
                 .whitespace_normal()
         });
+        // Only one of the two may come from the workflow alone.
+        let recalled = [0, 1].map(|side| self.only_recalled([join.sources()[side]]));
+        let table = (recalled[0] != recalled[1]).then(|| {
+            let side = usize::from(recalled[1]);
+            run_results::readable(file_form::field_anatomy::bare(&join.sides[side].name))
+        });
         div()
             .flex()
             .flex_none()
@@ -1147,7 +1153,7 @@ impl Studio {
             .gap_2()
             .child(div().flex().gap_2().children(fields))
             .children(older)
-            .children(self.recalled_note(join.sources(), locale, parts.theme))
+            .children(self.recalled_note_of(table.as_deref(), join.sources(), locale, parts.theme))
     }
 
     fn pair_card(
@@ -1370,12 +1376,13 @@ impl Studio {
                 .children(remove),
         )
         .children(reading_open.then(|| {
+            // In a comparison the two take the room below the buttons too, so
+            // that the format of a number or date can be read.
             line()
                 .child(reading(0))
                 .child(div().flex_none().opacity(0.).child("="))
                 .child(second)
-                .child(gap())
-                .children((comparing && can_remove).then(gap))
+                .children((!comparing).then(gap))
         }))
         .children(pair.found.as_ref().map(|found| {
             let [left, right] = found

@@ -327,10 +327,42 @@ impl<'a> Parts<'a> {
         open: bool,
     ) -> Stateful<Div> {
         let value = value.into();
+        let shown = div().min_w_0().flex_1().truncate().child(value.clone());
+        self.choice_field_of(id, label, value, shown, open)
+    }
+
+    /// The same for a value whose end matters. It takes up to three lines where
+    /// one is too short.
+    pub fn whole_choice_field(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        value: impl Into<SharedString>,
+        open: bool,
+    ) -> Stateful<Div> {
+        let value = value.into();
+        let shown = div()
+            .min_w_0()
+            .flex_1()
+            .whitespace_normal()
+            .line_clamp(3)
+            .text_ellipsis()
+            .child(value.clone());
+        self.choice_field_of(id, label, value, shown, open)
+    }
+
+    fn choice_field_of(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        value: SharedString,
+        shown: Div,
+        open: bool,
+    ) -> Stateful<Div> {
         self.field_base(id, label, Role::ComboBox)
             .aria_expanded(open)
-            .aria_value(value.clone())
-            .child(div().min_w_0().flex_1().truncate().child(value))
+            .aria_value(value)
+            .child(shown)
             .child(Icon::Expanded.glyph(self.theme.muted).flex_none())
     }
 

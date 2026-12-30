@@ -19,11 +19,12 @@ pub(in crate::studio) const RESELECT: Msg = Msg::Source(
     "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Data first.",
     "Không tìm thấy một cột của bước này, hoặc tên của nó khớp nhiều cột. Hãy bỏ cột đó ở đây rồi chọn lại, hoặc sửa danh sách cột trong Dữ liệu trước.",
 );
-pub(in crate::studio) const MISSING: Msg = Msg::Source("Unresolved column", "Cột chưa xác định");
-const AMBIGUOUS: Msg = Msg::Source("Name fits more than one column", "Tên khớp nhiều cột");
+pub(in crate::studio) const MISSING: Msg = Msg::Source("not in this table", "không có trong bảng");
+const AMBIGUOUS: Msg = Msg::Source("fits more than one column", "khớp nhiều cột");
+const UNNAMED: Msg = Msg::Source("Unknown column", "Cột không rõ tên");
 pub(in crate::studio) const FROM_WORKFLOW: Msg = Msg::Source(
-    "Column names come from the steps of this workflow, not from a file. Add more in Data with Define columns.",
-    "Tên cột lấy từ các bước của quy trình này, không phải từ tệp. Thêm cột khác trong Dữ liệu bằng Định nghĩa cột.",
+    "come from this workflow, not from a file opened now. To update them, choose the file again in the step that reads it, or use Define columns in Data.",
+    "lấy từ quy trình này, không phải từ tệp vừa mở. Để cập nhật, hãy chọn lại tệp ở bước đọc tệp, hoặc dùng Định nghĩa cột trong Dữ liệu.",
 );
 pub(in crate::studio) const STALE: Msg = Msg::Source(
     "The draft, selection or schema changed. Nothing was saved. Close and reopen this form.",
@@ -94,13 +95,12 @@ pub(in crate::studio) fn column_label(
     lost_label(key.saved_name(), ambiguous.contains(key), locale)
 }
 
-/// The same for a column of which only the name is known.
+/// The same for a column of which only the name is known. The name comes first,
+/// because a narrow field shows the start.
 pub(in crate::studio) fn lost_label(name: Option<&str>, several: bool, locale: Locale) -> String {
     let reason = locale.label(if several { AMBIGUOUS } else { MISSING });
-    match name {
-        Some(name) => format!("{reason}: {}", run_results::readable(name)),
-        None => reason.to_owned(),
-    }
+    let name = name.map_or_else(|| locale.label(UNNAMED).to_owned(), run_results::readable);
+    format!("{name}, {reason}")
 }
 
 /// Whether each of these columns can still be chosen in this form.
@@ -269,13 +269,30 @@ impl Studio {
         locale: Locale,
         theme: Theme,
     ) -> Option<Stateful<Div>> {
-        let text = locale.label(FROM_WORKFLOW);
+        self.recalled_note_of(None, tables, locale, theme)
+    }
+
+    /// The same, naming the table where another one beside it was read.
+    pub(in crate::studio) fn recalled_note_of<'a>(
+        &self,
+        table: Option<&str>,
+        tables: impl IntoIterator<Item = &'a Id>,
+        locale: Locale,
+        theme: Theme,
+    ) -> Option<Stateful<Div>> {
         self.only_recalled(tables).then(|| {
+            let of = match (locale, table) {
+                (Locale::En, None) => "These column names".to_owned(),
+                (Locale::En, Some(table)) => format!("The column names of {table}"),
+                (Locale::Vi, None) => "Các tên cột này".to_owned(),
+                (Locale::Vi, Some(table)) => format!("Tên cột của {table}"),
+            };
+            let text = SharedString::from(format!("{of} {}", locale.label(FROM_WORKFLOW)));
             div()
                 .id("columns-from-workflow")
                 .debug_selector(|| "columns-from-workflow".into())
                 .role(Role::Note)
-                .aria_label(text)
+                .aria_label(text.clone())
                 .whitespace_normal()
                 .text_size(px(metrics::CAPTION))
                 .text_color(rgb(theme.muted))
