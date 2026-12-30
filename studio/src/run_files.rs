@@ -288,7 +288,8 @@ impl Files {
             };
             let picked = match (&need.path, need.access) {
                 (NeededPath::Literal(path), Access::Content { .. })
-                    if need.action == "csv.read" && need.calls.is_empty() =>
+                    if matches!(need.action, "csv.read" | "excel.read_file")
+                        && need.calls.is_empty() =>
                 {
                     choices
                         .and_then(|choices| choices.get(&need.node))
