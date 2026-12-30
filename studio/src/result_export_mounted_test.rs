@@ -135,8 +135,17 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         );
         tab_to(test, "run-export-copy", results::tests::copy_button);
         test.simulate_keystrokes("shift-tab");
+        assert!(test.update(|w, c| results::tests::options_button(studio.read(c)).is_focused(w)));
+        assert!(test.debug_bounds("run-export-separators").is_none());
+        enter(test);
+        wait_for(test, "run-export-semicolon");
+        assert!(!test.did_prompt_for_new_path());
+        enter(test);
+        test.run_until_parked();
+        assert!(test.debug_bounds("run-export-separators").is_none());
+        test.simulate_keystrokes("shift-tab");
         assert!(test.update(|w, c| results::tests::save_button(studio.read(c)).is_focused(w)));
-        test.simulate_keystrokes("tab");
+        test.simulate_keystrokes("tab tab");
         assert!(test.update(|w, c| results::tests::copy_button(studio.read(c)).is_focused(w)));
         enter(test);
         test.update(|_, c| {
