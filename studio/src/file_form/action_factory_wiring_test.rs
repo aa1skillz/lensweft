@@ -32213,7 +32213,7 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));
             frame(cx);
-            if cx.debug_bounds("run-results-status").is_some() {
+            if cx.debug_bounds("run-results-output-equal").is_some() {
                 break;
             }
         }

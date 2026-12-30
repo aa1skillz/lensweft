@@ -450,28 +450,33 @@ impl RowsView {
         self.table.focus_handle(cx)
     }
 
-    /// Whether the default column widths fit in the available viewer space.
-    pub(crate) fn fits_width(&self, available: f32, cx: &App) -> bool {
-        let mut right = NUMBER;
-        right <= available
-            && self.table.read(cx).delegate().widths.iter().all(|width| {
-                right += width;
-                right <= available
-            })
+    /// The width of the result columns, including any widths adjusted by the reader.
+    pub(crate) fn result_width(&self, cx: &App) -> f32 {
+        let table = self.table.read(cx);
+        let widths = std::iter::once(NUMBER).chain(table.delegate().widths.iter().copied());
+        widths
+            .enumerate()
+            .map(|(column, width)| table.col_width(column).map_or(width, f32::from))
+            .sum()
     }
 
     /// Result readers can use the Kit's column selection keys to reveal offscreen cells.
     pub(crate) fn result_view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
         ResultGrid {
             table: self.table.clone(),
-            view: self.view(name, cx),
+            view: self.view_with_border(name, false, cx),
         }
     }
 
     /// `name` is what a screen reader calls the table.
     pub fn view(&self, name: &str, cx: &App) -> Div {
+        self.view_with_border(name, true, cx)
+    }
+
+    fn view_with_border(&self, name: &str, bordered: bool, cx: &App) -> Div {
         let table = KitTable::new(&self.table)
             .with_size(px(metrics::ROW_COMPACT))
+            .bordered(bordered)
             .accessibility_label(name.to_owned())
             .when(self.two_lines, |table| {
                 table.header_row_height(px(TWO_LINES))

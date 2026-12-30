@@ -2,6 +2,10 @@
 //! kind of value it works on. Presentation only.
 use crate::style::{Family, Icon};
 
+pub(in crate::studio) fn compare_tables() -> Icon {
+    Icon::Equal
+}
+
 /// Actions the catalog gives a general or an unbundled icon name.
 pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
     Some(match id {

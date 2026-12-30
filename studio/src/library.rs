@@ -78,6 +78,9 @@ pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
+    if entry.compares_tables() {
+        return icons::compare_tables();
+    }
     if let Some(icon) = icons::glyph(entry.id) {
         return icon;
     }
@@ -894,11 +897,14 @@ impl Studio {
         self.open_picker(
             target,
             window.focused(cx),
-            entry.uses_binding_form() || entry.is_control(),
+            entry.uses_binding_form() || entry.is_control() || entry.compares_tables(),
             window,
             cx,
         );
-        if entry.uses_binding_form() {
+        if entry.compares_tables() {
+            self.begin_compare(window, cx);
+            self.retain_refused_library_action(entry, cx);
+        } else if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
             self.retain_refused_library_action(entry, cx);
         } else if entry.is_control() {
@@ -1152,6 +1158,9 @@ mod tests {
                 assert_eq!(path, super::icons::glyph(row.id).unwrap().asset());
             } else if row.id == crate::catalog::LOOP_ID {
                 assert_eq!(path, "refresh.svg");
+            } else if row.compares_tables() {
+                // It shares its Action with Join, but not its picture.
+                assert_eq!(path, "equal.svg");
             } else if let Some(own) = super::icons::glyph(row.id) {
                 // The catalog names "validate" for sums, lists and comparisons.
                 assert_eq!(path, own.asset(), "{}", row.id);
@@ -1174,7 +1183,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 104); // 100 insertable and 4 view-only.
+        assert_eq!(checked, 105); // 101 insertable and 4 view-only.
     }
 
     #[test]
@@ -1298,7 +1307,7 @@ mod tests {
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 25),
-                    (Group::Data, 29),
+                    (Group::Data, 30),
                     (Group::Flow, 6),
                     (Group::Clipboard, 2),
                 ]
@@ -1306,7 +1315,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                104
+                105
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1396,6 +1405,7 @@ mod tests {
                         lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION
                     ),
                     lensweft_editor::script::PYTHON_STEP,
+                    ("data.join", lensweft_catalog::COMPARE_VERSION),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
@@ -1415,7 +1425,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 100);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 101);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

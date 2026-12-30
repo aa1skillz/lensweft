@@ -10,15 +10,14 @@ use run_rows::disc;
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
 
 const LIST: f32 = 248.;
+const LIST_NARROW: f32 = 168.;
 /// What an earlier run gave, while the next one is on.
 const DIMMED: f32 = 0.55;
-const LIST_NARROW: f32 = 168.;
 pub(in crate::studio) const ITEM: f32 = 44.;
 const COMPACT_ITEM: f32 = 28.;
-/// The side list gets its wider size from here on.
-const WIDE: f32 = 900.;
 const GRID_INSET: f32 = metrics::SPACE_16;
 const GRID_BORDER: f32 = 1.;
+const WIDE_STEPS: f32 = 900.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
     let word = match (locale, total) {
@@ -246,10 +245,56 @@ impl Results {
             ),
         }
     }
+
+    fn folded_item_words(&self, locale: Locale) -> String {
+        let mut counts: Vec<([&str; 3], usize)> = Vec::new();
+        for &(item, _) in &self.items {
+            if Some(item) == self.item {
+                continue;
+            }
+            let (words, total) = match item {
+                Item::Problem => (["problem", "problems", "vấn đề"], 1),
+                Item::Caught => (
+                    ["caught error", "caught errors", "lỗi đã bắt"],
+                    self.report.caught.len(),
+                ),
+                Item::Output(at) if matches!(self.report.outputs[at].1, Value::Table(_)) => {
+                    (["table", "tables", "bảng"], 1)
+                }
+                Item::Output(_) => (["output", "outputs", "đầu ra"], 1),
+                Item::Rows(_) => (
+                    ["step preview", "step previews", "bản xem trước của bước"],
+                    1,
+                ),
+                Item::Log => (
+                    ["log entry", "log entries", "mục nhật ký"],
+                    self.report.log.entries.len(),
+                ),
+                Item::Answers => (
+                    ["answer", "answers", "giá trị đã nhập"],
+                    self.sent_inputs.len(),
+                ),
+                Item::Previous(_) => (
+                    ["previous result", "previous results", "kết quả lần trước"],
+                    1,
+                ),
+            };
+            if let Some((_, count)) = counts.iter_mut().find(|(kind, _)| *kind == words) {
+                *count += total;
+            } else {
+                counts.push((words, total));
+            }
+        }
+        counts
+            .into_iter()
+            .map(|(words, total)| count(locale, total, words))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 impl Studio {
-    /// The outcome of the run, beside the tabs.
+    /// The outcome of the run above its pages.
     pub(in crate::studio) fn run_outcome(
         &self,
         results: &Results,
@@ -263,7 +308,7 @@ impl Studio {
         } else {
             (metrics::TITLE, metrics::TITLE_LINE, 10.)
         };
-        if self.run_goes_on() {
+        let running = self.run_goes_on().then(|| {
             let heading = locale.label(Msg::Source("Running again…", "Đang chạy lại…"));
             let title = if compact {
                 ExecutionStatus::Running.label(locale)
@@ -282,7 +327,7 @@ impl Studio {
             } else {
                 disc(Icon::Hourglass, theme.muted)
             };
-            return div()
+            div()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -304,15 +349,18 @@ impl Studio {
                         .line_height(px(line))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
-                );
-        }
+                )
+        });
         let mut heading = results.heading(locale);
         let went_on = results.went_on() && status == ExecutionStatus::Succeeded;
         if went_on {
             let (en, vi) = run_results::WENT_ON;
             heading = format!("{heading}, {}", locale.label(Msg::Source(en, vi)));
         }
-        let old = if results.older && self.in_memory.is_none() {
+        if self.in_memory.is_none() {
+            results.showed_previous_status.set(results.older);
+        }
+        let old = if results.showed_previous_status.get() {
             // The one after it ended without a report.
             Some(locale.label(Msg::Source(PREVIOUS.0, PREVIOUS.1)))
         } else {
@@ -345,7 +393,7 @@ impl Studio {
         } else {
             status.label(locale).to_owned()
         };
-        div()
+        let finished = div()
             .flex()
             .flex_1()
             .min_w_0()
@@ -392,7 +440,20 @@ impl Studio {
                                 .child(old),
                         )
                     }),
-            )
+            );
+        if let Some(running) = running {
+            // Measure the prior outcome at the current pane width, including
+            // its wrapping and stale notice, while the new run is in flight.
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .child(finished.invisible())
+                .child(running.absolute().inset_0())
+        } else {
+            finished
+        }
     }
 
     /// The same pages are available in both sheet sizes.
@@ -440,14 +501,12 @@ impl Studio {
                     .child(words),
             );
         };
-        let wide = width >= WIDE;
-        let list = if wide { LIST } else { LIST_NARROW };
         let body = match results.page {
             Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
             // One result needs no list. The flowchart is there to look at the rest.
             Page::Results => self
-                .results_and_viewer(results, (width, list), theme, cx)
+                .results_and_viewer(results, width, theme, cx)
                 .into_any_element(),
         };
         page.child(
@@ -509,6 +568,7 @@ impl Studio {
                 "results-tabs",
                 locale.label(Msg::Source("What to show", "Phần hiển thị")),
             )
+            .debug_selector(|| "results-tabs".into())
             .flex_none()
             .flex_wrap()
             .children(pages)
@@ -517,23 +577,39 @@ impl Studio {
     fn results_and_viewer(
         &self,
         results: &Results,
-        (width, list_width): (f32, f32),
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let list = (self.lower_is_full() || results.items.len() > 1) && !results.items.is_empty();
-        let beside = width - list_width;
-        let stacked = list
-            && (width < 420.
-                || results.rows.as_ref().is_some_and(|rows| {
-                    // The grid loses its margins and two border edges inside the viewer.
-                    !rows.fits_width(beside - 2. * (GRID_INSET + GRID_BORDER), cx)
-                }));
-        let room = if list && !stacked { beside } else { width };
+        let foldable = results.has_final_table && results.items.len() > 1;
+        let list_open = results.shows_item_list(self.lower_is_full());
+        let side_width = if width >= WIDE_STEPS {
+            LIST
+        } else {
+            LIST_NARROW
+        };
+        let beside = width - side_width;
+        let grid_fits = |room: f32| {
+            results
+                .rows
+                .as_ref()
+                .is_none_or(|rows| rows.result_width(cx) <= room - 2. * (GRID_INSET + GRID_BORDER))
+        };
+        let stacked = foldable || (list_open && (width < 420. || !grid_fits(beside)));
+        let room = if list_open && !stacked { beside } else { width };
+        let short_grid = results.open_table().and_then(|at| {
+            let Value::Table(table) = &results.report.outputs[at].1 else {
+                return None;
+            };
+            let count = table.rows().len();
+            // Include the header and room for the grid's note about visible spaces.
+            (self.last_height >= 720 && count <= 5 && grid_fits(room))
+                .then(|| px((count + 1) as f32 * metrics::ROW_COMPACT + 24.))
+        });
         let viewer = match results.item {
-            Some(item) => self.result_viewer(results, item, room, theme, cx),
+            Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -551,27 +627,86 @@ impl Studio {
                     ),
                 }),
         };
-        div()
+        let list = list_open.then(|| {
+            let list_width = if stacked { width } else { side_width };
+            if (results.scroll[0].bounds().size.width - px(list_width)).abs() > px(1.) {
+                results.show_item();
+            }
+            self.results_list(results, list_width, stacked, theme, cx)
+        });
+        let body = div()
             .flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(stacked, |body| body.flex_col())
-            .when(list, |body| {
-                let width = if stacked { width } else { list_width };
-                let previous = results.scroll[0].bounds().size.width;
-                if (previous - px(width)).abs() > px(1.) {
+            .when(foldable || stacked, |body| body.flex_col());
+        let viewer = viewer
+            .when(short_grid.is_none(), |viewer| viewer.flex_1())
+            .min_w_0()
+            .min_h_0()
+            .when(stacked || !list_open, |viewer| viewer.w_full());
+        let body = if foldable {
+            let parts = Parts::new(theme, Density::Compact);
+            let label = if list_open {
+                say("All run results", "Mọi kết quả lượt chạy").to_owned()
+            } else {
+                results.folded_item_words(locale)
+            };
+            let toggle = parts
+                .disclosure("results-toggle-list", label, list_open)
+                .debug_selector(|| "results-toggle-list".into())
+                .track_focus(&results.focus.items)
+                .whitespace_normal();
+            let toggle = in_memory_run::pressed(toggle, cx, |s, w, c| {
+                if let Some(results) = &mut s.results {
+                    results.show_items = !results.show_items;
+                    w.focus(&results.focus.items, c);
                     results.show_item();
+                    c.notify();
                 }
-                body.child(self.results_list(results, width, stacked, theme, cx))
-            })
-            .child(
-                viewer
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .when(stacked, |viewer| viewer.w_full()),
+            });
+            body.child(viewer)
+                .child(parts.divider())
+                .child(div().px_2().py_1().flex_none().child(toggle))
+                .children(list)
+        } else {
+            body.children(list).child(viewer)
+        };
+        let log = &results.report.log.entries;
+        if results.report.terminal == Terminal::Succeeded && !results.stopped
+            || log.is_empty()
+            || results.items.len() == 1
+        {
+            return body;
+        }
+        let label = count(
+            locale,
+            log.len(),
+            ["log entry", "log entries", "mục nhật ký"],
+        );
+        let button = Parts::new(theme, Density::Compact)
+            .button(
+                "results-open-log",
+                Button::Secondary,
+                label,
+                Some(Icon::Log),
             )
+            .debug_selector(|| "results-open-log".into())
+            .track_focus(&results.focus.log);
+        let button = in_memory_run::pressed(button, cx, |s, w, c| {
+            s.choose_result_item(Item::Log, w, c);
+            if let Some(results) = &s.results {
+                w.focus(&results.focus.reading, c);
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(body)
+            .child(div().flex().flex_none().px_2().py_1().child(button))
     }
 
     fn results_list(
@@ -647,14 +782,13 @@ impl Studio {
                 .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
                 .when(on, |row| {
                     let scroll = results.scroll[0].clone();
-                    let previous_height = scroll.bounds().size.height;
+                    let previous_size = scroll.bounds().size;
                     let focus = focus.clone();
                     row.child(
                         canvas(
                             move |_, window, _| {
                                 // The list has its new bounds before its rows prepaint.
-                                if scroll.bounds().size.height < previous_height
-                                    && focus.is_focused(window)
+                                if scroll.bounds().size != previous_size && focus.is_focused(window)
                                 {
                                     scroll.scroll_to_item(at);
                                     window.on_next_frame(|w, _| w.refresh());
@@ -754,18 +888,19 @@ impl Studio {
             .flex()
             .flex_col()
             .flex_none()
-            .when_else(
-                stacked,
-                |list| {
+            .map(|list| {
+                if results.has_final_table {
+                    list.w_full().min_h_0().max_h(relative(0.32))
+                } else if stacked {
                     list.w_full().min_h_0().border_b_1().when_else(
                         compact,
-                        // Leave room for the viewer while keeping one full row scrollable.
                         |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
                         |list| list.max_h(relative(0.42)),
                     )
-                },
-                |list| list.w(px(width)).h_full().border_r_1(),
-            )
+                } else {
+                    list.w(px(width)).h_full().border_r_1()
+                }
+            })
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
             .bg(rgb(theme.panel))
@@ -781,6 +916,7 @@ impl Studio {
         results: &Results,
         item: Item,
         room: f32,
+        short_grid: Option<Pixels>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -796,21 +932,39 @@ impl Studio {
             }
             _ => caption,
         };
+        let caption = if results
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.result_width(cx) > room - 2. * (GRID_INSET + GRID_BORDER))
+        {
+            let hint = locale.label(Msg::Source(
+                "Scroll for more columns",
+                "Cuộn để xem thêm cột",
+            ));
+            format!("{caption} · {hint}")
+        } else {
+            caption
+        };
         let body = match item {
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
             Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
             Item::Output(_) | Item::Previous(_) | Item::Rows(_) => match &results.rows {
                 Some(rows) => div()
                     .debug_selector(|| "result-rows".into())
-                    .flex_1()
+                    .map(|grid| match short_grid {
+                        Some(height) => grid.h(height),
+                        None => grid.flex_1(),
+                    })
+                    .max_w(px(rows.result_width(cx) + 2. * GRID_BORDER))
                     .min_h_0()
                     .min_w_0()
                     .mx(px(GRID_INSET))
                     .mb_3()
                     .border(px(GRID_BORDER))
                     .border_color(rgb(theme.border))
+                    .bg(rgb(theme.workspace))
                     .rounded(px(metrics::CONTROL_RADIUS))
-                    .overflow_hidden()
+                    // Leave space for the table's outset keyboard focus ring.
                     .child(rows.result_view(&name, cx))
                     .into_any_element(),
                 None => {
@@ -871,7 +1025,7 @@ impl Studio {
         let locale = self.locale;
         // Without a list, the name of the only result stands here.
         let selector = match item {
-            Item::Output(at) if !self.lower_is_full() && results.items.len() == 1 => {
+            Item::Output(at) if !results.shows_item_list(self.lower_is_full()) => {
                 format!(
                     "run-results-output-{}",
                     results.report.outputs[at].0.as_str()
@@ -916,12 +1070,17 @@ impl Studio {
                 }
             };
             parts
-                .button(id, action, words, compact.then_some(if saving { Icon::Close } else { Icon::Save }))
+                .button(
+                    id,
+                    if saving { Button::Secondary } else { Button::Primary },
+                    words,
+                    Some(if saving { Icon::Close } else { Icon::Save }),
+                )
                 .debug_selector(move || id.into())
                 .flex_none()
                 .key_context("ActivateChoice")
                 .track_focus(&results.focus.save)
-                .when(!running, |save| {
+                .when(!running && !saving, |save| {
                     save.tooltip(rail::status_tip(
                         theme,
                         say(
@@ -933,50 +1092,76 @@ impl Studio {
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
                 .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
         });
-        let separators = table.filter(|_| !saving).map(|_| {
-            let group = say(
-                "Between values in the CSV file",
-                "Giữa các giá trị trong tệp CSV",
-            );
-            let choices = Separator::ALL.into_iter().zip(&results.focus.separators);
-            let choices = choices.map(|(one, focus)| {
-                let id = format!("run-export-{}", one.code());
-                let (short, name) = one.words();
-                let choice = parts
-                    .segment(
-                        id.clone(),
-                        locale.label(short),
-                        self.choices.separator == one,
-                    )
-                    .aria_label(locale.label(name))
-                    .debug_selector(move || id)
-                    .flex_none()
-                    .min_w(px(28.))
-                    .track_focus(focus)
-                    // Waiting for a run, the part itself says why it is quiet.
-                    .when(!running, |choice| {
-                        choice.tooltip(rail::status_tip(theme, locale.label(name)))
-                    });
-                in_memory_run::pressed(choice, cx, move |s, _, c| {
-                    s.choose(|choices| choices.separator = one);
-                    c.notify();
-                })
-            });
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .when(!compact, |group| {
-                    group.child(parts.caption(say("Separator", "Dấu phân cách")))
-                })
-                .child(
-                    parts
-                        .segments("run-export-separators", group)
-                        .flex_none()
-                        .children(choices),
+        let options = table.filter(|_| !saving).map(|_| {
+            let name = say("CSV options", "Tùy chọn CSV");
+            let button = parts
+                .button(
+                    "run-export-options",
+                    Button::Icon,
+                    name,
+                    Some(Icon::Expanded),
                 )
+                .debug_selector(|| "run-export-options".into())
+                .track_focus(&results.focus.export_options)
+                .aria_expanded(results.show_export_options)
+                .when(!running, |button| {
+                    button.tooltip(commands::tip(theme, name))
+                });
+            in_memory_run::pressed(button, cx, |s, w, c| {
+                if s.in_memory.is_none()
+                    && let Some(results) = &mut s.results
+                {
+                    results.show_export_options = !results.show_export_options;
+                    w.focus(&results.focus.export_options, c);
+                    c.notify();
+                }
+            })
         });
+        let separators = table
+            .filter(|_| !saving && results.show_export_options)
+            .map(|_| {
+                let group = say(
+                    "Between values in the CSV file",
+                    "Giữa các giá trị trong tệp CSV",
+                );
+                let choices = Separator::ALL.into_iter().zip(&results.focus.separators);
+                let choices = choices.map(|(one, focus)| {
+                    let id = format!("run-export-{}", one.code());
+                    let (short, name) = one.words();
+                    let choice = parts
+                        .segment(
+                            id.clone(),
+                            locale.label(short),
+                            self.choices.separator == one,
+                        )
+                        .aria_label(locale.label(name))
+                        .debug_selector(move || id)
+                        .flex_none()
+                        .min_w(px(28.))
+                        .track_focus(focus)
+                        // Waiting for a run, the part itself says why it is quiet.
+                        .when(!running, |choice| {
+                            choice.tooltip(rail::status_tip(theme, locale.label(name)))
+                        });
+                    in_memory_run::pressed(choice, cx, move |s, _, c| {
+                        s.choose(|choices| choices.separator = one);
+                        c.notify();
+                    })
+                });
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(parts.caption(say("CSV separator", "Dấu phân cách CSV")))
+                    .child(
+                        parts
+                            .segments("run-export-separators", group)
+                            .flex_none()
+                            .children(choices),
+                    )
+            });
         // Only the first rows are there, and a copy would look like all of them.
         // What a run before gave is there to look at, not to take for new.
         let too_large = results.too_large_to_copy.then(|| {
@@ -1065,8 +1250,8 @@ impl Studio {
                             .flex_none()
                             .max_w_full()
                             .gap_2()
-                            .children(separators)
                             .children(save)
+                            .children(options)
                             .when(!few, |bar| {
                                 bar.child(
                                     match too_large {
@@ -1100,6 +1285,7 @@ impl Studio {
                             }),
                     ),
             )
+            .when_some(separators, |bar, options| bar.child(options.mt_2()))
             .when_some(note, |bar, (text, error)| {
                 bar.child(
                     div()
@@ -1196,9 +1382,23 @@ impl Studio {
         });
         let script = report.script_problem.as_ref();
         let script = script.map(|problem| crate::script::words(problem, locale));
-        let next = script.or_else(|| run_results::next_step(report, locale));
+        let repeated = results.repeated_key.as_ref();
+        let repeated =
+            repeated.map(|(table, key)| run_results::repeated_key_words(table, key, locale));
+        let next = script
+            .or(repeated)
+            .or_else(|| run_results::next_step(report, locale));
         let known = next.is_some() || reason.is_some();
-        let problem = run_results::problem(report, locale).filter(|_| !known);
+        let problem = run_results::problem(report, locale)
+            .or_else(|| {
+                (!known && failed.is_none()).then(|| {
+                    locale.label(Msg::Source(
+                        "The run was stopped before it gave a result.",
+                        "Lượt chạy đã dừng trước khi có kết quả.",
+                    ))
+                })
+            })
+            .filter(|_| !known);
         let failed = results
             .failed_words(locale)
             .map(|words| line("run-results-failed-step", words).font_weight(FontWeight::SEMIBOLD));
@@ -1523,7 +1723,7 @@ impl Studio {
                     .when(side_by_side, |list| {
                         list.flex_none()
                             .h_full()
-                            .w(px(if width >= WIDE { 420. } else { 260. }))
+                            .w(px(if width >= WIDE_STEPS { 420. } else { 260. }))
                             .border_r_1()
                     })
                     .child(list),

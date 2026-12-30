@@ -864,7 +864,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             TYPED_TABLE_VERSION,
             "table",
         )
-        | ("data.join", 1 | TYPED_JOIN_VERSION, "left" | "right") => Some(Scalar::DataTable),
+        | ("data.join", 1 | TYPED_JOIN_VERSION | catalog::COMPARE_VERSION, "left" | "right") => {
+            Some(Scalar::DataTable)
+        }
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
                 if operation.integer_input(key) {
@@ -920,6 +922,7 @@ pub(super) fn structured_producer_type(
         )
         | ("data.validate", 1, "valid" | "errors")
         | ("data.deduplicate", 1, "table" | "duplicates")
+        | ("data.join", catalog::COMPARE_VERSION, "table")
         | ("data.join", 1 | TYPED_JOIN_VERSION, "table" | "unmatched") => Some(Scalar::DataTable),
         _ if output_key == "result" => {
             crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {

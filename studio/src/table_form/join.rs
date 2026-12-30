@@ -1,7 +1,10 @@
 //! Join: two tables, the columns whose cells belong together, what happens to a
 //! row with no match or with several, and the columns to add.
 use super::*;
+#[path = "compare.rs"]
+pub(super) mod compare;
 use crate::ui::parts::{Density, Parts};
+use compare::CompareForm;
 use lensweft_editor::{
     Input,
     workflow::{
@@ -92,6 +95,7 @@ pub(super) struct PairRow {
     pub(super) found: Option<pairs::Found>,
     /// The two columns, their readings, the spaces and Remove.
     focus: [FocusHandle; 6],
+    details: Option<(bool, FocusHandle)>,
 }
 
 /// A column of the second table that can be added.
@@ -128,8 +132,9 @@ pub(super) struct Join {
     /// Other tables that the user chose. They are read right after the change.
     pub(super) wanted: Option<[Id; 2]>,
     pub(super) sides: [Side; 2],
-    pub(super) visit: JoinConsumerVisit,
-    pub(super) lease: JoinSourceLease,
+    authority: Option<JoinAuthority>,
+    pub(super) comparison: Option<CompareForm>,
+    pair_edited: bool,
     pub(super) pairs: Vec<PairRow>,
     next_key: usize,
     /// The cells were not looked at yet for the first pair.
@@ -142,7 +147,7 @@ pub(super) struct Join {
     pub(super) chooses: bool,
     pub(super) added: Vec<Added>,
     source_focus: [FocusHandle; 2],
-    add_focus: FocusHandle,
+    pub(super) add_focus: FocusHandle,
     alone_focus: [FocusHandle; 2],
     several_focus: [FocusHandle; 3],
     columns_focus: [FocusHandle; 2],
@@ -152,6 +157,10 @@ pub(super) struct Join {
 struct TwoTables {
     sides: [Side; 2],
     added: Vec<(ColumnRef, String)>,
+    authority: JoinAuthority,
+}
+
+struct JoinAuthority {
     visit: JoinConsumerVisit,
     lease: JoinSourceLease,
 }
@@ -178,7 +187,37 @@ impl PairRow {
             compare: TEXT,
             found: None,
             focus: std::array::from_fn(|_| new_stop(cx)),
+            details: None,
         }
+    }
+
+    fn enable_details(&mut self, cx: &mut Context<Studio>) {
+        self.details = Some((
+            self.compare != TEXT
+                && !matches!(
+                    self.compare,
+                    JoinCompare::Text {
+                        ignore_case: false,
+                        ignore_spaces: false
+                    }
+                ),
+            new_stop(cx),
+        ));
+    }
+
+    fn comparison_stops(&self, remove: bool) -> Vec<FocusHandle> {
+        let mut stops = self.focus[..2].to_vec();
+        if let Some((open, focus)) = &self.details {
+            stops.push(focus.clone());
+            if remove {
+                stops.push(self.focus[5].clone());
+            }
+            if *open {
+                let second = if self.reads_text() { 4 } else { 3 };
+                stops.extend([self.focus[2].clone(), self.focus[second].clone()]);
+            }
+        }
+        stops
     }
 
     fn kinds(&self, sides: &[Side; 2]) -> [Option<Scalar>; 2] {
@@ -268,13 +307,51 @@ impl PairRow {
 }
 
 impl Join {
+    fn from_tables(
+        sources: [Id; 2],
+        tables: Vec<(Id, String)>,
+        fixed: bool,
+        sides: [Side; 2],
+        authority: Option<JoinAuthority>,
+        added: Vec<Added>,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        Self {
+            older: false,
+            tables,
+            fixed,
+            sources,
+            wanted: None,
+            sides,
+            authority,
+            comparison: None,
+            pair_edited: false,
+            pairs: Vec::new(),
+            next_key: 0,
+            guesses: false,
+            columns_by_user: false,
+            alone: RowsAlone::Keep,
+            several: SeveralPartners::Refuse,
+            chooses: false,
+            added,
+            source_focus: std::array::from_fn(|_| new_stop(cx)),
+            add_focus: new_stop(cx),
+            alone_focus: std::array::from_fn(|_| new_stop(cx)),
+            several_focus: std::array::from_fn(|_| new_stop(cx)),
+            columns_focus: std::array::from_fn(|_| new_stop(cx)),
+        }
+    }
+
     pub(super) fn sources(&self) -> [&Id; 2] {
         self.sources.each_ref()
     }
 
     /// The tables, the heading of the pairs, each pair, one more pair, no
     /// match, several matches, the columns to add, each column.
-    pub(super) fn blocks(&self) -> Vec<Vec<FocusHandle>> {
+    pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
+        if let Some(compare) = &self.comparison {
+            return self.compare_blocks(compare, cx);
+        }
         let sources = if self.fixed {
             Vec::new()
         } else {
@@ -297,7 +374,7 @@ impl Join {
     }
 
     pub(super) fn part_focus(&self, key: usize, part: PairPart) -> Option<FocusHandle> {
-        let pair = self.pairs.iter().find(|pair| pair.key == key)?;
+        let pair = self.all_pairs().find(|pair| pair.key == key)?;
         let at = match part {
             PairPart::Column(side) => side,
             PairPart::Reading(side) => 2 + side,
@@ -316,9 +393,12 @@ impl Join {
     /// The first column that is not chosen, a column of the second table that is
     /// in another pair already, or the first column.
     pub(super) fn wrong_part(&self, at: usize) -> Option<FocusHandle> {
-        let pair = self.pairs.get(at)?;
+        let pair = self.all_pairs().nth(at)?;
         let open = |side: usize| pair.columns[side].is_none() || pair.missing[side].is_some();
-        let mut others = self.pairs.iter().filter(|other| other.key != pair.key);
+        let mut others = self
+            .pairs
+            .iter()
+            .filter(|other| other.key != pair.key && at < self.pairs.len());
         let second = pair.columns[1].as_ref();
         let twice = second.is_some_and(|one| {
             others.any(|other| {
@@ -330,7 +410,15 @@ impl Join {
     }
 
     pub(super) fn first_focus(&self) -> Option<FocusHandle> {
+        if self.comparison.is_some() {
+            return self.source_focus(0);
+        }
         self.wrong_part(0)
+    }
+
+    pub(super) fn authority(&self) -> Option<(&JoinConsumerVisit, &JoinSourceLease)> {
+        let known = self.authority.as_ref()?;
+        Some((&known.visit, &known.lease))
     }
 
     pub(super) fn holds(
@@ -340,17 +428,22 @@ impl Join {
         session: &Rc<()>,
     ) -> bool {
         let known = &attached.attachment;
-        known
-            .join_schemas(draft, session, &self.visit, &self.lease)
-            .is_ok()
+        match self.authority() {
+            Some((visit, lease)) => known.join_schemas(draft, session, visit, lease).is_ok(),
+            // An unavailable saved source can still be repaired in its
+            // selector. Staging always requires a live two-table lease.
+            None => self.comparison.is_some(),
+        }
     }
 
     pub(super) fn retire(&self, attached: &mut AttachedTabularMetadata) {
-        attached.attachment.revoke_join_visit(&self.visit);
+        if let Some((visit, _)) = self.authority() {
+            attached.attachment.revoke_join_visit(visit);
+        }
     }
 
     fn pair_mut(&mut self, key: usize) -> Option<&mut PairRow> {
-        self.pairs.iter_mut().find(|pair| pair.key == key)
+        Self::lookup_pair_mut(&mut self.pairs, &mut self.comparison, key)
     }
 
     fn add_pair(&mut self, cx: &mut Context<Studio>) -> FocusHandle {
@@ -695,32 +788,17 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Option<Join> {
         let two = self.visit_two_tables(&sources)?;
-        Some(Join {
-            older: false,
+        Some(Join::from_tables(
+            sources,
             tables,
             fixed,
-            sources,
-            wanted: None,
-            sides: two.sides,
-            visit: two.visit,
-            lease: two.lease,
-            pairs: Vec::new(),
-            next_key: 0,
-            guesses: false,
-            columns_by_user: false,
-            alone: RowsAlone::Keep,
-            several: SeveralPartners::Refuse,
-            chooses: false,
-            added: columns_to_add(two.added, cx),
-            source_focus: std::array::from_fn(|_| new_stop(cx)),
-            add_focus: new_stop(cx),
-            alone_focus: std::array::from_fn(|_| new_stop(cx)),
-            several_focus: std::array::from_fn(|_| new_stop(cx)),
-            columns_focus: std::array::from_fn(|_| new_stop(cx)),
-        })
+            two.sides,
+            Some(two.authority),
+            columns_to_add(two.added, cx),
+            cx,
+        ))
     }
 
-    /// The live columns of both tables, with the right to use them in one edit.
     fn visit_two_tables(&mut self, sources: &[Id; 2]) -> Option<TwoTables> {
         let draft = self.document.editable()?;
         let [left, right] = sources.each_ref();
@@ -748,24 +826,36 @@ impl Studio {
         Some(TwoTables {
             sides: sides.try_into().ok()?,
             added,
-            visit,
-            lease,
+            authority: JoinAuthority { visit, lease },
         })
     }
 
     /// The user chose other tables, so the columns start again.
     pub(super) fn read_wanted_tables(&mut self, cx: &mut Context<Self>) {
         let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
-        let Some(wanted) = form.and_then(|form| form.join_mut()?.wanted.take()) else {
+        let Some(join) = form.and_then(TableForm::join_mut) else {
+            return;
+        };
+        let Some(wanted) = join.wanted.take() else {
             return;
         };
         let locale = self.locale;
-        let Some(two) = self.visit_two_tables(&wanted) else {
-            self.table_form_refused(locale, cx);
-            return;
+        let comparing = join.comparison.is_some();
+        let (sides, authority, added, unavailable) = match self.visit_two_tables(&wanted) {
+            Some(two) => (two.sides, Some(two.authority), two.added, [None; 2]),
+            None if comparing => {
+                let (sides, unavailable) = self.unavailable_compare_sources(&wanted, locale);
+                (sides, None, Vec::new(), unavailable)
+            }
+            None => {
+                self.table_form_refused(locale, cx);
+                return;
+            }
         };
-        let draft = self.document.editable();
-        let results = draft.map(|draft| predicate_picker::result_tables(draft, &wanted));
+        let results = self
+            .document
+            .editable()
+            .map(|draft| predicate_picker::result_tables(draft, &wanted));
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
@@ -775,11 +865,15 @@ impl Studio {
         form.results = results.unwrap_or_default();
         let Some(join) = form.join_mut() else { return };
         join.sources = wanted;
-        join.sides = two.sides;
-        join.visit = two.visit;
-        join.lease = two.lease;
-        join.added = columns_to_add(two.added, cx);
-        join.begin(cx);
+        let previous = std::mem::replace(&mut join.sides, sides);
+        join.authority = authority;
+        if let Some(compare) = &mut join.comparison {
+            compare.unavailable = unavailable;
+            join.on_compared_sources(previous, locale, cx);
+        } else {
+            join.added = columns_to_add(added, cx);
+            join.begin(cx);
+        }
     }
 
     /// The pairs as they were saved. A column that is not there any more keeps
@@ -853,6 +947,9 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
+        if let Some(compare) = &join.comparison {
+            return self.compare_settings(form, join, compare, parts, cx);
+        }
         let locale = form.place.locale;
         let theme = parts.theme;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -969,10 +1066,17 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Div {
         let locale = form.place.locale;
-        let labels = [
-            Msg::Source("Rows of", "Các hàng của"),
-            Msg::Source("Look for matches in", "Tìm hàng khớp trong"),
-        ];
+        let labels = if join.comparison.is_some() {
+            [
+                Msg::Source("First table", "Bảng đầu"),
+                Msg::Source("Second table", "Bảng thứ hai"),
+            ]
+        } else {
+            [
+                Msg::Source("Rows of", "Các hàng của"),
+                Msg::Source("Look for matches in", "Tìm hàng khớp trong"),
+            ]
+        };
         let bare = |name: &str| file_form::field_anatomy::bare(name).to_owned();
         let fields = labels.into_iter().enumerate().map(|(side, label)| {
             let label = locale.label(label);
@@ -1020,6 +1124,11 @@ impl Studio {
                 .flex_1()
                 .min_w_0()
                 .child(parts.field_group((id, 1_usize), label, field, None))
+                .children(
+                    join.comparison
+                        .as_ref()
+                        .and_then(|compare| compare.source_note(form, side, parts.theme)),
+                )
         });
         let older = locale.label(OLDER);
         let older = join.older.then(|| {
@@ -1055,8 +1164,19 @@ impl Studio {
         let key = pair.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let compact = Parts::new(theme, Density::Compact);
-        let name = format!("{} {}", say("Pair", "Cặp"), at + 1);
+        let (word, ordinal) = if join.comparison.is_none() {
+            (say("Pair", "Cặp"), at + 1)
+        } else if at < join.pairs.len() {
+            (say("Match pair", "Cặp ghép"), at + 1)
+        } else {
+            (
+                say("Comparison pair", "Cặp so sánh"),
+                at + 1 - join.pairs.len(),
+            )
+        };
+        let name = format!("{word} {ordinal}");
         let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(at));
+        let comparing = join.comparison.is_some();
         let id = |part: &str| SharedString::from(format!("pair-{key}-{part}"));
         let side_name = |side: usize| {
             let table = file_form::field_anatomy::bare(&join.sides[side].name).to_owned();
@@ -1078,18 +1198,40 @@ impl Studio {
                 chosen,
                 items: columns.iter().map(|c| c.label.clone().into()).collect(),
             };
-            let pick: Pick = Rc::new(move |form, at, _, _| {
+            let pick: Pick = Rc::new(move |form, at, _, cx| {
                 let Some(join) = form.join_mut() else {
                     return;
                 };
-                let Join { sides, pairs, .. } = join;
-                let pair = pairs.iter_mut().find(|pair| pair.key == key);
+                let Join {
+                    sides,
+                    pairs,
+                    comparison,
+                    ..
+                } = join;
+                let pair = Join::lookup_pair_mut(pairs, comparison, key);
                 if let Some((pair, column)) = pair.zip(sides[side].columns.get(at)) {
                     pair.choose(side, column, sides);
-                    join.pairs_changed();
+                    join.pair_edited = true;
+                    if join.comparison.is_some() {
+                        join.suggest_names(locale, cx);
+                    } else {
+                        join.pairs_changed();
+                    }
                 }
             });
-            let list = self.choice(form, choices, &pair.focus[side], parts, pick, cx);
+            let field = if comparing {
+                if pair.missing[side].is_some() {
+                    compact.state(crate::ui::parts::State::Error(say(
+                        "Choose a column that is still in the table.",
+                        "Chọn một cột vẫn còn trong bảng.",
+                    )))
+                } else {
+                    compact
+                }
+            } else {
+                parts
+            };
+            let list = self.choice(form, choices, &pair.focus[side], field, pick, cx);
             div().flex_1().min_w_0().child(list)
         };
         let reading = |side: usize| {
@@ -1108,12 +1250,20 @@ impl Studio {
                     .collect(),
             };
             let pick: Pick = Rc::new(move |form, at, _, _| {
-                let Some(Join { sides, pairs, .. }) = form.join_mut() else {
+                let Some(Join {
+                    sides,
+                    pairs,
+                    comparison,
+                    pair_edited,
+                    ..
+                }) = form.join_mut()
+                else {
                     return;
                 };
-                let pair = pairs.iter_mut().find(|pair| pair.key == key);
+                let pair = Join::lookup_pair_mut(pairs, comparison, key);
                 if let Some((pair, way)) = pair.zip(ways.get(at)) {
                     pair.read(side, *way, sides);
+                    *pair_edited = true;
                 }
             });
             let list = self.choice(form, choices, &pair.focus[2 + side], parts, pick, cx);
@@ -1128,7 +1278,10 @@ impl Studio {
                     .track_focus(&pair.focus[4])
                     .on_click(cx.listener(move |studio, _, window, cx| {
                         studio.change_table_form(window, cx, |form, _, _| {
-                            let pair = form.join_mut().and_then(|join| join.pair_mut(key));
+                            let pair = form.join_mut().and_then(|join| {
+                                join.pair_edited = true;
+                                join.pair_mut(key)
+                            });
                             if let Some(JoinCompare::Text { ignore_spaces, .. }) =
                                 pair.map(|pair| &mut pair.compare)
                             {
@@ -1140,26 +1293,66 @@ impl Studio {
             }
             _ => reading(1),
         };
-        let remove = self.item_button(
-            format!("pair-{key}-remove"),
-            format!("{} {name}", say("Remove", "Bỏ")),
-            Icon::Close.glyph(theme.ink),
-            &pair.focus[5],
-            move |form, window, cx| {
-                let Some(join) = form.join_mut() else { return };
-                let Some(at) = join.pairs.iter().position(|pair| pair.key == key) else {
-                    return;
-                };
-                join.pairs.remove(at);
-                join.pairs_changed();
-                // To the pair that took its place, or the one before.
-                let next = join.pairs.get(at).or(join.pairs.last());
-                let next = next.map_or(&join.add_focus, |pair| &pair.focus[5]);
-                window.focus(next, cx);
-            },
-            cx,
-        );
-        let line = || div().flex().items_center().gap_2();
+        let can_remove = !comparing || at >= join.pairs.len() || join.pairs.len() > 1;
+        let remove = can_remove.then(|| {
+            self.item_button(
+                format!("pair-{key}-remove"),
+                format!("{} {name}", say("Remove", "Bỏ")),
+                Icon::Close.glyph(theme.ink),
+                &pair.focus[5],
+                move |form, window, cx| {
+                    let Some(join) = form.join_mut() else { return };
+                    if comparing {
+                        if let Some(next) = join.remove_comparison_pair(key) {
+                            join.suggest_names(locale, cx);
+                            window.focus(&next, cx);
+                        }
+                        return;
+                    }
+                    let Some(at) = join.pairs.iter().position(|pair| pair.key == key) else {
+                        return;
+                    };
+                    join.pairs.remove(at);
+                    join.pairs_changed();
+                    // To the pair that took its place, or the one before.
+                    let next = join.pairs.get(at).or(join.pairs.last());
+                    let next = next.map_or(&join.add_focus, |pair| &pair.focus[5]);
+                    window.focus(next, cx);
+                },
+                cx,
+            )
+        });
+        let details = pair.details.as_ref().map(|(open, focus)| {
+            let columns = &join.sides[0].columns;
+            let heading = Column::find(columns, pair.columns[0].as_ref())
+                .map(|at| columns[at].caption.as_str());
+            let how = heading.map_or_else(
+                || say("How to compare cells", "Cách so sánh ô").to_owned(),
+                |column| format!("{} {column}", say("How to compare", "Cách so sánh")),
+            );
+            self.item_button(
+                format!("pair-{key}-options"),
+                format!("{name}, {how}"),
+                Icon::Settings.glyph(theme.muted),
+                focus,
+                move |form, _, _| {
+                    let pair = form.join_mut().and_then(|join| join.pair_mut(key));
+                    if let Some((open, _)) = pair.and_then(|pair| pair.details.as_mut()) {
+                        *open = !*open;
+                    }
+                },
+                cx,
+            )
+            .aria_expanded(*open)
+        });
+        let reading_open = pair.details.as_ref().is_none_or(|(open, _)| *open);
+        let line = || {
+            div()
+                .flex()
+                .items_center()
+                .when(comparing, |line| line.gap_1())
+                .when(!comparing, |line| line.gap_2())
+        };
         let gap = || div().w(px(REMOVE)).flex_none();
         item_card(
             format!("pair-{key}"),
@@ -1167,21 +1360,23 @@ impl Studio {
             problem.is_some(),
             theme,
         )
+        .when(comparing, |card| card.p_0().border_0())
         .child(
             line()
                 .child(column(0))
                 .child(div().flex_none().text_color(rgb(theme.muted)).child("="))
                 .child(column(1))
-                .child(remove),
+                .children(details)
+                .children(remove),
         )
-        .child(
+        .children(reading_open.then(|| {
             line()
                 .child(reading(0))
-                // As wide as the sign above.
                 .child(div().flex_none().opacity(0.).child("="))
                 .child(second)
-                .child(gap()),
-        )
+                .child(gap())
+                .children((comparing && can_remove).then(gap))
+        }))
         .children(pair.found.as_ref().map(|found| {
             let [left, right] = found
                 .names

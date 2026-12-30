@@ -10,7 +10,7 @@ use lensweft_editor::{
         saved::keeps_names,
     },
     workflow::{
-        typed_join::saved_typed_join,
+        typed_join::{saved_compare, saved_typed_join},
         typed_table::{TypedTableConfig, saved_typed_table},
     },
 };
@@ -59,6 +59,7 @@ pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
                 | TypedTableConfig::Columns(_)
         )
     ) || saved_typed_join(node).is_some()
+        || saved_compare(node).is_some()
 }
 
 /// A saved table step and the names of the inputs that hold its tables.
@@ -354,10 +355,11 @@ impl Studio {
     /// Whether the table form can open for this step.
     pub(in crate::studio) fn offers_table_edit(&self, action: &Action) -> bool {
         table_sources(action).is_some_and(|(node, sources)| {
-            sources.iter().all(|key| {
-                matches!(node.bindings().inputs.get(*key),
+            saved_compare(node).is_some()
+                || sources.iter().all(|key| {
+                    matches!(node.bindings().inputs.get(*key),
                     Some(Input::Variable(table)) if self.table_is_known(table))
-            })
+                })
         })
     }
 
@@ -383,15 +385,17 @@ impl Studio {
         let Some((node, sources)) = table_sources(&action) else {
             return false;
         };
-        let tables: Option<Vec<_>> = { sources.iter() }
-            .map(|key| match node.bindings().inputs.get(*key) {
+        let compare = saved_compare(node).is_some();
+        let tables: Vec<_> = sources
+            .iter()
+            .filter_map(|key| match node.bindings().inputs.get(*key) {
                 Some(Input::Variable(table)) if self.table_is_known(table) => Some(table.clone()),
                 _ => None,
             })
             .collect();
-        let Some(tables) = tables else {
+        if !compare && tables.len() != sources.len() {
             return false;
-        };
+        }
         let target = SavedTableTarget {
             workflow: draft.document().id().clone(),
             revision: draft.document().revision(),
@@ -407,6 +411,7 @@ impl Studio {
         };
         picker.saved_table = Some(target);
         match action.id() {
+            "data.join" if compare => self.reopen_compare(node, w, c),
             "data.join" => self.reopen_join(node, w, c),
             "data.deduplicate" => self.reopen_grouping(node, w, c),
             _ => self.reopen_predicate(action.id(), node, w, c),
@@ -446,17 +451,26 @@ impl Studio {
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut tables = Vec::new();
+        let compare = saved_compare(node).is_some();
         for key in sources {
-            let Some(Input::Variable(id)) = node.bindings().inputs.get(*key) else {
+            let var = node.bindings().inputs.get(*key).and_then(|input| {
+                let Input::Variable(id) = input else {
+                    return None;
+                };
+                vars.iter().find(|var| &var.id == id)
+            });
+            let Some(var) = var else {
+                if compare {
+                    continue;
+                }
                 return None;
             };
-            let var = vars.iter().find(|v| &v.id == id)?;
-            if !told {
+            if !told || compare {
                 panel = panel.child(file_form::variable_label(var, &names));
             }
-            tables.push(id.clone());
+            tables.push(var.id.clone());
         }
-        if !tables.iter().all(|table| self.table_is_known(table)) {
+        if !compare && !tables.iter().all(|table| self.table_is_known(table)) {
             let panel = panel.child(self.locale.label(DEFINE)).children(notice);
             return Some(panel.into_any_element());
         }
