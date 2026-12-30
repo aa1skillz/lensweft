@@ -29269,10 +29269,11 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));
             frame(cx);
-            if cx.debug_bounds("run-results-output-result").is_some() {
+            if cx.debug_bounds("results-toggle-list").is_some() {
                 break;
             }
         }
+        click(cx, "results-toggle-list");
         assert!(cx.debug_bounds("run-results-output-trimmed").is_some());
         assert!(cx.debug_bounds("run-results-output-result").is_some());
         for (output, text) in [("trimmed", "Đơn/2026/08"), ("result", "Đơn-2026-08")] {
@@ -29727,13 +29728,11 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         for _ in 0..16 {
             cx.executor().advance_clock(Duration::from_millis(20));
             frame(cx);
-            if cx
-                .debug_bounds("run-results-output-provided_replace")
-                .is_some()
-            {
+            if cx.debug_bounds("results-toggle-list").is_some() {
                 break;
             }
         }
+        click(cx, "results-toggle-list");
         for selector in [
             "run-results-output-provided_set",
             "run-results-output-provided_trim",
@@ -32217,6 +32216,7 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
                 break;
             }
         }
+        click(cx, "results-toggle-list");
         assert!(cx.debug_bounds("run-results-output-sum").is_some());
         assert!(cx.debug_bounds("run-results-output-equal").is_some());
         for (output, kind, text) in [
