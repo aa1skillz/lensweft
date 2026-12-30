@@ -313,6 +313,63 @@ fn compare_tables_shows_the_first_shop_pair_at_compact_widths(app: &mut TestAppC
     assert!(cx.debug_bounds("compare-preview-cell-0-5-edge").is_none());
 }
 
+fn scroll_customer_to(app: &mut TestAppContext, remaining: Pixels) -> &mut VisualTestContext {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let files = [
+        "id,Customer and delivery location,Amount\n0001,B,2634921\n0002,,7182540\n0003,Riverside Food Hall at the north entrance,12000\n",
+        "id,Customer and delivery location,Amount\n0001,C,2634922\n0002,Harbor Market,7182540\n0003,Riverside Food Hall at the east entrance,12000\n",
+    ];
+    compare_fresh_named(&studio, cx, directory.path(), ["one.csv", "two.csv"], files);
+    wait_for_comparison(cx, "0 same · 3 different · 0 only in One · 0 only in Two");
+    let grid = cx.debug_bounds("table-form-table").unwrap();
+    let cell = cx.debug_bounds("compare-preview-cell-0-1").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(cell.center().x, grid.top() + px(22.)),
+        delta: gpui::ScrollDelta::Pixels(point(remaining - cell.size.width, px(0.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    settle(cx);
+    cx
+}
+
+#[gpui::test]
+fn compare_preview_uses_the_visible_text_width(app: &mut TestAppContext) {
+    let cx = scroll_customer_to(app, px(56.));
+    assert!(cx.debug_bounds("compare-preview-cell-0-1").is_some());
+    assert!(
+        cx.debug_bounds("compare-preview-cell-0-1-edge").is_none(),
+        "the one-letter customer fits in the visible part of the column"
+    );
+    assert!(
+        cx.debug_bounds("compare-preview-cell-2-1-edge").is_none(),
+        "the long customer has room for a prefix and an ellipsis"
+    );
+}
+
+#[gpui::test]
+fn compare_preview_marks_a_clipped_changed_empty_cell(app: &mut TestAppContext) {
+    let cx = scroll_customer_to(app, px(9.));
+    let mark = cx
+        .debug_bounds("compare-preview-cell-1-1-edge")
+        .expect("the changed empty cell still has an edge mark");
+    assert!(mark.size.width > px(0.) && mark.size.width < changed_cell_width(cx, ""));
+}
+
+#[gpui::test]
+fn compare_preview_lays_out_heading_text_inside_the_visible_slice(app: &mut TestAppContext) {
+    let cx = scroll_customer_to(app, px(56.));
+    let heading = cx.debug_bounds("compare-preview-heading-1").unwrap();
+    let key = cx.debug_bounds("compare-preview-heading-0").unwrap();
+    let cell = cx.debug_bounds("compare-preview-cell-0-1").unwrap();
+    assert!(cell.left() < key.right(), "the column is partly scrolled away");
+    assert!(heading.left() >= key.right());
+    assert!(heading.size.width >= px(56.) && heading.size.width <= px(66.));
+}
+
 #[gpui::test]
 fn compare_tables_reruns_keep_the_results_list_choice(app: &mut TestAppContext) {
     let directory = folder();
