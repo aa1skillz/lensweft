@@ -268,7 +268,15 @@ fn python_studio_consent_matches_dispatch_and_is_never_saved(app: &mut TestAppCo
         prompt(test);
         test.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
-            for text in [PYTHON, "CPython 3.13.7", "item ← Item name", warning] {
+            let folder_label = locale.label(Msg::Source("Installation folder", "Thư mục cài đặt"));
+            let folder = format!("{folder_label}\\n/example/Python313");
+            for text in [
+                PYTHON,
+                "CPython 3.13.7",
+                "item ← Item name",
+                warning,
+                &folder,
+            ] {
                 assert!(tree.contains(text), "missing consent text {text}");
             }
         });

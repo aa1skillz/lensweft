@@ -106,6 +106,11 @@ pub(super) fn details(draft: &Draft, needs: &[PythonNeed], locale: Locale) -> St
             "\n\n{}",
             python_choice::description(&first.interpreter)
         );
+        if let Some(folder) = first.interpreter.path.parent() {
+            let label = say("Installation folder", "Thư mục cài đặt");
+            let folder = run_results::readable(&folder.display().to_string());
+            let _ = write!(detail, "\n\n{label}\n{folder}");
+        }
     }
     detail.push_str("\n\n");
     detail.push_str(say(
