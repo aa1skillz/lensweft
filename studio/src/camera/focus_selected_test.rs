@@ -1313,7 +1313,9 @@ fn insert_keeps_the_actual_flowchart_gap_and_new_card_in_view(cx: &mut TestAppCo
         assert!(viewport.contains(&current_gap.bounds.get().center()));
         assert!(
             inserted.bounds.get().bottom() <= viewport.bottom() + px(1.),
-            "INSERT_FLOWCHART_EDIT_POINT_CLIPPED"
+            "INSERT_FLOWCHART_EDIT_POINT_CLIPPED: {:?} {viewport:?} {:?}",
+            inserted.bounds.get(),
+            s.scroll.offset()
         );
     });
 }

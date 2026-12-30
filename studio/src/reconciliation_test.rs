@@ -52,7 +52,7 @@ fn finish(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Terminal {
 }
 
 fn export(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path, rows: &str) {
-    click(cx, "run-export-save");
+    crate::studio::results::tests::choose_entry(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| Some(path.to_owned()));
     for _ in 0..200 {
@@ -135,7 +135,7 @@ fn reconciliation_two_months_and_interrupted_runs(app: &mut TestAppContext) {
     click(cx, "runtime-v1-submit");
     started.recv_timeout(Duration::from_secs(15)).unwrap();
     assert!(cx.debug_bounds("run-results-running").is_some());
-    click(cx, "run-export-save");
+    crate::studio::results::tests::choose_entry(cx, "run-export-save");
     assert!(!cx.did_prompt_for_new_path());
     keys(cx, "shift-f5");
     resume.send(()).unwrap();

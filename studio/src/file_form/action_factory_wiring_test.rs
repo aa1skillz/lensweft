@@ -29765,7 +29765,7 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         assert_eq!(studio.read_with(cx, state), before_run);
         cx.simulate_keystrokes("escape");
         frame(cx);
-        assert!(cx.debug_bounds("run-results-status").is_none());
+        assert!(cx.debug_bounds("results-sheet").is_none());
         assert!(
             cx.debug_bounds("run-results-output-provided_replace")
                 .is_none()
@@ -31007,7 +31007,6 @@ fn file_write_text_saved_edit_all_is_one_atomic_inert_journey(app: &mut TestAppC
         let open_all = |cx: &mut VisualTestContext| {
             studio.update_in(cx, |s, w, c| {
                 w.focus(&s.properties_menu, c);
-                s.reveal_step_menu_button(w, c);
             });
             cx.run_until_parked();
             crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");

@@ -65,15 +65,60 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
     settle(cx);
 }
 
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
-    if matches!(selector, "data-tab" | "results-toggle")
-        && cx.debug_bounds("properties-head").is_none()
-    {
-        click(cx, "toggle-properties");
-    }
+/// In a low window the wheel brings into sight what is above or further down.
+pub(in crate::studio) fn in_sight(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> Point<Pixels> {
+    // What stands above and below the part that scrolls.
+    const STILL: [&str; 11] = [
+        "data-tab",
+        "data-find",
+        "data-new",
+        "data-manage",
+        "data-port-apply",
+        "data-port-cancel",
+        "data-port-type-select",
+        "data-name-keep",
+        "data-name-leave",
+        "data-name-more",
+        "data-name-type-select",
+    ];
     let at = cx.debug_bounds(selector).expect(selector).center();
+    let area = ["data-port-fields", "data-new-fields", "data-list"]
+        .into_iter()
+        .find_map(|area| cx.debug_bounds(area));
+    let Some(area) = area.filter(|_| {
+        let kind = selector.starts_with("data-port-kind") || selector.starts_with("data-kind");
+        selector.starts_with("data-") && !kind && !STILL.contains(&selector)
+    }) else {
+        return at;
+    };
+    if area.contains(&at) {
+        return at;
+    }
+    cx.simulate_event(gpui::ScrollEvent {
+        position: area.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), area.center().y - at.y)),
+        ..Default::default()
+    });
+    settle(cx);
+    cx.debug_bounds(selector).expect(selector).center()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = in_sight(cx, selector);
     cx.simulate_click(at, Default::default());
     settle(cx);
+}
+
+/// Choose a name in the list, and see what there is to know about it.
+fn look_at(cx: &mut VisualTestContext, name: &'static str) {
+    click(cx, name);
+    if cx.debug_bounds("data-detail").is_none() {
+        click(cx, name);
+    }
+    assert!(cx.debug_bounds("data-detail").is_some(), "{name}");
 }
 
 fn settle_type_picker(cx: &mut VisualTestContext) {
@@ -221,10 +266,7 @@ fn file_data_opens_and_reveals_the_dock_after_check(app: &mut TestAppContext) {
             assert!(cx.debug_bounds("check-panel").is_some());
             assert_eq!(studio.read_with(cx, |s, _| s.data_open()), already_open);
             file_data(cx);
-            assert!(cx.debug_bounds("check-panel").is_none());
-            let data = cx.debug_bounds("data-page").unwrap();
-            let canvas = cx.debug_bounds("designer-scroll").unwrap();
-            assert!(canvas.right() <= data.left());
+            assert!(cx.debug_bounds("data-page").is_some());
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert_eq!(s.workbench.focus, focus);
@@ -257,8 +299,6 @@ fn file_data_reveals_an_invalid_saved_integer_after_entering_focus(app: &mut Tes
     file_data(cx);
     assert!(cx.debug_bounds("data-saved").is_some());
     assert!(cx.debug_bounds("data-saved-wrong").is_some());
-    let canvas = cx.debug_bounds("designer-scroll").unwrap();
-    assert!(canvas.right() <= cx.debug_bounds("data-page").unwrap().left());
     studio.read_with(cx, |s, c| {
         assert!(s.workbench.focus);
         let page = s.data.0.as_ref().unwrap();
@@ -329,6 +369,9 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert!(says(cx, words), "{words}");
     }
     assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
+    // What there is to know comes with a press on the name.
+    assert!(cx.debug_bounds("data-detail").is_none());
+    look_at(cx, "data-item-note");
     assert!(says(cx, "no saved default"));
     assert!(says(cx, "No step uses it."));
     assert!(!says(cx, "required at run time"));
@@ -344,13 +387,17 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert_eq!(draft.selected, Some(id("trim")));
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    // Switch back to Properties, then reopen Data and close it with Escape.
-    click(cx, "right-properties-tab");
+    // Over to Actions and back again.
+    click(cx, "actions-tab");
     assert!(cx.debug_bounds("data-page").is_none());
     click(cx, "data-tab");
     assert!(cx.debug_bounds("data-page").is_some());
+    // Escape folds what is open, and then gives the keyboard to the workflow.
+    look_at(cx, "data-item-footer");
     keys(cx, "escape");
-    assert!(cx.debug_bounds("data-page").is_none());
+    assert!(cx.debug_bounds("data-detail").is_none());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-page").is_some());
     cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
 }
 
@@ -361,10 +408,10 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     click(cx, "data-tab");
     settle(cx);
     assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
-    assert!(says(cx, "3 rows, 4 columns, from the last run"));
-    // The rows come first; what each column holds is one click away.
+    // What each column holds is one press away.
     assert!(cx.debug_bounds("data-column-0").is_none());
-    click(cx, "data-columns");
+    look_at(cx, "data-item-orders");
+    assert!(says(cx, "3 rows, 4 columns, from the last run"));
     assert!(says(cx, "Order. Text, All filled in, 3 different"));
     assert!(says(
         cx,
@@ -410,7 +457,7 @@ fn a_value_is_shown_as_it_is(app: &mut TestAppContext) {
             .as_mut()
             .unwrap()
             .give_answers(vec![sent(r"C:\Data\a.csv")]);
-        s.toggle_data(w, c);
+        s.bring_data(w, c);
     });
     settle(cx);
     click(cx, "data-item-footer");
@@ -469,19 +516,25 @@ fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
     run(&studio, cx, vec![("orders", wide(COLUMNS + 20))]);
     click(cx, "data-tab");
     settle(cx);
-    // A window this low has room for the list or the rows.
-    click(cx, "data-item-orders");
+    look_at(cx, "data-item-orders");
     assert!(says(cx, "1 row, 120 columns, from the last run"));
-    click(cx, "data-columns");
+    // A few of them, and then all that are listed.
+    assert!(cx.debug_bounds("data-column-8").is_none());
+    let more = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().more_columns.clone());
+    cx.update(|w, c| w.focus(&more, c));
+    keys(cx, "enter");
     assert!(says(
         cx,
-        "The first 100 of 120 columns. Rows has all of them."
+        "The first 100 of 120 columns. The rows have all of them."
     ));
     let done = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().look.done;
     assert_eq!(studio.read_with(cx, done), COLUMNS);
-    click(cx, "data-column-0");
-    keys(cx, "end");
-    let main = cx.debug_bounds("data-main").unwrap();
+    let first = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().columns[0].clone());
+    cx.update(|w, c| w.focus(&first, c));
+    keys(cx, "enter end");
+    settle(cx);
+    settle(cx);
+    let main = cx.debug_bounds("data-list").unwrap();
     let last = cx.debug_bounds("data-column-99").unwrap();
     assert!(last.top() >= main.top() && last.bottom() <= main.bottom() + px(1.));
     keys(cx, "home");
@@ -556,13 +609,11 @@ fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
         settle(cx);
     }
     click(cx, "data-tab");
+    look_at(cx, "data-item-wide");
     assert!(says(cx, "30 rows, 35 columns, from the last run"));
-    assert!(says(cx, "First 20 of 35 columns"));
-    // All its rows are there, so nothing is said about them.
-    assert!(!says(cx, " · First 20 of 35 columns"));
-    // Nothing can be counted from a part, so there are only its rows.
-    assert!(cx.debug_bounds("data-columns").is_none());
-    assert!(cx.debug_bounds("data-column-0").is_none());
+    // The names of its columns are there, though nothing can be counted from
+    // a part of the rows.
+    assert!(cx.debug_bounds("data-column-0").is_some());
     // Thirty rounds made this table thirty times. The run kept the last one.
     assert!(says(cx, "Again, 30 rows, last round"));
     click(cx, "data-item-again");
@@ -620,11 +671,11 @@ fn what_no_step_uses_waits_in_a_closed_group(app: &mut TestAppContext) {
     click(cx, "data-unused");
     assert!(cx.debug_bounds("data-item-spare").is_some());
     click(cx, "data-item-spare");
-    // Closed again, the chosen one stays open below the list.
+    assert!(says(cx, "No step uses it."));
+    // Closed again, it stays the chosen one.
     click(cx, "data-unused");
     assert!(cx.debug_bounds("data-item-spare").is_none());
     assert_eq!(chosen(&studio, cx).as_deref(), Some("spare"));
-    assert!(says(cx, "No step uses it."));
     click(cx, "data-find");
     cx.simulate_input("emp");
     settle(cx);
@@ -664,7 +715,7 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     cx.simulate_input("zzz");
     settle(cx);
     assert!(says(cx, "Nothing has this name."));
-    assert!(cx.debug_bounds("data-main").is_none());
+    assert!(cx.debug_bounds("data-detail").is_none());
     assert!(cx.debug_bounds("data-from-0").is_none());
     for (index, section, add, label) in [
         (0, "data-inputs-section", "data-add-input", "Add input"),
@@ -725,10 +776,10 @@ fn empty_port_sections_contain_their_actions_in_a_narrow_dock(app: &mut TestAppC
 }
 
 #[gpui::test]
-fn the_page_fits_every_window_and_a_narrow_one_shows_one_part(app: &mut TestAppContext) {
+fn the_page_fits_every_window_and_folds_what_is_open(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (640., 430.));
     run(&studio, cx, vec![("orders", table(ORDERS))]);
-    studio.update_in(cx, |s, w, c| s.toggle_data(w, c));
+    studio.update_in(cx, |s, w, c| s.bring_data(w, c));
     for extent in [
         (1440., 900.),
         (1000., 700.),
@@ -738,26 +789,22 @@ fn the_page_fits_every_window_and_a_narrow_one_shows_one_part(app: &mut TestAppC
     ] {
         cx.simulate_resize(size(px(extent.0), px(extent.1)));
         settle(cx);
+        // Where the panel has no room beside the workflow it lies over it.
+        studio.update_in(cx, |s, w, c| s.bring_data(w, c));
         settle(cx);
         let page = cx.debug_bounds("data-page").expect("the page");
         assert!(
             page.right() <= px(extent.0) && page.bottom() <= px(extent.1),
             "{extent:?}"
         );
-        for part in ["data-list", "data-main", "data-side"] {
-            let Some(part) = cx.debug_bounds(part) else {
-                continue;
-            };
-            assert!(part.right() <= page.right() + px(1.), "{extent:?}");
-            assert!(part.size.width > px(150.), "{extent:?}");
-        }
+        let list = cx.debug_bounds("data-list").unwrap();
+        assert!(list.right() <= page.right() + px(1.), "{extent:?}");
+        assert!(list.size.width > px(150.), "{extent:?}");
     }
-    assert!(cx.debug_bounds("data-main").is_none(), "one at a time");
-    click(cx, "data-item-orders");
-    assert!(cx.debug_bounds("data-list").is_none());
-    assert!(cx.debug_bounds("data-main").is_some());
-    // "All data" has the keyboard. Held down, it goes back once, and the key
-    // that goes up opens nothing in the list.
+    look_at(cx, "data-item-orders");
+    let [list, detail] = ["data-list", "data-detail"].map(|name| cx.debug_bounds(name).unwrap());
+    assert!(detail.left() >= list.left() && detail.right() <= list.right());
+    // Held down, the key folds it once.
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
     for repeat in 0..4 {
         cx.simulate_event(KeyDownEvent {
@@ -769,10 +816,10 @@ fn the_page_fits_every_window_and_a_narrow_one_shows_one_part(app: &mut TestAppC
     }
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     settle(cx);
-    assert!(cx.debug_bounds("data-list").is_some());
-    click(cx, "data-item-orders");
+    assert!(cx.debug_bounds("data-detail").is_none());
+    look_at(cx, "data-item-orders");
     keys(cx, "escape");
-    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-detail").is_none());
     assert!(cx.debug_bounds("data-page").is_some());
 }
 
@@ -977,9 +1024,6 @@ fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: 
     });
     settle(cx);
     click(cx, "data-tab");
-    if cx.debug_bounds("data-new").is_none() {
-        click(cx, "data-back");
-    }
     click(cx, "data-new");
 
     let fields = cx.debug_bounds("data-new-fields").unwrap();
@@ -1236,7 +1280,7 @@ fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mu
     keys(cx, "home down down down enter");
     click(cx, "data-name-asks");
     click(cx, "data-name-type-select");
-    keys(cx, "end ctrl-alt-b");
+    keys(cx, "end ctrl-b");
     assert!(cx.debug_bounds("data-new-line").is_none());
     click(cx, "data-tab");
     assert!(cx.debug_bounds("data-name-type-list").is_none());
@@ -1245,20 +1289,18 @@ fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mu
     assert!(cx.debug_bounds("data-name-type-list").is_some());
     check_name_type_active_option(cx, "Date", true);
     keys(cx, "escape");
-    click(cx, "results-toggle");
+    click(cx, "actions-tab");
     assert!(cx.debug_bounds("data-new-line").is_none());
     cx.simulate_resize(size(px(640.), px(480.)));
     settle(cx);
     click(cx, "data-tab");
     assert!(cx.debug_bounds("data-new-line").is_some());
-    assert!(cx.debug_bounds("data-main").is_none());
+    assert!(cx.debug_bounds("data-list").is_none());
     cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
-    click(cx, "toggle-properties");
-    assert!(cx.debug_bounds("right-panel-content").is_none());
+    click(cx, "toggle-actions");
+    assert!(cx.debug_bounds("data-page").is_none());
     click(cx, "data-tab");
     cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
-    let canvas = cx.debug_bounds("designer-scroll").unwrap();
-    assert!(canvas.right() <= cx.debug_bounds("right-panel-content").unwrap().left());
     assert_eq!(named(&studio, cx), before);
     keys(cx, "end");
     cx.simulate_input(" date");
@@ -1340,7 +1382,7 @@ fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
         assert!(s.lit_data(s.document.editable().unwrap()).is_none());
     });
     click(cx, "data-item-footer");
-    click(cx, "toggle-properties");
+    click(cx, "toggle-actions");
     assert!(cx.debug_bounds("flowchart-data-pill").is_none());
 }
 
@@ -1373,10 +1415,13 @@ fn the_width_of_the_left_panel_is_one_for_actions_and_data(app: &mut TestAppCont
     cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
     settle(cx);
     let narrower = canvas(cx);
-    assert_eq!(narrower.left(), actions.left() + px(60.));
+    assert!(narrower.left() > actions.left());
     // What was open and looked for is still there.
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
-    click(cx, "data-find");
+    studio.update_in(cx, |s, w, c| {
+        let find = s.data.0.as_ref().unwrap().find.focus_handle(c);
+        w.focus(&find, c);
+    });
     cx.simulate_input("foo");
     settle(cx);
     click(cx, "actions-tab");
@@ -1454,21 +1499,22 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
         let field = cx.update(|w, c| w.focused(c).unwrap());
         cx.simulate_resize(size(px(640.), px(480.)));
         settle(cx);
-        cx.update(|w, _| assert!(field.is_focused(w)));
-        let panel = cx.debug_bounds("right-panel-content").unwrap();
+        // There is no room for the panel now. It comes back over the workflow.
+        click(cx, "data-tab");
+        cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+        let panel = cx.debug_bounds("data-page").unwrap();
         let apply = cx.debug_bounds("data-port-apply").unwrap();
         let name_field = cx.debug_bounds("data-port-name").unwrap();
         assert!(name_field.right() <= panel.right());
         assert!(cx.debug_bounds("data-port-full-name").is_none());
         assert!(says(cx, name));
         assert!(apply.right() <= panel.right() && apply.bottom() <= panel.bottom());
-        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= panel.left());
-        click(cx, "results-toggle");
+        click(cx, "actions-tab");
         assert!(cx.debug_bounds("data-port-form").is_none());
         click(cx, "data-tab");
         assert!(cx.debug_bounds("data-port-form").is_some());
-        click(cx, "toggle-properties");
-        assert!(cx.debug_bounds("right-panel-content").is_none());
+        click(cx, "toggle-actions");
+        assert!(cx.debug_bounds("data-page").is_none());
         click(cx, "data-tab");
         cx.update(|w, _| assert!(field.is_focused(w)));
         let undo = studio.read_with(cx, |s, _| {
@@ -1493,6 +1539,8 @@ fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut 
             assert_eq!(draft.editor().undo_depth(), undo + 1);
         });
         cx.simulate_resize(size(px(1440.), px(900.)));
+        settle(cx);
+        studio.update_in(cx, |s, w, c| s.bring_data(w, c));
         settle(cx);
         let title = cx.debug_bounds("data-title").unwrap();
         let remove = cx.debug_bounds("data-delete-port").unwrap();
@@ -1519,12 +1567,10 @@ fn data_page_port_forms_name_the_value_and_keep_actions_in_the_dock(app: &mut Te
             ("data-add-output", output_name),
         ] {
             click(cx, selector);
-            let dock = cx.debug_bounds("right-panel-content").unwrap();
-            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let dock = cx.debug_bounds("data-page").unwrap();
             let fields = cx.debug_bounds("data-port-fields").unwrap();
             let label_and_field = cx.debug_bounds("data-port-name").unwrap();
             let heading = cx.debug_bounds("data-port-heading").unwrap();
-            assert!(canvas.right() <= dock.left() && canvas.size.width > px(0.));
             assert!(heading.bottom() < label_and_field.top());
             assert_eq!(fields.intersect(&label_and_field), label_and_field);
             assert!(says(cx, name));
@@ -1540,19 +1586,15 @@ fn data_page_port_forms_name_the_value_and_keep_actions_in_the_dock(app: &mut Te
 }
 
 #[gpui::test]
-fn dock_announces_a_fresh_result_until_inspected(app: &mut TestAppContext) {
+fn results_come_by_themselves_and_keep_their_page_when_closed(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
-    run(&studio, cx, vec![("orders", table(ORDERS))]);
     click(cx, "data-tab");
-    assert!(cx.debug_bounds("results-mark").is_some());
-    assert!(says(cx, "New results"));
-    let tabs = cx.debug_bounds("lower-tabs").unwrap();
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert!(cx.debug_bounds("data-page").is_some());
+    crate::studio::results::tests::choose_entry(cx, "results-tab-steps");
     click(cx, "results-toggle");
-    assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
-    assert!(cx.debug_bounds("results-mark").is_none());
-    click(cx, "results-tab-steps");
-    click(cx, "toggle-properties");
-    assert!(cx.debug_bounds("results-mark").is_none());
+    assert!(cx.debug_bounds("run-summary-step-trim").is_none());
     click(cx, "results-toggle");
     assert!(cx.debug_bounds("run-summary-step-trim").is_some());
 }
@@ -1568,13 +1610,17 @@ fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext
     click(cx, "data-tab");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     click(cx, "data-item-orders");
-    click(cx, "results-toggle");
+    click(cx, "actions-tab");
     click(cx, "data-tab");
     studio.update_in(cx, |s, w, c| s.follow_step(&id("trim"), w, c));
     settle(cx);
     assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
     let pin = cx.debug_bounds("data-follow").unwrap();
-    assert!(cx.debug_bounds("data-page").unwrap().contains(&pin.center()));
+    assert!(
+        cx.debug_bounds("data-page")
+            .unwrap()
+            .contains(&pin.center())
+    );
     assert!(says(cx, "Unpin to follow the selected step"));
     studio.update_in(cx, |s, w, c| w.focus(&s.sheet.pins[0], c));
     keys(cx, "space");
@@ -1616,14 +1662,8 @@ fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut Te
         );
         assert_eq!(draft.editor().undo_depth(), 2);
     });
-    if cx.debug_bounds("data-back").is_some() {
-        click(cx, "data-back");
-    }
     click(cx, "data-add-output");
     click(cx, "data-port-apply");
-    if cx.debug_bounds("data-back").is_some() {
-        click(cx, "data-back");
-    }
     click(cx, "data-add-output");
     click(cx, "data-port-apply");
     studio.read_with(cx, |s, _| {
@@ -1899,9 +1939,6 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
             assert_eq!(draft.editor().undo_depth(), 1);
         });
         keys(cx, "ctrl-z");
-        if cx.debug_bounds("data-back").is_some() {
-            click(cx, "data-back");
-        }
     }
 }
 
@@ -1950,11 +1987,11 @@ fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAp
     click(cx, "data-find");
     cx.simulate_input("Note");
     settle(cx);
-    click(cx, "data-item-note");
-    assert!(cx.debug_bounds("data-back").is_some());
-    click(cx, "data-delete-port");
+    look_at(cx, "data-item-note");
+    let delete = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().delete_port.clone());
+    cx.update(|w, c| w.focus(&delete, c));
+    keys(cx, "enter");
     click(cx, "prompt-answer-1");
-    assert!(cx.debug_bounds("data-back").is_none());
     assert!(cx.debug_bounds("data-find").is_some());
     assert!(cx.debug_bounds("data-item-footer").is_none());
     assert_eq!(chosen(&studio, cx), None);

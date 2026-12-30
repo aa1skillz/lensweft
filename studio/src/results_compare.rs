@@ -9,9 +9,12 @@ use lensweft_editor::{
 };
 use lensweft_runtime::{
     csv::DataTable,
-    runtime_v1::{CompareSummary, RunReport, Terminal, Value},
+    runtime_v1::{CompareSummary, ComparedRows, RunReport, Terminal, Value},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RowState {
@@ -25,6 +28,14 @@ pub(super) enum RowState {
 pub(super) struct CompareRow {
     pub state: RowState,
     pub changed: u16,
+}
+
+/// A row of the first table, the one of the second that belongs to it, or one
+/// of them alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Strand {
+    pub rows: [Option<usize>; 2],
+    pub state: RowState,
 }
 
 pub(super) struct ComparePair {
@@ -49,6 +60,68 @@ pub(super) struct ResultsCompare {
     pub only_second: usize,
     pub equal_rows_omitted: bool,
     rows: Vec<CompareRow>,
+    /// Every row of both tables, in the order of the engine.
+    pub strands: Strands,
+}
+
+/// Every row of both tables in the order of the engine, or only the rows of the
+/// result when the run has no pairs: too many of them, or an earlier run.
+#[derive(Clone)]
+pub(super) enum Strands {
+    Pairs(Arc<[ComparedRows]>),
+    Rows(Arc<[RowState]>),
+}
+
+impl Strands {
+    /// The places have to go with the result row by row. Without that nothing
+    /// is known of the rows that the step left out.
+    fn new(summary: &CompareSummary, rows: &[CompareRow], omitted: bool) -> Self {
+        let known = summary.pairs.as_ref().filter(|pairs| {
+            let shown = { pairs.iter().map(|pair| state(*pair)) }
+                .filter(|state| !(omitted && *state == RowState::Same));
+            shown.eq(rows.iter().map(|row| row.state))
+        });
+        match known {
+            Some(pairs) => Self::Pairs(Arc::clone(pairs)),
+            None => Self::Rows(rows.iter().map(|row| row.state).collect()),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Pairs(pairs) => pairs.len(),
+            Self::Rows(rows) => rows.len(),
+        }
+    }
+
+    pub fn get(&self, at: usize) -> Option<Strand> {
+        match self {
+            Self::Pairs(pairs) => pairs.get(at).map(|pair| Strand {
+                rows: [pair.left(), pair.right()],
+                state: state(*pair),
+            }),
+            Self::Rows(rows) => rows.get(at).map(|state| Strand {
+                rows: [
+                    (*state != RowState::OnlySecond).then_some(at),
+                    (*state != RowState::OnlyFirst).then_some(at),
+                ],
+                state: *state,
+            }),
+        }
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = Strand> + ExactSizeIterator + '_ {
+        (0..self.len()).map(|at| self.get(at).expect("within its length"))
+    }
+}
+
+fn state(pair: ComparedRows) -> RowState {
+    match (pair.left(), pair.right()) {
+        (Some(_), Some(_)) if pair.differs() => RowState::Different,
+        (Some(_), Some(_)) => RowState::Same,
+        (Some(_), None) => RowState::OnlyFirst,
+        (None, _) => RowState::OnlySecond,
+    }
 }
 
 impl ResultsCompare {
@@ -134,7 +207,9 @@ impl ResultsCompare {
         {
             return None;
         }
+        let strands = Strands::new(summary, &rows, equal_rows_omitted);
         Some(Self {
+            strands,
             step: writer.clone(),
             tables,
             keys: (0..n).collect(),

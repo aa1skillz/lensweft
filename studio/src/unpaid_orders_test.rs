@@ -126,7 +126,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
 
     // The answer is open and is saved whole.
     assert!(says(cx, "Lê, Hoàng") && !says(cx, "Phạm Dung"));
-    click(cx, "run-export-save");
+    crate::studio::results::tests::choose_entry(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());
     let saved = directory.path().join("chưa thanh toán.csv");
     cx.simulate_new_path_selection(|_| Some(saved.clone()));
@@ -144,7 +144,6 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     );
 
     // Back at the flowchart, a step shows the rows it gave in this run.
-    click(cx, "right-properties-tab");
     keys(cx, "ctrl-f");
     cx.simulate_input("#1");
     keys(cx, "enter");

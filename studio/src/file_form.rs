@@ -534,10 +534,6 @@ pub(super) fn step_field_name(draft: &Draft, index: usize, locale: Locale) -> Op
     Some(field_anatomy::caption(field, label(field, locale), locale))
 }
 
-pub(super) fn step_position(draft: &Draft, step: &Id) -> Option<usize> {
-    prior_text_picker::position(draft, step)
-}
-
 pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
     saved_all::editable(draft)
 }
@@ -11063,8 +11059,6 @@ impl Studio {
             None => {
                 let tone = theme.tone(super::node_family(node));
                 let title = draft.localized_title(node, locale).to_owned();
-                let step = step_position(draft, node.id());
-                let step = step.map(|row| locale.format(Pattern::StepPosition { row }));
                 div()
                     .id("properties-step-header")
                     .role(Role::Heading)
@@ -11086,30 +11080,20 @@ impl Studio {
                             .child(super::node_icon(node).glyph(tone.ink)),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .line_clamp(2)
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .children(step.map(|step| {
-                                div()
-                                    .text_size(px(metrics::CAPTION))
-                                    .line_height(px(metrics::CAPTION_LINE))
-                                    .text_color(rgb(theme.muted))
-                                    .child(step)
-                            })),
+                        div().min_w_0().flex_1().child(
+                            div()
+                                .line_clamp(2)
+                                .line_height(px(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        ),
                     )
                     .into_any_element()
             }
         };
         div()
             .flex()
-            .items_center()
+            .items_start()
             .gap_1()
             .min_w_0()
             .child(div().flex_1().min_w_0().child(header))

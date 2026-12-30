@@ -4,6 +4,7 @@
 //! rows on screen.
 use super::{
     results_compare::{CompareRow, ResultsCompare, RowState},
+    results_weave::{self, Weave},
     *,
 };
 use crate::ui::{
@@ -11,7 +12,7 @@ use crate::ui::{
     parts::{Button, Density, Parts},
     rows::number_columns,
 };
-use gpui::{ElementId, HighlightStyle, Hsla, StyledText, UnderlineStyle};
+use gpui::{Animation, AnimationExt as _, ElementId, HighlightStyle, Hsla, StyledText};
 use gpui_component::{
     ActiveTheme, Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
@@ -21,28 +22,39 @@ use lensweft_runtime::{
     csv::DataTable,
     runtime_v1::{RunReport, Value},
 };
-use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Two lines of text, and as much for the head: the name over what it holds.
-const PAIR: f32 = 46.;
+/// Two lines of text.
+const PAIR: f32 = 44.;
+const HEAD: f32 = 34.;
+/// The sign of a row, and the names of the two lines in the head over it.
+const SIGN: f32 = 20.;
 const NARROWEST: f32 = 80.;
 const WIDEST: f32 = 260.;
+/// The names of the two tables, on the edges of the band.
+const NAMES: f32 = 72.;
+/// How long the cloth is made in front of the user after a run.
+const MADE: std::time::Duration = std::time::Duration::from_millis(420);
 /// The rows that say how wide a column has to be.
 const MEASURED: usize = 40;
 /// More of one cell is not looked at.
 const LOOKED_AT: usize = 4_000;
 const LETTER: f32 = 7.5;
 /// The words that there is no difference.
-const NONE: f32 = 72.;
+const NONE: f32 = 26.;
 /// What stays in front of a difference that is far inside a long text.
 const BEFORE: usize = 8;
 
-const EMPTY: Msg = Msg::Source("empty", "trống");
-
-fn count_words(locale: Locale, count: usize, words: Msg) -> String {
-    format!("{} {}", locale.quantity(count), locale.label(words))
+/// The band, the table and the room around them.
+pub(super) fn height_of(rows: usize) -> f32 {
+    match rows {
+        0 => results_weave::HEIGHT + 6. + NONE + 14.,
+        rows => results_weave::HEIGHT + 6. + HEAD + rows as f32 * PAIR + 14.,
+    }
 }
+
+const EMPTY: Msg = Msg::Source("empty", "trống");
 
 const ONLY_IN: Msg = Msg::Source("Only in", "Chỉ có ở");
 
@@ -106,17 +118,36 @@ struct Pair {
     /// It is read from its end.
     number: bool,
     /// Its thousands are set apart, for the eye only.
-    grouped: bool,
+    apart: Apart,
 }
 
-/// Which numbers stand beside the two views.
-#[derive(Clone, Copy, PartialEq)]
-enum Counts {
-    Every,
-    /// Only the rows that are left out.
-    Short,
-    /// The line with the answer of the run has them.
-    Said,
+/// How the thousands of a column are set apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Apart {
+    No,
+    /// The step reads numbers here, so they are written like all numbers.
+    Written,
+    /// They only look like numbers. A gap adds no sign that the file has not.
+    Gap,
+}
+
+/// Long whole numbers, with a thin space at each thousand. A code such as 0001
+/// and a year stay as they are.
+fn gaps(text: String) -> String {
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    let plain = digits.bytes().all(|digit| digit.is_ascii_digit());
+    if digits.len() < 5 || digits.starts_with('0') || !plain {
+        return text;
+    }
+    let start = text.len() - digits.len();
+    let mut out = text[..start].to_owned();
+    for (at, digit) in digits.char_indices() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push('\u{2009}');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// What the engine said about the rows, without a copy of any cell.
@@ -163,11 +194,17 @@ impl Facts {
                 name: clean(&pair.name).into(),
                 differ: compare.differing_rows(at).unwrap_or_default(),
                 number: typed || columns.iter().all(|at| looks[*at]),
-                grouped: typed
-                    && !cells().any(|row| {
+                apart: match typed {
+                    true if !cells().any(|row| {
                         let cells = columns.iter().filter_map(|at| row.get(*at));
                         cells.into_iter().any(|cell| cell.contains(sign))
-                    }),
+                    }) =>
+                    {
+                        Apart::Written
+                    }
+                    false if columns.iter().all(|at| looks[*at]) => Apart::Gap,
+                    _ => Apart::No,
+                },
             }
         });
         // A wide table begins with what one looks for. The columns that agree
@@ -236,6 +273,7 @@ struct Grid {
     only: Option<(RowState, Vec<usize>)>,
     widths: Vec<f32>,
     locale: Locale,
+    dark: Rc<Cell<bool>>,
 }
 
 /// What a column of the view shows.
@@ -247,6 +285,14 @@ enum Shows {
 }
 
 impl Grid {
+    fn theme(&self) -> Theme {
+        if self.dark.get() {
+            Theme::DARK
+        } else {
+            Theme::LIGHT
+        }
+    }
+
     fn table(&self) -> Option<&DataTable> {
         match self.report.outputs.get(self.output) {
             Some((_, Value::Table(table))) => Some(table),
@@ -276,11 +322,12 @@ impl Grid {
         }
     }
 
-    fn value(&self, place: usize, column: usize, grouped: bool) -> String {
+    fn value(&self, place: usize, column: usize, apart: Apart) -> String {
         let text = clean(self.cell(place, column));
-        match grouped {
-            true => self.locale.grouped(&text),
-            false => text,
+        match apart {
+            Apart::Written => self.locale.grouped(&text),
+            Apart::Gap => gaps(text),
+            Apart::No => text,
         }
     }
 
@@ -291,9 +338,9 @@ impl Grid {
         else {
             return Drawn::One(String::new());
         };
-        let grouped = pair.grouped && room.is_some();
-        let first = || self.value(place, pair.first, grouped);
-        let second = || self.value(place, pair.second, grouped);
+        let apart = room.map_or(Apart::No, |_| pair.apart);
+        let first = || self.value(place, pair.first, apart);
+        let second = || self.value(place, pair.second, apart);
         match fact.state {
             RowState::OnlyFirst => return Drawn::One(first()),
             RowState::OnlySecond => return Drawn::One(second()),
@@ -362,28 +409,16 @@ impl Grid {
         }
     }
 
-    /// Two lines of a head: the name, and what is under it.
-    fn head(&self, column: usize) -> (SharedString, String) {
-        let say = |en, vi| self.locale.label(Msg::Source(en, vi)).to_owned();
+    /// A head: the name, and how many rows differ there.
+    fn head(&self, column: usize) -> (SharedString, Option<usize>) {
         match self.shows(column) {
-            Shows::Key(at) => (self.facts.keys[at].1.clone(), say("matched by", "để ghép")),
-            Shows::Table => (say("Table", "Bảng").into(), String::new()),
+            Shows::Key(at) => (self.facts.keys[at].1.clone(), None),
+            Shows::Table => {
+                let name = self.locale.label(Msg::Source("Table", "Bảng"));
+                (name.into(), None)
+            }
             Shows::Pair(at) => match self.facts.pairs.get(at) {
-                // Nothing was compared, so nothing can be the same either.
-                Some(pair) if self.facts.counts[0] + self.facts.counts[3] == 0 => {
-                    (pair.name.clone(), String::new())
-                }
-                Some(pair) if pair.differ == 0 => {
-                    (pair.name.clone(), say("none different", "không khác"))
-                }
-                Some(pair) => (
-                    pair.name.clone(),
-                    count_words(
-                        self.locale,
-                        pair.differ,
-                        Msg::Source("different", "chỗ khác"),
-                    ),
-                ),
+                Some(pair) => (pair.name.clone(), Some(pair.differ).filter(|n| *n > 0)),
                 None => Default::default(),
             },
         }
@@ -402,8 +437,10 @@ impl Grid {
         let columns = 0..self.facts.keys.len() + 1 + self.facts.pairs.len();
         columns
             .map(|column| {
-                let (name, under) = self.head(column);
-                let head = letters(&name).max(letters(&under) * 0.92);
+                let (name, differ) = self.head(column);
+                let count = differ.map_or(0., |n| 6. + letters(&self.locale.quantity(n)));
+                let key = matches!(self.shows(column), Shows::Key(_));
+                let head = letters(&name) + count + if key { 18. } else { 0. };
                 let most = |columns: &[usize]| {
                     let cells = (0..rows).flat_map(|row| columns.iter().map(move |at| (row, *at)));
                     let cells = cells.map(|(row, at)| letters(self.cell(row, at)));
@@ -412,18 +449,9 @@ impl Grid {
                 let (width, least) = match self.shows(column) {
                     Shows::Key(at) => (most(&[self.facts.keys[at].0]), 64.),
                     Shows::Table => {
-                        let tables = self.facts.tables.iter().map(|name| letters(name));
-                        // "Only in" stands on a line of its own over the name.
-                        let kinds = self.facts.kinds();
-                        let alone = kinds
-                            .filter(|(state, _)| *state != RowState::Different)
-                            .map(|(state, _)| match state {
-                                RowState::Same => {
-                                    letters(&self.facts.state_words(state, self.locale))
-                                }
-                                _ => letters(self.locale.label(ONLY_IN)),
-                            });
-                        return (tables.chain(alone).fold(head, f32::max) + 24.).clamp(64., 200.);
+                        // Only the head has the names: a row has its sign.
+                        let tables = self.facts.tables.iter().map(|name| letters(name) * 0.9);
+                        return (tables.fold(SIGN, f32::max) + 18.).clamp(44., 120.);
                     }
                     Shows::Pair(at) => {
                         let pair = &self.facts.pairs[at];
@@ -436,7 +464,7 @@ impl Grid {
     }
 }
 
-/// The letters that make the difference stand on a ground and on a line, so
+/// The letters that make the difference stand on a ground and are heavier, so
 /// they are seen without colour too.
 fn marked(line: Line, warning: Hsla) -> StyledText {
     // Dark on light it needs a ground of its own: a thin brown looks like dirt.
@@ -449,11 +477,6 @@ fn marked(line: Line, warning: Hsla) -> StyledText {
     let style = HighlightStyle {
         background_color: Some(ground),
         font_weight: Some(FontWeight::SEMIBOLD),
-        underline: Some(UnderlineStyle {
-            thickness: px(1.5),
-            color: Some(warning),
-            wavy: false,
-        }),
         ..HighlightStyle::default()
     };
     let mark = line.mark.filter(|mark| !mark.is_empty());
@@ -500,23 +523,62 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let (name, under) = self.head(column);
-        div()
+        let (name, differ) = self.head(column);
+        let quiet = cx.theme().muted_foreground;
+        let head = div()
             .debug_selector(move || format!("difference-head-{column}"))
             .w_full()
             .min_w_0()
-            .when(self.is_number(column), Styled::text_right)
-            .child(div().truncate().child(name))
-            .when(!under.is_empty(), |head| {
-                head.child(
+            .flex()
+            .items_center()
+            .gap(px(6.));
+        let named = |name: SharedString| div().min_w_0().truncate().child(name);
+        match self.shows(column) {
+            // The upper line of a row is of the first table.
+            Shows::Table => {
+                let inks = self.theme().yarn().tables;
+                let names = self.facts.tables.iter().zip(inks);
+                head.flex_col()
+                    .items_start()
+                    .gap_0()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .children(names.map(|(name, ink)| {
+                        named(name.clone())
+                            .max_w_full()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(ink))
+                            .text_ellipsis_middle()
+                    }))
+            }
+            Shows::Key(_) => {
+                let tip = self.locale.label(Msg::Source(
+                    "The rows are matched by this column",
+                    "Các hàng được ghép theo cột này",
+                ));
+                head.child(named(name)).child(
                     div()
-                        .truncate()
+                        .id(("difference-key", column))
+                        .flex_none()
+                        .tooltip(rail::status_tip(self.theme(), tip))
+                        .child(Icon::Key.glyph(self.theme().muted).size(px(12.))),
+                )
+            }
+            Shows::Pair(_) => head
+                .when(self.is_number(column), Styled::justify_end)
+                .when(differ.is_none(), |head| {
+                    head.font_weight(FontWeight::NORMAL).text_color(quiet)
+                })
+                .child(named(name))
+                .children(differ.map(|count| {
+                    div()
+                        .flex_none()
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(metrics::CAPTION))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(under),
-                )
-            })
+                        .text_color(quiet)
+                        .child(self.locale.quantity(count))
+                })),
+        }
     }
 
     fn render_tr(
@@ -525,12 +587,10 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        let state = self.facts.rows.get(self.place(row)).map(|fact| fact.state);
-        let alone = matches!(state, Some(RowState::OnlyFirst | RowState::OnlySecond));
         div()
             .id(("difference-row", row))
+            .border_color(cx.theme().table_hover)
             .debug_selector(move || format!("difference-row-{row}"))
-            .when(alone, |row| row.bg(cx.theme().muted))
     }
 
     fn render_td(
@@ -567,36 +627,18 @@ impl TableDelegate for Grid {
                 let text = clean(self.cell(place, self.facts.keys[at].0));
                 cell.child(line().font_weight(FontWeight::MEDIUM).child(text))
             }
-            Shows::Table => {
-                let cell = cell.text_size(px(metrics::CAPTION));
-                let named = |at: usize| {
-                    line()
-                        .text_ellipsis_middle()
-                        .child(self.facts.tables[at].clone())
-                };
-                match state {
-                    Some(RowState::Different) => cell.text_color(quiet).children([0, 1].map(named)),
-                    Some(alone @ (RowState::OnlyFirst | RowState::OnlySecond)) => cell
-                        .child(
-                            line()
-                                .text_color(quiet)
-                                .child(self.locale.label(ONLY_IN).to_owned()),
-                        )
-                        .child(
-                            named(usize::from(alone == RowState::OnlySecond))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        ),
-                    Some(state) => cell.child(
+            Shows::Table => match state {
+                Some(state) => {
+                    let words = self.facts.state_words(state, self.locale);
+                    cell.items_start().child(
                         div()
-                            .w_full()
-                            .min_w_0()
-                            .line_clamp(2)
-                            .line_height(px(metrics::CAPTION_LINE))
-                            .child(self.facts.state_words(state, self.locale)),
-                    ),
-                    None => cell,
+                            .id(("difference-sign", row))
+                            .tooltip(rail::status_tip(self.theme(), &words))
+                            .child(results_weave::sign(state, 28., self.theme())),
+                    )
                 }
-            }
+                None => cell,
+            },
             Shows::Pair(at) => {
                 let room = ((self.widths[column] - 24.) / LETTER) as usize;
                 match self.drawn(place, at, Some(room)) {
@@ -638,6 +680,9 @@ impl TableDelegate for Grid {
 /// The differences of one result, with the kind of row that was chosen.
 pub(super) struct Differences {
     table: Entity<TableState<Grid>>,
+    weave: Rc<Weave>,
+    /// The band takes the keyboard: from one difference to the next.
+    band: FocusHandle,
     /// How wide it was drawn last.
     drawn: Rc<Cell<Pixels>>,
 }
@@ -677,6 +722,7 @@ impl Differences {
             only: None,
             widths: Vec::new(),
             locale,
+            dark: Rc::default(),
         };
         grid.widths = grid.measure();
         let table = cx.new(|cx| {
@@ -688,6 +734,11 @@ impl Differences {
         });
         Some(Self {
             table,
+            weave: Rc::new(Weave::new(
+                compare.strands.clone(),
+                compare.equal_rows_omitted,
+            )),
+            band: cx.focus_handle().tab_stop(true),
             drawn: Rc::default(),
         })
     }
@@ -715,7 +766,7 @@ impl Differences {
         if rows == 0 {
             return NONE;
         }
-        (rows + 1) as f32 * PAIR
+        rows as f32 * PAIR + HEAD
     }
 
     /// Which two tables, and what makes two rows a pair.
@@ -762,8 +813,309 @@ impl Differences {
         .size_full()
     }
 
+    /// The rows that are on the screen of all that are shown.
+    fn window(table: &TableState<Grid>, cx: &App) -> Option<Range<usize>> {
+        let all = table.delegate().rows_count(cx);
+        let rows = table.visible_range().rows().clone();
+        if rows.is_empty() || rows.end >= all && rows.start == 0 {
+            return None;
+        }
+        let place = |row: usize| table.delegate().place(row.min(all - 1));
+        // The last one is seldom whole.
+        let last = rows.end.saturating_sub(1).max(rows.start + 1);
+        Some(place(rows.start)..place(last - 1) + 1)
+    }
+
+    /// Goes to the row of a thread. A row that the step left out is not in the
+    /// table, so the next one that is there is shown.
+    fn go(&self, at: usize, cx: &mut App) {
+        let weave = &self.weave;
+        // A row that the result leaves out leads to the next one that it has.
+        let next = { weave.place_of(at) }.or_else(|| weave.place_after(at));
+        let Some(place) = next else {
+            return;
+        };
+        self.table.update(cx, |table, cx| {
+            let row = match &table.delegate().only {
+                Some((_, places)) => places
+                    .partition_point(|at| *at < place)
+                    .min(places.len().saturating_sub(1)),
+                None => place,
+            };
+            table.set_selected_row(row, cx);
+            table.scroll_to_row(row, cx);
+        });
+    }
+
+    /// What one thread stands for: which one of its kind, its key, and how much
+    /// of the row differs.
+    fn thread_words(&self, at: usize, cx: &App) -> Option<String> {
+        let strand = self.weave.strand(at)?;
+        let grid = self.table.read(cx).delegate();
+        let (facts, locale) = (&grid.facts, grid.locale);
+        let state = facts.state_words(strand.state, locale);
+        let Some(place) = self.weave.place_of(at) else {
+            return Some(state);
+        };
+        let keys = { facts.keys.iter() }.map(|(column, name)| {
+            let cell = clean(grid.cell(place, *column));
+            match cell.trim().is_empty() {
+                true => format!("{name} {}", locale.label(EMPTY)),
+                false => format!("{name} {cell}"),
+            }
+        });
+        let keys = keys.collect::<Vec<_>>().join(", ");
+        let rows = facts.rows.get(..=place)?;
+        let nth = rows.iter().filter(|row| row.state == strand.state).count();
+        let all = facts.counts[STATES.iter().position(|state| *state == strand.state)?];
+        let [nth, all] = [nth, all].map(|n| locale.quantity(n));
+        let columns = rows.last()?.changed.count_ones() as usize;
+        Some(match (strand.state, locale) {
+            (RowState::Different, Locale::En) => {
+                let columns = match columns {
+                    1 => "1 column".to_owned(),
+                    many => format!("{many} columns"),
+                };
+                format!("Difference {nth} of {all}, {keys}, {columns}")
+            }
+            (RowState::Different, Locale::Vi) => {
+                format!("Chỗ khác {nth} trên {all}, {keys}, {columns} cột")
+            }
+            (_, Locale::En) => format!("{state}, {nth} of {all}, {keys}"),
+            (_, Locale::Vi) => format!("{state}, {nth} trên {all}, {keys}"),
+        })
+    }
+
+    /// The answer as a picture, over the table.
+    pub(super) fn band(
+        &self,
+        // The run ended just now: the cloth is made in front of the user.
+        fresh: bool,
+        theme: Theme,
+        cx: &Context<Studio>,
+    ) -> Option<Stateful<Div>> {
+        let table = self.table.read(cx);
+        let grid = table.delegate();
+        let locale = grid.locale;
+        let facts = &grid.facts;
+        // Without one difference the cloth is whole.
+        let whole = facts.rows.is_empty() && facts.counts[3] > 0 && self.weave.is_known();
+        if facts.rows.is_empty() && !whole || facts.unmatched() {
+            return None;
+        }
+        let only = grid.only.as_ref().map(|(state, _)| *state);
+        let chosen = table
+            .selected_cell()
+            .map(|(row, _)| row)
+            .or_else(|| table.selected_row())
+            .and_then(|row| self.weave.of_place(grid.place(row)));
+        let yarn = theme.yarn();
+        let weave = Rc::clone(&self.weave);
+        let entity = self.table.clone();
+        let wide: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        let measured = Rc::clone(&wide);
+        let ground = theme.workspace;
+        let veil = theme.hover;
+        let cloth = move |part: f32| {
+            let (weave, entity, measured) =
+                (Rc::clone(&weave), entity.clone(), Rc::clone(&measured));
+            gpui::canvas(
+                move |bounds, _, cx| {
+                    measured.set(bounds);
+                    Self::window(entity.read(cx), cx)
+                },
+                move |bounds, rows, window, _| {
+                    let shown = results_weave::Shown {
+                        window: rows,
+                        only,
+                        chosen,
+                        yarn,
+                        ground,
+                        veil,
+                        part,
+                        whole,
+                    };
+                    weave.paint(bounds, &shown, window);
+                },
+            )
+            .size_full()
+        };
+        let cloth = if fresh {
+            let made = Animation::new(MADE).with_easing(gpui::ease_in_out);
+            div()
+                .size_full()
+                .with_animation("cloth-made", made, move |el, part| el.child(cloth(part)))
+                .into_any_element()
+        } else {
+            cloth(1.).into_any_element()
+        };
+        let place = {
+            let (weave, wide) = (Rc::clone(&self.weave), Rc::clone(&wide));
+            move |x: Pixels| {
+                let bounds = wide.get();
+                weave.at(f32::from(x - bounds.left()), f32::from(bounds.size.width))
+            }
+        };
+        let hovered = self.weave.hovered.get().filter(|_| !whole);
+        // After a key the words are there without the pointer too.
+        let told = chosen.filter(|_| self.weave.told.get());
+        let words = hovered.or(told).and_then(|at| self.thread_words(at, cx));
+        let name = |side: usize| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .map(|name| {
+                    if side == 0 {
+                        name.top_0()
+                    } else {
+                        name.bottom_0()
+                    }
+                })
+                .h(px(2. * results_weave::EDGE))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(metrics::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(yarn.tables[side]))
+                .child(
+                    div()
+                        .flex_initial()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .child(facts.tables[side].clone()),
+                )
+                // The name stands in the thread of its table.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(6.))
+                        .h(px(2.))
+                        .bg(rgb(yarn.tables[side])),
+                )
+        };
+        let spoken = {
+            // The equal pairs are on the band also when the table leaves them out.
+            let counts = STATES.into_iter().zip(facts.counts);
+            let counts = counts
+                .filter(|(_, count)| *count > 0)
+                .map(|(state, count)| {
+                    let words = facts.state_words(state, locale);
+                    format!("{words}: {}", locale.quantity(count))
+                });
+            let counts = counts.collect::<Vec<_>>().join(", ");
+            let [first, second] = &facts.tables;
+            let many = self
+                .weave
+                .grouped(f32::from(wide.get().size.width).max(600.));
+            let grouped = (many > 1).then(|| match locale {
+                Locale::En => format!(" Each mark stands for up to {many} rows."),
+                Locale::Vi => format!(" Mỗi vạch thay cho tới {many} hàng."),
+            });
+            let words = match locale {
+                Locale::En => format!("The rows of {first} and {second} in their order. {counts}."),
+                Locale::Vi => format!("Các hàng của {first} và {second} theo thứ tự. {counts}."),
+            };
+            format!("{words}{}", grouped.unwrap_or_default())
+        };
+        let (move_at, press_at) = (place.clone(), place);
+        let moved = Rc::clone(&self.weave);
+        let left = Rc::clone(&self.weave);
+        let band = div()
+            .id("difference-band")
+            .debug_selector(|| "difference-band".into())
+            .role(Role::Slider)
+            .aria_label(spoken)
+            .when_some(
+                chosen.and_then(|at| self.thread_words(at, cx)),
+                |band, words| band.aria_value(words),
+            )
+            .track_focus(&self.band)
+            .focus_visible(move |band| theme.focus_ring(band))
+            .rounded(px(metrics::CHIP_RADIUS))
+            .relative()
+            .flex()
+            .flex_none()
+            .w_full()
+            .h(px(results_weave::HEIGHT))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(NAMES))
+                    .h_full()
+                    .children([0, 1].map(name)),
+            )
+            .child(
+                div()
+                    .id("difference-cloth")
+                    .debug_selector(|| "difference-cloth".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .cursor_pointer()
+                    .child(cloth)
+                    .on_mouse_move(cx.listener(move |_, e: &gpui::MouseMoveEvent, _, cx| {
+                        let at = move_at(e.position.x);
+                        moved.told.set(false);
+                        if moved.hovered.replace(at) != at {
+                            cx.notify();
+                        }
+                    }))
+                    .on_hover(cx.listener(move |_, inside: &bool, _, cx| {
+                        if !*inside && left.hovered.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
+                        let at = press_at(e.position().x);
+                        if let Some(shown) = s.results.as_ref().and_then(|r| r.differences())
+                            && let Some(at) = at
+                        {
+                            shown.go(at, cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
+                let back = match e.keystroke.key.as_str() {
+                    "left" | "up" => true,
+                    "right" | "down" => false,
+                    _ => return,
+                };
+                let Some(shown) = s.results.as_ref().and_then(|r| r.differences()) else {
+                    return;
+                };
+                if let Some(next) = shown.weave.beside(chosen, back, only) {
+                    shown.weave.hovered.set(None);
+                    shown.weave.told.set(true);
+                    shown.go(next, cx);
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .when_some(words, |band, words| {
+                band.child(
+                    div()
+                        .debug_selector(|| "difference-thread-words".into())
+                        .absolute()
+                        .right_0()
+                        .top(px(-20.))
+                        .h(px(18.))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(words),
+                )
+            });
+        Some(band)
+    }
+
     pub(super) fn view(&self, name: &str, theme: Theme, cx: &App) -> AnyElement {
         let grid = self.table.read(cx).delegate();
+        grid.dark.set(theme.ink == Theme::DARK.ink);
         if grid.facts.rows.is_empty() {
             let locale = grid.locale;
             let same = grid.facts.counts[3];
@@ -781,31 +1133,26 @@ impl Differences {
                 _ => {
                     let same = locale.quantity(same);
                     match locale {
-                        Locale::En => format!("Pairs of rows compared: {same}, all the same."),
+                        Locale::En => format!("{same} pairs of rows compared, all the same."),
                         Locale::Vi => format!("Đã so sánh {same} cặp hàng, tất cả giống nhau."),
                     }
                 }
             };
+            // The head and the whole cloth say it already.
             return div()
                 .id("differences-none")
                 .debug_selector(|| "differences-none".into())
                 .role(Role::Status)
                 .aria_label(format!("{words}. {more}"))
-                .p_4()
-                .flex()
-                .gap_2()
-                .child(Icon::Check.glyph(theme.success).flex_none().mt(px(2.)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(words))
-                        .child(div().text_color(rgb(theme.muted)).child(more)),
-                )
+                .pt(px(4.))
+                .text_color(rgb(theme.muted))
+                .child(more)
                 .into_any_element();
         }
         let table = KitTable::new(&self.table)
             .with_size(px(PAIR))
-            .header_row_height(px(PAIR))
+            .header_row_height(px(HEAD))
+            .fixed_cols_border(false)
             .bordered(false)
             .accessibility_label(name.to_owned());
         let view = div()
@@ -823,6 +1170,18 @@ impl Differences {
 }
 
 impl Studio {
+    pub(super) fn differences_notice(
+        &self,
+        differences: &Differences,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let facts = &differences.table.read(cx).delegate().facts;
+        facts
+            .unmatched()
+            .then(|| self.unmatched_notice(facts, theme, cx))
+    }
+
     /// First of all that the comparison found no pair, and what to look at.
     fn unmatched_notice(&self, facts: &Facts, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
@@ -887,181 +1246,145 @@ impl Studio {
             .children(change)
     }
 
-    /// Which rows, and in which view. Only a kind that the table holds is a
-    /// button. What it does not hold is a number.
-    pub(super) fn differences_bar(
+    /// The answer of the comparison in its parts. A part that the table holds
+    /// shows only its rows when it is pressed.
+    pub(super) fn differences_answer(
         &self,
-        differences: Option<&Differences>,
+        differences: &Differences,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Div {
-        let (notice, views, choices) =
-            self.differences_parts(differences, Counts::Every, theme, cx);
-        // The numbers stand beside the view, the choices have a line of their own.
-        div()
-            .debug_selector(|| "differences-bar".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .children(notice)
-            .child(views)
-            .children(choices)
-    }
-
-    /// The same beside the buttons for the table. The answer of the run stands
-    /// above it, so only what that leaves out is said here.
-    pub(super) fn differences_line(
-        &self,
-        differences: Option<&Differences>,
-        said: bool,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> (Option<Stateful<Div>>, Div) {
-        let counts = if said { Counts::Said } else { Counts::Short };
-        let (notice, views, choices) = self.differences_parts(differences, counts, theme, cx);
-        let bar = div()
-            .debug_selector(|| "differences-bar".into())
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .child(views)
-            .children(choices);
-        (notice, bar)
-    }
-
-    fn differences_parts(
-        &self,
-        differences: Option<&Differences>,
-        counts: Counts,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> (Option<Stateful<Div>>, Div, Option<Div>) {
+    ) -> Option<Stateful<Div>> {
         let locale = self.locale;
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let parts = Parts::new(theme, Density::Compact);
-        let plain = self.plain_comparison;
-        let views = [
-            (
-                "result-view-differences",
-                say("Differences", "Chỗ khác nhau"),
-                false,
-            ),
-            ("result-view-table", say("Table", "Bảng"), true),
-        ];
-        let views = views.map(|(id, words, to)| {
-            let button = parts
-                .segment(id, words, plain == to)
-                .debug_selector(move || id.into())
-                .flex_none();
-            in_memory_run::pressed(button, cx, move |s, _, c| {
-                s.plain_comparison = to;
-                c.notify();
-            })
-        });
-        let line = || div().flex().flex_wrap().items_center().min_w_0();
-        let views = parts
-            .segments("result-view", say("View", "Cách xem"))
-            .flex_none()
-            .children(views);
-        let Some(differences) = differences.filter(|_| !plain) else {
-            return (None, line().child(views), None);
-        };
         let grid = differences.table.read(cx).delegate();
         let facts = &grid.facts;
+        if facts.rows.is_empty() || facts.unmatched() {
+            return None;
+        }
         let chosen = grid.only.as_ref().map(|(state, _)| *state);
-        let words = |state: RowState, count: usize| match state {
-            RowState::Different => {
-                count_words(locale, count, Msg::Source("different", "khác nhau"))
-            }
-            RowState::Same => count_words(locale, count, Msg::Source("same", "giống nhau")),
-            alone => {
-                let words = facts.state_words(alone, locale);
-                let mut letters = words.chars();
-                let first = letters.next().into_iter().flat_map(char::to_lowercase);
-                let words: String = first.chain(letters).collect();
-                format!("{} {words}", locale.quantity(count))
-            }
-        };
-        let kinds: HashSet<_> = facts.kinds().map(|(state, _)| state as usize).collect();
-        let choice = |id: ElementId, words: String, only: Option<RowState>| {
-            let on = chosen == only;
-            let button = parts
-                .action(id, Button::Quiet, words.clone())
-                .aria_toggled(if on {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .px(px(10.))
-                .when(on, |button| {
-                    button
-                        .bg(rgb(theme.selection))
-                        .border_color(rgb(theme.accent))
-                })
-                .child(div().max_w(px(220.)).truncate().child(words));
+        let kinds: Vec<_> = facts.kinds().map(|(state, _)| state).collect();
+        let several = kinds.len() > 1;
+        let parts = Parts::new(theme, Density::Compact);
+        let choose = |id: ElementId, words: String, only: Option<RowState>| {
+            let button = parts.action(id, Button::Quiet, words).px(px(6.));
             in_memory_run::pressed(button, cx, move |s, _, c| {
                 if let Some(shown) = s.results.as_ref().and_then(|r| r.differences()) {
-                    shown.choose(only, c);
+                    // The same part once more gives all rows back.
+                    shown.choose(only.filter(|_| only != chosen), c);
                     c.notify();
                 }
             })
         };
-        let several = kinds.len() > 1;
-        let all = several.then(|| {
-            let all = say("All", "Tất cả");
-            let words = format!("{all} {}", locale.quantity(facts.rows.len()));
-            choice("difference-all".into(), words, None).debug_selector(|| "difference-all".into())
-        });
-        let mut quiet = Vec::new();
-        let mut buttons = Vec::new();
-        for (at, (state, count)) in STATES.into_iter().zip(facts.counts).enumerate() {
-            if several && kinds.contains(&(state as usize)) {
-                buttons.push(
-                    choice(
-                        ("difference-kind", at).into(),
-                        words(state, count),
-                        Some(state),
-                    )
-                    .debug_selector(move || format!("difference-kind-{at}")),
-                );
-            } else if state == RowState::Same && facts.left_out {
-                if count > 0 {
-                    let left_out = say("left out", "không liệt kê");
-                    quiet.push(format!("{}, {left_out}", words(state, count)));
+        let all = STATES.into_iter().zip(facts.counts).enumerate();
+        let shown = all.filter(|(_, (_, count))| *count > 0);
+        let answers = shown.map(|(at, (state, count))| {
+            let number = locale.quantity(count);
+            let words = match state {
+                RowState::Different => locale.label(Msg::Source("different", "khác nhau")).into(),
+                RowState::Same => locale.label(Msg::Source("same", "giống nhau")).into(),
+                alone => {
+                    let words = facts.state_words(alone, locale);
+                    let mut letters = words.chars();
+                    let first = letters.next().into_iter().flat_map(char::to_lowercase);
+                    first.chain(letters).collect::<String>()
                 }
-            } else if counts == Counts::Every {
-                quiet.push(words(state, count));
+            };
+            let quiet = state == RowState::Same || chosen.is_some_and(|only| only != state);
+            let face = |part: Stateful<Div>| {
+                part.gap(px(5.))
+                    .flex_shrink(1.)
+                    .child(results_weave::sign(state, 16., theme))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(quiet, |words| words.text_color(rgb(theme.muted)))
+                            .when(!quiet, |words| words.font_weight(FontWeight::SEMIBOLD))
+                            .child(format!("{number} {words}")),
+                    )
+            };
+            let selector = format!("difference-kind-{at}");
+            if several && kinds.contains(&state) {
+                let id = ("difference-kind", at).into();
+                let part = choose(id, format!("{number} {words}"), Some(state))
+                    .aria_toggled(toggled(chosen == Some(state)))
+                    .debug_selector(move || selector.clone());
+                return face(part);
             }
-        }
-        // Without a row the words in the table's place say it all, and without
-        // a pair the words on top.
-        let unmatched = facts.unmatched();
-        if facts.rows.is_empty() || unmatched || counts == Counts::Said {
-            quiet.clear();
-        }
-        let notice = unmatched.then(|| self.unmatched_notice(facts, theme, cx));
-        let quiet = quiet.join(" · ");
-        let views = line().gap_3().child(views).when(!quiet.is_empty(), |bar| {
-            bar.child(
-                div()
-                    .id("difference-counts")
-                    .debug_selector(|| "difference-counts".into())
-                    .role(Role::Label)
-                    .aria_label(quiet.clone())
-                    .when(counts == Counts::Every, |line| {
-                        line.flex_1().min_w(px(160.))
-                    })
-                    .text_size(px(metrics::CAPTION))
-                    .line_height(px(metrics::CAPTION_LINE))
-                    .text_color(rgb(theme.muted))
-                    .child(quiet),
-            )
+            let part = div()
+                .id(("difference-count", at))
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_center()
+                .min_w_0()
+                .px(px(6.));
+            let left_out = state == RowState::Same && facts.left_out;
+            face(part).when(left_out, |part| {
+                let tip = locale.label(Msg::Source(
+                    "The step leaves them out of the table",
+                    "Bước này không đưa các hàng đó vào bảng",
+                ));
+                part.tooltip(rail::status_tip(theme, tip))
+            })
         });
-        let choices = several.then(|| line().gap_1().children(all).children(buttons));
-        (notice, views, choices)
+        let back = (several && chosen.is_some()).then(|| {
+            let words = format!(
+                "{} {}",
+                locale.label(Msg::Source("All", "Tất cả")),
+                locale.quantity(facts.rows.len())
+            );
+            choose("difference-all".into(), words.clone(), None)
+                .debug_selector(|| "difference-all".into())
+                .flex_none()
+                .child(words)
+        });
+        let answer = div()
+            .id("difference-answer")
+            .debug_selector(|| "difference-answer".into())
+            .role(Role::Group)
+            .aria_label(locale.label(Msg::Source("Which rows", "Hàng nào")))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .children(answers)
+            .children(back);
+        Some(answer)
+    }
+
+    /// The way to the other of the two views, for the full view: it has no menu.
+    pub(super) fn other_view(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let plain = self.plain_comparison;
+        let (id, words) = if plain {
+            (
+                "result-view-differences",
+                Msg::Source("Differences", "Chỗ khác nhau"),
+            )
+        } else {
+            ("result-view-table", Msg::Source("Whole table", "Cả bảng"))
+        };
+        let words = self.locale.label(words);
+        let button = Parts::new(theme, Density::Compact)
+            .action(id, Button::Quiet, words)
+            .debug_selector(move || id.into())
+            .flex_none()
+            .child(words);
+        in_memory_run::pressed(button, cx, move |s, w, c| {
+            s.plain_comparison = !plain;
+            // The button has another name now. The rows have the keyboard.
+            let results = s.results.as_ref();
+            let rows = results.and_then(|results| {
+                let full = results.table_view.as_ref()?;
+                Some(match results.differences().filter(|_| plain) {
+                    Some(shown) if shown.is_empty(c) => full.close.clone(),
+                    Some(shown) => shown.focus_handle(c),
+                    None => full.view.read(c).focus_handle(),
+                })
+            });
+            if let Some(rows) = rows {
+                w.focus(&rows, c);
+            }
+            c.notify();
+        })
     }
 }
 

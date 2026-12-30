@@ -214,7 +214,7 @@ impl Studio {
                 .flex_none()
                 .when_else(
                     cell.is_some(),
-                    |controls| controls.flex_col(),
+                    |controls| controls.when(self.navigation.fit_button.get(), Styled::flex_col),
                     |controls| controls.w(px(CONTROL_WIDTH)),
                 )
                 .when_some(parent, |row, receipt| {

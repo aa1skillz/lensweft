@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use view::say;
 
-const NARROW_PORT_FORM: f32 = 240.;
+const NARROW_PORT_FORM: f32 = 300.;
 
 const OUTPUT_TYPES: &[Scalar] = &[
     Scalar::Text,

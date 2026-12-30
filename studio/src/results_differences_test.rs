@@ -73,3 +73,22 @@ fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
     let say = |state| facts.state_words(state, Locale::Vi);
     assert_eq!(say(RowState::OnlySecond), "Chỉ có ở Two");
 }
+
+#[test]
+fn thousands_stand_apart_only_in_numbers() {
+    for (text, shown) in [
+        ("2634817", "2\u{2009}634\u{2009}817"),
+        ("-25000", "-25\u{2009}000"),
+        ("120000", "120\u{2009}000"),
+        // Short ones, codes, dates and texts stay as the table has them.
+        ("9999", "9999"),
+        ("0012345", "0012345"),
+        ("2026-12-31", "2026-12-31"),
+        ("12345.60", "12345.60"),
+        ("A12345", "A12345"),
+        ("", ""),
+        ("-", "-"),
+    ] {
+        assert_eq!(gaps(text.to_owned()), shown, "{text}");
+    }
+}

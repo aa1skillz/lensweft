@@ -381,11 +381,11 @@ fn compare_tables_reruns_keep_the_results_list_choice(app: &mut TestAppContext) 
 
     run_comparison(&studio, cx);
     assert!(cx.debug_bounds("results-list").is_none());
-    click(cx, "results-toggle-list");
+    crate::studio::results::tests::choose_entry(cx, "results-toggle-list");
     assert!(cx.debug_bounds("results-list").is_some());
     run_comparison(&studio, cx);
     assert!(cx.debug_bounds("results-list").is_some());
-    click(cx, "results-toggle-list");
+    crate::studio::results::tests::choose_entry(cx, "results-toggle-list");
     assert!(cx.debug_bounds("results-list").is_none());
     run_comparison(&studio, cx);
     assert!(cx.debug_bounds("results-list").is_none());
@@ -448,7 +448,7 @@ fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
         "amount_minor: 30000",
         "Only in Unpaid",
         "Only in Ledger",
-        "2 same, left out",
+        "Same: 2",
     ] {
         assert!(says(cx, words), "{words}");
     }
@@ -459,7 +459,8 @@ fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
     assert!(grid.bottom() - last.bottom() < px(20.), "{grid:?} {last:?}");
     // Equal rows are a number: the table does not hold them.
     assert!(cx.debug_bounds("difference-kind-0").is_some());
-    assert!(cx.debug_bounds("difference-kind-3").is_none());
+    click(cx, "difference-kind-3");
+    assert!(cx.debug_bounds("difference-row-2").is_some());
     click(cx, "difference-kind-1");
     assert!(cx.debug_bounds("difference-row-0").is_some());
     assert!(cx.debug_bounds("difference-row-1").is_none());
@@ -467,13 +468,13 @@ fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
     click(cx, "difference-all");
     assert!(cx.debug_bounds("difference-row-2").is_some());
 
-    click(cx, "result-view-table");
+    crate::studio::results::tests::choose_entry(cx, "result-view-table");
     assert!(cx.debug_bounds("difference-row-0").is_none());
     assert!(cx.debug_bounds("result-row-cell-0-1").is_some());
     // Whatever is on screen, the same table is saved and copied.
     assert_eq!(run_comparison(&studio, cx), rows);
     assert!(cx.debug_bounds("result-row-cell-0-1").is_some(), "it is remembered");
-    click(cx, "result-view-differences");
+    crate::studio::results::tests::choose_entry(cx, "result-view-differences");
     assert!(cx.debug_bounds("difference-row-0").is_some());
 }
 
@@ -494,31 +495,23 @@ fn compare_tables_result_leads_the_data_above_its_rows(app: &mut TestAppContext)
         ["Differences", "Unpaid", "Ledger"].map(|name| of(name).id.as_str().to_owned())
     });
     click(cx, "data-tab");
+    let ids = names.clone();
     let rows = names.map(|id| {
         let name: &'static str = Box::leak(format!("data-item-{id}").into_boxed_str());
         cx.debug_bounds(name).unwrap()
     });
     assert!(rows[0].bottom() <= rows[1].top() && rows[1].bottom() <= rows[2].top());
-    let page = cx.debug_bounds("data-page").unwrap();
-    let (list, main) = (
-        cx.debug_bounds("data-list").unwrap(),
-        cx.debug_bounds("data-main").unwrap(),
-    );
-    assert!(list.bottom() <= main.top());
-    assert!(main.size.width > page.size.width - px(4.), "{main:?} in {page:?}");
-    // The name has its buttons beside it, at the end of the line.
-    let title = cx.debug_bounds("data-title").unwrap();
-    let rename = cx.debug_bounds("data-rename").unwrap();
-    assert!(rename.top() < title.bottom() && rename.left() > page.center().x);
-    // Both tables that it compared, and the step.
-    for link in ["data-comes-table", "data-comes-table-1", "data-comes-step"] {
-        let link = cx.debug_bounds(link).unwrap();
-        assert!(link.right() <= page.right());
+    // What there is to know stands below the chosen name, in the same column.
+    let answer: &'static str = Box::leak(format!("data-item-{}", ids[0]).into_boxed_str());
+    click(cx, answer);
+    if cx.debug_bounds("data-detail").is_none() {
+        click(cx, answer);
     }
-    // A low window has room for one of them at a time.
-    resize(cx, (1440., 600.));
-    assert!(cx.debug_bounds("data-list").is_some());
-    assert!(cx.debug_bounds("data-main").is_none());
+    let page = cx.debug_bounds("data-page").unwrap();
+    let detail = cx.debug_bounds("data-detail").unwrap();
+    assert!(cx.debug_bounds(answer).unwrap().bottom() <= detail.top());
+    // The step that gave it is one press away.
+    assert!(cx.debug_bounds("data-from-0").unwrap().right() <= page.right());
 }
 
 /// Eight rows without a partner are no eight differences. The form, the line on
@@ -537,10 +530,7 @@ fn compare_tables_says_first_that_no_row_matched(app: &mut TestAppContext) {
     assert!(says(cx, "No row matched. Check the columns to match by."));
     click(cx, "table-form-apply");
     run_comparison(&studio, cx);
-    assert!(says(
-        cx,
-        "no row matched. 0 same, 0 different, 2 only in Unpaid, 1 only in Ledger"
-    ));
+    assert!(says(cx, "No row matched"));
     assert!(cx.debug_bounds("differences-unmatched").is_some());
     assert!(says(cx, "Check the column to match by: invoice."));
     // Nothing was compared, so no column can be "none different".
@@ -634,7 +624,7 @@ fn compare_tables_full_view_keeps_the_differences_and_the_keyboard(app: &mut Tes
     // The search belongs to the plain table.
     keys(cx, "ctrl-f");
     cx.update(|w, _| assert!(grid.is_focused(w)));
-    click(cx, "result-view-table");
+    crate::studio::results::tests::choose_entry(cx, "result-view-table");
     assert!(cx.debug_bounds("difference-row-0").is_none());
     keys(cx, "escape");
     assert!(cx.debug_bounds("result-full-table").is_none());
@@ -678,7 +668,7 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
         ]
     );
     let exported = directory.path().join("differences.csv");
-    click(cx, "run-export-save");
+    crate::studio::results::tests::choose_entry(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| Some(exported.clone()));
     for _ in 0..200 {
@@ -1119,7 +1109,6 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     click(cx, "data-rename");
     cx.simulate_input("Outstanding invoices awaiting payment");
     keys(cx, "enter");
-    click(cx, "right-properties-tab");
     click(cx, "saved-table-edit");
     wait_for_comparison(cx, "1 only in Outstanding invoices awaiting payment");
     assert!(says(cx, "First table"));
@@ -1297,4 +1286,99 @@ fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
         assert_eq!(draft.selected.as_ref(), Some(&first));
         assert_eq!(draft.editor().undo_depth(), depth + 1);
     });
+}
+
+/// The cloth, the threads and the open cards all say what the run gave, each
+/// in its place, and all of it works with the keyboard.
+#[gpui::test]
+fn compare_tables_cloth_threads_and_open_cards_go_together(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let steps = studio.read_with(cx, |s, _| {
+        let body = s.document.editable().unwrap().document().body();
+        body.iter().map(|node| node.id().clone()).collect::<Vec<_>>()
+    });
+    let choose = |cx: &mut VisualTestContext, at: usize| {
+        studio.update(cx, |s, c| {
+            let draft = s.document.editable_mut().unwrap();
+            draft.select_steps(&steps[at], false, false);
+            c.notify();
+        });
+        settle(cx);
+    };
+
+    // The keys go from thread to thread, and each says what it is.
+    let grid = studio.read_with(cx, |s, c| {
+        s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
+    });
+    cx.update(|w, c| w.focus(&grid, c));
+    for _ in 0..12 {
+        if says(cx, "Difference 1 of 1, invoice 0002, 1 column") {
+            break;
+        }
+        keys(cx, "shift-tab right");
+    }
+    assert!(says(cx, "Difference 1 of 1, invoice 0002, 1 column"));
+    keys(cx, "right");
+    assert!(says(cx, "Only in Unpaid, 1 of 1, invoice 0003"));
+    keys(cx, "right");
+    assert!(says(cx, "Only in Ledger, 1 of 1, invoice 0005"));
+    keys(cx, "left left");
+    assert!(says(cx, "Difference 1 of 1, invoice 0002, 1 column"));
+
+    // The threads go into Results only from the step whose result is there.
+    choose(cx, 2);
+    assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), Some(2));
+    // A table has its colour only while its thread is there.
+    let theme = studio.read_with(cx, |s, _| s.theme());
+    let first = |s: &Studio| {
+        let draft = s.document.editable().unwrap();
+        let mut tables = draft.document().variables().iter();
+        tables.find(|one| one.name == "Unpaid").unwrap().id.clone()
+    };
+    let ink = |s: &Studio, _: &App| s.thread_ink(&first(s), theme);
+    assert_eq!(studio.read_with(cx, ink), Some(theme.yarn().tables[0]));
+    choose(cx, 0);
+    assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), None);
+    assert_eq!(studio.read_with(cx, ink), None);
+
+    // Closed, they glide down before they are gone.
+    studio.update(cx, |s, _| s.sheet.glides = true);
+    choose(cx, 2);
+    studio.update_in(cx, |s, w, c| s.close_results(w, c));
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), None);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_none());
+
+    // Close enough, each card opens into its rows, inside of itself.
+    let rows = |step: usize| -> &'static str {
+        format!("flowchart-first-rows-{}", steps[step].as_str()).leak()
+    };
+    let card = |cx: &mut VisualTestContext, step: usize| {
+        studio.read_with(cx, |s, _| {
+            let name = format!("node-{}", steps[step].as_str());
+            s.canvas_controls.borrow()[&name].bounds.get()
+        })
+    };
+    assert!((0..3).all(|step| cx.debug_bounds(rows(step)).is_none()));
+    let apart = card(cx, 1).top() - card(cx, 0).top();
+    for _ in 0..10 {
+        studio.update_in(cx, |s, w, c| s.change_zoom(Some(0.1), w, c));
+        settle(cx);
+    }
+    for step in 0..3 {
+        let (card, rows) = (card(cx, step), cx.debug_bounds(rows(step)).unwrap());
+        assert_eq!(card.intersect(&rows), rows, "step {step}");
+    }
+    // The flow keeps its shape: nothing is pushed away by what opens.
+    let now = card(cx, 1).top() - card(cx, 0).top();
+    assert!((now - apart * 2.).abs() < px(1.), "{apart:?} {now:?}");
 }

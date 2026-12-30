@@ -567,7 +567,14 @@ impl Studio {
                     .child(words),
             )
             // Not in the status: they would be read out every second.
-            .children(left.map(|left| parts.caption(left).flex_none()))
+            .children(left.map(|left| {
+                parts
+                    .caption(left.clone())
+                    .id("run-progress-left")
+                    .role(Role::Label)
+                    .aria_label(left)
+                    .flex_none()
+            }))
             .when(
                 detail == shell_bar::Detail::Tiny || self.toolbar_run_time().is_none(),
                 |head| {

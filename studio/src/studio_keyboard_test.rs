@@ -40,19 +40,27 @@ fn the_parts_of_the_window_are_reached_by_key(cx: &mut gpui::TestAppContext) {
         });
         cx.run_until_parked();
         let at = |cx: &mut gpui::VisualTestContext, name| cx.debug_bounds(name).expect(name);
-        let [tabs, actions, data] = ["left-panel-tabs", "actions-tab", "data-tab"].map(|n| at(cx, n));
+        let [tabs, actions, data] =
+            ["left-panel-tabs", "actions-tab", "data-tab"].map(|n| at(cx, n));
         let canvas = at(cx, "designer-scroll");
         let [head, bar] = ["properties-head", "results-bar"].map(|name| at(cx, name));
         // Left, middle, right, and the line below the last two.
         assert!(tabs.contains(&actions.center()) && tabs.contains(&data.center()));
         assert!(actions.right() <= data.left() && data.right() <= canvas.left());
-        assert_eq!((actions.top(), actions.size.height), (data.top(), data.size.height));
+        assert_eq!(
+            (actions.top(), actions.size.height),
+            (data.top(), data.size.height)
+        );
         assert!(canvas.right() <= head.left() && canvas.bottom() <= bar.top());
         assert!(bar.left() >= tabs.right() && bar.right() >= head.right() - px(1.));
         assert!(bar.bottom() <= px(height));
         cx.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
-            for name in [Msg::Actions, data_page::TITLE, Msg::Source("Results", "Kết quả")] {
+            for name in [
+                Msg::Actions,
+                data_page::TITLE,
+                Msg::Source("Results", "Kết quả"),
+            ] {
                 let name = locale.label(name);
                 assert!(tree.contains(name), "missing {name}");
             }

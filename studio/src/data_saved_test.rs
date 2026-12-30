@@ -192,8 +192,8 @@ fn another_choice_keeps_it_and_ask_each_time_takes_it_away(app: &mut TestAppCont
     // Leaving the page keeps it too, and an empty field asks again.
     click(cx, "data-item-many");
     write(cx, "");
-    click(cx, "toggle-properties");
-    assert!(cx.debug_bounds("right-panel-content").is_none());
+    click(cx, "toggle-actions");
+    assert!(cx.debug_bounds("data-page").is_none());
     assert_eq!(saved(&studio, cx, "many"), None);
 }
 
@@ -280,9 +280,9 @@ fn what_cannot_be_kept_holds_everything_until_it_is_repaired(app: &mut TestAppCo
         studio.update_in(cx, |s, w, c| s.choose_data(&id("day"), w, c));
         settle(cx);
         held(&studio, cx);
-        click(cx, "toggle-properties");
+        click(cx, "toggle-actions");
         held(&studio, cx);
-        click(cx, "results-toggle");
+        click(cx, "actions-tab");
         held(&studio, cx);
         // The window asks before it drops it.
         assert!(!studio.update_in(cx, |s, w, c| s.should_close(w, c)));

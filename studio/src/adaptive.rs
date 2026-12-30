@@ -84,6 +84,10 @@ impl Studio {
         if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
         }
+        // A value in Data that cannot be kept stays to be repaired.
+        if panel == Panel::Actions && self.data_shows() && self.saved_value_holds(window, cx) {
+            return;
+        }
         let (w, h) = viewport(window);
         let mut next = self.workbench.clone();
         if panel == Panel::Properties && next.focus {
@@ -476,6 +480,8 @@ impl Studio {
                 false => line.cursor_col_resize(),
             })
             .track_focus(&self.separators[side as usize])
+            // The keys that change a step do nothing from here.
+            .key_context("PanelHeader")
             .role(Role::Splitter)
             .aria_label(label)
             .aria_description(help)
@@ -780,6 +786,36 @@ impl Studio {
         toggles.collect()
     }
 
+    /// Properties are as high as what they say while they only show a step. A
+    /// form in them has all the height.
+    pub(super) fn properties_hug(&self, layout: &Layout) -> bool {
+        layout.panel(Side::Right).mode == Mode::Docked
+            && !self.check_open()
+            && !self.stepping_beside()
+            && self.property.is_none()
+            // A list over the canvas moves nothing under it.
+            && !self.editing_inline()
+            && self.document.editable().is_some_and(|draft| {
+                draft.view == View::Flowchart && draft.additional_steps.is_empty()
+            })
+    }
+
+    /// How far the canvas goes on behind the panels: at the right behind
+    /// Properties, and below beside the closed line of Results.
+    pub(super) fn canvas_behind(&self, shell: &Shell) -> (f32, f32) {
+        let layout = &shell.layout;
+        let right = match self.properties_hug(layout) {
+            true => layout.panel(Side::Right).size + layout.gutter,
+            false => 0,
+        };
+        let closed = !self.sheet.results || layout.results.h <= crate::workbench::m::RESULTS_BAR;
+        let below = match closed {
+            true => layout.results.h + layout.chrome.status,
+            false => 0,
+        };
+        (right as f32, below as f32)
+    }
+
     pub(super) fn panel_view(
         &self,
         panel: Panel,
@@ -790,6 +826,8 @@ impl Studio {
         let side = panel.side();
         let solved = layout.panel(side);
         let progress = panel == Panel::Properties && self.stepping_beside();
+        let hug = panel == Panel::Properties && self.properties_hug(layout);
+        let most = px((layout.canvas.h - layout.gutter).max(0) as f32);
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
                 .left_panel(self.document.editable(), solved.size as f32, theme, cx)
@@ -799,9 +837,9 @@ impl Studio {
             (Panel::Properties, Document::Editable(draft)) if self.check_open() => {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
-            (Panel::Properties, Document::Editable(draft)) => {
-                self.properties_panel(draft, theme, cx).into_any_element()
-            }
+            (Panel::Properties, Document::Editable(draft)) => self
+                .properties_panel(draft, hug, theme, cx)
+                .into_any_element(),
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .child(
@@ -826,10 +864,47 @@ impl Studio {
             .flex()
             .flex_none()
             .w(px(solved.size as f32))
-            // A docked sheet lies on the ground: only a drawer floats.
+            // It lies over the canvas, which goes on up to its edge.
             .when(solved.mode == Mode::Docked, |d| {
-                d.mx(px(layout.gutter as f32))
-                    .rounded(px(metrics::CARD_RADIUS))
+                let edge = px(layout.gutter as f32);
+                d.rounded(px(metrics::CARD_RADIUS))
+                    .shadow(self.theme().floats())
+                    .map(|d| match panel {
+                        Panel::Actions => d.ml(edge),
+                        Panel::Properties => d.mr(edge),
+                    })
+                    .when(panel == Panel::Properties && layout.results.h > 0, |d| {
+                        d.mb(edge)
+                    })
+                    // The canvas goes on behind it.
+                    .occlude()
+                    .when(hug, |d| {
+                        let studio = cx.weak_entity();
+                        let known = self.hug_height.get();
+                        d.self_start().max_h(most).child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let now = f32::from(bounds.size.height);
+                                    if (now - known).abs() < 0.5 {
+                                        return;
+                                    }
+                                    // The controls of the canvas go below it.
+                                    window.on_next_frame({
+                                        let studio = studio.clone();
+                                        move |_, cx| {
+                                            let _ = studio.update(cx, |s, cx| {
+                                                s.hug_height.set(now);
+                                                cx.notify();
+                                            });
+                                        }
+                                    });
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    })
             })
             // A docked panel stretches with its row. A percentage height cannot
             // resolve above the run view and would end at the panel's content.
@@ -852,6 +927,7 @@ impl Studio {
                     .when(!progress, |d| {
                         d.bg(rgb(theme.workspace)).rounded(px(metrics::CARD_RADIUS))
                     })
+                    .when(hug, |d| d.flex().flex_col().max_h(most))
                     .child(content),
             )
             .when(solved.mode == Mode::Docked, |d| {
@@ -885,6 +961,9 @@ pub(super) struct Shell {
     pub percent: f32,
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
+    /// What Properties take beside the canvas, when the controls of the canvas
+    /// stand in the free corner below them. 0: they stand in the canvas.
+    pub corner: f32,
 }
 
 impl Shell {
@@ -1022,7 +1101,14 @@ impl Studio {
         let beside = form.map_or(0, |start| (end - start).max(0));
         layout.canvas.w -= beside;
         self.bar_height.set(chrome.tabs as f32);
+        let below = layout.canvas.h as f32 - self.hug_height.get();
+        let row = metrics::BUTTON.max(line + 4.) + 3. * camera::CONTROLS_ROOM;
+        let corner = match self.properties_hug(&layout) && below >= row {
+            true => (layout.panel(Side::Right).size + layout.gutter) as f32,
+            false => 0.,
+        };
         Shell {
+            corner,
             layout,
             beside,
             detail: widths.detail(w as f32),
@@ -1811,13 +1897,22 @@ mod tests {
             // Each in the head of its own panel, at the outer edge.
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
             assert!(at.iter().all(|one| one.top() >= bar.bottom()));
-            assert!(at[0].right() <= canvas.left() && at[1].left() >= canvas.right());
+            assert!(at[0].right() <= canvas.left());
+            assert!(
+                test.debug_bounds("properties-head")
+                    .unwrap()
+                    .contains(&at[1].center())
+            );
             assert!(test.debug_bounds("r4-properties-selected-dot").is_none());
             click(test, "toggle-actions");
             click(test, "toggle-properties");
-            // The buttons stay where they are, so a second press undoes the first,
-            // and the canvas has all the room.
-            assert_eq!(places.map(|name| test.debug_bounds(name).unwrap()), at);
+            // The buttons stay under the pointer, so a second press undoes the
+            // first, and the canvas has all the room.
+            let closed = places.map(|name| test.debug_bounds(name).unwrap());
+            for (was, now) in at.iter().zip(&closed) {
+                assert_eq!(was.top(), now.top());
+                assert!(was.contains(&now.center()) && now.contains(&was.center()));
+            }
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
             assert!(at.iter().all(|one| canvas.contains(&one.center())));
             let chosen = studio.read_with(test, |s, _| {
@@ -1828,9 +1923,9 @@ mod tests {
             assert!(dot.is_none_or(|dot| at[1].contains(&dot.center())));
             // Data stays one press away beside the button of its panel.
             let data = test.debug_bounds("data-tab").unwrap();
-            assert!(canvas.contains(&data.center()) && data.left() >= at[0].right());
+            assert!(canvas.contains(&data.center()) && data.left() >= closed[0].right());
             assert!(
-                studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(400.)
+                studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(200.)
             );
             test.update(|w, _| {
                 let tree: serde_json::Value =
@@ -1929,7 +2024,8 @@ mod tests {
             click(test, "data-tab");
             assert_eq!(test.debug_bounds("designer-scroll"), Some(canvas));
             assert!(test.debug_bounds("properties-head").is_some());
-            assert!(test.debug_bounds("results-bar").is_some());
+            // Results have no line before a run.
+            assert!(test.debug_bounds("results-dock").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.data_open() && s.camera == camera);
                 assert_eq!(s.scroll.offset(), offset);
@@ -1943,11 +2039,10 @@ mod tests {
             click(test, "check-close");
             test.simulate_keystrokes("ctrl-alt-b");
             draw_condition_designer(test);
-            // Results end where the canvas ends, with the panel or without it.
             let wide = test.debug_bounds("designer-scroll").unwrap();
-            assert!(wide.size.width > canvas.size.width);
-            let bar = test.debug_bounds("results-dock").unwrap();
-            assert_eq!((bar.left(), bar.right()), (wide.left(), wide.right()));
+            // Properties stand on the canvas, which has their room already.
+            assert_eq!(wide.left(), canvas.left());
+            assert!(wide.right() >= canvas.right());
             test.update(|w, c| {
                 let s = studio.read(c);
                 assert!(s.properties_trigger.is_focused(w));
@@ -2175,7 +2270,6 @@ mod tests {
         test.simulate_keystrokes("ctrl-alt-f");
         draw_condition_designer(test);
         assert!(test.debug_bounds("data-page").is_some());
-        assert!(test.debug_bounds("results-bar").is_some());
     }
 
     #[cfg(all(target_os = "linux", debug_assertions))]

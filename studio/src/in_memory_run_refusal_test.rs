@@ -92,7 +92,6 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
             let steps = summary.step_ids();
             assert_eq!((steps.len(), steps[0]), (ordinal.min(256), &id("refused")));
         });
-        assert!(test.debug_bounds("run-results-failed-step").is_some());
         // The reason leads to its step. That edits nothing.
         let show = test.debug_bounds("run-results-show-step").unwrap();
         test.simulate_click(show.center(), Modifiers::default());

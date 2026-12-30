@@ -8,9 +8,9 @@ use gpui::{
 const MIN_WIDTH: f32 = 224.;
 const BOTTOM_MAX_CANVAS: f32 = 460.;
 /// Beside a column the map stands further in, and up to this width it would
-/// lie over "Add a step" in the middle: 58 of the button and a gap of 8 on one
-/// side, 200 of the map on the other.
-const BESIDE_COLUMN_MAX: f32 = 532.;
+/// lie over "Add a step": 58 of the button and a gap of 8 on one side, 200 of
+/// the map on the other, and half of what an arm at the left moves the button.
+const BESIDE_COLUMN_MAX: f32 = 590.;
 const BOTTOM_STRIP_HEIGHT: f32 = 128.;
 const BOTTOM_MAP_WIDTH: f32 = 155.;
 const BOTTOM_MAP_HEIGHT: f32 = 116.;
@@ -1290,10 +1290,9 @@ impl Studio {
                     });
                     slot.current.replace(Some(visit.clone()));
                     window.focus(&focus, cx);
-                    if placement == OverviewPlacement::Bottom
-                        && !matches!(this.camera, Camera::Fit)
-                        && visit.caller.is_some()
-                    {
+                    // Also with the whole workflow in view: a long one keeps a
+                    // readable size there and goes on below the edge.
+                    if placement == OverviewPlacement::Bottom && visit.caller.is_some() {
                         after_designer_layout(window, cx, move |s, w, c| {
                             s.reveal_step_after_docking_overview(&visit, w, c);
                         });

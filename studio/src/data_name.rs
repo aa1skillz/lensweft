@@ -721,7 +721,7 @@ impl Studio {
                                 .flex_col()
                                 .gap_1()
                                 .pt_2()
-                                .when(compact, |row| row.pt_1())
+                                .when(compact, |row| row.pt_0().gap(px(2.)))
                                 .child(
                                     Parts::new(theme, Density::Comfortable)
                                         .heading(title)

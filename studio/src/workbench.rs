@@ -209,7 +209,7 @@ impl Layout {
     pub fn below_canvas(&self) -> i32 {
         match self.results.h {
             0 => self.chrome.status,
-            height => self.chrome.status + height + self.gutter,
+            height => self.chrome.status + height,
         }
     }
     /// The ground between the canvas and the window where no panel is docked.
@@ -324,7 +324,7 @@ impl State {
         overflow: i32,
     ) -> Layout {
         let gutter = if self.focus { 0 } else { m::GUTTER };
-        self.solve_with_strip(w, h, chrome, (full, overflow), (0, gutter, gutter))
+        self.solve_with_strip(w, h, chrome, (full, overflow), (0, 0, gutter))
     }
     fn solve_with_strip(
         &self,
@@ -460,13 +460,14 @@ impl State {
                 drawer = Some(ds);
             }
         }
+        // The canvas goes up to the panels: what it holds passes under them.
         let lw = if p[l].mode == Mode::Docked {
-            p[l].size + 2 * gutter
+            p[l].size + gutter
         } else {
             side_strip
         };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size + 2 * gutter
+            p[r].size + gutter
         } else {
             side_strip
         };
@@ -490,19 +491,18 @@ impl State {
             };
             // The steps stay in sight, also in a low window.
             let least = m::CANVAS_MIN_H.min(canvas.h * 2 / 5);
-            let height = want.min(canvas.h - gutter - least).max(0);
-            canvas.h -= height + gutter.min(canvas.h - height);
+            let height = want.min(canvas.h - least).max(0);
+            canvas.h -= height;
+            let right = match p[r].mode {
+                Mode::Docked => p[r].size,
+                _ => -gutter,
+            };
             results = Rect {
-                x: canvas.x,
-                y: canvas.y + canvas.h + gutter,
+                x: canvas.x + gutter,
+                y: canvas.y + canvas.h,
                 // As wide as the canvas and the panel beside it: a table needs
                 // the width more than the panel needs its last lines.
-                w: canvas.w
-                    + if p[r].mode == Mode::Docked {
-                        p[r].size + gutter
-                    } else {
-                        0
-                    },
+                w: (canvas.w - gutter + right).max(0),
                 h: height,
             };
         }
@@ -852,7 +852,7 @@ mod r4_closed_panel_tests {
             let without = state(None).solve_r4(w, h);
             let closed = state(Some(m::RESULTS_BAR)).solve_r4(w, h);
             assert_eq!(closed.results.h, m::RESULTS_BAR);
-            assert_eq!(closed.canvas.h, without.canvas.h - m::RESULTS_BAR - 8);
+            assert_eq!(closed.canvas.h, without.canvas.h - m::RESULTS_BAR);
             let open = state(Some(300)).solve_r4(w, h);
             assert_eq!(
                 (open.canvas.x, open.canvas.w),
@@ -860,10 +860,10 @@ mod r4_closed_panel_tests {
             );
             assert!(open.canvas.h >= m::CANVAS_MIN_H, "{w}x{h}");
             assert_eq!(open.results.h, 300, "{w}x{h}");
-            assert_eq!(
-                open.results.w,
-                open.canvas.w + open.panel(Side::Right).size + m::GUTTER
-            );
+            // A gap stays between it and the panel on its left, and it ends
+            // where the right panel ends.
+            assert_eq!(open.results.x, open.canvas.x + m::GUTTER);
+            assert_eq!(open.results.x + open.results.w, w - m::GUTTER);
             assert_eq!(
                 open.results.y + open.results.h + m::GUTTER,
                 h,

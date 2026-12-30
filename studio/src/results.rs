@@ -1,7 +1,6 @@
 //! What a finished run gave. It stays while the user goes on editing, until the
 //! next report arrives or another workflow opens.
 use super::*;
-use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};
 use in_memory_run::{ExecutionStatus, run_summary::Summary};
 use lensweft_runtime::{
@@ -18,8 +17,11 @@ use std::{
 pub(super) use view::{
     ITEM, first_rows_words, row_words, shown_text, took_words, value_icon, with_dots,
 };
+#[path = "results_menu.rs"]
+pub(super) mod results_menu;
 #[path = "results_view.rs"]
 mod view;
+pub(super) use view::INSET;
 
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "results_test.rs"]
@@ -35,10 +37,6 @@ pub(super) enum Page {
     Results,
     Steps,
     Earlier,
-}
-
-impl Page {
-    const ALL: [Self; 3] = [Self::Results, Self::Steps, Self::Earlier];
 }
 
 /// One thing to look at in the page Results and in the sheet.
@@ -119,7 +117,6 @@ pub(super) struct Results {
     pub(super) item: Option<Item>,
     has_final_table: bool,
     show_items: bool,
-    show_export_options: bool,
     pub(super) table_view: Option<FullTable>,
     rows: Option<RowsView>,
     /// The open table read in pairs, where Compare tables made it.
@@ -146,12 +143,7 @@ struct ResultsFocus {
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
     save: FocusHandle,
-    items: FocusHandle,
     log: FocusHandle,
-    export_options: FocusHandle,
-    /// What stands between two values in a saved table.
-    separators: [FocusHandle; Separator::ALL.len()],
-    copy: FocusHandle,
     full_table: FocusHandle,
     close_table: FocusHandle,
 }
@@ -507,7 +499,6 @@ impl Results {
             item,
             has_final_table: final_table.is_some(),
             show_items,
-            show_export_options: false,
             table_view: None,
             rows: None,
             differences: None,
@@ -523,11 +514,7 @@ impl Results {
                 show: stop(),
                 caught,
                 save: stop(),
-                items: stop(),
                 log: stop(),
-                export_options: stop(),
-                separators: std::array::from_fn(|_| stop()),
-                copy: stop(),
                 full_table: stop(),
                 close_table: stop(),
             },
@@ -616,7 +603,12 @@ impl Results {
     }
 
     /// Focus the selected row when the list is visible, or the reader otherwise.
-    pub(super) fn first_focus(&self, sheet: &results_sheet::Sheet, plain: bool, cx: &App) -> FocusHandle {
+    pub(super) fn first_focus(
+        &self,
+        sheet: &results_sheet::Sheet,
+        plain: bool,
+        cx: &App,
+    ) -> FocusHandle {
         if self.shows_item_list()
             && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
         {
@@ -781,32 +773,44 @@ impl Results {
     }
 
     /// The most rows and the most entries in the list that there are to see.
-    pub(super) fn extent(&self) -> (usize, usize) {
+    pub(super) fn extent(&self) -> (f32, usize) {
         if self.item == Some(Item::Problem) && !self.shows_item_list() {
             // A sentence and a button leave the room to the steps.
-            return (3, 0);
+            return (108., 0);
         }
+        if let Some(Item::Output(at)) = self.item
+            && !self.shows_item_list()
+            && self.comparisons.contains_key(&at)
+            && matches!(&self.report.outputs[at].1, Value::Table(table) if table.rows().is_empty())
+        {
+            // The two tables are the same. There is one line to read.
+            return (results_differences::height_of(0), 0);
+        }
+        let lines = |rows: usize| (rows + 1) as f32 * metrics::ROW_COMPACT + 14.;
         let rows = self.items.iter().map(|(item, _)| match *item {
             Item::Output(at) => match &self.report.outputs[at].1 {
-                Value::Table(table) => table.rows().len(),
-                Value::ListText(texts) => texts.len(),
-                _ => 1,
+                Value::Table(table) => match self.comparisons.contains_key(&at) {
+                    true => results_differences::height_of(table.rows().len()),
+                    false => lines(table.rows().len()),
+                },
+                Value::ListText(texts) => lines(texts.len()),
+                _ => lines(1),
             },
             Item::Rows(at) => {
                 let table = &self.report.tables[at];
                 let kept = self.report.first_rows.get(&table.node, &table.output);
-                kept.map_or(0, |kept| kept.rows.len())
+                lines(kept.map_or(0, |kept| kept.rows.len()))
             }
             // Words, which have no height of their own here.
-            Item::Problem | Item::Caught | Item::Previous(_) => 8,
-            Item::Log => self.report.log.entries.len(),
-            Item::Answers => self.sent_inputs.len(),
+            Item::Problem | Item::Caught | Item::Previous(_) => lines(8),
+            Item::Log => lines(self.report.log.entries.len()),
+            Item::Answers => lines(self.sent_inputs.len()),
         });
         let list = match self.items.len() {
             1 => 0,
             items => items,
         };
-        (rows.max().unwrap_or(0), list)
+        (rows.fold(0., f32::max), list)
     }
 
     /// Show the table of this step, when the run has one. The keyboard stays.
@@ -821,7 +825,6 @@ impl Results {
         }
         self.item = Some(item);
         self.table_view = None;
-        self.show_export_options = false;
         self.open_rows(locale, window, cx);
         self.scroll[1].set_offset(point(px(0.), px(0.)));
         self.show_item();
@@ -937,6 +940,26 @@ fn preview_limits(
     }
 }
 
+impl Results {
+    /// The step whose table is on the screen, when it is of this run and whole
+    /// enough to say what the step gave.
+    pub(super) fn shown_step(&self) -> Option<&Id> {
+        if self.page != Page::Results || self.older {
+            return None;
+        }
+        match self.item? {
+            Item::Output(at) => {
+                let (id, Value::Table(_)) = self.report.outputs.get(at)? else {
+                    return None;
+                };
+                current_table(&self.report, id).map(|table| &table.node)
+            }
+            Item::Rows(at) => self.report.tables.get(at).map(|table| &table.node),
+            _ => None,
+        }
+    }
+}
+
 impl Studio {
     fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) {
@@ -1021,7 +1044,6 @@ impl Studio {
         let failed = results.failed_step().cloned();
         self.results = Some(results);
         self.reveal_results_dock(window, cx);
-        self.sheet.unread = true;
         self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         // The run ended by itself: the keyboard stays where the user has it.
         // Results that had it are made anew, and have it again then.
@@ -1113,6 +1135,10 @@ impl Studio {
     pub(super) fn last_run(&self) -> Option<(Arc<RunReport>, RunIdentity)> {
         let results = self.results.as_ref()?;
         Some((Arc::clone(&results.report), results.identity))
+    }
+
+    pub(super) fn last_failed_step(&self) -> Option<&Id> {
+        self.current_results()?.failed_step()
     }
 
     /// The last run is from before a change of the workflow.
@@ -1252,7 +1278,6 @@ impl Studio {
             return;
         }
         self.reveal_results_dock(window, cx);
-        self.sheet.unread = false;
         self.focus_results(window, cx);
         self.open_run_list(window, cx);
         cx.notify();
@@ -1277,7 +1302,6 @@ impl Studio {
             return;
         };
         results.page = page;
-        results.show_export_options = false;
         if page == Page::Steps && results.peek.is_none() {
             let failed = results.failed_step().cloned();
             let first = || results.report.tables.last().map(|table| table.node.clone());

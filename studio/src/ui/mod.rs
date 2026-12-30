@@ -152,10 +152,12 @@ fn project_studio_kit_theme(dark: bool, palette: Theme, cx: &mut App) {
         colors.ring = rgb(palette.focus).into();
         colors.primary = rgb(palette.ink).into();
         colors.primary_foreground = rgb(palette.accent_on).into();
-        colors.table = rgb(palette.canvas).into();
-        colors.table_head = rgb(palette.panel).into();
+        colors.table = rgb(palette.workspace).into();
+        colors.table_head = rgb(palette.workspace).into();
         colors.table_head_foreground = rgb(palette.ink).into();
-        colors.table_row_border = rgb(palette.border).into();
+        // The Kit draws the columns apart in the head with it too, so the rows
+        // bring their own line.
+        colors.table_row_border = gpui::transparent_black();
         colors.table_active = rgb(palette.selection).into();
         colors.table_active_border = rgb(palette.focus).into();
         colors.table_hover = rgb(palette.hover).into();
@@ -454,8 +456,11 @@ mod tests {
                 assert_eq!(kit.colors.foreground, hero.foreground);
                 assert_eq!(kit.colors.ring, hero.focus);
                 assert_eq!(kit.colors.ring, gpui::Hsla::from(rgb(expected.focus)));
-                assert_eq!(kit.colors.table, gpui::Hsla::from(rgb(expected.canvas)));
-                assert_eq!(kit.colors.table_head, gpui::Hsla::from(rgb(expected.panel)));
+                assert_eq!(kit.colors.table, gpui::Hsla::from(rgb(expected.workspace)));
+                assert_eq!(
+                    kit.colors.table_head,
+                    gpui::Hsla::from(rgb(expected.workspace))
+                );
                 assert_eq!(
                     kit.colors.table_active,
                     gpui::Hsla::from(rgb(expected.selection))

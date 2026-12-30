@@ -107,8 +107,8 @@ fn long_outputs_are_there_in_full_and_scroll_with_the_keyboard(app: &mut TestApp
             let value = |test: &mut VisualTestContext| test.debug_bounds("result-value").unwrap();
             assert!(value(test).bottom() > area.bottom(), "control: it is long");
             assert!(value(test).right() <= area.right(), "long words turn at the edge");
-            // Tab goes on to Copy, then to the text itself.
-            test.simulate_keystrokes("tab tab end");
+            results::tests::tab_to_the_text(&studio, test);
+            test.simulate_keystrokes("end");
             test.run_until_parked();
             assert!(value(test).bottom() <= area.bottom(), "{output}: the end");
             test.simulate_keystrokes("home");

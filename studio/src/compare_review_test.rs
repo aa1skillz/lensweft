@@ -283,7 +283,7 @@ fn run_with(
 }
 
 fn exported(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path) -> String {
-    click(cx, "run-export-save");
+    crate::studio::results::tests::choose_entry(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| Some(path.to_owned()));
     wait_until(cx, "the file is written", |cx| {
@@ -469,7 +469,9 @@ fn review_with_the_keyboard_alone(app: &mut TestAppContext) {
     });
     assert_eq!(terminal(&studio, cx), Terminal::Succeeded);
     // The rows have the keyboard, and the button is above them.
-    walk_to(cx, "shift-tab", "Save as CSV…");
+    walk_to(cx, "shift-tab", "Save or copy");
+    // Saving is the first entry of the menu.
+    press(cx, "enter");
     let out = dir.join("out.csv");
     press(cx, "enter");
     assert!(cx.did_prompt_for_new_path());
@@ -691,7 +693,6 @@ fn review_a_column_renamed_after_saving(app: &mut TestAppContext) {
 
     select_step(cx, "#1");
     // The results have the right side after a run.
-    click(cx, "right-properties-tab");
     give_read_file(cx, &renamed, "30000");
     click(cx, "table-form-apply");
     wait_until(cx, "the file is read", |cx| {
@@ -1053,7 +1054,7 @@ fn finding_a_rerun_folds_the_results_list_again(app: &mut TestAppContext) {
     click(cx, "table-form-apply");
     assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
     assert!(cx.debug_bounds("results-list").is_none());
-    click(cx, "results-toggle-list");
+    crate::studio::results::tests::choose_entry(cx, "results-toggle-list");
     assert!(cx.debug_bounds("results-list").is_some());
     assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
     assert!(cx.debug_bounds("results-list").is_some());

@@ -379,7 +379,7 @@ fn the_list_leads_to_the_input_and_follows_the_repair(app: &mut TestAppContext) 
 #[gpui::test]
 fn the_list_takes_the_place_of_properties_and_moves_nothing(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, json!([replace("one", ""), log("two")]));
-    let parts = ["left-panel-tabs", "designer-scroll", "results-bar"];
+    let parts = ["left-panel-tabs", "designer-scroll"];
     for (width, height) in [(1440., 900.), (1280., 720.)] {
         cx.simulate_resize(size(px(width), px(height)));
         settle(cx);
@@ -388,7 +388,8 @@ fn the_list_takes_the_place_of_properties_and_moves_nothing(app: &mut TestAppCon
         keys(cx, "f5");
         let panel = cx.debug_bounds("check-panel").expect("the list");
         assert!(panel.left() >= head.left() && panel.right() <= head.right());
-        assert_eq!(parts.map(|part| cx.debug_bounds(part).expect(part)), before);
+        let now = parts.map(|part| cx.debug_bounds(part).expect(part));
+        assert_eq!((now[0], now[1].origin), (before[0], before[1].origin));
         click(cx, "check-close");
         assert!(studio.read_with(cx, |s, _| !s.check_open()));
         assert_eq!(cx.debug_bounds("properties-head"), Some(head));
@@ -443,7 +444,7 @@ fn another_step_brings_its_properties_and_delete_changes_nothing(app: &mut TestA
     cx.simulate_click(two, Modifiers::default());
     settle(cx);
     studio.read_with(cx, |s, _| assert!(!s.check_open()));
-    assert!(cx.debug_bounds("properties-title").is_some());
+    assert!(cx.debug_bounds("properties-head").is_some());
 }
 
 #[gpui::test]

@@ -224,6 +224,8 @@ mod results_compare;
 mod results_differences;
 #[path = "results_sheet.rs"]
 mod results_sheet;
+#[path = "results_weave.rs"]
+mod results_weave;
 #[path = "right_side.rs"]
 mod right_side;
 #[path = "run_list.rs"]
@@ -419,6 +421,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-f", ToggleFocus, Some("Results")),
         KeyBinding::new("f6", NextRegion, Some("Results")),
         KeyBinding::new("shift-f6", PreviousRegion, Some("Results")),
+        KeyBinding::new("ctrl-b", ToggleActions, Some("Results")),
         KeyBinding::new("ctrl-alt-b", ToggleProperties, Some("Results")),
         KeyBinding::new("tab", Tab, Some("Results")),
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
@@ -604,6 +607,8 @@ pub struct Studio {
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
     recheck_height: std::cell::Cell<f32>,
+    /// How high Properties were drawn, while they are as high as what they say.
+    hug_height: std::cell::Cell<f32>,
     focus: FocusHandle,
     search_trigger: FocusHandle,
     /// We draw the window buttons ourselves. Tests can ask for either form.
@@ -737,6 +742,8 @@ pub struct Studio {
     /// The reader chose the plain table over the differences. It holds while
     /// the app is open.
     plain_comparison: bool,
+    /// The table whose name is under the pointer. Only its thread is lit.
+    lit_table: Option<Id>,
     properties_trigger: FocusHandle,
     /// What had the keyboard in the last frame, and whether a press gave it.
     focus_seen: (Option<FocusHandle>, bool),
@@ -1011,6 +1018,8 @@ impl Studio {
                 this.disk_check = Rc::new(());
                 this.cancel_navigation();
                 this.cancel_resize();
+                // The release of a held key goes to the other window.
+                this.sheet.table_escape_down = false;
                 cx.notify();
                 cx.stop_active_drag(window);
                 this.close_menu(window, cx);
@@ -1057,6 +1066,7 @@ impl Studio {
             disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
+            hug_height: std::cell::Cell::default(),
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             own_frame: window_frame::PAINTED,
@@ -1173,6 +1183,7 @@ impl Studio {
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
             plain_comparison: false,
+            lit_table: None,
             properties_trigger: cx.focus_handle().tab_stop(true),
             focus_seen: (None, false),
             actions_tab: cx.focus_handle().tab_stop(true),
@@ -2038,7 +2049,6 @@ impl Studio {
             window.focus(&field, cx);
             self.reveal_binding(window, cx);
             self.reveal_edit_all_focus(window, cx);
-            self.reveal_step_menu_button(window, cx);
             cx.notify();
         } else if retry {
             cx.on_next_frame(window, move |this, w, c| {
@@ -2524,7 +2534,6 @@ impl Studio {
         self.reveal_binding(window, cx);
         self.reveal_edit_all_focus(window, cx);
         self.reveal_typed_condition_focus(window, cx);
-        self.reveal_step_menu_button(window, cx);
         if self.step_menu_focus.is_focused(window) {
             self.reveal_selected_step_menu(window);
             return;
@@ -2715,8 +2724,8 @@ impl Studio {
                             )
                             .children(self.results_dock(shell, theme, cx).map(|dock| {
                                 // It ends where the panel above it ends.
-                                let edge = if right { layout.gutter as f32 } else { 0. };
-                                TabPlace::Below.wrap(div().flex_none().mr(px(edge)).child(dock))
+                                let edge = px(layout.gutter as f32);
+                                TabPlace::Below.wrap(div().flex_none().mx(edge).child(dock))
                             })),
                     )
                     .children(self.closed_panel_toggles(layout, theme, cx))
@@ -2843,7 +2852,8 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        if self.begin_current_file_info(window, cx) {
+        // A value of the workflow that cannot be is repaired first.
+        if self.saved_value_holds(window, cx) || self.begin_current_file_info(window, cx) {
             return;
         }
         self.close_menu(window, cx);
@@ -3388,6 +3398,7 @@ impl Studio {
     fn properties_panel(
         &self,
         draft: &Draft,
+        hug: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -3402,7 +3413,7 @@ impl Studio {
                 .size_full()
                 .flex_none()
                 .child(self.properties_head(self.group_heading(draft), theme, cx))
-                .child(self.properties_body(draft, content, theme, cx));
+                .child(self.properties_body(draft, false, content, theme, cx));
         }
         let content = if let Some(parts) = log_parts::editing_parts(draft) {
             div()
@@ -3640,8 +3651,10 @@ impl Studio {
             .flex()
             .flex_col()
             .w_full()
-            .flex_none()
-            .h_full()
+            .map(|panel| match hug {
+                true => panel.flex_initial().min_h_0(),
+                false => panel.flex_none().h_full(),
+            })
             .child(self.properties_head(self.step_title(draft, theme, cx), theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
@@ -3681,12 +3694,13 @@ impl Studio {
             .when_some(self.use_return_button(theme, cx), |pane, action| {
                 pane.child(div().flex_none().px_3().py_1().child(action))
             })
-            .child(self.properties_body(draft, content, theme, cx))
+            .child(self.properties_body(draft, hug, content, theme, cx))
     }
 
     fn properties_body(
         &self,
         draft: &Draft,
+        hug: bool,
         content: Div,
         theme: Theme,
         cx: &Context<Self>,
@@ -3711,7 +3725,10 @@ impl Studio {
         div()
             .relative()
             .flex()
-            .flex_1()
+            .map(|body| match hug {
+                true => body.flex_initial(),
+                false => body.flex_1(),
+            })
             .min_h_0()
             // Keep a stable gutter beside, never over, the typed controls.
             // Keeping the width fixed also avoids wrapping/overflow oscillation.
@@ -4107,6 +4124,13 @@ impl Studio {
         // A chosen step is read, so it keeps its colours.
         let pale = passed && !selected;
         let naming = self.step_name_input(&id, cx);
+        let opens = (row.is_none() && !narrow_card && naming.is_none())
+            .then(|| self.card_opens(draft, node, zoom, theme))
+            .flatten();
+        // The name of a card grows no more, and the card has more to show.
+        let (whole, zoom) = (zoom, flowchart_paint::letters(zoom));
+        let long = whole > zoom && opens.is_none();
+        let (top, rows) = opens.map(|open| (open.top, open.rows)).unzip();
         let name_id = id.clone();
         let names = cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
             if event.click_count() == 2 && s.names_step(&name_id, w, c) {
@@ -4179,7 +4203,7 @@ impl Studio {
             .aria_selected(selected)
             .when(row.is_some(), |step| step.h(px(step_height)))
             .w_full()
-            .px(px(10. * zoom))
+            .px(px(10. * whole))
             .when(row.is_some(), |step| step.pr(px(30.)).gap(px(8.)))
             .when(row.is_none(), |card| {
                 card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
@@ -4192,7 +4216,8 @@ impl Studio {
             .min_w_0()
             .map(|element| {
                 if row.is_none() {
-                    return flowchart_card::base(element, zoom, theme);
+                    let card = flowchart_card::base(element, whole, theme);
+                    return card.when_some(top, |card, top| card.items_start().pt(px(top)));
                 }
                 element.when(selected, |step| step.bg(rgb(theme.selection)))
             })
@@ -4258,10 +4283,15 @@ impl Studio {
                         label.child(div().id(selector.clone()).debug_selector(move || selector)
                             .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
                             .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
-                            .truncate().when(middle, Styled::text_ellipsis_middle).child(card_detail))
+                            .when(long, |detail| detail.whitespace_normal().line_clamp(3))
+                            .when(!long, |detail| {
+                                detail.truncate().when(middle, Styled::text_ellipsis_middle)
+                            })
+                            .child(card_detail))
                     }),
             )
             .children(results)
+            .children(rows)
             .when_some(flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)), |card, ordinal| {
                 let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
                 // The number names the step in Steps, Properties and run reports.
@@ -4275,7 +4305,7 @@ impl Studio {
             })
             .map(|element| {
                 if row.is_none() {
-                    return flowchart_card::state(element, id.as_str(), selected, mark, zoom, theme);
+                    return flowchart_card::state(element, id.as_str(), selected, mark, whole, theme);
                 }
                 element.children(mark.map(|mark| mark.view(id.as_str(), 1., theme)))
             })
@@ -4491,8 +4521,10 @@ impl Studio {
                 _ => None,
             })
             .collect();
-        let threads = (self.in_memory.is_none() && std::env::var_os("LW_THREADS").is_some())
-            .then(|| self.step_threads(draft, &graph.items, z, theme))
+        let threads = self
+            .in_memory
+            .is_none()
+            .then(|| self.step_threads(draft, &graph.items, z, theme, cx))
             .flatten();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
@@ -4505,11 +4537,35 @@ impl Studio {
                     let last = target.ends_workflow() && self.in_memory.is_none();
                     let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
                     (x, y, w, h) = (place.x, place.y, place.width, place.height);
+                    if last {
+                        let part = flowchart_paint::letters(z) / z;
+                        let (wide, high) = (w * part, h * part);
+                        (x, y) = (x + (w - wide) / 2., y + (h - high) / 2.);
+                        (w, h) = (wide, high);
+                    }
                     if places && self.offer(target).is_some() {
                         let wide = paste_places::PILL * z;
                         x -= (wide - w) / 2.;
                         w = wide;
                     }
+                }
+                // The line comes to its edge, however large the canvas is.
+                Kind::Start | Kind::End => {
+                    let start = matches!(item.kind, Kind::Start);
+                    let part = flowchart_paint::letters(z) / z;
+                    let (wide, high) = (w * part, h * part);
+                    let ends = |size: f32, now: f32| if start { size - now } else { 0. };
+                    match orientation {
+                        Orientation::Vertical => {
+                            x += (w - wide) / 2.;
+                            y += ends(h, high);
+                        }
+                        Orientation::Horizontal => {
+                            x += ends(w, wide);
+                            y += (h - high) / 2.;
+                        }
+                    }
+                    (w, h) = (wide, high);
                 }
                 Kind::Join => {
                     let visible = flowchart_paint::join_port(x, y, w, h);
@@ -4543,7 +4599,10 @@ impl Studio {
                         ordinal,
                     };
                     let passed = is_passed(item.arm);
-                    let face = step_blocks::BlockFace::Card { zoom: z, passed };
+                    let face = step_blocks::BlockFace::Card {
+                        zoom: flowchart_paint::letters(z),
+                        passed,
+                    };
                     self.block_face(draft, shown, face, theme, cx)
                 }
                 Kind::Name(at) => {
@@ -4566,7 +4625,12 @@ impl Studio {
                     let label =
                         self.locale
                             .label(if start { Msg::FlowStart } else { Msg::FlowEnd });
-                    Self::flowchart_terminal(start, label.into(), z, theme)
+                    Self::flowchart_terminal(
+                        start,
+                        label.into(),
+                        flowchart_paint::letters(z),
+                        theme,
+                    )
                 }
                 Kind::Node(node, scope) => {
                     authored_ordinal += 1;
@@ -4593,7 +4657,10 @@ impl Studio {
                 Kind::Slot(target) => self
                     .slot(
                         target,
-                        GapPlace::Line(ink(item.source, item.arm).color, z),
+                        GapPlace::Line(
+                            ink(item.source, item.arm).color,
+                            flowchart_paint::letters(z),
+                        ),
                         theme,
                         cx,
                     )
@@ -5074,6 +5141,12 @@ impl Studio {
         } else {
             (0., 0.)
         };
+        // Where a panel leaves some of the canvas free, it goes on behind it.
+        let (behind, below) = match draft.view {
+            View::Flowchart if strip <= 0. => self.canvas_behind(shell),
+            _ => (0., 0.),
+        };
+        let (right, under) = (right + behind, under + below);
         self.navigation.edges.set((right, under));
         self.navigation.buttons.set(None);
         let mut zoom = None;
@@ -5196,8 +5269,11 @@ impl Studio {
         let scroll = if draft.view == View::Flowchart {
             let (width, height) = self.graph_viewport_with_overview(shell);
             div()
-                .relative()
                 .flex_none()
+                .map(|frame| match strip > 0. {
+                    true => frame.relative(),
+                    false => frame.absolute().top_0().left_0(),
+                })
                 .w(px(width + right))
                 .h(px(height + under))
                 .overflow_hidden()
@@ -5229,9 +5305,6 @@ impl Studio {
             } else {
                 theme.canvas
             }))
-            .when(!shell.layout.focus, |sheet| {
-                sheet.rounded(px(metrics::CARD_RADIUS))
-            })
             .pt(px(head))
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
@@ -5261,7 +5334,7 @@ impl Studio {
                             |corner| {
                                 corner
                                     .bottom_0()
-                                    .right(shell.camera_footer_gap())
+                                    .right(shell.camera_footer_gap() - px(shell.corner))
                                     .h(px(shell.canvas_bar()))
                             },
                         )
@@ -5962,7 +6035,7 @@ impl Studio {
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers == gpui::Modifiers::default()
                 {
-                    if !event.is_held {
+                    if !this.sheet.table_escape_goes_on(event.is_held) {
                         window.dispatch_action(Box::new(Dismiss), cx);
                     }
                     window.prevent_default();
@@ -5986,9 +6059,8 @@ impl Studio {
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
-                if this.sheet.table_escape_down && event.keystroke.key == "escape" {
-                    this.sheet.table_escape_down = false;
-                    cx.notify();
+                if event.keystroke.key == "escape" {
+                    this.table_escape_up(window, cx);
                 }
                 if this.binding_lens.is_none() {
                     // A held Space moves the canvas and has to end first.
@@ -6116,6 +6188,14 @@ impl Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                // An edge being dragged goes back to where it was, before
+                // the window forgets what it was dragging.
+                if this.workbench.drag.is_some() {
+                    this.cancel_resize();
+                    cx.stop_active_drag(window);
+                    cx.notify();
+                    return;
+                }
                 if this.log_picker_key(false, window, cx) {
                     return;
                 }
@@ -6151,15 +6231,6 @@ impl Studio {
                     return;
                 }
                 if this.picker.is_none() && this.stop_placing(window, cx) {
-                    return;
-                }
-                if this
-                    .workbench
-                    .drag
-                    .is_some_and(|drag| drag.side != Side::Left)
-                {
-                    this.cancel_resize();
-                    cx.notify();
                     return;
                 }
                 if this.picker.is_none() && this.dismiss_results(window, cx) {
@@ -6204,6 +6275,12 @@ impl Studio {
                 {
                     draft.additional_steps.clear();
                     cx.notify();
+                    return;
+                }
+                // Results open by themselves after a run, so they go from here
+                // too, when nothing lies above them.
+                if this.sheet.results && this.workbench.drawer.is_none() {
+                    this.close_results(window, cx);
                     return;
                 }
                 this.dismiss_layout(window, cx);

@@ -1,12 +1,13 @@
 //! The outcome, output viewer and nested pages in the Results sheet.
 use super::*;
-use crate::studio::choices::Separator;
 use crate::studio::lower_panel::COMPACT_RESULTS_WIDTH;
 use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers, relative};
 use run_rows::disc;
 
+/// So long after a run its results still arrive.
+const FRESH: Duration = Duration::from_millis(900);
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
 
 const LIST: f32 = 248.;
@@ -15,13 +16,11 @@ const LIST_NARROW: f32 = 168.;
 const DIMMED: f32 = 0.55;
 pub(in crate::studio) const ITEM: f32 = 44.;
 const COMPACT_ITEM: f32 = 28.;
+/// Threads from the canvas come in on the left of all that is here.
+pub(in crate::studio) const INSET: f32 = 24.;
 const GRID_INSET: f32 = metrics::SPACE_16;
-const GRID_BORDER: f32 = 1.;
+const GRID_BORDER: f32 = 0.;
 const WIDE_STEPS: f32 = 900.;
-/// What is shown and what can be done with it share one line from here on.
-const ONE_LINE: f32 = 700.;
-/// The buttons on it have words from here on.
-const WORDS: f32 = 1100.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
     let word = match (locale, total) {
@@ -250,7 +249,7 @@ impl Results {
         }
     }
 
-    fn folded_item_words(&self, locale: Locale) -> String {
+    pub(super) fn folded_item_words(&self, locale: Locale) -> String {
         let mut counts: Vec<([&str; 3], usize)> = Vec::new();
         for &(item, _) in &self.items {
             if Some(item) == self.item {
@@ -297,7 +296,7 @@ impl Results {
 impl Results {
     /// The one thing that somebody who pressed Run wants to know.
     /// The output that the answer speaks of.
-    fn answered(&self) -> Option<usize> {
+    pub(in crate::studio) fn answered(&self) -> Option<usize> {
         let table = { self.items.iter() }.find_map(|(item, _)| match item {
             Item::Output(at) if self.has_final_table => Some(*at),
             _ => None,
@@ -307,16 +306,6 @@ impl Results {
             { self.report.outputs.iter() }
                 .rposition(|(id, _)| !run_results::shared_table(&self.report.tables, id))
         })
-    }
-
-    /// The rows that agree, beside an answer that names only the others.
-    fn same_words(&self, locale: Locale) -> Option<String> {
-        let found = self.comparisons.get(&self.answered()?)?;
-        let known = self.status() == ExecutionStatus::Succeeded
-            && found.same > 0
-            && found.different + found.only_first + found.only_second > 0;
-        let same = locale.label(Msg::Source("same", "giống nhau"));
-        known.then(|| format!("{} {same}", locale.quantity(found.same)))
     }
 
     pub(in crate::studio) fn answer(&self, locale: Locale) -> String {
@@ -382,8 +371,9 @@ impl Studio {
     pub(in crate::studio) fn run_outcome(
         &self,
         results: &Results,
-        roomy: bool,
+        open: bool,
         theme: Theme,
+        cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
         let status = results.status();
@@ -458,68 +448,91 @@ impl Studio {
             true => spoken,
             false => format!("{answer}. {spoken}"),
         };
-        let same = results.same_words(locale);
-        let quiet = (answer != heading).then_some(heading);
-        let quiet = { same.into_iter().chain(quiet) }.collect::<Vec<_>>();
-        let quiet = (!quiet.is_empty()).then(|| quiet.join(" · "));
+        // Another result than the one that answers has its own name here.
+        let other = results.item.filter(|item| {
+            open && results.page == Page::Results
+                && matches!(item, Item::Output(_) | Item::Rows(_) | Item::Previous(_))
+                && Some(*item) != results.answered().map(Item::Output)
+        });
+        let other = other.map(|item| results.item_words(item, locale));
+        let parts = results
+            .differences()
+            .filter(|_| open && other.is_none() && results.page == Page::Results)
+            .filter(|_| !self.plain_comparison)
+            .and_then(|shown| self.differences_answer(shown, theme, cx));
+        let quiet = |text: String| {
+            div()
+                .flex_initial()
+                .min_w(px(40.))
+                .truncate()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(text)
+        };
+        let words = |text: String| {
+            div()
+                .debug_selector(|| "run-answer".into())
+                .flex_initial()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+        };
+        let answers = match (parts, other) {
+            (Some(parts), _) => vec![
+                div()
+                    .debug_selector(|| "run-answer".into())
+                    .flex_initial()
+                    .min_w_0()
+                    .child(parts)
+                    .into_any_element(),
+            ],
+            (None, Some((_, name, caption))) => vec![
+                words(name).into_any_element(),
+                quiet(caption).into_any_element(),
+            ],
+            (None, None) => vec![words(answer).into_any_element()],
+        };
         let finished = div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(10.))
-            .child(if went_on {
-                disc(Icon::Warning, theme.warning)
-            } else {
-                disc(status.icon(), status.tone(theme))
-            })
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("run-results-mark")
+                    .flex_none()
+                    .tooltip(rail::status_tip(theme, &spoken))
+                    .child(if went_on {
+                        Icon::Warning.glyph(theme.warning)
+                    } else {
+                        status.icon().glyph(status.tone(theme))
+                    }),
+            )
             .child(
                 div()
                     .id("run-results-status")
                     .debug_selector(|| "run-results-status".into())
                     .role(Role::Status)
-                    .tooltip(rail::status_tip(theme, &spoken))
                     .aria_label(spoken)
                     .flex()
                     .flex_1()
-                    .items_baseline()
+                    .items_center()
                     .gap_3()
                     .min_w_0()
-                    .child(
-                        div()
-                            .debug_selector(|| "run-answer".into())
-                            .flex_initial()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(answer),
-                    )
+                    .children(answers)
                     .children(old.map(|old| {
-                        div()
+                        quiet(old)
                             .id("run-results-old")
                             .debug_selector(|| "run-results-old".into())
-                            .flex_initial()
-                            .min_w(px(60.))
-                            .truncate()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
                             .when(stale, |warning| {
                                 warning
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(theme.warning))
                             })
-                            .child(old)
                     }))
-                    .children(quiet.filter(|_| roomy).map(|quiet| {
-                        div()
-                            .debug_selector(|| "run-facts".into())
-                            .flex_initial()
-                            .min_w(px(40.))
-                            .truncate()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(quiet)
-                    })),
+                    .children(self.export_note(results, theme).filter(|_| open)),
             );
         running.unwrap_or(finished)
     }
@@ -570,59 +583,6 @@ impl Studio {
         )
     }
 
-    pub(in crate::studio) fn results_pages(
-        &self,
-        results: &Results,
-        compact: bool,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let locale = self.locale;
-        let parts = Parts::new(theme, Density::Compact);
-        let pages =
-            Page::ALL.map(|page| {
-                // Not the names of the views on the bar.
-                let (id, en, vi, icon) = match page {
-                    Page::Results => ("results-tab-results", "Output", "Đầu ra", Icon::File),
-                    Page::Steps => ("results-tab-steps", "Step log", "Nhật ký bước", Icon::Log),
-                    Page::Earlier => (
-                        "results-tab-earlier",
-                        "Earlier runs",
-                        "Lượt chạy trước",
-                        Icon::Clock,
-                    ),
-                };
-                let label = locale.label(Msg::Source(en, vi));
-                let selected = results.page == page;
-                let tab = if compact {
-                    parts
-                        .button(id, Button::Icon, label, Some(icon))
-                        .aria_toggled(toggled(selected))
-                        .when(selected, |tab| tab.bg(rgb(theme.workspace)).shadow_sm())
-                        .tooltip(rail::status_tip(theme, label))
-                } else {
-                    parts.segment(id, label, selected)
-                };
-                tab.debug_selector(move || id.into())
-                    .flex_none()
-                    .key_context("ActivateChoice")
-                    .track_focus(&results.focus.pages[page as usize])
-                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                        s.choose_results_page(page, w, c)
-                    }))
-                    .on_click(cx.listener(move |s, _, w, c| s.choose_results_page(page, w, c)))
-            });
-        parts
-            .segments(
-                "results-tabs",
-                locale.label(Msg::Source("What to show", "Phần hiển thị")),
-            )
-            .debug_selector(|| "results-tabs".into())
-            .flex_none()
-            .flex_wrap()
-            .children(pages)
-    }
-
     fn results_and_viewer(
         &self,
         results: &Results,
@@ -632,7 +592,6 @@ impl Studio {
     ) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let foldable = results.folds();
         let list_open = results.shows_item_list();
         let side_width = if width >= WIDE_STEPS {
             LIST
@@ -649,10 +608,9 @@ impl Studio {
                     .as_ref()
                     .map_or(0., |rows| rows.result_width(cx)),
             };
-            width <= room - 2. * (GRID_INSET + GRID_BORDER)
+            width <= room - INSET - GRID_INSET - 2. * GRID_BORDER
         };
-        let one_line = width >= ONE_LINE;
-        let stacked = foldable && !one_line || (list_open && (width < 420. || !grid_fits(beside)));
+        let stacked = list_open && (width < 420. || !grid_fits(beside));
         let room = if list_open && !stacked { beside } else { width };
         let short_grid = results.open_table().and_then(|at| {
             let Value::Table(table) = &results.report.outputs[at].1 else {
@@ -665,40 +623,8 @@ impl Studio {
                 None => px((count + 1) as f32 * metrics::ROW_COMPACT + 24.),
             })
         });
-        let toggle = foldable.then(|| {
-            let parts = Parts::new(theme, Density::Compact);
-            let label = if list_open {
-                say("All run results", "Mọi kết quả lượt chạy").to_owned()
-            } else {
-                results.folded_item_words(locale)
-            };
-            let toggle = parts
-                .disclosure("results-toggle-list", label, list_open)
-                .debug_selector(|| "results-toggle-list".into())
-                .track_focus(&results.focus.items)
-                .whitespace_normal();
-            in_memory_run::pressed(toggle, cx, |s, w, c| {
-                if let Some(results) = &mut s.results {
-                    results.show_items = !results.show_items;
-                    w.focus(&results.focus.items, c);
-                    results.show_item();
-                    c.notify();
-                }
-            })
-        });
-        let output = matches!(
-            results.item,
-            Some(Item::Output(_) | Item::Previous(_) | Item::Rows(_))
-        );
-        let (beside_name, toggle) = match one_line && output {
-            true => (toggle, None),
-            false => (None, toggle),
-        };
         let viewer = match results.item {
-            Some(item) => {
-                let place = (room, one_line, beside_name);
-                self.result_viewer(results, item, place, short_grid, theme, cx)
-            }
+            Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -734,30 +660,7 @@ impl Studio {
             .min_w_0()
             .min_h_0()
             .when(stacked || !list_open, |viewer| viewer.w_full());
-        let (below, toggle) = match one_line {
-            true => (toggle, None),
-            false => (None, toggle),
-        };
-        let body = if let Some(toggle) = below {
-            // Below a problem, with the list beside both as it is for a table.
-            body.children(list).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(viewer)
-                    .child(div().px_2().py_1().flex_none().child(toggle)),
-            )
-        } else if let Some(toggle) = toggle {
-            body.child(viewer)
-                .child(Parts::new(theme, Density::Compact).divider())
-                .child(div().px_2().py_1().flex_none().child(toggle))
-                .children(list)
-        } else {
-            body.children(list).child(viewer)
-        };
+        let body = body.children(list).child(viewer);
         let log = &results.report.log.entries;
         if results.report.terminal == Terminal::Succeeded && !results.stopped
             || log.is_empty()
@@ -771,12 +674,7 @@ impl Studio {
             ["log entry", "log entries", "mục nhật ký"],
         );
         let button = Parts::new(theme, Density::Compact)
-            .button(
-                "results-open-log",
-                Button::Secondary,
-                label,
-                Some(Icon::Log),
-            )
+            .button("results-open-log", Button::Quiet, label, Some(Icon::Log))
             .debug_selector(|| "results-open-log".into())
             .track_focus(&results.focus.log);
         let button = in_memory_run::pressed(button, cx, |s, w, c| {
@@ -785,14 +683,25 @@ impl Studio {
                 w.focus(&results.focus.reading, c);
             }
         });
+        // What went wrong is a sentence at the left: the log stands beside it.
+        let beside = results.item == Some(Item::Problem) && !list_open;
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .child(body)
-            .child(div().flex().flex_none().px_2().py_1().child(button))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .when(beside, |log| log.absolute().right_0().bottom_1())
+                    .child(button),
+            )
     }
 
     fn results_list(
@@ -995,7 +904,7 @@ impl Studio {
         &self,
         results: &Results,
         item: Item,
-        (room, one_line, toggle): (f32, bool, Option<Stateful<Div>>),
+        room: f32,
         short_grid: Option<Pixels>,
         theme: Theme,
         cx: &Context<Self>,
@@ -1030,12 +939,9 @@ impl Studio {
                     }))
                     .min_h_0()
                     .min_w_0()
-                    .mx(px(GRID_INSET))
+                    .ml(px(INSET))
+                    .mr(px(GRID_INSET))
                     .mb_3()
-                    .border(px(GRID_BORDER))
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.workspace))
-                    .rounded(px(metrics::CONTROL_RADIUS))
                     // Leave space for the table's outset keyboard focus ring.
                     .map(|grid| match pairs {
                         Some(pairs) => grid.child(pairs.view(&name, theme, cx)),
@@ -1074,7 +980,19 @@ impl Studio {
                 ))
                 .into_any_element(),
         };
-        let output = matches!(item, Item::Output(_) | Item::Previous(_) | Item::Rows(_));
+        let compared = pairs.map(|pairs| {
+            let notice = self.differences_notice(pairs, theme, cx);
+            let since = cx.background_executor().now().duration_since(results.ended);
+            let fresh = !cx.reduce_motion() && since < FRESH;
+            let band = pairs.band(fresh, theme, cx);
+            div()
+                .flex_none()
+                .ml(px(INSET))
+                .mr(px(GRID_INSET))
+                .pb(px(6.))
+                .children(notice)
+                .children(band)
+        });
         div()
             .id("result-viewer")
             .debug_selector(|| "result-viewer".into())
@@ -1082,314 +1000,76 @@ impl Studio {
             .aria_label(format!("{name}, {caption}"))
             .flex()
             .flex_col()
-            .when(results.table_source(item).is_some(), |viewer| {
-                viewer.key_context("ResultTable").on_action(
-                    cx.listener(|s, _: &OpenFullTable, w, cx| s.open_results_table(w, cx)),
-                )
-            })
-            .map(|viewer| {
-                // The line with the answer names the comparison already.
-                let compares = results.differences().filter(|_| one_line);
-                let (notice, lead) = match compares {
-                    Some(_) => {
-                        let said = Some(item) == results.answered().map(Item::Output);
-                        let (notice, bar) =
-                            self.differences_line(results.differences(), said, theme, cx);
-                        (notice, Some(bar))
-                    }
-                    None => (None, None),
-                };
-                viewer
-                    .when(output, |viewer| {
-                        let words = (name, caption, lead, toggle);
-                        viewer.child(self.viewer_bar(results, item, words, room, theme, cx))
-                    })
-                    .children(notice.map(|notice| notice.mx(px(GRID_INSET)).mb_2()))
-            })
-            .when(results.differences().is_some() && !one_line, |viewer| {
-                let bar = self.differences_bar(results.differences(), theme, cx);
-                viewer.child(bar.mx(px(GRID_INSET)).mb_2())
-            })
+            .children(compared)
             .child(body)
     }
 
-    fn viewer_bar(
+    /// The key of the whole table works from the line of the results too, where
+    /// its button stands.
+    pub(in crate::studio) fn full_view_key(
+        &self,
+        sheet: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let results = { self.results.as_ref() }.filter(|one| one.page == Page::Results);
+        let table = results.and_then(|results| results.table_source(results.item?));
+        match table {
+            Some(_) => sheet
+                .key_context("ResultTable")
+                .on_action(cx.listener(|s, _: &OpenFullTable, w, cx| s.open_results_table(w, cx))),
+            None => sheet,
+        }
+    }
+
+    /// The whole table on the whole screen.
+    pub(in crate::studio) fn full_view_button(
         &self,
         results: &Results,
-        item: Item,
-        (name, caption, lead, toggle): (String, String, Option<Div>, Option<Stateful<Div>>),
-        room: f32,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Div {
-        let locale = self.locale;
-        // Without a list, the name of the only result stands here.
-        let selector = match item {
-            Item::Output(at) if !results.shows_item_list() => {
-                format!(
-                    "run-results-output-{}",
-                    results.report.outputs[at].0.as_str()
-                )
-            }
-            _ => "result-name".into(),
-        };
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let parts = Parts::new(theme, Density::Compact);
-        let compact = room < if lead.is_some() { WORDS } else { ONE_LINE };
-        let narrow = room < COMPACT_RESULTS_WIDTH;
-        let action = if compact {
-            Button::Icon
-        } else {
-            Button::Secondary
-        };
-        let (icon, _, _) = results.item_words(item, locale);
-        let running = self.in_memory.is_some();
-        let parts = if running {
-            parts.state(State::Disabled(say(
-                "Wait for the new results",
-                "Chờ kết quả mới",
-            )))
-        } else {
-            parts
-        };
-        let table = results.open_table();
-        let saving = self.result_export.active.is_some();
-        let note =
-            table.and_then(|table| self.result_export.feedback_for((results.identity, table)));
-        let save = table.map(|_| self.result_csv_button(results, theme, cx));
-        let full_view = results.table_source(item).filter(|_| !running).map(|_| {
-            let label = locale.label(if matches!(item, Item::Rows(_)) {
-                Msg::Source("Open step preview", "Mở xem trước bước")
-            } else {
-                Msg::TableViewOpen
-            });
-            let button = table_view::toolbar_button(
-                Parts::new(theme, Density::Compact),
-                "result-open-full-view",
-                label,
-                Icon::Enlarge,
-                Some("Ctrl+Enter"),
-                theme,
-            )
-            .track_focus(&results.focus.full_table);
-            in_memory_run::pressed(button, cx, Self::open_results_table)
+    ) -> Option<Stateful<Div>> {
+        let item = results.item.filter(|_| results.page == Page::Results)?;
+        results
+            .table_source(item)
+            .filter(|_| self.in_memory.is_none())?;
+        let label = self.locale.label(match item {
+            Item::Rows(_) => Msg::Source("Open step preview", "Mở xem trước bước"),
+            _ => Msg::TableViewOpen,
         });
-        let options = table.filter(|_| !saving).map(|_| {
-            let name = say("CSV options", "Tùy chọn CSV");
-            let button = parts
-                .button(
-                    "run-export-options",
-                    Button::Icon,
-                    name,
-                    Some(Icon::Expanded),
-                )
-                .debug_selector(|| "run-export-options".into())
-                .track_focus(&results.focus.export_options)
-                .aria_expanded(results.show_export_options)
-                .when(!running, |button| {
-                    button.tooltip(commands::tip(theme, name))
-                });
-            in_memory_run::pressed(button, cx, |s, w, c| {
-                if s.in_memory.is_none()
-                    && let Some(results) = &mut s.results
-                {
-                    results.show_export_options = !results.show_export_options;
-                    w.focus(&results.focus.export_options, c);
-                    c.notify();
-                }
-            })
-        });
-        let separators = table
-            .filter(|_| !saving && results.show_export_options)
-            .map(|_| {
-                let group = say(
-                    "Between values in the CSV file",
-                    "Giữa các giá trị trong tệp CSV",
-                );
-                let choices = Separator::ALL.into_iter().zip(&results.focus.separators);
-                let choices = choices.map(|(one, focus)| {
-                    let id = format!("run-export-{}", one.code());
-                    let (short, name) = one.words();
-                    let choice = parts
-                        .segment(
-                            id.clone(),
-                            locale.label(short),
-                            self.choices.separator == one,
-                        )
-                        .aria_label(locale.label(name))
-                        .debug_selector(move || id)
-                        .flex_none()
-                        .min_w(px(28.))
-                        .track_focus(focus)
-                        // Waiting for a run, the part itself says why it is quiet.
-                        .when(!running, |choice| {
-                            choice.tooltip(rail::status_tip(theme, locale.label(name)))
-                        });
-                    in_memory_run::pressed(choice, cx, move |s, _, c| {
-                        s.choose(|choices| choices.separator = one);
-                        c.notify();
-                    })
-                });
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(parts.caption(say("CSV separator", "Dấu phân cách CSV")))
-                    .child(
-                        parts
-                            .segments("run-export-separators", group)
-                            .flex_none()
-                            .children(choices),
-                    )
-            });
-        // Only the first rows are there, and a copy would look like all of them.
-        // What a run before gave is there to look at, not to take for new.
-        let too_large = results.too_large_to_copy.then(|| {
-            say(
-                "This table is too large to copy. Save it as CSV.",
-                "Bảng quá lớn để sao chép. Hãy lưu thành CSV.",
-            )
-        });
-        let few = matches!(item, Item::Rows(_) | Item::Previous(_));
-        let copy = if table.is_some() {
-            say("Copy table", "Sao chép bảng")
-        } else {
-            say("Copy", "Sao chép")
-        };
-        div()
-            .flex_none()
-            .when_else(narrow, |bar| bar.px_2().py_1(), |bar| bar.px_4().py_2())
-            .child(
-                // The buttons go under the name where both do not fit.
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .when_else(lead.is_some(), Styled::items_start, Styled::items_center)
-                    .gap_2()
-                    .child(match lead {
-                        Some(lead) => lead
-                            .id("result-lead")
-                            .debug_selector(move || selector)
-                            .role(Role::Group)
-                            .aria_label(format!("{name}, {caption}"))
-                            .flex_1(),
-                        None => div()
-                            .id("result-named")
-                            .flex()
-                            .flex_1()
-                            .min_w(px(if narrow && table.is_none() {
-                                0.
-                            } else if compact {
-                                (room - 2. * metrics::SPACE_16).clamp(0., 148.)
-                            } else {
-                                220.
-                            }))
-                            .min_h_0()
-                            .items_center()
-                            .gap_2()
-                            .when(!narrow, |heading| {
-                                heading.child(
-                                    icon.glyph(if icon == Icon::Table {
-                                        theme.tone(Family::Table).ink
-                                    } else {
-                                        theme.muted
-                                    })
-                                    .flex_none(),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .id("result-heading")
-                                            .tooltip(rail::status_tip(theme, &name))
-                                            .debug_selector(move || selector)
-                                            .when_else(
-                                                narrow,
-                                                |heading| {
-                                                    heading
-                                                        .w_full()
-                                                        .truncate()
-                                                        .role(Role::Label)
-                                                        .aria_label(name.clone())
-                                                },
-                                                |heading| heading.line_clamp(3),
-                                            )
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "result-size".into())
-                                            .line_clamp(if narrow { 1 } else { 2 })
-                                            .text_color(rgb(theme.muted))
-                                            .text_size(px(metrics::CAPTION))
-                                            .child(caption),
-                                    ),
-                            ),
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .flex_none()
-                            .max_w_full()
-                            .gap_2()
-                            .children(toggle)
-                            .children(save)
-                            .children(options)
-                            .when(!few, |bar| {
-                                bar.child(
-                                    match too_large {
-                                        Some(reason) => parts.state(State::Disabled(reason)),
-                                        None => parts,
-                                    }
-                                    .button(
-                                        "run-export-copy",
-                                        action,
-                                        copy,
-                                        compact.then_some(Icon::ClipboardWrite),
-                                    )
-                                    .when(
-                                        compact && too_large.is_none() && !running,
-                                        |copy_button| {
-                                            copy_button.tooltip(commands::tip(theme, copy))
-                                        },
-                                    )
-                                    .debug_selector(|| "run-export-copy".into())
-                                    .when_some(too_large, |copy, reason| {
-                                        copy.aria_description(reason)
-                                    })
-                                    .flex_none()
-                                    .key_context("ActivateChoice")
-                                    .track_focus(&results.focus.copy)
-                                    .on_action(cx.listener(|s, _: &ActivateChoice, _, c| {
-                                        s.copy_open_result(c)
-                                    }))
-                                    .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
-                                )
-                            })
-                            .children(full_view),
-                    ),
-            )
-            .when_some(separators, |bar, options| bar.child(options.mt_2()))
-            .when_some(note, |bar, (text, error)| {
-                bar.child(
-                    div()
-                        .id("run-export-status")
-                        .debug_selector(|| "run-export-status".into())
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .truncate()
-                        .text_color(rgb(if error { theme.danger } else { theme.muted }))
-                        .tooltip(rail::status_tip(theme, &text))
-                        .child(text),
-                )
-            })
+        let button = table_view::toolbar_button(
+            Parts::new(theme, Density::Compact),
+            "result-open-full-view",
+            label,
+            Icon::Enlarge,
+            Some("Ctrl+Enter"),
+            theme,
+        )
+        .track_focus(&results.focus.full_table);
+        Some(in_memory_run::pressed(button, cx, Self::open_results_table))
+    }
+
+    /// What became of the last save or copy, beside the answer.
+    pub(in crate::studio) fn export_note(
+        &self,
+        results: &Results,
+        theme: Theme,
+    ) -> Option<Stateful<Div>> {
+        let table = results.open_table()?;
+        let (text, error) = { self.result_export.feedback_for((results.identity, table)) }?;
+        Some(
+            div()
+                .id("run-export-status")
+                .debug_selector(|| "run-export-status".into())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .min_w(px(40.))
+                .flex_initial()
+                .truncate()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(if error { theme.danger } else { theme.muted }))
+                .tooltip(rail::status_tip(theme, &text))
+                .child(text),
+        )
     }
 
     pub(in crate::studio) fn result_csv_button(
@@ -1470,8 +1150,10 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            // The ring stands clear of the edges of the sheet.
+            // The ring stands clear of the edges of the sheet, and the words
+            // below the first word of the line on top.
             .m_1()
+            .ml(px(INSET - metrics::SPACE_12))
             .rounded(px(metrics::CONTROL_RADIUS))
             .gap_3()
             .px_3()
@@ -1581,7 +1263,12 @@ impl Studio {
                 body.child(
                     div().flex().child(
                         Parts::new(theme, Density::Compact)
-                            .button("run-results-show-step", Button::Primary, words, None)
+                            .button(
+                                "run-results-show-step",
+                                Button::Secondary,
+                                words,
+                                chosen.then_some(Icon::Edit),
+                            )
                             .debug_selector(|| "run-results-show-step".into())
                             .key_context("ActivateChoice")
                             .track_focus(&results.focus.show)

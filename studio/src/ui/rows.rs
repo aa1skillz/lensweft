@@ -378,10 +378,11 @@ impl TableDelegate for Grid {
         &mut self,
         row: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         div()
             .id(("rows-row", row))
+            .border_color(cx.theme().table_hover)
             .debug_selector(move || format!("rows-row-{row}"))
     }
 

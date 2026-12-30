@@ -37,13 +37,12 @@ impl Review10<'_> {
             s.replace_report(finished, w, c);
         });
         self.test.run_until_parked();
-        wait_for(self.test, "run-export-save");
+        wait_for(self.test, "results-export-menu");
     }
 
-    fn click(&mut self, selector: &'static str) {
-        let at = self.test.debug_bounds(selector).expect(selector).center();
-        self.test.simulate_click(at, Modifiers::default());
-        self.test.run_until_parked();
+    /// Save the shown table, from the menu of the results.
+    fn save(&mut self) {
+        results::tests::choose_entry(self.test, "run-export-save");
     }
 
     fn settle(&mut self) {
@@ -106,7 +105,7 @@ fn review10_a_new_run_does_not_show_the_last_save_as_its_own(app: &mut TestAppCo
     let mut r = review10(app, (1440., 900.));
     r.show_table("first");
     let path = r.dir.path().join("first.csv");
-    r.click("run-export-save");
+    r.save();
     r.test.simulate_new_path_selection(|_| Some(path.clone()));
     r.settle();
     assert!(path.exists());
@@ -130,7 +129,7 @@ fn review10_closing_the_window_does_not_silently_drop_a_save(app: &mut TestAppCo
     let mut r = review10(app, (1440., 900.));
     r.show_table("kept");
     let path = r.dir.path().join("kept.csv");
-    r.click("run-export-save");
+    r.save();
     r.test.simulate_new_path_selection(|_| Some(path.clone()));
     let mut saving = false;
     for _ in 0..200 {
@@ -157,12 +156,12 @@ fn review10_table_stays_readable_at_minimum_size_after_a_save(app: &mut TestAppC
     r.show_table("small");
     let before = r.test.debug_bounds("result-rows").unwrap();
     let path = r.dir.path().join("small.csv");
-    r.click("run-export-save");
+    r.save();
     r.test.simulate_new_path_selection(|_| Some(path.clone()));
     r.settle();
     r.test.run_until_parked();
     let after = r.test.debug_bounds("result-rows").unwrap();
-    let bar = r.test.debug_bounds("run-export-save").unwrap();
+    let bar = r.test.debug_bounds("results-export-menu").unwrap();
     println!("READING before={before:?} after={after:?} button={bar:?}");
     // The heading row and one row of data.
     assert!(after.size.height >= px(36.), "{after:?}");
@@ -175,7 +174,7 @@ fn review10_another_workflow_opened_during_the_dialog_keeps_the_old_table(
     let mut r = review10(app, (1024., 768.));
     r.show_table("before");
     let path = r.dir.path().join("before.csv");
-    r.click("run-export-save");
+    r.save();
     r.studio.update_in(r.test, |s, w, c| {
         s.replace_document(Document::Editable(Box::new(Draft::sample())), "", w, c)
     });
@@ -193,7 +192,7 @@ fn review10_another_workflow_opened_during_the_dialog_keeps_the_old_table(
 /// Bring a save to its writing state, then ask to close the window.
 fn review10_close_while_writing(r: &mut Review10<'_>, path: &std::path::Path) {
     r.show_table("kept");
-    r.click("run-export-save");
+    r.save();
     r.test
         .simulate_new_path_selection(|_| Some(path.to_owned()));
     while !r.studio.read_with(r.test, |s, _| {

@@ -497,6 +497,9 @@ impl Studio {
             _ => caption,
         };
         let (icon, family) = type_tile(variable.ty);
+        // The same ink as its thread on the canvas.
+        let thread = self.thread_ink(&id, theme);
+        let lit = id.clone();
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);
         let focus = focus.map(|(_, focus)| focus.clone().tab_stop(stop));
@@ -517,7 +520,11 @@ impl Studio {
             .flex_none()
             .px_2()
             .gap(px(10.))
-            .child(icon.glyph(theme.tone(family).ink).flex_none())
+            .child(
+                icon.glyph(thread.unwrap_or(theme.tone(family).ink))
+                    .flex_none(),
+            )
+            .on_hover(cx.listener(move |s, on: &bool, _, cx| s.light_table(&lit, *on, cx)))
             .py_1()
             .child(
                 div()
@@ -526,7 +533,10 @@ impl Studio {
                     .child(
                         div()
                             .whitespace_normal()
-                            .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
+                            .when(on, |name| {
+                                name.debug_selector(|| "data-title".into())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
                             .child(variable.name.clone()),
                     )
                     .child(
@@ -544,7 +554,7 @@ impl Studio {
                     .flex_none()
                     .text_size(px(metrics::CAPTION))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme.accent))
+                    .text_color(rgb(thread.unwrap_or(theme.muted)))
                     .child(role)
             }))
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
@@ -1040,12 +1050,18 @@ impl Studio {
         let row = in_memory_run::pressed(row, cx, move |s, w, c| {
             s.choose_column((!on).then_some(at), w, c);
         });
+        let at = on.then(|| Rc::clone(&page.column_at));
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
             .min_w_0()
             .ml(px(-8.))
+            .children(at.map(|at| {
+                let measure = canvas(move |now, _, _| at.set(Some(now)), |_, (), _, _| {});
+                measure.absolute().inset_0()
+            }))
             .child(row)
             .children(
                 facts

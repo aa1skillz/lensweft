@@ -106,6 +106,8 @@ impl Studio {
             Some(last) => last.heading(locale),
         };
         let row = |label, value: String| step_summary::Row {
+            table: None,
+            ink: None,
             label,
             tip: Some(value.clone().into()),
             value: value.into(),
@@ -193,7 +195,7 @@ impl Studio {
                 .flex_col()
                 .gap_3()
                 .min_w_0()
-                .child(step_summary::rows(rows, locale, theme))
+                .child(step_summary::rows(rows, locale, theme, cx))
                 .child(
                     div()
                         .flex()
@@ -346,16 +348,14 @@ mod tests {
             );
             assert!(test.debug_bounds("flow-data").is_none());
             let data = test.debug_bounds("data-tab").unwrap().center();
-            assert!(
-                test.debug_bounds("properties-head")
-                    .unwrap()
-                    .contains(&data)
-            );
+            // Without room for the panel it is a button on the canvas.
+            let tabs = test.debug_bounds("left-panel-tabs");
+            assert!(tabs.is_none_or(|tabs| tabs.contains(&data)));
             test.simulate_click(data, gpui::Modifiers::default());
             draw(test);
             let canvas = test.debug_bounds("designer-scroll").unwrap();
-            let panel = test.debug_bounds("right-panel-content").unwrap();
-            assert!(canvas.right() <= panel.left());
+            let panel = test.debug_bounds("data-page").unwrap();
+            assert!(tabs.is_none() || panel.right() <= canvas.left());
             assert!(test.debug_bounds("lower-bar").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.data_open());

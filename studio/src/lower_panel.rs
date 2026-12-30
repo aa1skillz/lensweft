@@ -21,8 +21,6 @@ const TAB: f32 = adaptive::TOGGLE;
 const LEAVES: Duration = Duration::from_millis(200);
 /// It is there after about 160 ms and never goes past its place.
 const RISE: SpringConfig = SpringConfig::new(1700., 82.5, 1.);
-/// The bar says the time and the state of the run beside its answer.
-const ROOMY: f32 = 560.;
 
 /// On the icon of a panel: something waits behind it.
 fn mark_dot(theme: Theme) -> Div {
@@ -36,7 +34,13 @@ fn mark_dot(theme: Theme) -> Div {
 }
 
 impl Studio {
-    /// Data is the open tab of the left panel, and the panel is on the screen.
+    /// Data is the open tab of the left panel, and the panel stood on the
+    /// screen when the window was last drawn.
+    pub(super) fn data_shows(&self) -> bool {
+        let layout = { self.presentation() }.solve_r4(self.last_width, self.last_height);
+        self.data_open() && matches!(layout.panel(Side::Left).mode, Mode::Docked | Mode::Overlay)
+    }
+
     pub(super) fn data_in_sight(&self, window: &Window) -> bool {
         self.data_open() && self.show_panel(Panel::Actions, window)
     }
@@ -78,7 +82,7 @@ impl Studio {
         }
         if data {
             if !self.data_in_sight(w) {
-                self.toggle_data(w, cx);
+                self.bring_data(w, cx);
             }
         } else if self.show_actions_tab(w, cx) {
             self.bring_left(w);
@@ -99,7 +103,7 @@ impl Studio {
         {
             self.cancel_resize();
         }
-        if !cx.reduce_motion() {
+        if self.sheet.glides && !cx.reduce_motion() {
             self.sheet.leaving = Some(cx.spawn(async move |studio, cx| {
                 cx.background_executor().timer(LEAVES).await;
                 let _ = studio.update(cx, |s, cx| {
@@ -108,7 +112,8 @@ impl Studio {
                 });
             }));
         }
-        if self.sheet.panel.contains_focused(window, cx) {
+        let edge = self.separators[Side::Bottom as usize].is_focused(window);
+        if edge || self.sheet.panel.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
         cx.notify();
@@ -130,7 +135,8 @@ impl Studio {
             }
             return self.workbench.drawer.is_none();
         }
-        if !self.sheet.results || !self.sheet.panel.contains_focused(window, cx) {
+        let edge = self.separators[Side::Bottom as usize].is_focused(window);
+        if !self.sheet.results || !edge && !self.sheet.panel.contains_focused(window, cx) {
             return false;
         }
         if !self.dismiss_run_list_page(window, cx) {
@@ -205,7 +211,8 @@ impl Studio {
         if self.sheet.results {
             return Some(self.results_height());
         }
-        (!self.workbench.focus).then_some(m::RESULTS_BAR)
+        // Before the first run there is nothing to say, so nothing stands here.
+        (!self.workbench.focus && self.results_can_open()).then_some(m::RESULTS_BAR)
     }
 
     /// Actions and Data, in the head of the open panel.
@@ -242,19 +249,6 @@ impl Studio {
                         .text_color(rgb(if selected { theme.ink } else { theme.muted }))
                         .child(name),
                 )
-                .when(selected, |tab| {
-                    tab.child(
-                        div()
-                            .debug_selector(|| "open-tab-line".into())
-                            .absolute()
-                            .left(px(9.))
-                            .right(px(9.))
-                            .bottom(px(1.))
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(rgb(theme.accent)),
-                    )
-                })
                 .when(!selected && !waits, |tab| {
                     tab.hover(move |tab| tab.bg(rgb(theme.hover)))
                 })
@@ -353,9 +347,9 @@ impl Studio {
             .min_h(px(adaptive::PANEL_HEAD))
             .pl_3()
             .pr(px(adaptive::TOGGLE_INSET))
-            // The name and the line under it stand around the button's middle.
-            .pt(px((adaptive::PANEL_HEAD - adaptive::TOGGLE) / 2. - 3.))
-            .pb_3()
+            // The name stands on one line with the tabs of the left panel.
+            .pt(px((adaptive::PANEL_HEAD - adaptive::TOGGLE) / 2.))
+            .pb_1()
             .child(
                 div()
                     .flex()
@@ -366,10 +360,7 @@ impl Studio {
                     .min_h(px(adaptive::TOGGLE))
                     .child(title),
             )
-            .child(
-                self.panel_toggle(Panel::Properties, true, theme, cx)
-                    .mt(px(3.)),
-            )
+            .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }
 
     /// Choosing a row manually pins this panel. Unpin to resume following
@@ -416,21 +407,27 @@ impl Studio {
                 glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.125)))
             }));
         Some(in_memory_run::pressed(pin, cx, move |s, w, c| {
-            if pinned && s.saved_value_holds(w, c) {
-                return;
-            }
-            s.sheet.follow[tab as usize] = pinned;
-            if pinned
-                && let Some(step) = s
-                    .document
-                    .editable()
-                    .filter(|draft| draft.additional_steps.is_empty())
-                    .and_then(|draft| draft.selected.clone())
-            {
-                s.follow_step(&step, w, c);
-            }
-            c.notify();
+            s.pin_selection(tab, w, c);
         }))
+    }
+
+    /// Pins what is chosen, or lets it follow the chosen step again.
+    pub(super) fn pin_selection(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
+        let pinned = !self.sheet.follow[tab as usize];
+        if pinned && self.saved_value_holds(w, cx) {
+            return;
+        }
+        self.sheet.follow[tab as usize] = pinned;
+        if pinned
+            && let Some(step) = self
+                .document
+                .editable()
+                .filter(|draft| draft.additional_steps.is_empty())
+                .and_then(|draft| draft.selected.clone())
+        {
+            self.follow_step(&step, w, cx);
+        }
+        cx.notify();
     }
 
     /// Results below the canvas: one quiet line, or the line with what the run
@@ -467,37 +464,40 @@ impl Studio {
             .occlude()
             .absolute()
             .left_0()
-            .right_0()
             .bottom_0()
+            // Closed, it is no wider than its words.
+            .map(|sheet| match drawn {
+                true => sheet.right_0(),
+                false => sheet.max_w_full(),
+            })
             .overflow_hidden()
             .rounded(px(metrics::CARD_RADIUS))
+            .shadow(theme.floats())
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .when(open && self.sheet.unread, |sheet| {
-                sheet
-                    .capture_any_mouse_down(cx.listener(|s, _, _, _| s.sheet.unread = false))
-                    .capture_key_down(
-                        cx.listener(|s, _: &KeyDownEvent, _, _| s.sheet.unread = false),
-                    )
-            })
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .h(px(high))
                     .min_w_0()
-                    .child(self.results_head(open, width, theme, cx))
+                    .children(self.sheet_threads(open, theme))
+                    .child(self.results_head(open, theme, cx))
                     .when(drawn, |sheet| {
                         sheet.child(self.results_body(width, theme, cx))
                     }),
             );
+        let sheet = match open {
+            true => self.full_view_key(sheet, cx),
+            false => sheet,
+        };
         let resizes = self
             .workbench
             .drag
             .is_some_and(|drag| drag.side == Side::Bottom);
         let rise = SpringAnimation::new(RISE)
             .to(if open { 1. } else { 0. })
-            .playback(if resizes {
+            .playback(if resizes || !self.sheet.glides {
                 SpringPlayback::Completed
             } else {
                 SpringPlayback::Running
@@ -510,7 +510,6 @@ impl Studio {
                 .relative()
                 .flex_none()
                 .h(px(area.h as f32))
-                .mt(px(shell.layout.gutter as f32))
                 .child(sheet)
                 .when(open, |dock| dock.child(self.results_separator(area.h, cx)))
                 .into_any_element(),
@@ -518,16 +517,9 @@ impl Studio {
     }
 
     /// The one line that stays: the answer first, then how the run went.
-    fn results_head(
-        &self,
-        open: bool,
-        width: f32,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn results_head(&self, open: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let roomy = width >= ROOMY;
         let line = div()
             .id("results-bar")
             .debug_selector(|| "results-bar".into())
@@ -539,7 +531,7 @@ impl Studio {
             .min_w_0()
             .w_full()
             .h(px(m::RESULTS_BAR as f32))
-            .pl_3()
+            .pl(px(results::INSET))
             .pr(px(4.));
         let Some(results) = self
             .results
@@ -575,26 +567,16 @@ impl Studio {
             };
         };
         let spoken = format!("{}. {}", results.answer(locale), results.heading(locale));
-        let line = line.child(self.run_outcome(results, roomy, theme));
-        let unread = self.sheet.unread && !open;
-        let line = line.when(unread, |line| {
-            line.child(
-                div()
-                    .id("results-mark")
-                    .debug_selector(|| "results-mark".into())
-                    .flex_none()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(theme.accent)),
-            )
-        });
+        let line = line.child(self.run_outcome(results, open, theme, cx));
         let line = line.when(open, |line| {
-            line.child(self.results_pages(results, !roomy, theme, cx))
-                .children(
-                    (results.page == results::Page::Results)
-                        .then(|| self.selection_pin(Tab::Results, theme, cx))
-                        .flatten(),
-                )
+            use results::results_menu::SheetMenu;
+            let output = results.page == results::Page::Results;
+            let save = output
+                .then(|| self.sheet_menu(results, SheetMenu::Export, theme, cx))
+                .flatten();
+            line.children(self.sheet_menu(results, SheetMenu::View, theme, cx))
+                .children(save)
+                .children(self.full_view_button(results, theme, cx))
         });
         self.results_press(line, open, spoken, theme, cx)
     }
@@ -621,7 +603,7 @@ impl Studio {
             Icon::Collapsed
         };
         let glyph = icon.glyph(theme.muted).when(!open, |glyph| {
-            glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(-0.25)))
+            glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.75)))
         });
         let toggle = Parts::new(theme, Density::Compact)
             .action("results-toggle", Button::Icon, name)

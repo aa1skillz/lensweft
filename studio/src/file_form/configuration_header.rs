@@ -40,12 +40,9 @@ impl Header<'_> {
             description.push_str(&format!(" · {step}"));
         }
         let tip = format!("{title} · {description}");
-        // The name alone is the heading. What else is known stands below it.
-        let below: Vec<String> = { position.iter() }
-            .filter(|_| step_below)
-            .cloned()
-            .chain((title != catalog).then(|| catalog.to_owned()))
-            .collect();
+        // The name alone is the heading. The card has the number of the step,
+        // so below it stands only what a name of one's own hides.
+        let below = (title != catalog).then(|| catalog.to_owned());
         let position = position.filter(|_| !step_below);
         let tone = theme.tone(library::icons::family(entry.id));
         div()
@@ -59,7 +56,7 @@ impl Header<'_> {
                 head.tooltip(super::super::commands::tip(theme, &tip))
             })
             .flex()
-            .items_center()
+            .items_start()
             .gap_2()
             .min_w_0()
             .flex_none()
@@ -81,6 +78,8 @@ impl Header<'_> {
                     .flex_1()
                     .flex()
                     .flex_col()
+                    // The first line stands in the middle of the icon.
+                    .pt(px(if compact { 1. } else { 4. }))
                     .when(!step_below, |names| names.gap_1())
                     .child(
                         div()
@@ -98,14 +97,14 @@ impl Header<'_> {
                                 |step| format!("{step} · {title}"),
                             )),
                     )
-                    .when(!below.is_empty(), |names| {
+                    .when_some(below, |names, below| {
                         names.child(
                             div()
                                 .debug_selector(move || format!("{surface}-catalog-title"))
                                 .text_color(rgb(theme.muted))
                                 .text_size(px(metrics::CAPTION))
                                 .truncate()
-                                .child(below.join(", ")),
+                                .child(below),
                         )
                     }),
             )

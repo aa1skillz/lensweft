@@ -314,6 +314,8 @@ struct Page {
     /// Opens the rows of the chosen table in Results.
     see_rows: FocusHandle,
     more_columns: FocusHandle,
+    /// Where the chosen column stands, for the keyboard to bring it into sight.
+    column_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     rename: FocusHandle,
     scroll: ScrollHandle,
     /// The name that is being written here.
@@ -530,18 +532,14 @@ impl Studio {
         self.data_open() && !self.show_panel(Panel::Actions, window)
     }
 
-    /// Opens Data in the left panel, and gives its place back to Actions.
-    pub(super) fn toggle_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Data in the left panel, with the keyboard in it.
+    pub(super) fn bring_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
         if self.data_open() {
-            if self.data_needs_reveal(window) {
-                self.bring_left(window);
-                self.data_takes_keys(window, cx);
-            } else if self.show_actions_tab(window, cx) {
-                window.focus(&self.focus, cx);
-            }
+            self.bring_left(window);
+            self.data_takes_keys(window, cx);
             cx.notify();
             return;
         }
@@ -579,6 +577,7 @@ impl Studio {
             port_form: bookmark.as_mut().and_then(|b| b.port_form.take()),
             see_rows: stop(),
             more_columns: stop(),
+            column_at: Rc::default(),
             rename: stop(),
             scroll: ScrollHandle::new(),
             naming: bookmark.and_then(|b| b.naming),
@@ -602,7 +601,7 @@ impl Studio {
     /// The page with this table or value chosen, where a field of a step leads.
     pub(super) fn open_data_of(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if !self.data_open() {
-            self.toggle_data(window, cx);
+            self.bring_data(window, cx);
         } else {
             self.bring_left(window);
         }
@@ -704,6 +703,11 @@ impl Studio {
             page.unused |= visible
                 .first()
                 .is_some_and(|(part, _)| *part == Part::Unused);
+        } else if page.detail {
+            // What the user reads stays open when no step works with it now.
+            let chosen = page.chosen.as_ref();
+            page.unused |= { listed(draft).into_iter() }
+                .any(|(part, one)| part == Part::Unused && Some(&one.id) == chosen);
         }
         self.open_data_item(window, cx);
     }
@@ -753,6 +757,10 @@ impl Studio {
         }
         if let Some(naming) = page.naming.as_ref().filter(|naming| naming.is_new()) {
             window.focus(&naming.focus_handle(cx), cx);
+            return;
+        }
+        if let Some(field) = page.saved.as_ref().filter(|field| field.is_refused()) {
+            window.focus(&field.first(cx), cx);
             return;
         }
         let draft = self.document.editable();
@@ -852,7 +860,35 @@ impl Studio {
             window.focus(focus, cx);
         }
         page.column = column;
+        page.column_at.set(None);
+        if column.is_some() {
+            // It is measured with what opens below it.
+            cx.on_next_frame(window, |_, window, cx| {
+                cx.on_next_frame(window, |s, w, cx| s.reveal_column(3, w, cx));
+                cx.notify();
+            });
+        }
         cx.notify();
+    }
+
+    /// The keyboard scrolls to it too, so its place is looked at once more
+    /// after each step.
+    fn reveal_column(&self, again: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &self.data.0 else { return };
+        let Some(at) = page.column_at.take() else {
+            return;
+        };
+        let (seen, offset) = (page.scroll.bounds(), page.scroll.offset());
+        let over = at.bottom() - seen.bottom();
+        // Its name comes before what is said about it.
+        let up = over.min(at.top() - seen.top());
+        if up > px(0.) || at.top() < seen.top() {
+            page.scroll.set_offset(point(offset.x, offset.y - up));
+        }
+        if again > 0 {
+            cx.on_next_frame(window, move |s, w, cx| s.reveal_column(again - 1, w, cx));
+            cx.notify();
+        }
     }
 
     /// What there is to know about the chosen one, below its name.

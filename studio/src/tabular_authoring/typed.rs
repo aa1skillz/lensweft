@@ -477,6 +477,7 @@ impl Studio {
         draft: &Draft,
         action: &Action,
         theme: Theme,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let Action::Catalog(node) = action else {
             return None;
@@ -502,6 +503,8 @@ impl Studio {
             _ => table(None),
         };
         let row = |label, value: String, icon| step_summary::Row {
+            table: None,
+            ink: None,
             label,
             tip: Some(value.clone().into()),
             value: value.into(),
@@ -537,10 +540,18 @@ impl Studio {
         ));
         let result = table(bindings.outputs.get("table"));
         rows.push(row(Msg::Source("Result", "Kết quả"), result, chip));
+        let inks = theme.yarn().tables.into_iter().zip(["left", "right"]);
+        for (row, (ink, side)) in rows.iter_mut().zip(inks) {
+            row.ink = Some(ink);
+            row.table = match bindings.inputs.get(side) {
+                Some(Input::Variable(id)) => Some(id.clone()),
+                _ => None,
+            };
+        }
         let panel = div()
             .id("compare-summary")
             .debug_selector(|| "compare-summary".into())
-            .child(step_summary::rows(rows, locale, theme));
+            .child(step_summary::rows(rows, locale, theme, cx));
         Some(panel.into_any_element())
     }
 

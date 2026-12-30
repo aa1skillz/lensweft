@@ -1,8 +1,8 @@
 //! What a step card on the canvas says about its state, in two channels that
 //! never borrow from each other. The outline and the ground say what the user
 //! does: selected, pointed at, focused. One small mark says what a run did,
-//! with its word on hover. Only the step where a run ended badly has a frame,
-//! and that one lies inside the card, so the selection stays readable.
+//! with its word on hover. Only the step where a run ended badly has a tint on
+//! its ground, so the selection stays the one outline.
 use super::*;
 use crate::style::Family;
 
@@ -106,7 +106,8 @@ pub(super) fn state(
                 )
             });
             card.when(mark.ended, |card| {
-                card.child(ended(step, mark.glyph.1, zoom))
+                card.bg(rgb(tinted(theme.node, mark.glyph.1)))
+                    .child(ended(step))
             })
             .child(
                 mark.view(step, zoom.clamp(0.75, 1.), theme)
@@ -139,15 +140,18 @@ fn selection(step: &str, zoom: f32, theme: Theme) -> Div {
         )
 }
 
-fn ended(step: &str, tone: u32, zoom: f32) -> Div {
+/// A light ground in the colour of the ending. The outline is only for what the
+/// user chose, so there is never a frame in a frame.
+fn tinted(ground: u32, tone: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |mixed, shift| {
+        let channel = |rgb: u32| (rgb >> shift) & 0xff;
+        mixed | ((channel(tone) + channel(ground) * 13) / 14) << shift
+    })
+}
+
+fn ended(step: &str) -> Div {
     let selector = format!("flowchart-ended-{step}");
-    div()
-        .debug_selector(move || selector)
-        .absolute()
-        .inset_0()
-        .rounded(px((flowchart_paint::CARD_RADIUS * zoom - 1.).max(0.)))
-        .border(px(RING))
-        .border_color(rgb(tone))
+    div().debug_selector(move || selector).absolute().inset_0()
 }
 
 /// The whole text of a card that shortens it, and the word for its mark. The

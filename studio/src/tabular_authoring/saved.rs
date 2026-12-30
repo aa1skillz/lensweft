@@ -448,7 +448,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let summary = self
-            .compare_summary(draft, action, theme)
+            .compare_summary(draft, action, theme, cx)
             .or_else(|| self.typed_table_summary(draft, action));
         let Some((node, sources)) = table_sources(action) else {
             return summary;

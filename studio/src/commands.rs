@@ -1135,8 +1135,7 @@ mod tests {
         cx.simulate_keystrokes("escape ctrl-k i n s p e c t o r enter");
         cx.run_until_parked();
         let design = cx.debug_bounds("designer-scroll").unwrap();
-        let tabs = cx.debug_bounds("properties-head").unwrap();
-        assert!(design.right() <= tabs.left());
+        assert!(cx.debug_bounds("properties-head").is_some());
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.workbench.drawer.is_none());
@@ -1145,7 +1144,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(cx.debug_bounds("properties-head").is_none());
-        assert!(cx.debug_bounds("designer-scroll").unwrap().size.width > design.size.width);
+        // In a window this small Properties lie over the workflow.
+        assert_eq!(cx.debug_bounds("designer-scroll"), Some(design));
         cx.simulate_keystrokes("ctrl-k a c t i o n s enter");
         assert_eq!(
             studio.read_with(cx, |s, _| s.workbench.drawer),

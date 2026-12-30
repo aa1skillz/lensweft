@@ -104,9 +104,6 @@ fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
 fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) {
     let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
     settle(cx);
-    if cx.debug_bounds("properties-head").is_none() {
-        press(cx, "toggle-properties");
-    }
     for (locale, data, results) in [
         (Locale::En, "Data", "Results"),
         (Locale::Vi, "Dữ liệu", "Kết quả"),
@@ -117,8 +114,7 @@ fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) 
         });
         settle(cx);
         // Data's own group sits inside the newly labelled sheet group.
-        for (selector, expected, count) in [("data-tab", data, 2), ("results-toggle", results, 1)]
-        {
+        for (selector, expected, count) in [("data-tab", data, 1), ("results-toggle", results, 1)] {
             press(cx, selector);
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -310,7 +306,7 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
             c.notify();
         });
         settle(cx);
-        press(cx, "results-tab-earlier");
+        crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let names = match locale {
@@ -467,7 +463,7 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
     assert!(says(cx, "No run of this workflow is in the list."));
     cx.simulate_keystrokes("ctrl-f5");
     wait_for_log_report(&studio, cx);
-    press(cx, "results-tab-earlier");
+    crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
     look(&studio, cx);
     assert!(cx.debug_bounds("run-list-row-0").is_some());
     assert!(cx.debug_bounds("run-list-row-1").is_none());

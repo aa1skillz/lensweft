@@ -1006,7 +1006,7 @@ impl Studio {
                     cx.notify();
                 }
             },
-            Data => self.toggle_data(window, cx),
+            Data => self.bring_data(window, cx),
             Variables => self.open_variables(window, cx),
             Test => {
                 if self.reason(Test).is_some() {

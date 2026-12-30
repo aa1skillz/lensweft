@@ -14,16 +14,25 @@ pub(super) const CARD_RADIUS: f32 = super::metrics::CARD_RADIUS;
 // never depend on these screen-size choices.
 const LEGIBLE_TEXT_DIPS: f32 = 11.;
 
+/// Zooming in makes room, not letters: from here on they keep their size, and
+/// the cards have more to show.
+const LETTERS: f32 = 1.2;
+
+/// The zoom of what is written on the canvas.
+pub(super) fn letters(zoom: f32) -> f32 {
+    zoom.min(LETTERS)
+}
+
 pub(super) fn title_size(base: f32, zoom: f32) -> f32 {
     if zoom < 0.75 {
         LEGIBLE_TEXT_DIPS
     } else {
-        (base * zoom).max(LEGIBLE_TEXT_DIPS)
+        (base * letters(zoom)).max(LEGIBLE_TEXT_DIPS)
     }
 }
 
 pub(super) fn caption_size(base: f32, zoom: f32) -> f32 {
-    (base * zoom).max(LEGIBLE_TEXT_DIPS)
+    (base * letters(zoom)).max(LEGIBLE_TEXT_DIPS)
 }
 
 /// A branch name in the empty corner outside its arm. Measured from the fork

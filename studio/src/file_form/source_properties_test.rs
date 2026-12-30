@@ -136,7 +136,8 @@ fn log_double_click_waits_for_the_data_draft_to_be_valid(app: &mut TestAppContex
     cx.simulate_input("25");
     settle(cx);
     double_click_second_log(&studio, cx);
-    assert!(cx.debug_bounds("data-page").is_none());
+    // Data keep their place at the left, and the message opens at the right.
+    assert!(cx.debug_bounds("data-page").is_some());
     assert!(cx.debug_bounds("apply-message").is_some());
     assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
     studio.update_in(cx, |s, w, c| {
@@ -155,7 +156,7 @@ fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
     let before = snapshot(&studio, cx);
     assert!(cx.debug_bounds("data-page").is_some());
     double_click_second_log(&studio, cx);
-    assert!(cx.debug_bounds("data-page").is_none());
+    assert!(cx.debug_bounds("apply-message").is_some());
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Team");
     cx.simulate_keystrokes("home");
@@ -185,10 +186,7 @@ fn log_parts_moving_past_existing_text_retires_query_and_cancel_drops_picker(
 #[gpui::test]
 fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut TestAppContext) {
     let (studio, cx, _) = log_with_team(app);
-    click(cx, "results-toggle");
-    assert!(cx.debug_bounds("results-none").is_some());
     double_click_second_log(&studio, cx);
-    assert!(cx.debug_bounds("results-none").is_none());
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("A{tea");
     settle(cx);
@@ -216,7 +214,6 @@ fn log_parts_old_choice_is_stale_after_caret_dismissal_and_reopen(app: &mut Test
 #[gpui::test]
 fn log_parts_keyboard_preserves_braces_and_inserts_before_tail(app: &mut TestAppContext) {
     let (studio, cx, team) = log_with_team(app);
-    click(cx, "right-properties-tab");
     click(cx, "edit-message");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("A");
@@ -249,7 +246,6 @@ fn log_parts_keep_repeated_references_and_undo_once(app: &mut TestAppContext) {
     let (studio, cx, team) = log_with_team(app);
     let before = snapshot(&studio, cx);
 
-    click(cx, "right-properties-tab");
     click(cx, "edit-message");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Team ");
@@ -318,7 +314,6 @@ fn log_parts_keep_repeated_references_and_undo_once(app: &mut TestAppContext) {
 fn log_message_source_uses_saved_input_without_asking_and_undoes_once(app: &mut TestAppContext) {
     let (studio, cx, team) = log_with_team(app);
     let before = snapshot(&studio, cx);
-    click(cx, "right-properties-tab");
     click(cx, "log-message-source");
     click(cx, "log-message-choice");
     studio.read_with(cx, |s, _| {

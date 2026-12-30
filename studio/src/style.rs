@@ -113,16 +113,25 @@ pub struct Theme {
 /// Behind the letters that differ, in the light theme.
 pub const DIFFERENCE: u32 = 0xfbe3ad;
 
+/// The two tables of a comparison and what differs between them, wherever they
+/// are drawn: on the canvas, over the table and in its rows.
+#[derive(Clone, Copy)]
+pub struct Yarn {
+    pub tables: [u32; 2],
+    pub differs: u32,
+    pub same: u32,
+}
+
 impl Theme {
     pub const DARK: Self = Self {
-        ground: 0x0f1112,
+        ground: 0x141718,
         run: 0x087f5b,
         run_hover: 0x077350,
         on_run: 0xffffff,
         workspace: 0x1d2123,
         panel: 0x252a2c,
-        titlebar: 0x0f1112,
-        canvas: 0x181c1d,
+        titlebar: 0x141718,
+        canvas: 0x141718,
         border: 0x353b3c,
         ink: 0xeef0ec,
         muted: 0xabb4af,
@@ -145,14 +154,14 @@ impl Theme {
         wing: 0x4fc99b,
     };
     pub const LIGHT: Self = Self {
-        ground: 0xe9ebe7,
+        ground: 0xf3f4f1,
         run: 0x087f5b,
         run_hover: 0x077350,
         on_run: 0xffffff,
         workspace: 0xffffff,
         panel: 0xf4f5f2,
-        titlebar: 0xe9ebe7,
-        canvas: 0xf8f9f7,
+        titlebar: 0xf3f4f1,
+        canvas: 0xf3f4f1,
         border: 0xdcdfd9,
         ink: 0x151719,
         muted: 0x535a57,
@@ -219,6 +228,18 @@ impl Theme {
         ]
     }
 
+    /// A panel over the canvas: the softest edge that still says where it ends.
+    pub fn floats(self) -> Vec<BoxShadow> {
+        let dark = self.ink == Self::DARK.ink;
+        let ring = if dark { 0xffffff1f } else { 0x15171914 };
+        let (near, far) = if dark { (0x55, 0x40) } else { (0x0a, 0x0d) };
+        vec![
+            BoxShadow::new(px(0.), px(0.), gpui::rgba(ring).into()).spread_radius(px(0.75)),
+            BoxShadow::new(px(0.), px(1.), gpui::rgba(near).into()).blur_radius(px(2.)),
+            BoxShadow::new(px(0.), px(4.), gpui::rgba(far).into()).blur_radius(px(16.)),
+        ]
+    }
+
     pub fn tone(self, family: Family) -> Tone {
         let (ink, fill) = match (self.ink == Self::DARK.ink, family) {
             (false, Family::Table) => (0x07665f, 0xdcf0ec),
@@ -234,6 +255,19 @@ impl Theme {
             (_, Family::Neutral) => (self.muted, self.panel),
         };
         Tone { ink, fill }
+    }
+
+    pub fn yarn(self) -> Yarn {
+        let tables = [Family::Table, Family::Text].map(|family| self.tone(family).ink);
+        let (differs, same) = match self.ink == Self::DARK.ink {
+            true => (0xf0a83c, 0x59625f),
+            false => (0xd37a08, 0xbcc4be),
+        };
+        Yarn {
+            tables,
+            differs,
+            same,
+        }
     }
 
     /// A line on the Canvas that carries this kind of value. Calmer than the
@@ -383,6 +417,7 @@ pub enum Icon {
     Spreadsheet,
     ExcelReadRange,
     Lookup,
+    Key,
     MapColumns,
     Code,
     Shield,
@@ -498,6 +533,7 @@ impl Icon {
             Self::Spreadsheet => "spreadsheet.svg",
             Self::ExcelReadRange => "range.svg",
             Self::Lookup => "lookup.svg",
+            Self::Key => "key.svg",
             Self::MapColumns => "map-columns.svg",
             Self::Code => "code.svg",
             Self::Shield => "shield.svg",
@@ -652,6 +688,7 @@ assets!(
     "spreadsheet.svg",
     "range.svg",
     "lookup.svg",
+    "key.svg",
     "map-columns.svg",
     "code.svg",
     "shield.svg",

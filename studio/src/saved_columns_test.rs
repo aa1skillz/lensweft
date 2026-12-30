@@ -124,7 +124,6 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                 assert!(says(cx, "Region") && says(cx, "East"));
                 read_last_result_row(cx, "rows-row-2");
                 assert!(says(cx, "North") && says(cx, "Pen"));
-                click(cx, "right-properties-tab");
             } else {
                 assert_eq!(
                     ended,

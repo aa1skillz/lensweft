@@ -928,10 +928,10 @@ fn subflow_canvas_refuses_invalid_parent_data_before_close(app: &mut TestAppCont
     cx.simulate_keystrokes("enter");
     draw(cx);
     assert!(cx.debug_bounds("data-saved-wrong").is_some());
-    assert!(cx.debug_bounds("open-subflow").is_none());
-    click(cx, "right-properties-tab");
+    // Properties keep their place beside it, and the call does not open yet.
+    click(cx, "open-subflow");
+    assert!(cx.debug_bounds("subflow-canvas").is_none());
     assert!(cx.debug_bounds("data-saved-wrong").is_some());
-    assert!(cx.debug_bounds("open-subflow").is_none());
     assert!(!studio.update_in(cx, |s, w, c| {
         let parent = s.document.editable().unwrap();
         assert!(s.subflow_canvas.is_none() && !parent.is_dirty());
@@ -947,7 +947,6 @@ fn subflow_canvas_refuses_invalid_parent_data_before_close(app: &mut TestAppCont
     // Remove the space from the original draft, which survived both refusals.
     cx.simulate_keystrokes("home right delete");
     draw(cx);
-    click(cx, "right-properties-tab");
     click(cx, "open-subflow");
     assert!(cx.debug_bounds("subflow-canvas").is_some());
     click(cx, "back-to-call");

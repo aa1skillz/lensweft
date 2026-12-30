@@ -1640,13 +1640,8 @@ mod tests {
                 );
                 assert_eq!(s.scroll.offset(), start, "the flowchart does not follow");
             });
-            if locale == Locale::En {
-                let row = test.debug_bounds("run-progress-step-trim_7").unwrap();
-                test.simulate_click(row.center(), Default::default());
-            } else {
-                // Stop has the keyboard, and the list is one Tab further.
-                test.simulate_keystrokes("tab enter");
-            }
+            // The marks are on the cards. The line below has the way there.
+            studio.update_in(test, |s, w, c| s.progress_key_for_test("enter", w, c));
             draw(test);
             let moved = studio.read_with(test, |s, c| {
                 let (node, aperture) = target(s);
@@ -1828,7 +1823,7 @@ mod tests {
                 }
             }
             // A failed run opens on its reason, the others on a result.
-            assert_eq!(test.debug_bounds("run-results-failed-step").is_some(), fail);
+            assert_eq!(test.debug_bounds("run-results-show-step").is_some(), fail);
             assert_eq!(test.debug_bounds("result-value").is_some(), !fail);
             studio.read_with(test, |s, _| {
                 let report = s.last_report().unwrap();
@@ -1968,10 +1963,14 @@ mod tests {
                     assert!(card.intersects(&s.scroll.bounds()));
                 });
             }
-            let dock = test.debug_bounds("right-panel-content").unwrap();
-            assert!(test.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
-            let steps = test.debug_bounds("results-tab-steps").unwrap();
-            test.simulate_click(steps.center(), Modifiers::default());
+            let dock = test.debug_bounds("results-dock").unwrap();
+            assert!(test.debug_bounds("designer-scroll").unwrap().bottom() <= dock.top());
+            // The step was chosen already, so the button opened its form.
+            if studio.read_with(test, |s, _| s.picker.is_some()) {
+                test.simulate_keystrokes("escape");
+                draw(test);
+            }
+            results::tests::choose_entry(test, "results-tab-steps");
             draw(test);
             for step in ["first", "last", "never", "after"] {
                 let row = format!("run-summary-step-{step}").leak();
@@ -2459,12 +2458,12 @@ mod tests {
                 assert!(s.test_panel.is_none() && s.debugger.is_none());
                 assert_eq!(snapshot(s, c), before);
             });
-            // Results sits to the right of the flowchart and the bar offers Run again.
+            // Results lie below the flowchart and the bar offers Run again.
             let sheet = test.debug_bounds("results-sheet").expect("the sheet");
             let bar = test.debug_bounds("studio-document-titlebar").unwrap();
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
-            assert!(bar.bottom() <= canvas.top() && canvas.right() <= sheet.left());
-            assert!(canvas.size.width > px(0.) && sheet.top() < canvas.bottom());
+            assert!(bar.bottom() <= canvas.top() && canvas.bottom() <= sheet.top());
+            assert!(canvas.size.height > px(0.));
             assert!(test.debug_bounds("runtime-v1-dialog").is_none());
             assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
             assert!(test.debug_bounds("runtime-v1-run").is_some());
@@ -2500,18 +2499,12 @@ mod tests {
                 test.simulate_resize(size(px(width), px(height)));
                 draw(test);
                 let low = height < 640.;
-                assert_eq!(test.debug_bounds("results-sheet").is_none(), low);
+                assert!(test.debug_bounds("results-sheet").is_some());
                 if low {
-                    assert!(test.debug_bounds("results-sheet").is_some());
                     test.simulate_keystrokes("escape");
                     draw(test);
                     assert!(test.debug_bounds("results-sheet").is_none());
                     test.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
-                    if test.debug_bounds("results-toggle").is_none() {
-                        let open = test.debug_bounds("toggle-properties").unwrap();
-                        test.simulate_click(open.center(), Modifiers::default());
-                        draw(test);
-                    }
                     let tab = test.debug_bounds("results-toggle").unwrap();
                     assert!(tab.right() <= px(width));
                     test.simulate_click(tab.center(), Modifiers::default());
@@ -2520,8 +2513,8 @@ mod tests {
                     assert!(page.right() <= px(width) && page.bottom() <= px(height));
                 }
                 let canvas = test.debug_bounds("designer-scroll").unwrap();
-                let dock = test.debug_bounds("right-panel-content").unwrap();
-                assert!(canvas.size.width > px(0.) && canvas.right() <= dock.left());
+                let dock = test.debug_bounds("results-dock").unwrap();
+                assert!(canvas.size.height > px(0.) && canvas.bottom() <= dock.top());
                 let viewer = test.debug_bounds("result-viewer").unwrap();
                 assert!(
                     viewer.right() <= px(width) && viewer.bottom() <= px(height),
@@ -2544,8 +2537,8 @@ mod tests {
                 );
                 if width == 352. {
                     let status = test.debug_bounds("run-results-status").unwrap();
-                    let pin = test.debug_bounds("lower-follow").unwrap();
-                    assert!(status.right() <= pin.left() && pin.right() <= dock.right());
+                    let menu = test.debug_bounds("results-view-menu").unwrap();
+                    assert!(status.right() <= menu.left() && menu.right() <= dock.right());
                     let normalized = "run-results-output-normalized_label";
                     let trimmed = "run-results-output-trimmed_label";
                     let (next, back) = if test.debug_bounds(trimmed).unwrap().top()
@@ -2564,10 +2557,6 @@ mod tests {
                         let list = test.debug_bounds("results-list").unwrap();
                         let row = test.debug_bounds(selector).unwrap();
                         assert_eq!(list.intersect(&row), row, "{locale:?}: {selector}");
-                        let heading = test.debug_bounds("result-name").unwrap();
-                        let copy = test.debug_bounds("run-export-copy").unwrap();
-                        assert_eq!(viewer.intersect(&heading), heading);
-                        assert!(heading.size.width > px(0.) && heading.right() <= copy.left());
                         test.update(|w, _| {
                             let ax = w.debug_a11y_tree_json().unwrap();
                             assert!(ax.contains(text));
@@ -2594,8 +2583,7 @@ mod tests {
             test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
             // The steps of the run, and the same step in the workflow.
-            let steps = test.debug_bounds("results-tab-steps").unwrap();
-            test.simulate_click(steps.center(), Modifiers::default());
+            results::tests::choose_entry(test, "results-tab-steps");
             draw(test);
             let step = test.debug_bounds("run-summary-step-replace_order").unwrap();
             test.simulate_click(step.center(), Modifiers::default());
@@ -2609,8 +2597,8 @@ mod tests {
                 assert_eq!(d.workflow_bytes(), before.0);
             });
             let canvas = test.debug_bounds("designer-scroll").unwrap();
-            let dock = test.debug_bounds("right-panel-content").unwrap();
-            assert!(canvas.right() <= dock.left());
+            let dock = test.debug_bounds("results-dock").unwrap();
+            assert!(canvas.bottom() <= dock.top());
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
@@ -2620,8 +2608,7 @@ mod tests {
                 test.debug_bounds("run-summary-step-replace_order")
                     .is_some()
             );
-            let output = test.debug_bounds("results-tab-results").unwrap();
-            test.simulate_click(output.center(), Modifiers::default());
+            results::tests::choose_entry(test, "results-tab-results");
             draw(test);
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
@@ -2646,8 +2633,7 @@ mod tests {
             test.simulate_click(submit, Modifiers::default());
             finish_run(test);
             assert!(test.debug_bounds("results-sheet").is_some());
-            let earlier = test.debug_bounds("results-tab-earlier").unwrap();
-            test.simulate_click(earlier.center(), Modifiers::default());
+            results::tests::choose_entry(test, "results-tab-earlier");
             draw(test);
             assert!(test.debug_bounds("results-earlier").is_some());
             assert!(
@@ -2890,11 +2876,11 @@ mod tests {
             for _ in 0..10 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
-                if test.debug_bounds("run-results-output-result").is_some() {
+                if test.debug_bounds("result-value").is_some() {
                     break;
                 }
             }
-            assert!(test.debug_bounds("run-results-output-result").is_some());
+            assert!(test.debug_bounds("result-value").is_some());
             assert!(
                 test.update(|w, _| { w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08") })
             );
@@ -2928,7 +2914,7 @@ mod tests {
             assert_eq!(studio.read_with(test, snapshot), before);
             test.simulate_keystrokes("escape");
             draw(test);
-            assert!(test.debug_bounds("run-results-output-result").is_none());
+            assert!(test.debug_bounds("result-value").is_none());
             assert!(test.debug_bounds("run-results-sent-inputs").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
         }
@@ -3023,11 +3009,11 @@ mod tests {
             for _ in 0..10 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
-                if test.debug_bounds("run-results-output-result").is_some() {
+                if test.debug_bounds("result-value").is_some() {
                     break;
                 }
             }
-            assert!(test.debug_bounds("run-results-output-result").is_some());
+            assert!(test.debug_bounds("result-value").is_some());
             test.update(|w, c| {
                 let s = studio.read(c);
                 let report = s.last_report().unwrap();
@@ -3054,7 +3040,7 @@ mod tests {
             });
             test.simulate_keystrokes("escape");
             draw(test);
-            assert!(test.debug_bounds("run-results-output-result").is_none());
+            assert!(test.debug_bounds("result-value").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
         }
     }

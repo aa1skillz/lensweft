@@ -646,16 +646,15 @@ impl<'a> Parts<'a> {
     }
 }
 
-/// Buttons that belong to the canvas. At rest they are glyphs on its ground;
-/// under the pointer they become one small surface.
+/// Buttons that belong to the canvas, on one small surface like the panels.
 pub(crate) fn quiet_group(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .items_center()
         .rounded(px(metrics::CARD_RADIUS))
-        .bg(rgb(theme.canvas))
-        .hover(move |group| group.bg(rgb(theme.workspace)).shadow(theme.lifted()))
+        .bg(rgb(theme.workspace))
+        .shadow(theme.floats())
 }
 
 /// Compatibility base. Existing screens attach their own names and handlers.
