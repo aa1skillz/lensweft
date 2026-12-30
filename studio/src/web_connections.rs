@@ -97,9 +97,9 @@ fn uses_connection(document: &lensweft_editor::WorkflowDocument, id: &Connection
     fn in_body(nodes: &[Node], id: &ConnectionId) -> bool {
         nodes.iter().any(|node| {
             match node {
-                Node::Action { action: Action::Catalog(action), .. }
+                Node::Action { action: action @ Action::Catalog(node), .. }
                     if (action.id(), action.version()) == (lensweft_catalog::HTTP_REQUEST_ID, lensweft_catalog::HTTP_GET_VERSION) =>
-                    matches!(action.bindings().inputs.get("connection"), Some(lensweft_editor::Input::Text(value)) if value == id.as_str()),
+                    matches!(node.bindings().inputs.get("connection"), Some(lensweft_editor::Input::Text(value)) if value == id.as_str()),
                 _ => node.arms().any(|(_, arm)| in_body(arm, id)),
             }
         })
@@ -227,15 +227,13 @@ impl Manager {
                 .iter()
                 .map(|entry| entry.saved.clone())
                 .collect::<Vec<_>>();
-            self.studio
-                .update(cx, |studio, cx| {
-                    studio.web_manager = None;
-                    studio.file_busy = false;
-                    studio.refresh_web_connection_choices(&saved);
-                    w.focus(&self.restore, cx);
-                    cx.notify();
-                })
-                .ok();
+            let _ = self.studio.update(cx, |studio, cx| {
+                studio.web_manager = None;
+                studio.file_busy = false;
+                studio.refresh_web_connection_choices(&saved);
+                w.focus(&self.restore, cx);
+                cx.notify();
+            });
         }
     }
 
@@ -574,7 +572,12 @@ impl Render for Manager {
                     )
                     .child(body)
                     .when_some(self.error, |view, message| {
-                        view.child(div().role(Role::Alert).child(locale.label(message)))
+                        view.child(
+                            div()
+                                .id("connection-error")
+                                .role(Role::Alert)
+                                .child(locale.label(message)),
+                        )
                     })
                     .child(footer),
             )

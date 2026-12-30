@@ -306,7 +306,7 @@ impl Studio {
         row: &Row,
         field: &ConnectionField,
         theme: Theme,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         use crate::ui::parts::{Button, Density, Parts};
         let parts = Parts::new(theme, Density::Comfortable);
