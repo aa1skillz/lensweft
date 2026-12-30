@@ -258,14 +258,60 @@ mod tests {
     #[gpui::test]
     fn full_table_background_cannot_receive_focus_or_run(app: &mut gpui::TestAppContext) {
         use super::*;
+        use lensweft_editor::{
+            Bindings, EditorSession, Input, Scalar, Scope, Variable, WorkflowDocument,
+            workflow::WorkflowDraft,
+        };
         app.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
-        let (studio, test) = app.add_window_view(Studio::new);
+        let id = |key| Id::new(key).unwrap();
+        let action = Action::catalog(
+            "text.trim",
+            1,
+            Bindings {
+                inputs: [("text".into(), Input::Text(" done ".into()))].into(),
+                outputs: [("text".into(), id("first"))].into(),
+            },
+        )
+        .unwrap();
+        let doc = WorkflowDocument::with_variables(
+            id("flow"),
+            0,
+            vec![Node::Action {
+                id: id("trim"),
+                action,
+            }],
+            vec![Variable {
+                id: id("first"),
+                name: "Answer".into(),
+                ty: Scalar::Text,
+                scope: Scope::Output,
+            }],
+        )
+        .unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Flow", EditorSession::new(doc)));
+        let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         test.simulate_resize(size(px(1440.), px(900.)));
         test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            w.activate_window();
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        test.run_until_parked();
+        test.simulate_keystrokes("ctrl-f5");
+        for _ in 0..40 {
+            test.run_until_parked();
+            if studio.read_with(test, |s, _| s.last_report().is_some()) {
+                break;
+            }
+            test.executor().advance_clock(Duration::from_millis(20));
+        }
+        assert!(studio.read_with(test, |s, _| s.last_report().is_some()));
         results::tests::give(
             &studio,
             test,
