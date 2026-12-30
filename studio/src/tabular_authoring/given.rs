@@ -2,8 +2,8 @@
 //! file of a step. The live columns belong to one state of the draft. This
 //! list outlives an edit, so that a file has to be chosen only once.
 //!
-//! Only names are kept, in memory, until another workflow opens. They help to
-//! fill in forms. A run looks for each name in the file that it reads.
+//! Names and their source are kept in memory until another workflow opens.
+//! They help fill in forms. A run looks for each name in the table it reads.
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -13,10 +13,15 @@ use std::{
 
 use gpui::{AppContext, Context};
 use lensweft_editor::{
-    Action, Id, Node, Scalar,
-    workflow::column_identity::{
-        authoring_provider::{ColumnChange, ColumnSpec, SchemaChange, validate_schema_definition},
-        definable_table,
+    Action, Id, Input, Node, Scalar,
+    workflow::{
+        browser::{EXTRACT_TABLE_ID, NAVIGATE_ID},
+        column_identity::{
+            authoring_provider::{
+                ColumnChange, ColumnSpec, SchemaChange, validate_schema_definition,
+            },
+            definable_table,
+        },
     },
 };
 use lensweft_runtime::runtime_v1::{TableHeader, table_header, table_path};
@@ -25,7 +30,7 @@ use lensweft_wait::{Deadline, StopSignal};
 use super::{AttachedTabularMetadata, DraftPin, Studio};
 use crate::{model::Draft, studio::Picker};
 
-/// Undo can bring an earlier file back, so its columns stay in the list. The
+/// Undo can bring an earlier source back, so its columns stay in the list. The
 /// oldest ones go first.
 const MAX_GIVEN: usize = 256;
 
@@ -39,19 +44,72 @@ pub(in crate::studio) struct GivenColumns {
     late: Vec<Id>,
 }
 
-/// What a table comes from: the file that its step names, and how it is read.
-/// Another file or another way to read it can give other columns.
+/// What a table comes from. Another file, reader, Browser page or target can
+/// give other columns.
 #[derive(Clone, PartialEq)]
 struct Source {
     path: Option<String>,
     header: Option<TableHeader>,
+    // Browser actions are root-only. Preserve the order of producers in case
+    // more than one writes this table. Keep the exact authored bindings private
+    // and in memory, like the file path.
+    browser_producers: Vec<BrowserProducer>,
+}
+
+#[derive(Clone, PartialEq)]
+struct BrowserProducer {
+    id: Id,
+    action: Action,
+    navigation: Option<(Id, String)>,
 }
 
 impl Source {
     fn of(draft: &Draft, table: &Id) -> Self {
+        let document = draft.document();
+        let mut latest_navigation = HashMap::new();
+        let browser_producers = document
+            .body()
+            .iter()
+            .filter_map(|node| {
+                let Node::Action {
+                    id,
+                    action: action @ Action::Catalog(catalog),
+                } = node
+                else {
+                    return None;
+                };
+                let bindings = catalog.bindings();
+                let session = bindings.inputs.get("session");
+                match (action.id(), session) {
+                    (NAVIGATE_ID, Some(Input::Variable(session))) => {
+                        if let Some(Input::Text(url)) = bindings.inputs.get("url") {
+                            latest_navigation.insert(session, (id, url));
+                        }
+                        None
+                    }
+                    (EXTRACT_TABLE_ID, session) if bindings.outputs.get("table") == Some(table) => {
+                        // The closest Navigate in this session establishes the
+                        // page, even when its URL has the same origin.
+                        let navigation = match session {
+                            Some(Input::Variable(session)) => latest_navigation
+                                .get(session)
+                                .map(|&(id, url)| (id.clone(), url.clone())),
+                            _ => None,
+                        };
+                        Some(BrowserProducer {
+                            id: id.clone(),
+                            action: action.clone(),
+                            navigation,
+                        })
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
         Self {
-            path: table_path(draft.document(), table).map(str::to_owned),
-            header: table_header(draft.document(), table),
+            path: table_path(document, table).map(str::to_owned),
+            header: table_header(document, table),
+            browser_producers,
         }
     }
 }

@@ -174,6 +174,217 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_short_results_table_shows_every_column_and_amount_on_desktop(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let exceptions = result_export::tests::read_table(
+        b"invoice,unpaid_minor,ledger_minor,difference\n\
+          0002,25000,24999,amount\n\
+          0003,30000,,only_unpaid\n\
+          0005,,7200,only_ledger\n",
+    );
+    give(
+        &studio,
+        cx,
+        vec![("first", table(4, 2)), ("second", Value::Table(exceptions))],
+    );
+
+    for (width, height) in [(1440., 900.), (1366., 768.), (1280., 720.), (1024., 768.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+
+        let grid = cx.debug_bounds("result-rows").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.size.width > px(0.) && canvas.right() <= grid.left());
+        for selector in [
+            "result-row-cell-0-3",
+            "result-row-header-1",
+            "result-row-header-2",
+            "result-row-header-3",
+            "result-row-header-4",
+            "result-row-cell-2-4",
+        ] {
+            let part = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is missing at {width}×{height}"));
+            assert!(
+                part.size.width > px(0.) && grid.intersect(&part) == part,
+                "{selector} ({part:?}) is clipped by {grid:?} at {width}×{height}"
+            );
+        }
+        assert!(says(cx, "24999") && says(cx, "difference"));
+    }
+
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    click(cx, "run-export-semicolon");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.choices.separator,
+            crate::studio::choices::Separator::Semicolon
+        )
+    });
+    click(cx, "run-export-copy");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("0002\t25000\t24999\tamount"));
+}
+
+#[gpui::test]
+fn a_wide_result_still_scrolls_to_its_last_column_with_the_canvas_open(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1024., 768.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(3, 40)),
+            ("second", Value::Text("done".into())),
+        ],
+    );
+
+    let grid = cx.debug_bounds("result-rows").unwrap();
+    let last = "result-row-header-40";
+    assert!(
+        cx.debug_bounds(last)
+            .is_none_or(|header| header.right() > grid.right())
+    );
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(grid.center().x, grid.top() + px(12.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(-5000.), px(0.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let header = cx
+        .debug_bounds(last)
+        .expect("horizontal scroll reveals the final column");
+    assert_eq!(grid.intersect(&header), header);
+    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= grid.left());
+}
+
+#[gpui::test]
+fn keyboard_reaches_the_last_column_of_a_wide_result_and_returns(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(3, 40)),
+            ("second", Value::Text("done".into())),
+        ],
+    );
+    let rows = studio.read_with(cx, |s, c| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .rows
+            .as_ref()
+            .unwrap()
+            .focus_handle(c)
+    });
+    for _ in 0..12 {
+        if cx.update(|w, _| rows.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| rows.is_focused(w)), "Tab reaches the grid");
+
+    let visible = |cx: &mut VisualTestContext, selector| {
+        let grid = cx.debug_bounds("result-rows").unwrap();
+        cx.debug_bounds(selector)
+            .is_some_and(|part| part.size.width > px(0.) && grid.intersect(&part) == part)
+    };
+    let last_cell = "result-row-cell-0-40";
+    assert!(!visible(cx, last_cell));
+    cx.simulate_keystrokes("right end");
+    settle(cx);
+    assert!(
+        visible(cx, last_cell),
+        "Right then End reveals the last cell"
+    );
+    assert!(visible(cx, "result-row-header-40") && says(cx, "r0c39"));
+    assert!(cx.update(|w, _| rows.is_focused(w)));
+
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    assert!(visible(cx, "result-row-cell-0-1") && says(cx, "r0c0"));
+    assert!(!visible(cx, last_cell));
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+
+    cx.simulate_keystrokes("down down");
+    settle(cx);
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"]
+        .as_str()
+        .expect("focused row");
+    assert_eq!(tree["nodes"][active]["aria"]["row_index"], 2);
+}
+
+#[gpui::test]
+fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let names = [
+        "first", "second", "third", "r3", "r4", "r5", "r6", "r7", "r8",
+    ];
+    let outputs = names.into_iter().enumerate().map(|(at, name)| {
+        let value = if at == 5 {
+            table(3, 40)
+        } else {
+            Value::Text(name.into())
+        };
+        (name, value)
+    });
+    give(&studio, cx, outputs.collect());
+    let selected = "run-results-output-r5";
+    let focus = studio.read_with(cx, |s, _| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .item_focus(Item::Output(5))
+            .unwrap()
+            .clone()
+    });
+    let focused = |cx: &mut VisualTestContext| cx.update(|w, _| focus.is_focused(w));
+    let list = cx.debug_bounds("results-list").unwrap();
+    let row = cx.debug_bounds(selected).unwrap();
+    assert_eq!(item(&studio, cx), Some(Item::Output(5)));
+    assert_eq!(list.intersect(&row), row);
+    assert!(focused(cx));
+
+    cx.simulate_resize(size(px(1440.), px(720.)));
+    settle(cx);
+    let shorter = cx.debug_bounds("results-list").unwrap();
+    assert_eq!(shorter.size.width, list.size.width);
+    assert!(
+        shorter.bottom() < row.bottom(),
+        "the old position would now clip the row"
+    );
+    let row = cx.debug_bounds(selected).unwrap();
+    assert_eq!(
+        shorter.intersect(&row),
+        row,
+        "height-only resize reveals the focused result"
+    );
+    assert!(focused(cx));
+
+    cx.simulate_event(gpui::ScrollEvent {
+        position: shorter.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(500.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let row = cx.debug_bounds(selected).unwrap();
+    assert!(
+        shorter.bottom() < row.bottom(),
+        "manual scrolling is still possible"
+    );
+}
+
+#[gpui::test]
 fn medium_results_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
     give(

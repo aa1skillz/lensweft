@@ -315,7 +315,10 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let name = self.column(column, cx).name;
         let origin = column.checked_sub(1).and_then(|at| self.origins.get(at));
-        div()
+        let header = div();
+        #[cfg(test)]
+        let header = header.debug_selector(move || format!("result-row-header-{column}"));
+        header
             .w_full()
             .min_w_0()
             .child(div().truncate().child(name))
@@ -347,10 +350,13 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        match column.checked_sub(1) {
+        let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
             Some(at) => cell_text(self.raw(row, at), self.numbers[at], cx.theme().warning),
-        }
+        };
+        #[cfg(test)]
+        let cell = cell.debug_selector(move || format!("result-row-cell-{row}-{column}"));
+        cell
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
@@ -369,6 +375,20 @@ pub struct RowsView {
     /// The header has a second line with the table of each column.
     two_lines: bool,
     locale: Locale,
+}
+
+#[derive(IntoElement)]
+struct ResultGrid {
+    table: Entity<TableState<Grid>>,
+    view: Div,
+}
+
+impl RenderOnce for ResultGrid {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.table
+            .update(cx, |table, _| table.col_selectable = true);
+        self.view
+    }
 }
 
 impl RowsView {
@@ -430,8 +450,26 @@ impl RowsView {
         self.table.focus_handle(cx)
     }
 
+    /// Whether the default column widths fit in the available viewer space.
+    pub(crate) fn fits_width(&self, available: f32, cx: &App) -> bool {
+        let mut right = NUMBER;
+        right <= available
+            && self.table.read(cx).delegate().widths.iter().all(|width| {
+                right += width;
+                right <= available
+            })
+    }
+
+    /// Result readers can use the Kit's column selection keys to reveal offscreen cells.
+    pub(crate) fn result_view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+        ResultGrid {
+            table: self.table.clone(),
+            view: self.view(name, cx),
+        }
+    }
+
     /// `name` is what a screen reader calls the table.
-    pub fn view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+    pub fn view(&self, name: &str, cx: &App) -> Div {
         let table = KitTable::new(&self.table)
             .with_size(px(metrics::ROW_COMPACT))
             .accessibility_label(name.to_owned())

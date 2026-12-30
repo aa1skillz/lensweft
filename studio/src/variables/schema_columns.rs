@@ -19,7 +19,7 @@ mod from_file;
 pub(in crate::studio) use from_file::HeaderDialog;
 use from_file::{FROM_FILE, FROM_FILE_HINT, FromFile};
 
-pub(super) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
+pub(in crate::studio) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
 const CAPTION: Msg = Msg::Source("Column name", "Tên cột");
 const ADD: Msg = Msg::Source("Add column", "Thêm cột");
 const REMOVE: Msg = Msg::Source("Remove column", "Xóa cột");
@@ -322,6 +322,7 @@ impl Studio {
     ) {
         let valid = self.variables.as_ref().is_some_and(|form| {
             &form.schema_trigger == painted
+                && form.format_record_review.is_none()
                 && form.schema_columns.is_none()
                 && !form.name.read(cx).is_composing()
                 && self.variable_schema_target(form, index) == Some(table)
@@ -329,11 +330,17 @@ impl Studio {
         if self.file_busy || !valid {
             return;
         }
-        let title = self
-            .document
-            .editable()
-            .and_then(|draft| draft.document().variables().iter().find(|v| &v.id == table))
-            .map(|variable| variable.name.clone());
+        let title = self.document.editable().and_then(|draft| {
+            if self.variables.as_ref()?.picker_columns_return.is_some() {
+                return super::super::predicate_picker::source_caption(draft, table);
+            }
+            draft
+                .document()
+                .variables()
+                .iter()
+                .find(|v| &v.id == table)
+                .map(|variable| variable.name.clone())
+        });
         let Some(title) = title else { return };
         let table = &table.clone();
         self.recall_columns(table, None);
@@ -412,11 +419,18 @@ impl Studio {
         }
         let form = self.variables.as_mut().expect("checked Variables");
         form.schema_columns = None;
+        let return_to_picker = form.picker_columns_return.is_some();
         self.forget_look();
-        let form = self.variables.as_mut().expect("checked Variables");
+        if return_to_picker {
+            self.close_variables(window, cx);
+            return;
+        }
+        let form = self.variables.as_ref().expect("checked Variables");
         let parent = form.schema_trigger.clone();
-        let restore = if Rc::ptr_eq(&form.session, &self.document_session) {
+        let restore = if self.variable_schema_target(form, form.selected).is_some() {
             parent.clone()
+        } else if form.scope == Scope::Output {
+            form.list.clone()
         } else {
             form.name.focus_handle(cx)
         };
@@ -510,6 +524,23 @@ impl Studio {
                         cx.notify();
                     }
                 } else {
+                    if matches!(action, SchemaAction::Apply)
+                        && let Some(table) = self
+                            .variables
+                            .as_ref()
+                            .and_then(|form| form.picker_columns_return.as_ref())
+                            .and_then(|continuation| continuation.sort_source.as_ref())
+                            .filter(|table| self.sort_source_ready(table))
+                            .cloned()
+                        && let Some(continuation) = self
+                            .variables
+                            .as_mut()
+                            .and_then(|form| form.picker_columns_return.as_mut())
+                    {
+                        // The applied definition identifies the table to sort.
+                        // Keep all other readable sources in the table switcher.
+                        continuation.picker.table_choice = Some(table);
+                    }
                     self.close_schema_columns(token, window, cx);
                 }
                 return;

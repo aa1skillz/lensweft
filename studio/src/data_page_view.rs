@@ -958,6 +958,23 @@ impl Studio {
                 {
                     div().into_any_element()
                 }
+                None if variable.scope == Scope::Output
+                    && self.document.editable().is_some_and(|draft| {
+                        lensweft_editor::workflow::column_identity::definable_table(
+                            draft.document(),
+                            &variable.id,
+                        )
+                    }) =>
+                {
+                    let route = locale.label(predicate_picker::OUTPUT_COLUMNS_ROUTE);
+                    let words = match locale {
+                        Locale::En => format!("Set up columns for later steps in {route}."),
+                        Locale::Vi => format!("Thiết lập cột cho các bước sau tại {route}."),
+                    };
+                    plain("data-output-columns-route", words)
+                        .text_color(rgb(theme.muted))
+                        .into_any_element()
+                }
                 None => {
                     let words = match variable.ty {
                         _ if self.last_run().is_some() => say(

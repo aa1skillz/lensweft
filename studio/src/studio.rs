@@ -828,6 +828,8 @@ struct Picker {
     grouping_offer_epoch: std::cell::RefCell<Option<Rc<grouping_picker::Offer>>>,
     predicate_offer_focus: [FocusHandle; 6],
     predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 6]>,
+    columns_offer_focus: FocusHandle,
+    columns_offer_epoch: std::cell::RefCell<Option<Rc<predicate_picker::ColumnsOffer>>>,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -1882,6 +1884,8 @@ impl Studio {
             grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
+            columns_offer_focus: cx.focus_handle().tab_stop(true),
+            columns_offer_epoch: std::cell::RefCell::default(),
             preview_edit_search: cx.focus_handle().tab_stop(true),
             show_every: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
@@ -5320,6 +5324,7 @@ impl Studio {
             // Retire the old search rows while even an equivalent query
             // is hidden under a live preview or configuration.
             picker.predicate_offer_epoch.borrow_mut().fill(None);
+            picker.columns_offer_epoch.take();
             Vec::new()
         };
         let grouping = picker.grouping.as_ref();
