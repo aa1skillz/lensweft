@@ -184,8 +184,8 @@ impl Connection {
     /// Replace every credential length, even when this masks ordinary words.
     /// Pass decoded UTF-8 before exposing text to a workflow. Matches literal
     /// and JSON- or URL-escaped text, including mixed escapes for ASCII. Also
-    /// matches standard Base64 of the secret and standard or URL-safe Basic
-    /// payloads with or without padding.
+    /// matches standard or URL-safe Base64 of the secret and Basic payloads
+    /// with or without padding.
     /// JSON nested inside JSON text, HTML escapes, repeated URL escaping and
     /// text decoded with the wrong charset are outside this masking contract.
     pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
@@ -208,16 +208,15 @@ impl Connection {
             Method::Bearer | Method::Header { .. } => None,
         };
         let basic = coded.as_ref().map(|pair| base64(pair.as_bytes()));
-        let basic_url = coded.as_ref().map(|pair| {
-            base64_with(
-                pair.as_bytes(),
-                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
-            )
-        });
+        let basic_url = coded.as_ref().map(|pair| base64_url(pair.as_bytes()));
         let encoded = base64(secret.as_bytes());
+        let encoded_url = base64_url(secret.as_bytes());
         let mut forms: Vec<&str> = [
             Some(secret),
             Some(encoded.as_str()),
+            Some(encoded.trim_end_matches('=')),
+            Some(encoded_url.as_str()),
+            Some(encoded_url.trim_end_matches('=')),
             basic.as_deref().map(String::as_str),
             basic.as_deref().map(|text| text.trim_end_matches('=')),
             basic_url.as_deref().map(String::as_str),
@@ -227,7 +226,7 @@ impl Connection {
         .flatten()
         .collect();
         // Where one form is the start of the other, the longer one goes.
-        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         forms.dedup();
         let found = |rest: &[u8]| {
             forms.iter().find_map(|form| {
@@ -364,6 +363,13 @@ fn base64(bytes: &[u8]) -> Zeroizing<String> {
     base64_with(
         bytes,
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+    )
+}
+
+fn base64_url(bytes: &[u8]) -> Zeroizing<String> {
+    base64_with(
+        bytes,
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
     )
 }
 

@@ -338,3 +338,18 @@ fn basic_echoes_include_unpadded_and_url_safe_payloads() {
     let echoes = b"YTrwn7+/YQ YTrwn7-_YQ== YTrwn7-_YQ";
     assert_eq!(api.hide(&key, echoes.to_vec()), b"*** *** ***");
 }
+
+#[test]
+fn bearer_and_header_echoes_include_all_four_base64_forms() {
+    let key = secret("🿿");
+    let echoes = b"8J+/vw== 8J+/vw 8J-_vw== 8J-_vw";
+    for method in [
+        Method::Bearer,
+        Method::Header {
+            name: "X-Key".into(),
+        },
+    ] {
+        let api = connection("fixture.example.invalid", method);
+        assert_eq!(api.hide(&key, echoes.to_vec()), b"*** *** *** ***");
+    }
+}
