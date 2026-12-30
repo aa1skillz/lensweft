@@ -246,6 +246,64 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
 }
 
 #[gpui::test]
+fn home_preserves_an_open_draft_and_opens_the_comparison_in_a_second_window(
+    app: &mut gpui::TestAppContext,
+) {
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        bind_keys(cx);
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let a = csv(&folder, "before.csv");
+    let b = csv(&folder, "after.csv");
+    let mut inputs = [csv(&folder, "unsaved.csv")];
+    let (tables, _) = prepared(&mut inputs);
+    let (studio, cx) = app.add_window_view(|window, cx| {
+        let mut studio = Studio::with_preferences(window, cx, Err(()));
+        let workflow = onboarding::Example::Blank.draft().unwrap();
+        let mut draft = Draft::from_template(workflow);
+        let slot = draft.root().target(0).slot;
+        author::author(&mut draft, slot, &inputs, &tables, &[], &[], Locale::En).unwrap();
+        studio.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
+        studio.open_home(window, cx);
+        studio
+    });
+    let before = studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        draft.document().clone()
+    });
+    mounted_frame(cx);
+    cx.simulate_keystrokes("ctrl-shift-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![a.path.into(), b.path.into()]));
+    mounted_frame(cx);
+    cx.simulate_keystrokes("enter");
+    mounted_frame(cx);
+    cx.update(|window, app| {
+        let original = studio.read(app);
+        assert!(original.home.is_some());
+        let draft = original.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        assert_eq!(draft.document(), &before);
+        let windows = app.windows();
+        assert_eq!(windows.len(), 2);
+        let new = windows
+            .into_iter()
+            .find(|id| *id != window.window_handle())
+            .unwrap()
+            .downcast::<Studio>()
+            .unwrap();
+        new.update(app, |studio, _, _| {
+            let draft = studio.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(draft.document().body().len(), 3);
+            assert!(studio.in_memory.is_none());
+        })
+        .unwrap();
+    });
+}
+
+#[gpui::test]
 fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppContext) {
     use gpui::{FileDropEvent, InputEvent};
     app.update(crate::ui::init_studio_kit);
