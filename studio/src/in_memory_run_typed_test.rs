@@ -174,6 +174,9 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
         // Every result opens in the way of its type.
+        let other_results = test.debug_bounds("results-toggle-list").unwrap().center();
+        test.simulate_click(other_results, Default::default());
+        test.run_until_parked();
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         for (output, kind, fact) in [
             ("total", say("Number", "Số"), "42"),
