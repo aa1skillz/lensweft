@@ -52,6 +52,7 @@ fn a_difference_far_inside_a_long_text_comes_into_sight() {
 #[test]
 fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
     let mut facts = Facts {
+        step: Id::new("compare").unwrap(),
         tables: ["One".into(), "Two".into()],
         keys: Vec::new(),
         pairs: Vec::new(),
@@ -63,6 +64,12 @@ fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
     assert_eq!(kinds(&facts), [RowState::Different, RowState::OnlySecond]);
     facts.left_out = false;
     assert_eq!(kinds(&facts).last(), Some(&RowState::Same));
+    assert!(!facts.unmatched());
+    facts.counts = [0, 5, 3, 0];
+    assert!(facts.unmatched());
+    // An empty table is no question of the column.
+    facts.counts = [0, 5, 0, 0];
+    assert!(!facts.unmatched());
     let say = |state| facts.state_words(state, Locale::Vi);
     assert_eq!(say(RowState::OnlySecond), "Chỉ có ở Two");
 }

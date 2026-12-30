@@ -4,7 +4,7 @@ use super::{
     results::{Item, Results},
 };
 use lensweft_editor::{
-    Input,
+    Id, Input,
     workflow::typed_join::{self, CompareRows, CompareTables, JoinCompare},
 };
 use lensweft_runtime::{
@@ -37,6 +37,8 @@ pub(super) struct ComparePair {
 
 /// Contains indices and metadata, with no copies of the source cells.
 pub(super) struct ResultsCompare {
+    /// The step that compared.
+    pub step: Id,
     pub tables: [String; 2],
     pub keys: Vec<usize>,
     pub pairs: Vec<ComparePair>,
@@ -62,6 +64,7 @@ impl ResultsCompare {
 
     fn capture(
         table: &DataTable,
+        writer: &Id,
         step: &CompareTables,
         summary: &CompareSummary,
         tables: [String; 2],
@@ -132,6 +135,7 @@ impl ResultsCompare {
             return None;
         }
         Some(Self {
+            step: writer.clone(),
             tables,
             keys: (0..n).collect(),
             pairs,
@@ -192,7 +196,10 @@ pub(super) fn capture(draft: &Draft, report: &RunReport) -> HashMap<usize, Resul
                 .find(|cells| cells.node == writer.node)?
                 .compare
                 .as_ref()?;
-            Some((at, ResultsCompare::capture(table, &step, summary, tables)?))
+            Some((
+                at,
+                ResultsCompare::capture(table, &writer.node, &step, summary, tables)?,
+            ))
         })
         .collect()
 }

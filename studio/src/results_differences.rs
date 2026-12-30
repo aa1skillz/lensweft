@@ -47,11 +47,10 @@ fn count_words(locale: Locale, count: usize, words: Msg) -> String {
     format!("{} {}", locale.quantity(count), locale.label(words))
 }
 
+const ONLY_IN: Msg = Msg::Source("Only in", "Chỉ có ở");
+
 fn only_in(locale: Locale, table: &str) -> String {
-    format!(
-        "{} {table}",
-        locale.label(Msg::Source("Only in", "Chỉ có ở"))
-    )
+    format!("{} {table}", locale.label(ONLY_IN))
 }
 
 /// One line, with no sign that could turn it around.
@@ -115,6 +114,7 @@ struct Pair {
 
 /// What the engine said about the rows, without a copy of any cell.
 struct Facts {
+    step: Id,
     tables: [SharedString; 2],
     keys: Vec<(usize, SharedString)>,
     pairs: Vec<Pair>,
@@ -168,6 +168,7 @@ impl Facts {
         let mut pairs: Vec<_> = pairs.collect();
         pairs.sort_by_key(|pair| pair.differ == 0);
         Self {
+            step: compare.step.clone(),
             tables: compare.tables.each_ref().map(|name| clean(name).into()),
             keys: compare.keys.iter().map(|&at| (at, name(at))).collect(),
             pairs,
@@ -182,6 +183,11 @@ impl Facts {
             ],
             left_out: compare.equal_rows_omitted,
         }
+    }
+
+    fn unmatched(&self) -> bool {
+        let [different, first, second, same] = self.counts;
+        results::none_matched(different + same, first, second)
     }
 
     /// The kinds of row that the table holds.
@@ -356,6 +362,10 @@ impl Grid {
             Shows::Key(at) => (self.facts.keys[at].1.clone(), say("matched by", "để ghép")),
             Shows::Table => (say("Table", "Bảng").into(), String::new()),
             Shows::Pair(at) => match self.facts.pairs.get(at) {
+                // Nothing was compared, so nothing can be the same either.
+                Some(pair) if self.facts.counts[0] + self.facts.counts[3] == 0 => {
+                    (pair.name.clone(), String::new())
+                }
                 Some(pair) if pair.differ == 0 => {
                     (pair.name.clone(), say("none different", "không khác"))
                 }
@@ -396,12 +406,17 @@ impl Grid {
                     Shows::Key(at) => (most(&[self.facts.keys[at].0]), 64.),
                     Shows::Table => {
                         let tables = self.facts.tables.iter().map(|name| letters(name));
+                        // "Only in" stands on a line of its own over the name.
                         let kinds = self.facts.kinds();
-                        let kinds = kinds.filter(|(state, _)| *state != RowState::Different);
-                        let kinds = kinds
-                            .map(|(state, _)| letters(&self.facts.state_words(state, self.locale)));
-                        return (tables.chain(kinds).fold(head, f32::max) * 0.92 + 20.)
-                            .clamp(64., 148.);
+                        let alone = kinds
+                            .filter(|(state, _)| *state != RowState::Different)
+                            .map(|(state, _)| match state {
+                                RowState::Same => {
+                                    letters(&self.facts.state_words(state, self.locale))
+                                }
+                                _ => letters(self.locale.label(ONLY_IN)),
+                            });
+                        return (tables.chain(alone).fold(head, f32::max) + 24.).clamp(64., 200.);
                     }
                     Shows::Pair(at) => {
                         let pair = &self.facts.pairs[at];
@@ -547,19 +562,29 @@ impl TableDelegate for Grid {
             }
             Shows::Table => {
                 let cell = cell.text_size(px(metrics::CAPTION));
+                let named = |at: usize| {
+                    line()
+                        .text_ellipsis_middle()
+                        .child(self.facts.tables[at].clone())
+                };
                 match state {
-                    Some(RowState::Different) => cell.text_color(quiet).children(
-                        { self.facts.tables.iter() }.map(|name| line().child(name.clone())),
-                    ),
+                    Some(RowState::Different) => cell.text_color(quiet).children([0, 1].map(named)),
+                    Some(alone @ (RowState::OnlyFirst | RowState::OnlySecond)) => cell
+                        .child(
+                            line()
+                                .text_color(quiet)
+                                .child(self.locale.label(ONLY_IN).to_owned()),
+                        )
+                        .child(
+                            named(usize::from(alone == RowState::OnlySecond))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        ),
                     Some(state) => cell.child(
                         div()
                             .w_full()
                             .min_w_0()
                             .line_clamp(2)
                             .line_height(px(metrics::CAPTION_LINE))
-                            .when(state != RowState::Same, |words| {
-                                words.font_weight(FontWeight::SEMIBOLD)
-                            })
                             .child(self.facts.state_words(state, self.locale)),
                     ),
                     None => cell,
@@ -791,6 +816,70 @@ impl Differences {
 }
 
 impl Studio {
+    /// First of all that the comparison found no pair, and what to look at.
+    fn unmatched_notice(&self, facts: &Facts, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let title = locale.label(Msg::Source("No row matched", "Không hàng nào khớp"));
+        let keys: Vec<_> = facts.keys.iter().map(|(_, name)| name.as_str()).collect();
+        let names = keys.join(", ");
+        let more = match (locale, keys.len()) {
+            (Locale::En, ..=1) => {
+                format!("Every row is in one table only. Check the column to match by: {names}.")
+            }
+            (Locale::En, _) => {
+                format!("Every row is in one table only. Check the columns to match by: {names}.")
+            }
+            (Locale::Vi, _) => {
+                format!("Mỗi hàng chỉ có ở một bảng. Hãy kiểm tra cột dùng để ghép: {names}.")
+            }
+        };
+        // The form would open behind the full view.
+        let open = self
+            .results
+            .as_ref()
+            .is_some_and(|r| r.table_view.is_some());
+        let step = { self.document.editable() }.and_then(|draft| draft.node(&facts.step));
+        let change = step.filter(|_| !open).map(|node| {
+            let step = node.id().clone();
+            let words = locale.label(Msg::Source("Edit step", "Sửa bước"));
+            let button = Parts::new(theme, Density::Compact)
+                .action("differences-edit-step", Button::Secondary, words)
+                .debug_selector(|| "differences-edit-step".into())
+                .flex_none()
+                .child(words);
+            in_memory_run::pressed(button, cx, move |s, w, c| {
+                if s.blocked(c) {
+                    return;
+                }
+                if let Some(draft) = s.document.editable_mut() {
+                    draft.additional_steps.clear();
+                    draft.selected = Some(step.clone());
+                }
+                s.edit_step(w, c);
+                c.notify();
+            })
+        });
+        div()
+            .id("differences-unmatched")
+            .debug_selector(|| "differences-unmatched".into())
+            .role(Role::Status)
+            .aria_label(format!("{title}. {more}"))
+            .flex()
+            .items_center()
+            .gap_2()
+            .pt_1()
+            .pb(px(6.))
+            .child(Icon::Warning.glyph(theme.warning).size(px(16.)).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_color(rgb(theme.muted)).child(more)),
+            )
+            .children(change)
+    }
+
     /// Which rows, and in which view. Only a kind that the table holds is a
     /// button. What it does not hold is a number.
     pub(super) fn differences_bar(
@@ -902,30 +991,34 @@ impl Studio {
                 quiet.push(words(state, count));
             }
         }
-        // Without a row the words in the table's place say it all.
-        if facts.rows.is_empty() {
+        // Without a row the words in the table's place say it all, and without
+        // a pair the words on top.
+        let unmatched = facts.unmatched();
+        if facts.rows.is_empty() || unmatched {
             quiet.clear();
         }
+        let notice = unmatched.then(|| self.unmatched_notice(facts, theme, cx));
         let quiet = quiet.join(" · ");
         // The numbers stand beside the view, the choices have a line of their own.
-        bar.child(line().gap_3().child(views).when(!quiet.is_empty(), |bar| {
-            bar.child(
-                div()
-                    .id("difference-counts")
-                    .debug_selector(|| "difference-counts".into())
-                    .role(Role::Label)
-                    .aria_label(quiet.clone())
-                    .flex_1()
-                    .min_w(px(160.))
-                    .text_size(px(metrics::CAPTION))
-                    .line_height(px(metrics::CAPTION_LINE))
-                    .text_color(rgb(theme.muted))
-                    .child(quiet),
-            )
-        }))
-        .when(several, |bar| {
-            bar.child(line().gap_1().children(all).children(buttons))
-        })
+        bar.children(notice)
+            .child(line().gap_3().child(views).when(!quiet.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .id("difference-counts")
+                        .debug_selector(|| "difference-counts".into())
+                        .role(Role::Label)
+                        .aria_label(quiet.clone())
+                        .flex_1()
+                        .min_w(px(160.))
+                        .text_size(px(metrics::CAPTION))
+                        .line_height(px(metrics::CAPTION_LINE))
+                        .text_color(rgb(theme.muted))
+                        .child(quiet),
+                )
+            }))
+            .when(several, |bar| {
+                bar.child(line().gap_1().children(all).children(buttons))
+            })
     }
 }
 

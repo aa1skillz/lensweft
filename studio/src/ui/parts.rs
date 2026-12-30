@@ -300,7 +300,7 @@ impl<'a> Parts<'a> {
             .gap_2()
             .px(px(self.inset()))
             .border_1()
-            .border_color(rgb(t.control_outline))
+            .border_color(rgb(t.field_edge))
             .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(t.workspace))
             .text_color(rgb(t.ink));

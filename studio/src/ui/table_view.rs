@@ -611,7 +611,7 @@ impl Render for TableView {
             rgb(if focus.is_focused(window) {
                 theme.focus
             } else {
-                theme.control_outline
+                theme.field_edge
             })
         };
         let locale = self.locale;

@@ -182,7 +182,7 @@ pub fn apply_theme(dark: bool, cx: &mut App) {
         .accent(rgb(colors.accent).into())
         .focus(rgb(colors.focus).into())
         .field(rgb(colors.workspace).into(), rgb(colors.ink).into())
-        .field_border(rgb(colors.control_outline).into())
+        .field_border(rgb(colors.field_edge).into())
         .field_placeholder(rgb(colors.muted).into())
         .field_radius(px(metrics::CONTROL_RADIUS))
         .build();

@@ -414,13 +414,6 @@ impl Studio {
     ) -> Stateful<Div> {
         let heading = self.locale.label(group.labels());
         let folded = self.library_folded(group, cx);
-        // A closed group shows what is in it.
-        let inside = rows
-            .iter()
-            .filter(|_| folded)
-            .take(4)
-            .map(|entry| library_icon(entry).glyph(theme.muted).size(px(14.)));
-        let inside: Vec<_> = inside.collect();
         div()
             .id(("library-family", group as usize))
             .role(Role::Heading)
@@ -472,7 +465,6 @@ impl Studio {
                             .size(px(12.)),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(heading))
-                        .children(inside)
                         .child(
                             div()
                                 .flex_none()

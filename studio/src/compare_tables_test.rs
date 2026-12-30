@@ -477,6 +477,51 @@ fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("difference-row-0").is_some());
 }
 
+/// Eight rows without a partner are no eight differences. The form, the line on
+/// the canvas and the result all say it, and the result leads back to the step.
+#[gpui::test]
+fn compare_tables_says_first_that_no_row_matched(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let files = [
+        "invoice,amount_minor\nHD-1101,12000\nHD-1102,25000\n",
+        "invoice,amount_minor\nHD-1201,12000\n",
+    ];
+    compare_fresh(&studio, cx, directory.path(), files);
+    wait_for_comparison(cx, "0 same · 0 different · 2 only in Unpaid · 1 only in Ledger");
+    assert!(says(cx, "No row matched. Check the columns to match by."));
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    assert!(says(
+        cx,
+        "no row matched. 0 same, 0 different, 2 only in Unpaid, 1 only in Ledger"
+    ));
+    assert!(cx.debug_bounds("differences-unmatched").is_some());
+    assert!(says(cx, "Check the column to match by: invoice."));
+    // Nothing was compared, so no column can be "none different".
+    assert!(!says(cx, "none different"));
+    let notice = cx.debug_bounds("differences-unmatched").unwrap();
+    let grid = cx.debug_bounds("difference-row-0").unwrap();
+    assert!(notice.bottom() < grid.top());
+    // The form of the step would open behind the full view.
+    keys(cx, "ctrl-enter");
+    if cx.debug_bounds("result-full-table").is_some() {
+        assert!(cx.debug_bounds("differences-unmatched").is_some());
+        assert!(cx.debug_bounds("differences-edit-step").is_none());
+        keys(cx, "escape");
+    }
+    // It opens the step that compared, whatever is chosen meanwhile.
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = None;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "differences-edit-step");
+    settle(cx);
+    assert!(cx.debug_bounds("table-form").is_some());
+}
+
 /// The full view is wider than the pane, and all columns in it get their heads.
 #[gpui::test]
 fn compare_tables_full_view_draws_the_head_of_every_column(app: &mut TestAppContext) {

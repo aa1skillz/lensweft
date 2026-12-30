@@ -2,6 +2,7 @@
 //! rows each one had in the last run.
 use super::*;
 use crate::ui::parts::{Density, Parts};
+use lensweft_runtime::runtime_v1::CompareSummary;
 
 /// Leave the insertion point beside the two groups of badges.
 const BESIDE: f32 = 18.;
@@ -9,6 +10,55 @@ const HEIGHT: f32 = 20.;
 /// In a lane beside another one there is only the rest of the card's width.
 const LANE: f32 = 118.;
 const OPEN: f32 = 132.;
+/// One table with its rows has the canvas beside the line for itself.
+const ROOM: f32 = 260.;
+
+/// What a comparison found, in the place of its number of rows: eight rows may
+/// be five and three that have no partner. True: no row has one.
+fn compare_words(found: &CompareSummary, locale: Locale) -> (String, bool) {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let alone = found.only_left + found.only_right;
+    if results::none_matched(
+        found.same + found.different,
+        found.only_left,
+        found.only_right,
+    ) {
+        return (say("no row matched", "không hàng nào khớp").into(), true);
+    }
+    let parts = [
+        (found.different, say("different", "khác nhau")),
+        (alone, say("in one table only", "chỉ ở một bảng")),
+    ];
+    let parts: Vec<_> = { parts.into_iter() }
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, words)| format!("{} {words}", locale.quantity(count)))
+        .collect();
+    if parts.is_empty() {
+        return (say("no differences", "không có chỗ khác").into(), false);
+    }
+    (parts.join(" · "), false)
+}
+
+/// The names of the two tables that a step compares.
+fn compared(draft: &Draft, node: &Node) -> Option<[String; 2]> {
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let variables = draft.document().variables();
+    let counts = file_form::name_counts(variables);
+    let name = |side: &str| {
+        let lensweft_editor::Input::Variable(id) = step.bindings().inputs.get(side)? else {
+            return None;
+        };
+        let table = variables.iter().find(|variable| variable.id == *id)?;
+        Some(file_form::variable_label(table, &counts))
+    };
+    Some([name("left")?, name("right")?])
+}
 
 #[derive(IntoElement)]
 struct BadgeFocusTip {
@@ -96,6 +146,13 @@ impl Studio {
                 .find(|size| size.node == *node.id() && size.output == *table)?;
             Some(results::row_words(size.rows, self.locale))
         };
+        let found = report
+            .as_ref()
+            .filter(|_| tables.len() == 1)
+            .and_then(|report| {
+                let cells = report.cells.iter().find(|cells| cells.node == *node.id())?;
+                Some((cells.compare.clone()?, compared(draft, node)?))
+            });
         let alone = draft
             .document()
             .body()
@@ -103,9 +160,14 @@ impl Studio {
             .any(|one| one.id() == node.id());
         let selector = format!("flowchart-tables-{}", node.id().as_str());
         let caption = px(flowchart_paint::caption_size(metrics::CAPTION, zoom));
-        let width = px((if alone { OPEN } else { LANE }) * zoom);
         let gap = px(BESIDE * zoom);
         let multiple = tables.len() > 1;
+        let width = match (alone, multiple) {
+            (false, _) => LANE,
+            (true, true) => OPEN,
+            (true, false) => ROOM,
+        };
+        let width = px(width * zoom);
         let (left, right) =
             self.world_to_screen((line.0 / zoom, line.1 / zoom))
                 .map_or((width, width), |anchor| {
@@ -141,11 +203,34 @@ impl Studio {
         let visible = if compact { 2 } else { tables.len() };
         for (at, (id, name)) in tables.into_iter().take(visible).enumerate() {
             let rows = rows(&id);
+            let facts = found.as_ref().filter(|_| rows.is_some());
+            let (rows, unmatched) = match facts {
+                Some((found, _)) => {
+                    let (words, unmatched) = compare_words(found, self.locale);
+                    (Some(words), unmatched)
+                }
+                None => (rows, false),
+            };
             let selector = format!("flowchart-table-{}-{}", node.id().as_str(), id.as_str());
             let summary = extra.as_ref().filter(|_| at == 1);
-            let spoken = summary.cloned().unwrap_or_else(|| match &rows {
-                Some(rows) => format!("{name}. {rows}"),
-                None => name.clone(),
+            // Where the canvas ends soon after the line, what was found is worth
+            // more than the name of the table that says it.
+            let room = f32::from(if at < split { left } else { right });
+            let letters = name.chars().count() + rows.as_ref().map_or(0, |r| r.chars().count());
+            let short = facts.is_some() && room < (letters as f32 * 6.5 + 30.) * zoom;
+            let spoken = summary.cloned().unwrap_or_else(|| match (&rows, facts) {
+                (Some(words), Some((found, tables))) => {
+                    let facts = {
+                        let tables = tables.each_ref().map(String::as_str);
+                        results::compare_counts(found, tables, self.locale).join(", ")
+                    };
+                    match unmatched {
+                        true => format!("{name}. {words}. {facts}"),
+                        false => format!("{name}. {facts}"),
+                    }
+                }
+                (Some(rows), None) => format!("{name}. {rows}"),
+                (None, _) => name.clone(),
             });
             let label = summary.map_or(name, |_| format!("+{extra_count}"));
             let hint = if rows.is_some() {
@@ -186,16 +271,23 @@ impl Studio {
                             .flex_none(),
                     )
                 })
-                .child(
+                .children((!short).then(|| {
                     div()
                         .min_w_0()
                         .truncate()
+                        // Names that begin alike differ at their end.
+                        .text_ellipsis_middle()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.ink))
-                        .child(label),
-                )
+                        .child(label)
+                }))
                 .when(!multiple, |item| {
-                    item.children(rows.map(|rows| div().flex_none().child(rows)))
+                    item.children(rows.map(|rows| {
+                        div()
+                            .flex_none()
+                            .when(unmatched, |rows| rows.text_color(rgb(theme.warning)))
+                            .child(rows)
+                    }))
                 });
             let (item, control) = self.canvas_control_on(item, selector, Some(node.id()), cx);
             let item = in_memory_run::pressed(item, cx, move |s, window, cx| {

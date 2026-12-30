@@ -4127,6 +4127,10 @@ impl Studio {
             Some(named) if !across => named.line(),
             _ => output_detail.clone(),
         };
+        let middle = !across
+            && named
+                .as_ref()
+                .is_some_and(|named| named.cut_in_the_middle());
         // A wide row names the result in a column of its own.
         let named = named.filter(|_| columns > steps_place::Columns::Step);
         let row_detail = match &named {
@@ -4308,7 +4312,7 @@ impl Studio {
                         label.child(div().id(selector.clone()).debug_selector(move || selector)
                             .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
                             .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
-                            .truncate().child(card_detail))
+                            .truncate().when(middle, Styled::text_ellipsis_middle).child(card_detail))
                     }),
             )
             .children(results)

@@ -6,7 +6,7 @@ use crate::ui::rows::{Cells, RowsView};
 use in_memory_run::{ExecutionStatus, run_summary::Summary};
 use lensweft_runtime::{
     run_control::RunIdentity,
-    runtime_v1::{Phase, RunReport, StepTable, Terminal, Value},
+    runtime_v1::{CompareSummary, Phase, RunReport, StepTable, Terminal, Value},
 };
 use run_results::SentInput;
 use std::{
@@ -341,6 +341,37 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
     last.into_iter()
         .filter_map(|(id, round)| Some((id.clone(), round?)))
         .collect()
+}
+
+/// Both tables have rows, and none of them has a partner. That is most often
+/// the wrong column to match by, and seldom what one wanted to know.
+pub(super) fn none_matched(pairs: usize, only_left: usize, only_right: usize) -> bool {
+    pairs == 0 && only_left > 0 && only_right > 0
+}
+
+/// "2 same", "1 different", and what each table has alone.
+pub(super) fn compare_counts(
+    found: &CompareSummary,
+    [left, right]: [&str; 2],
+    locale: Locale,
+) -> [String; 4] {
+    let count = |number| locale.quantity(number);
+    let (same, different) = (count(found.same), count(found.different));
+    let (only_left, only_right) = (count(found.only_left), count(found.only_right));
+    match locale {
+        Locale::En => [
+            format!("{same} same"),
+            format!("{different} different"),
+            format!("{only_left} only in {left}"),
+            format!("{only_right} only in {right}"),
+        ],
+        Locale::Vi => [
+            format!("{same} giống"),
+            format!("{different} khác"),
+            format!("{only_left} chỉ trong {left}"),
+            format!("{only_right} chỉ trong {right}"),
+        ],
+    }
 }
 
 /// A retained step can still offer its own preview after losing the variable.

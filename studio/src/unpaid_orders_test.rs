@@ -165,7 +165,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
             named.line()
         })
     };
-    assert_eq!(card(0), "orders.csv → Orders");
+    assert_eq!(card(0), "orders.csv", "the line below names the table");
     assert_eq!(card(2), "Order = For order");
     assert_eq!(
         card(3),
