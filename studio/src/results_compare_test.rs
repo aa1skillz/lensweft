@@ -143,6 +143,13 @@ fn later_writer_missing_facts_stale_revision_and_lengths_fall_back() {
         vec![comparison("all"), read("replace", "b.csv", "out")],
     );
     assert!(capture(&draft, &report).is_empty());
+    let (draft, report) = fixture(
+        source,
+        source,
+        vec![comparison("all"), sort("later", "out", &["key"], "out")],
+    );
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert!(capture(&draft, &report).is_empty());
     let (draft, mut report) = fixture(source, source, vec![comparison("all")]);
     report.cells[0].compare.as_mut().unwrap().changed.clear();
     assert!(capture(&draft, &report).is_empty());
