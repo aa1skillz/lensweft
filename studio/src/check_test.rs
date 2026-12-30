@@ -152,6 +152,25 @@ fn what_stops_a_run_comes_first_and_the_rest_in_the_order_of_the_steps() {
 }
 
 #[test]
+fn a_control_leaf_is_never_an_empty_if() {
+    let choice = json!({"id":"choice","kind":"if","version":2,
+        "condition":{"kind":"variable","id":"contract"},
+        "then":[{"kind":"break","version":1,"id":"leave"}],
+        "else":[{"kind":"continue","version":1,"id":"skip"}]});
+    let rows = json!({"id":"rows","kind":"for_each",
+        "items":"orders","item":"held","body":[choice]});
+    let empty = json!({"id":"empty","kind":"if","version":2,
+        "condition":{"kind":"variable","id":"contract"},"then":[],"else":[]});
+    let stop = json!({"kind":"stop","version":1,"id":"finish"});
+    let mut found = Vec::new();
+    known(&draft(json!([rows, empty, stop])), &mut found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].step.as_ref().unwrap().as_str(), "empty");
+    assert_eq!(found[0].what, What::EmptyIf);
+    assert!(!found[0].stops());
+}
+
+#[test]
 fn a_text_may_have_exactly_as_many_bytes_as_a_step_takes() {
     let of = |bytes: usize| {
         let step = json!({"id":"trim","kind":"action","action":"text.trim","version":1,
@@ -256,6 +275,38 @@ fn every_kind_of_step_opens_where_it_has_to_change(app: &mut TestAppContext) {
         assert!(s.show_panel(Panel::Properties, w));
     });
     assert_eq!(studio.read_with(cx, work), before);
+}
+
+#[gpui::test]
+fn opening_a_set_value_finding_replaces_data_or_results_with_properties(app: &mut TestAppContext) {
+    for (tab, extent) in [
+        ("lower-data", (1440., 900.)),
+        ("lower-results", (640., 480.)),
+    ] {
+        let set = json!({"id":"set","kind":"action","action":"var.set","version":1,
+            "inputs":{"value":text(&"a".repeat(MAX_TEXT_BYTES + 1))},"outputs":{"value":"held"}});
+        let (studio, cx) = mount(app, json!([set]));
+        cx.simulate_resize(size(px(extent.0), px(extent.1)));
+        settle(cx);
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            click(cx, "toggle-properties");
+        }
+        click(cx, tab);
+        assert!(studio.read_with(cx, |s, _| s.lower_tab().is_some()));
+        let before = studio.read_with(cx, work);
+        keys(cx, "f5");
+        assert!(studio.read_with(cx, |s, _| s.check_open()));
+        click(cx, "check-open-0");
+        assert_eq!(studio.read_with(cx, selected).as_deref(), Some("set"));
+        assert_eq!(studio.read_with(cx, work), before);
+        assert!(cx.debug_bounds("designer-scroll").is_some());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let field = &s.file_focus[1];
+            assert!(s.lower_tab().is_none() && !s.check_open());
+            assert!(field.is_rendered(w) && field.is_focused(w));
+        });
+    }
 }
 
 #[gpui::test]

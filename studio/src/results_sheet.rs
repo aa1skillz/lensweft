@@ -1,38 +1,27 @@
-//! How high Data and Results stand under the workflow: as high as their rows
-//! need, or as high as the user made them.
+//! Run sheet state and the reserved height used by the run progress view.
 use super::*;
 
-/// The line with the tabs.
-pub(super) const HEAD: f32 = 52.;
+/// The run outcome and page switcher.
+pub(super) const HEAD: f32 = metrics::BAR;
 const VIEWER_BAR: f32 = 48.;
 const LEAST: f32 = 168.;
 /// What the workflow above keeps, and what it keeps in a low window.
 const ABOVE: [f32; 2] = [220., 160.];
-const STEP: f32 = 24.;
-
-#[derive(Clone, Copy)]
-struct Drag {
-    from: Pixels,
-    height: f32,
-    before: Option<u16>,
-}
-
 pub(super) struct Sheet {
     /// The tab Results is open. Data knows by itself.
     pub(super) results: bool,
+    pub(super) last: lower_panel::Tab,
+    /// A newly delivered run has not yet been inspected.
+    pub(super) unread: bool,
     /// The user gave it the room of the workflow too.
     pub(super) full: bool,
     /// The window is too low for both.
     pub(super) low: bool,
-    /// It goes along with the step that is chosen.
-    pub(super) follow: bool,
-    drag: Option<Drag>,
+    /// Picking a value by hand pauses following on that tab only.
+    pub(super) follow: [bool; 2],
     pub(super) panel: FocusHandle,
-    pub(super) edge: FocusHandle,
     pub(super) tabs: [FocusHandle; 2],
     pub(super) chip: FocusHandle,
-    pub(super) enlarge: FocusHandle,
-    pub(super) close: FocusHandle,
 }
 
 impl Sheet {
@@ -40,16 +29,14 @@ impl Sheet {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             results: false,
+            last: lower_panel::Tab::Data,
+            unread: false,
             full: false,
             low: false,
-            follow: true,
-            drag: None,
+            follow: [true; 2],
             panel: cx.focus_handle(),
-            edge: stop(),
             tabs: std::array::from_fn(|_| stop()),
             chip: stop(),
-            enlarge: stop(),
-            close: stop(),
         }
     }
 }
@@ -93,150 +80,6 @@ impl Studio {
         } else {
             (screen * 0.42).clamp(260., 440.).floor()
         }
-    }
-
-    /// The upper edge of the results, to drag it or to move it with the keys.
-    pub(super) fn sheet_edge(
-        &self,
-        height: f32,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        if self.lower_is_line() {
-            return None;
-        }
-        const HIT: f32 = 9.;
-        const GROUP: &str = "sheet-splitter";
-        let theme = self.theme();
-        let gap = crate::workbench::m::GUTTER as f32;
-        let most = most(f32::from(window_frame::screen_size(window).height));
-        let active = self.sheet.drag.is_some();
-        let say = |en, vi| self.locale.label(Msg::Source(en, vi));
-        let edge = div()
-            .group(GROUP)
-            .id("results-edge")
-            .debug_selector(|| "results-edge".into())
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(px(-(gap + HIT) / 2.))
-            .h(px(HIT))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(HIT / 2. - 1.))
-                    .h(px(2.))
-                    .left_4()
-                    .right_4()
-                    .rounded_full()
-                    .map(|line| {
-                        if active {
-                            line.bg(rgb(theme.accent))
-                        } else {
-                            line.group_hover(GROUP, move |s| {
-                                s.bg(gpui::rgba((theme.accent << 8) | 0x80))
-                            })
-                        }
-                    }),
-            )
-            .occlude()
-            .cursor_row_resize()
-            .track_focus(&self.sheet.edge)
-            .role(Role::Splitter)
-            .aria_label(say(
-                "Height of Data and Results",
-                "Chiều cao phần Dữ liệu và Kết quả",
-            ))
-            .aria_description(say(
-                "Up and Down change it. Home goes back to the height of the rows.",
-                "Phím Lên và Xuống để đổi. Home để về chiều cao theo số hàng.",
-            ))
-            .aria_orientation(gpui::Orientation::Horizontal)
-            .aria_min_numeric_value(LEAST.into())
-            .aria_max_numeric_value(most.into())
-            .aria_numeric_value(height.into())
-            .aria_numeric_value_step(STEP.into())
-            .focus_visible(move |s| theme.focus_ring(s.bg(rgb(theme.selection))))
-            .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
-                if s.blocked(c) || event.keystroke.modifiers != gpui::Modifiers::default() {
-                    return;
-                }
-                let next = match event.keystroke.key.as_str() {
-                    "up" => Some(height + STEP),
-                    "down" => Some(height - STEP),
-                    "home" | "enter" => None,
-                    _ => return,
-                };
-                let next = next.map(|next| next.clamp(LEAST, most) as u16);
-                s.choose(|choices| choices.sheet = next);
-                w.prevent_default();
-                c.stop_propagation();
-                c.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, event: &gpui::MouseDownEvent, w, c| {
-                    w.prevent_default();
-                    c.stop_propagation();
-                    if s.blocked(c) {
-                        return;
-                    }
-                    w.focus(&s.sheet.edge, c);
-                    if event.click_count == 2 {
-                        s.choose(|choices| choices.sheet = None);
-                    } else {
-                        s.sheet.drag = Some(Drag {
-                            from: event.position.y,
-                            height,
-                            before: s.choices.sheet,
-                        });
-                    }
-                    c.notify();
-                }),
-            );
-        Some(edge)
-    }
-
-    /// True while the edge of the results is dragged.
-    pub(super) fn sheet_drag_move(
-        &mut self,
-        event: &gpui::MouseMoveEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(drag) = self.sheet.drag else {
-            return false;
-        };
-        if self.blocked(cx) || event.pressed_button != Some(MouseButton::Left) {
-            return self.sheet_drag_cancel(cx);
-        }
-        let moved = f32::from(drag.from - event.position.y);
-        // A press that hardly moves is no drag.
-        if self.choices.sheet != drag.before || moved.abs() >= 3. {
-            let most = most(f32::from(window_frame::screen_size(window).height));
-            self.choices.sheet = Some((drag.height + moved).clamp(LEAST, most) as u16);
-            cx.notify();
-        }
-        true
-    }
-
-    pub(super) fn sheet_drag_end(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.sheet.drag.take() else {
-            return false;
-        };
-        let chosen = std::mem::replace(&mut self.choices.sheet, drag.before);
-        self.choose(|choices| choices.sheet = chosen);
-        cx.notify();
-        true
-    }
-
-    pub(super) fn sheet_drag_cancel(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.sheet.drag.take() else {
-            return false;
-        };
-        self.choices.sheet = drag.before;
-        cx.notify();
-        true
     }
 }
 

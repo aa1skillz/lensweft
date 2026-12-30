@@ -102,10 +102,13 @@ impl Draft {
         let mut path = self.around(id);
         path.push(id.clone());
         path.into_iter().find_map(|step| {
-            let card = { self.folded_block_of(&step) }
+            if let Some(card) = self
+                .folded_block_of(&step)
                 .and_then(|block| block.steps.into_iter().next())
-                .unwrap_or_else(|| step.clone());
-            (card != *id && (card != step || self.folded.contains(&step))).then_some(card)
+            {
+                return (card != *id).then_some(card);
+            }
+            (step != *id && self.folded.contains(&step)).then_some(step)
         })
     }
 
@@ -294,7 +297,7 @@ impl Studio {
         }
     }
 
-    fn folds_open(&self, draft: &Draft) -> bool {
+    pub(super) fn folds_open(&self, draft: &Draft) -> bool {
         self.in_memory.is_some() && draft.view == View::Steps
     }
 

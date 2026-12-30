@@ -27,7 +27,7 @@ fn cut(nodes: &[Node], target: &Id) -> Option<Vec<Node>> {
             return Some((at, node.clone()));
         }
         let around = match node {
-            Node::Action { .. } | Node::Call { .. } => return None,
+            Node::Control { .. } | Node::Action { .. } | Node::Call { .. } => return None,
             Node::ForEach {
                 id,
                 items,

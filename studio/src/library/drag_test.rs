@@ -222,3 +222,32 @@ fn library_drag_from_filtered_drawer_uses_visible_zoomed_gap(cx: &mut TestAppCon
         assert!(!s.document.editable().unwrap().is_dirty());
     });
 }
+
+#[gpui::test]
+fn control_leaf_library_drag_checks_the_drop_slot_and_inserts_stop_once(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let key = "insert/intake_valid/else/~";
+    let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    for action in ["control.break", "control.continue"] {
+        let end = drag(&studio, cx, action, key);
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(s.picker.is_none());
+            assert_eq!(draft.editor().undo_depth(), 0);
+            assert_eq!(draft.workflow_bytes(), before);
+        });
+    }
+    let end = drag(&studio, cx, "control.stop", key);
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(s.picker.is_none());
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let next = draft.target_after_selection();
+        assert_eq!(next.slot.left, draft.selected);
+        assert!(next.key().starts_with("insert/intake_valid/else/stop_"));
+    });
+}

@@ -317,6 +317,10 @@ impl Studio {
         shell.layout.drawer = None;
         let gap = shell.layout.chrome.status;
         let room = self.progress_room(&shell, window);
+        let rows = active.progress.lines.len() + usize::from(active.progress.more > 0);
+        // Leave the step inspector and the recovery action their full space.
+        let compact = !active.shows_stop() && !active.disconnected;
+        let content = LINE + 40. + rows as f32 * metrics::ROW_COMPACT;
         let page = self.run_on_page();
         let sheet = self.results_sheet().filter(|_| !page);
         let sheet = sheet.map(|_| self.lower_height(window));
@@ -324,16 +328,11 @@ impl Studio {
         let below = match room {
             // It takes the place of the results, and nothing moves.
             Some(Room::Below(_) | Room::Line) if sheet.is_some() => sheet.unwrap_or_default(),
+            Some(Room::Below(height)) if compact => height.min(content),
             Some(Room::Below(height)) => height,
             Some(Room::Line) => LINE,
             _ => 0.,
         };
-        let reserve = if below > 0. && sheet.is_none() {
-            below + gap as f32
-        } else {
-            0.
-        };
-        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
         let canvas = shell.layout.canvas;
         let right = shell.layout.panel(Side::Right).size as f32;
         let actions = shell.layout.panel(Side::Left);
@@ -345,19 +344,28 @@ impl Studio {
             .borrow_mut()
             .values_mut()
             .for_each(|control| control.drawn = false);
-        let place = div().absolute().bottom(px(gap as f32));
+        let place = div().absolute();
         let place = match room {
             Some(Room::Beside) => place
                 .top_0()
+                .bottom(px(gap as f32))
+                .when(compact, |place| place.max_h(px(content)))
                 .right(px(shell.layout.gutter as f32))
                 .w(px(right)),
             _ => place
+                .bottom(px(gap as f32 + self.footer_height(&shell)))
                 .left(px(canvas.x as f32))
                 .w(px(canvas.w as f32))
                 .h(px(below)),
         };
         let surface = room.map(|room| {
-            place.child(TabPlace::Below.wrap(self.progress_view(panel, active, room, theme, c)))
+            place.child(TabPlace::Below.wrap(self.progress_view(
+                panel,
+                active,
+                (room, shell.detail),
+                theme,
+                c,
+            )))
         });
         // On the bar, Run cannot be pressed before the visit is over.
         let mut stops = Vec::new();
@@ -397,7 +405,7 @@ impl Studio {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.run_body(&shell, reserve, window, theme, c))
+                    .child(self.run_body(&shell, below, window, theme, c))
                     .child(
                         div()
                             .id("runtime-v1-readonly-designer-scrim")
@@ -487,7 +495,7 @@ impl Studio {
         &self,
         panel: &Panel,
         active: &Active,
-        room: Room,
+        (room, detail): (Room, shell_bar::Detail),
         theme: Theme,
         c: &Context<Self>,
     ) -> Stateful<Div> {
@@ -561,15 +569,20 @@ impl Studio {
             )
             // Not in the status: they would be read out every second.
             .children(left.map(|left| parts.caption(left).flex_none()))
-            .child(
-                div()
-                    .id("run-progress-time")
-                    .debug_selector(|| "run-progress-time".into())
-                    .role(Role::Label)
-                    .aria_label(format!("{} {time}", say("Time so far", "Đã chạy")))
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(time),
+            .when(
+                detail == shell_bar::Detail::Tiny || self.toolbar_run_time().is_none(),
+                |head| {
+                    head.child(
+                        div()
+                            .id("run-progress-time")
+                            .debug_selector(|| "run-progress-time".into())
+                            .role(Role::Label)
+                            .aria_label(format!("{} {time}", say("Time so far", "Đã chạy")))
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(time),
+                    )
+                },
             )
             .children(line.then(|| close.take()).flatten());
         div()

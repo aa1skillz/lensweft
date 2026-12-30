@@ -17,6 +17,16 @@ fn pos(x: f32) -> Point<Pixels> {
     point(px(x), px(200.))
 }
 
+fn splitter_bounds(cx: &mut VisualTestContext, side: Side) -> Bounds<Pixels> {
+    let selector = match side {
+        Side::Left => "left-splitter",
+        Side::Right => "right-splitter",
+        Side::Bottom => unreachable!("only side panels have splitters"),
+    };
+    cx.run_until_parked();
+    cx.debug_bounds(selector).expect(selector)
+}
+
 #[gpui::test]
 fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
@@ -77,20 +87,23 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
         248
     );
     cx.simulate_keystrokes("enter");
-    cx.simulate_click(pos(1044.), Default::default());
+    let right = splitter_bounds(cx, Side::Right).center();
+    cx.simulate_click(right, Default::default());
+    cx.update(|w, c| assert!(s.read(c).separators[Side::Right as usize].is_focused(w)));
     cx.simulate_keystrokes("shift-left");
     assert_eq!(
         s.read_with(cx, |s, _| s.workbench.pref(Side::Right).size),
         342
     );
+    let right = splitter_bounds(cx, Side::Right).center();
     cx.simulate_event(gpui::MouseDownEvent {
-        position: pos(1012.),
+        position: right,
         button: MouseButton::Left,
         modifiers: Default::default(),
         click_count: 2,
         first_mouse: false,
     });
-    cx.simulate_mouse_up(pos(1012.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(right, MouseButton::Left, Default::default());
     s.read_with(cx, |s, _| {
         assert_eq!(s.workbench.prefs, State::default().prefs);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 6);
@@ -118,22 +131,36 @@ fn deactivation_busy_and_drawers_never_publish(cx: &mut TestAppContext) {
     cx.deactivate_window();
     assert!(s.read_with(cx, |s, _| s.workbench.drag.is_none()));
     cx.simulate_mouse_up(pos(330.), MouseButton::Left, Default::default());
+    cx.update(|w, _| w.activate_window());
     for width in [640., 911., 1366.] {
         cx.simulate_resize(size(px(width), px(512.)));
         cx.run_until_parked();
-        cx.update(|w, c| {
-            s.update(c, |s, c| {
-                if width < 960. {
-                    s.toggle_panel(Panel::Properties, w, c);
-                    s.dismiss_layout(w, c);
-                }
-                s.toggle_focus(w, c);
-                s.toggle_panel(Panel::Actions, w, c);
-                s.dismiss_layout(w, c);
-                s.toggle_focus(w, c);
-                assert_eq!(s.workbench, State::default());
+        if width < 960. {
+            cx.simulate_keystrokes("ctrl-alt-b");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("right-panel-tabs").is_some());
+            s.read_with(cx, |s, _| {
+                assert_eq!(s.workbench.drawer, None);
+                assert_eq!(s.workbench.persisted, 0);
                 assert!(!s.preferences.as_ref().unwrap().dir.exists());
-            })
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        }
+        cx.simulate_keystrokes("ctrl-alt-f ctrl-b");
+        s.read_with(cx, |s, _| {
+            assert!(s.workbench.focus);
+            assert_eq!(s.workbench.drawer, Some(Side::Left));
+        });
+        cx.simulate_keystrokes("escape");
+        s.read_with(cx, |s, _| {
+            assert!(s.workbench.focus && s.workbench.drawer.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        s.read_with(cx, |s, _| {
+            assert_eq!(s.workbench, State::default());
+            assert!(!s.preferences.as_ref().unwrap().dir.exists());
         });
     }
 }
@@ -298,15 +325,13 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
         assert_eq!(before.4, orientation);
         cx.simulate_click(pos(260.), Default::default());
         cx.simulate_keystrokes("right enter");
-        cx.update(|w, c| {
-            s.update(c, |s, c| {
-                s.toggle_panel(Panel::Properties, w, c);
-                s.toggle_panel(Panel::Properties, w, c);
-            })
-        });
+        cx.simulate_keystrokes("ctrl-alt-b ctrl-alt-b");
         for width in [640., 911., 1366.] {
             cx.simulate_resize(size(px(width), px(512.)));
             cx.run_until_parked();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
+            assert!(canvas.right() <= tabs.left());
             cx.update(|w, c| {
                 s.update(c, |s, _| {
                     for locale in [Locale::En, Locale::Vi] {
@@ -344,22 +369,28 @@ fn forced_inspector_during_ime_keeps_closed_preference(cx: &mut TestAppContext) 
             input
         })
     });
-    cx.run_until_parked();
-    cx.simulate_mouse_down(pos(1044.), MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(pos(946.), MouseButton::Left, Default::default());
-    cx.simulate_mouse_up(pos(946.), MouseButton::Left, Default::default());
+    let right = splitter_bounds(cx, Side::Right).center();
+    cx.simulate_mouse_down(right, MouseButton::Left, Default::default());
+    cx.update(|w, c| {
+        assert!(s.read(c).workbench.drag.is_none());
+        assert!(input.focus_handle(c).is_focused(w));
+    });
+    let moved = right - point(px(98.), px(0.));
+    cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
     cx.simulate_resize(size(px(911.), px(512.)));
     cx.run_until_parked();
     cx.update(|w, c| {
         let s = s.read(c);
         assert!(input.focus_handle(c).is_focused(w));
+        assert!(input.focus_handle(c).is_rendered(w));
         assert!(input.read(c).is_composing());
         assert_eq!(input.read(c).value(), "Đã");
         assert!(!s.workbench.pref(Side::Right).open);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
         assert_eq!(
-            snapshot(&s.preferences.as_ref().unwrap().dir.join(FILE))["docks"]["right"]["open"],
-            false
+            snapshot(&s.preferences.as_ref().unwrap().dir.join(FILE))["docks"]["right"],
+            json!({"open": false, "size": 310})
         );
     });
 }
@@ -379,8 +410,13 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
             s.load_file(source.clone(), w, c);
         })
     });
-    cx.run_until_parked();
-    cx.simulate_click(pos(1044.), Default::default());
+    let right = splitter_bounds(cx, Side::Right).center();
+    cx.simulate_click(right, Default::default());
+    cx.update(|w, c| {
+        let s = s.read(c);
+        assert!(s.document.editable().is_none());
+        assert!(s.separators[Side::Right as usize].is_focused(w));
+    });
     cx.simulate_keystrokes("left");
     let file = dir.join(FILE);
     assert_eq!(snapshot(&file)["docks"]["right"]["size"], 318);
@@ -390,6 +426,8 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
     s.read_with(cx, |s, _| {
         assert!(s.document.editable().is_none());
         assert!(s.error && s.preference_access() == Access::Conflict);
+        assert_eq!(s.workbench.pref(Side::Right).size, 302);
+        assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
     });
     assert_eq!(fs::read(&file).unwrap(), other);
     assert_eq!(fs::read(source).unwrap(), original);
@@ -559,9 +597,11 @@ fn too_large_after_edit_or_race_during_staging_preserves_file() {
 #[gpui::test]
 fn splitter_has_nine_dip_hit_target_on_both_sides(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
-    for (side, start) in [(Side::Left, 255.), (Side::Right, 1039.)] {
+    for side in [Side::Left, Side::Right] {
+        let bounds = splitter_bounds(cx, side);
+        assert_eq!(bounds.size.width, px(9.), "{side:?}");
         for offset in -1..=9 {
-            let p = pos(start + offset as f32 + 0.5);
+            let p = point(bounds.left() + px(offset as f32 + 0.5), bounds.center().y);
             cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
             let hit = s.read_with(cx, |s, _| s.workbench.drag.map(|d| d.side));
             assert_eq!(

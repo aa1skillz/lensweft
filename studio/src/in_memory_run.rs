@@ -136,6 +136,7 @@ pub(super) enum ExecutionStatus {
     Checking,
     Running,
     Waiting,
+    Paused,
     AwaitingReport,
     Stopping,
     Disconnected,
@@ -143,6 +144,7 @@ pub(super) enum ExecutionStatus {
     Rejected,
     BusinessException,
     Failed,
+    WorkflowStopped,
     Stopped,
     Cancelled,
     TimedOut,
@@ -158,6 +160,7 @@ impl ExecutionStatus {
                 Self::BusinessException
             }
             runtime_v1::Terminal::Failed(_) => Self::Failed,
+            runtime_v1::Terminal::WorkflowStopped => Self::WorkflowStopped,
             runtime_v1::Terminal::Stopped => Self::Stopped,
             runtime_v1::Terminal::Cancelled => Self::Cancelled,
             runtime_v1::Terminal::TimedOut => Self::TimedOut,
@@ -171,6 +174,7 @@ impl ExecutionStatus {
             Self::Checking => ("Checking…", "Đang kiểm tra…"),
             Self::Running => ("Running", "Đang chạy"),
             Self::Waiting => ("Waiting", "Đang chờ"),
+            Self::Paused => ("Paused", "Đã tạm dừng"),
             Self::AwaitingReport => ("Waiting for final report", "Đang chờ kết quả cuối"),
             Self::Stopping => ("Stopping…", "Đang dừng…"),
             Self::Disconnected => ("No final report received", "Chưa nhận kết quả cuối"),
@@ -180,6 +184,7 @@ impl ExecutionStatus {
                 ("Ended: business exception", "Kết thúc: ngoại lệ nghiệp vụ")
             }
             Self::Failed => ("Failed", "Thất bại"),
+            Self::WorkflowStopped => ("Stopped by workflow", "Quy trình tự dừng"),
             Self::Stopped => ("Stopped", "Đã dừng"),
             Self::Cancelled => ("Cancelled", "Đã hủy"),
             Self::TimedOut => ("Timed out", "Hết thời gian"),
@@ -195,7 +200,8 @@ impl ExecutionStatus {
             | Self::Disconnected
             | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
-            Self::Setup | Self::Stopped | Self::Cancelled => theme.muted,
+            Self::Paused => theme.accent,
+            Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
     pub(super) fn icon(self) -> Icon {
@@ -206,9 +212,10 @@ impl ExecutionStatus {
             | Self::Stopping
             | Self::Disconnected
             | Self::BusinessException => Icon::Warning,
-            Self::Stopped | Self::Cancelled => Icon::Stop,
+            Self::WorkflowStopped | Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => Icon::Clock,
+            Self::Paused => Icon::Pause,
         }
     }
     /// What to know while the run is prepared or goes on.
@@ -218,7 +225,11 @@ impl ExecutionStatus {
                 "The run ends as soon as it can.",
                 "Lượt chạy sẽ kết thúc sớm nhất có thể.",
             ),
-            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => (
+            Self::Checking
+            | Self::Running
+            | Self::Waiting
+            | Self::AwaitingReport
+            | Self::Paused => (
                 "You can edit again when the run ends.",
                 "Bạn sửa tiếp được khi lượt chạy kết thúc.",
             ),
@@ -258,6 +269,8 @@ impl Panel {
             Disconnected
         } else if active.requested_stop {
             Stopping
+        } else if active.waits_before().is_some() {
+            Paused
         } else if active.waiting.is_some() {
             Waiting
         } else if active.progress.ended() {
@@ -399,14 +412,14 @@ pub(super) fn reads(node: &Node) -> Vec<Id> {
         }
         Node::IfV2 { condition, .. } => condition.variables().into_iter().cloned().collect(),
         Node::ForEach { items, .. } => vec![items.clone()],
-        Node::Call { inputs, .. } => {
-            let read = inputs.values().filter_map(|value| match value {
-                lensweft_editor::Input::Variable(id) => Some(id.clone()),
-                _ => None,
-            });
-            read.collect()
+        Node::Call { inputs, .. } => inputs
+            .values()
+            .flat_map(lensweft_editor::Input::call_sources)
+            .cloned()
+            .collect(),
+        Node::Control { .. } | Node::Action { .. } | Node::If { .. } | Node::Try { .. } => {
+            Vec::new()
         }
-        Node::Action { .. } | Node::If { .. } | Node::Try { .. } => Vec::new(),
     }
 }
 
@@ -440,6 +453,14 @@ impl Studio {
             return;
         }
         self.stop_in_memory(w, c);
+    }
+
+    /// Share the progress clock, including its delay for very short runs.
+    pub(super) fn toolbar_run_time(&self) -> Option<String> {
+        let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
+        let active = panel.active.as_ref()?;
+        (active.progress.shown && !active.disconnected && active.waits_before().is_none())
+            .then(|| active.progress.time())
     }
 
     pub(super) fn toolbar_stop_control(
@@ -569,15 +590,14 @@ impl Studio {
         self.run_goes_on() && !self.progress_beside()
     }
 
-    /// The view Results stays open during a run that has something to replace.
-    /// The way out of a run that does not end is beside the flowchart.
+    /// Keep the previous Results visible during a regular run in a tall window.
     pub(super) fn run_on_page(&self) -> bool {
         // Step by step goes along the flowchart.
         let leaves = |active: &Active| {
             active.disconnected || active.requested_stop || active.stepping.is_some()
         };
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
-        self.results_full() && self.results.is_some() && !active.is_some_and(leaves)
+        !self.sheet.low && self.results_sheet().is_some() && !active.is_some_and(leaves)
     }
 
     /// What the last run gave keeps its place while the next one is prepared
@@ -590,11 +610,7 @@ impl Studio {
         theme: Theme,
         c: &Context<Self>,
     ) -> Div {
-        if self.run_on_page() || self.results_sheet().is_some() {
-            return self.workbench_body(shell.clone(), window, theme, c);
-        }
-        let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        body.child(self.editor_body_above(shell, theme, reserve, c))
+        self.workbench_body(shell.clone(), reserve, window, theme, c)
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
@@ -687,7 +703,13 @@ impl Studio {
         // admits the operation, its bindings, limits and both syntactic arms.
         let document = part.as_ref().unwrap_or(draft.document());
         let references = referenced(document.body());
-        let files = files::Files::of(draft, document, self.locale, c);
+        let (files, restore) = files::Files::with_choices(
+            draft,
+            document,
+            self.locale,
+            c,
+            Some(&self.read_file_choices),
+        );
         let referenced: Vec<_> = draft
             .document()
             .variables()
@@ -799,6 +821,7 @@ impl Studio {
             active: None,
         });
         w.focus(&focused, c);
+        self.restore_run_files(restore, w, c);
         c.notify();
     }
 
@@ -1147,6 +1170,11 @@ impl Studio {
             disconnected: false,
             started: c.background_executor().now(),
         });
+        // A step needs the flowchart, even when Results filled the window.
+        // Keep the report and enlargement preference. show_ended_run reopens it.
+        if reach == Reach::StepByStep {
+            self.sheet.results = false;
+        }
         // The last results stay to be read until the new ones are there.
         if let Some(results) = &mut self.results {
             results.older = true;
@@ -1329,6 +1357,15 @@ impl Studio {
             && finished.generation == generation.get()
             && active.visit.finish(self, receipt, generation)
         {
+            // Keep the exact Stop ID before inner events give way to their call.
+            let stop_id = finished
+                .events
+                .last()
+                .filter(|event| {
+                    finished.terminal == runtime_v1::Terminal::WorkflowStopped
+                        && event.phase == Phase::Completed
+                })
+                .map(|event| event.node.clone());
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
@@ -1336,6 +1373,7 @@ impl Studio {
             active.entry.finish(
                 self.document.editable(),
                 &finished,
+                stop_id,
                 active.requested_stop,
                 self.locale,
             );
@@ -1939,9 +1977,8 @@ mod tests {
                     assert!(card.intersects(&s.scroll.bounds()));
                 });
             }
-            let open = test.debug_bounds("lower-enlarge").unwrap();
-            test.simulate_click(open.center(), Modifiers::default());
-            draw(test);
+            let dock = test.debug_bounds("right-panel-content").unwrap();
+            assert!(test.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
             let steps = test.debug_bounds("results-tab-steps").unwrap();
             test.simulate_click(steps.center(), Modifiers::default());
             draw(test);
@@ -1954,6 +1991,7 @@ mod tests {
             test.simulate_keystrokes("escape");
             draw(test);
             assert!(test.debug_bounds("results-page").is_none());
+            assert!(test.debug_bounds("results-sheet").is_none());
             assert!(test.debug_bounds("r4-run-terminal-mark-first").is_some());
             studio.update_in(test, |s, w, c| {
                 s.document.editable_mut().unwrap().selected = Some(id("after"));
@@ -2034,9 +2072,11 @@ mod tests {
                 size(px(1024.), px(768.))
             });
             test.simulate_accessibility_activation();
-            let output = |key| Variable {
+            let normalized_name = "Order label formatted for the regional dispatch report";
+            let trimmed_name = "Order label received from the international shipping team";
+            let output = |key, name: &str| Variable {
                 id: id(key),
-                name: "Order label".into(),
+                name: name.into(),
                 ty: Scalar::Text,
                 scope: Scope::Output,
             };
@@ -2044,7 +2084,10 @@ mod tests {
                 id("order_labels"),
                 7,
                 vec![],
-                vec![output("normalized_label"), output("trimmed_label")],
+                vec![
+                    output("normalized_label", normalized_name),
+                    output("trimmed_label", trimmed_name),
+                ],
             )
             .unwrap();
             // The fixture authors both steps through incumbent Editor commands,
@@ -2273,7 +2316,19 @@ mod tests {
                         assert!(view.left() >= px(0.), "{at}");
                         let steps = test.debug_bounds("run-progress-steps");
                         assert_eq!(steps.is_some(), list, "{at}");
-                        assert!(test.debug_bounds("run-progress-time").is_some());
+                        // One visible elapsed time, wherever this width puts it.
+                        let clock = test.debug_bounds("toolbar-run-time");
+                        let local = test.debug_bounds("run-progress-time");
+                        match (clock, local) {
+                            (Some(time), None) => {
+                                assert!(
+                                    bar.contains(&time.center()) && time.right() <= stop.left(),
+                                    "{at}"
+                                );
+                            }
+                            (None, Some(time)) => assert!(view.contains(&time.center()), "{at}"),
+                            _ => panic!("expected exactly one elapsed time at {at}"),
+                        }
                         assert!(test.debug_bounds("runtime-v1-dialog").is_none());
                         if list {
                             let row = test.debug_bounds("run-progress-step-trim_order");
@@ -2413,16 +2468,12 @@ mod tests {
                 assert!(s.test_panel.is_none() && s.debugger.is_none());
                 assert_eq!(snapshot(s, c), before);
             });
-            // The report lies over the lower part of the flowchart, between the
-            // side panels, and the bar offers Run again.
+            // Results sits to the right of the flowchart and the bar offers Run again.
             let sheet = test.debug_bounds("results-sheet").expect("the sheet");
             let bar = test.debug_bounds("studio-document-titlebar").unwrap();
             let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
-            assert!(bar.bottom() <= canvas.top() && canvas.bottom() <= sheet.top());
-            assert_eq!(
-                (sheet.left(), sheet.right()),
-                (canvas.left(), canvas.right())
-            );
+            assert!(bar.bottom() <= canvas.top() && canvas.right() <= sheet.left());
+            assert!(canvas.size.width > px(0.) && sheet.top() < canvas.bottom());
             assert!(test.debug_bounds("runtime-v1-dialog").is_none());
             assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
             assert!(test.debug_bounds("runtime-v1-run").is_some());
@@ -2453,14 +2504,23 @@ mod tests {
                 draw(test);
                 continue;
             }
-            // Every size has the report in reach. A low window gives it all of
-            // its room, a high one a part.
+            // The report stays beside the canvas at every size.
             for (width, height) in [(1280., 720.), (640., 430.), (352., 320.)] {
                 test.simulate_resize(size(px(width), px(height)));
                 draw(test);
                 let low = height < 640.;
                 assert_eq!(test.debug_bounds("results-sheet").is_none(), low);
                 if low {
+                    assert!(test.debug_bounds("results-page").is_some());
+                    test.simulate_keystrokes("escape");
+                    draw(test);
+                    assert!(test.debug_bounds("results-page").is_none());
+                    test.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
+                    if test.debug_bounds("lower-results").is_none() {
+                        let open = test.debug_bounds("toggle-properties").unwrap();
+                        test.simulate_click(open.center(), Modifiers::default());
+                        draw(test);
+                    }
                     let tab = test.debug_bounds("lower-results").unwrap();
                     assert!(tab.right() <= px(width));
                     test.simulate_click(tab.center(), Modifiers::default());
@@ -2468,28 +2528,81 @@ mod tests {
                     let page = test.debug_bounds("results-page").expect("the view");
                     assert!(page.right() <= px(width) && page.bottom() <= px(height));
                 }
+                let canvas = test.debug_bounds("designer-scroll").unwrap();
+                let dock = test.debug_bounds("right-panel-content").unwrap();
+                assert!(canvas.size.width > px(0.) && canvas.right() <= dock.left());
                 let viewer = test.debug_bounds("result-viewer").unwrap();
-                assert!(viewer.right() <= px(width) && viewer.bottom() <= px(height));
+                assert!(
+                    viewer.right() <= px(width) && viewer.bottom() <= px(height),
+                    "{width}x{height}: dock {dock:?}, result viewer {viewer:?}"
+                );
                 assert!(viewer.size.height > px(0.) && viewer.size.width > px(0.));
+                let reading = test.debug_bounds("result-reading").unwrap();
+                let value = test.debug_bounds("result-value").unwrap();
+                let visible = value
+                    .intersect(&reading)
+                    .intersect(&viewer)
+                    .intersect(&dock);
+                assert!(
+                    visible.top() == value.top()
+                        && visible.size.height >= px(18.)
+                        && visible.size.width == value.size.width
+                        && visible.size.width > px(0.),
+                    "{locale:?} {width}x{height}: expected a full result line, got {visible:?} of {value:?}; \
+                     reading {reading:?}, viewer {viewer:?}, dock {dock:?}"
+                );
+                if width == 352. {
+                    let status = test.debug_bounds("run-results-status").unwrap();
+                    let pin = test.debug_bounds("lower-follow").unwrap();
+                    assert!(status.right() <= pin.left() && pin.right() <= dock.right());
+                    let normalized = "run-results-output-normalized_label";
+                    let trimmed = "run-results-output-trimmed_label";
+                    let (next, back) = if test.debug_bounds(trimmed).unwrap().top()
+                        < test.debug_bounds(normalized).unwrap().top()
+                    {
+                        ("up", "down")
+                    } else {
+                        ("down", "up")
+                    };
+                    for (key, selector, name, text) in [
+                        (next, trimmed, trimmed_name, "Đơn/2026/08"),
+                        (back, normalized, normalized_name, "Đơn-2026-08"),
+                    ] {
+                        test.simulate_keystrokes(key);
+                        draw(test);
+                        let list = test.debug_bounds("results-list").unwrap();
+                        let row = test.debug_bounds(selector).unwrap();
+                        assert_eq!(list.intersect(&row), row, "{locale:?}: {selector}");
+                        let heading = test.debug_bounds("result-name").unwrap();
+                        let copy = test.debug_bounds("run-export-copy").unwrap();
+                        assert_eq!(viewer.intersect(&heading), heading);
+                        assert!(heading.size.width > px(0.) && heading.right() <= copy.left());
+                        test.update(|w, _| {
+                            let ax = w.debug_a11y_tree_json().unwrap();
+                            assert!(ax.contains(text));
+                            let tree: serde_json::Value = serde_json::from_str(&ax).unwrap();
+                            let focused = tree["gpui_focus"].as_str().unwrap();
+                            let label = &tree["nodes"][focused]["aria"];
+                            assert_eq!(label["role"], "ListItem");
+                            let caption = label["label"]
+                                .as_str()
+                                .and_then(|label| label.strip_prefix(name));
+                            assert!(caption.is_some_and(|caption| caption.starts_with(", ")));
+                        });
+                    }
+                }
+                assert!(
+                    test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
+                );
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")
                         .is_some()
                 );
                 assert_eq!(studio.read_with(test, snapshot), before);
-                if low {
-                    test.simulate_keystrokes("escape");
-                    draw(test);
-                    assert!(test.debug_bounds("results-page").is_none());
-                }
             }
             test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
             // The steps of the run, and the same step in the workflow.
-            for open in ["lower-results", "lower-enlarge"] {
-                let open = test.debug_bounds(open).unwrap();
-                test.simulate_click(open.center(), Modifiers::default());
-                draw(test);
-            }
             let steps = test.debug_bounds("results-tab-steps").unwrap();
             test.simulate_click(steps.center(), Modifiers::default());
             draw(test);
@@ -2503,12 +2616,26 @@ mod tests {
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.selected, Some(id("replace_order")));
                 assert_eq!(d.workflow_bytes(), before.0);
-                assert!(!s.results_full());
             });
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            let dock = test.debug_bounds("right-panel-content").unwrap();
+            assert!(canvas.right() <= dock.left());
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // What the run before gave keeps its place under the workflow.
+            // Revealing a step keeps its log in the dock.
+            // Return to Output before checking that a rerun keeps it visible.
+            assert!(
+                test.debug_bounds("run-summary-step-replace_order")
+                    .is_some()
+            );
+            let output = test.debug_bounds("results-tab-results").unwrap();
+            test.simulate_click(output.center(), Modifiers::default());
+            draw(test);
+            assert!(
+                test.debug_bounds("run-results-output-normalized_label")
+                    .is_some()
+            );
             open_run_setup(&studio, test);
             draw(test);
             // The run that was stopped above is the first.
@@ -2527,9 +2654,7 @@ mod tests {
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             finish_run(test);
-            let open = test.debug_bounds("lower-enlarge").unwrap();
-            test.simulate_click(open.center(), Modifiers::default());
-            draw(test);
+            assert!(test.debug_bounds("results-sheet").is_some());
             let earlier = test.debug_bounds("results-tab-earlier").unwrap();
             test.simulate_click(earlier.center(), Modifiers::default());
             draw(test);
@@ -2556,8 +2681,7 @@ mod tests {
                 test.simulate_click(at, Modifiers::default());
                 finish_run(test);
                 assert_eq!(generation(test), started + 1, "{button}");
-                // The view Results was open, so it stays open.
-                assert!(test.debug_bounds("results-page").is_some());
+                assert!(test.debug_bounds("results-sheet").is_some());
                 let succeeded = Some(runtime_v1::Terminal::Succeeded);
                 let ended = |s: &Studio, _: &App| s.last_report().map(|r| r.terminal);
                 assert_eq!(studio.read_with(test, ended), succeeded);
@@ -2786,7 +2910,18 @@ mod tests {
             // What was entered has its own place, in the order of the fields,
             // and names nothing that the run did not ask for.
             assert!(test.debug_bounds("run-results-sent-inputs").is_none());
+            let list = test.debug_bounds("results-list").unwrap();
             let answers = test.debug_bounds("result-answers").unwrap().center();
+            if !list.contains(&answers) {
+                test.simulate_event(gpui::ScrollEvent {
+                    position: list.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), list.center().y - answers.y)),
+                    ..Default::default()
+                });
+                draw(test);
+            }
+            let answers = test.debug_bounds("result-answers").unwrap().center();
+            assert!(list.contains(&answers), "Answers is reachable in the dock");
             test.simulate_click(answers, Modifiers::default());
             draw(test);
             assert!(test.debug_bounds("run-results-sent-inputs").is_some());

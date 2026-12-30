@@ -1,8 +1,8 @@
 //! The result of one step while its form is open. What the steps before it gave
 //! is kept, so a changed form runs only that step again.
 use super::{
-    execute, rounds, Branch, Budget, Date, Failure, FileHost, Host, Id, Node, Operation, Scalar,
-    Step, Trace, Value, WorkflowDocument,
+    execute, rounds, Branch, Budget, Date, Failure, FileHost, Flow, Host, Id, Node, Operation,
+    Scalar, Step, Trace, Value, WorkflowDocument,
 };
 use crate::csv::DataTable;
 use lensweft_editor::{workflow::column_identity::ColumnRef, Retry, Subflow};
@@ -50,7 +50,7 @@ impl StepPreview {
         files: &dyn FileHost,
         trace: &mut Trace<'_>,
         budget: &mut Budget<'_>,
-    ) -> Result<HashMap<Id, Value>, Failure> {
+    ) -> Result<(Flow, HashMap<Id, Value>), Failure> {
         let Some((last, way)) = take_last(&mut plan, &made_from.step) else {
             // An If or a loop: its form shows no table of its own.
             return Err(Failure::UnsupportedAction);
@@ -76,9 +76,12 @@ impl StepPreview {
             skip_waits(&mut plan);
             let (bytes, data) = (budget.bytes, budget.data);
             let mut values = HashMap::new();
-            execute(&plan, inputs, files, &mut values, trace, budget, None)?;
+            let flow = execute(&plan, inputs, files, &mut values, trace, budget, None)?;
+            if flow != Flow::Next {
+                return Ok((flow, HashMap::new()));
+            }
             if !way.is_none_or(|(id, branch)| trace.took(id, branch)) {
-                return Ok(HashMap::new());
+                return Ok((Flow::Next, HashMap::new()));
             }
             Kept {
                 made_from,
@@ -108,7 +111,7 @@ impl StepPreview {
             .collect();
         kept.values.extend(covered);
         self.kept = Some(kept);
-        result.map(|()| given)
+        result.map(|flow| (flow, given))
     }
 }
 
@@ -163,7 +166,7 @@ fn skip_waits(steps: &mut [Step<'_>]) {
                 operation: Operation::Wait(pause),
                 ..
             } => *pause = Duration::ZERO,
-            Step::Action { .. } => {}
+            Step::Control { .. } | Step::Action { .. } => {}
             Step::ForEach { body, .. } | Step::Call { body, .. } => skip_waits(body),
             Step::Try {
                 retry,
@@ -300,6 +303,6 @@ fn remove_last(nodes: &mut Vec<Node>, step: &Id) {
             },
             step,
         ),
-        Some(Node::Action { .. } | Node::Call { .. }) | None => {}
+        Some(Node::Control { .. } | Node::Action { .. } | Node::Call { .. }) | None => {}
     }
 }

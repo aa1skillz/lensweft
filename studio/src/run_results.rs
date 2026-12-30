@@ -1,6 +1,6 @@
 //! The words for a run that ended and what the user gave it. `results` shows
 //! them.
-use super::run_rows;
+use super::{file_form, run_rows, table_form};
 use crate::{
     catalog::{Locale, Msg},
     style::{Theme, metrics},
@@ -12,8 +12,19 @@ use gpui::{
 use lensweft_runtime::{
     ReadError,
     limits::{Excess, Quantity},
-    runtime_v1::{Failure, RunReport, Terminal as NativeTerminal, Value},
+    runtime_v1::{CompareColumnProblem, Failure, RunReport, Terminal as NativeTerminal, Value},
 };
+
+/// Repeated rounds of a single writer do not make a shared output.
+pub(super) fn shared_table(
+    tables: &[lensweft_runtime::runtime_v1::StepTable],
+    output: &lensweft_editor::Id,
+) -> bool {
+    let mut writers = tables.iter().filter(|table| &table.output == output);
+    writers.next().is_some_and(|first| {
+        first.overwritten_in_loop || writers.any(|other| other.node != first.node)
+    })
+}
 
 const TEXT_CHARACTER_LIMIT: usize = 160;
 
@@ -249,7 +260,10 @@ pub(super) fn render_sent_inputs(
 pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str> {
     use NativeTerminal::{Failed, Rejected};
     let (en, vi) = match report.terminal {
-        NativeTerminal::Succeeded | NativeTerminal::Stopped | NativeTerminal::Cancelled => {
+        NativeTerminal::WorkflowStopped
+        | NativeTerminal::Succeeded
+        | NativeTerminal::Stopped
+        | NativeTerminal::Cancelled => {
             return None;
         }
         NativeTerminal::TimedOut => (
@@ -286,6 +300,15 @@ pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str
 
 /// What to do about it, where that is known.
 pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
+    if matches!(
+        report.terminal,
+        NativeTerminal::Failed(Failure::MissingColumn)
+    ) && let Some(column) = &report.refused_column
+        && let Some((table, duplicate, problem)) = report.first_rows.compare_column_problem()
+    {
+        let table = file_form::variable_label_with_duplicate(table, duplicate);
+        return Some(compare_column_words(&table, column, problem, locale));
+    }
     advice(report.terminal, locale)
 }
 
@@ -594,6 +617,69 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
     }
 }
 
+/// The values of a key in quotes, each its own: “A, B” + “C” is another key
+/// than “A” + “B, C”.
+pub(super) fn quoted_key(parts: &[String]) -> String {
+    let quoted: Vec<_> = parts
+        .iter()
+        .map(|part| format!("“{}”", readable(part)))
+        .collect();
+    quoted.join(" + ")
+}
+
+/// Why a comparison stopped, with the row to look for.
+pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> String {
+    match locale {
+        Locale::En => format!(
+            "{table} has more than one row with key {key}. Correct the file, or open the step and add another match column."
+        ),
+        Locale::Vi => format!(
+            "{table} có nhiều dòng với khóa {key}. Hãy sửa tệp, hoặc mở bước này và thêm cột ghép."
+        ),
+    }
+}
+
+pub(super) fn compare_column_words(
+    table: &str,
+    column: &str,
+    problem: CompareColumnProblem,
+    locale: Locale,
+) -> String {
+    let table = excerpt(table, false);
+    let column = excerpt(column, false);
+    let reason = match (problem, locale) {
+        (CompareColumnProblem::Missing, Locale::En) => {
+            format!("“{table}” has no column named “{column}”.")
+        }
+        (CompareColumnProblem::Missing, Locale::Vi) => {
+            format!("Bảng “{table}” không có cột “{column}”.")
+        }
+        (CompareColumnProblem::Ambiguous, Locale::En) => {
+            format!("“{table}” has more than one column named “{column}”.")
+        }
+        (CompareColumnProblem::Ambiguous, Locale::Vi) => {
+            format!("Bảng “{table}” có nhiều cột tên “{column}”.")
+        }
+        (CompareColumnProblem::Format(format), _) => {
+            let how = table_form::reading_words(format, locale);
+            return match locale {
+                Locale::En => format!(
+                    "Column “{column}” in “{table}” cannot be read {how}. Choose a different format for this column in the step, or correct the data that feeds the table."
+                ),
+                Locale::Vi => format!(
+                    "Không đọc được cột “{column}” trong bảng “{table}” {how}. Hãy chọn định dạng khác cho cột trong bước này hoặc sửa dữ liệu đưa vào bảng."
+                ),
+            };
+        }
+    };
+    let fix = label(
+        locale,
+        "Correct the file header or choose another column in the step.",
+        "Sửa dòng tiêu đề của tệp hoặc chọn cột khác trong bước này.",
+    );
+    format!("{reason} {fix}")
+}
+
 /// What to change after a file or table step refused its data.
 pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
@@ -611,8 +697,8 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::MissingColumn => label(
             locale,
-            "The table has no text column with exactly the name this step uses. Choose the right file, correct its header, or change the column in the step.",
-            "Bảng không có cột văn bản mang đúng tên mà bước này dùng. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
+            "The table has no matching column. Choose the right file, correct its header, or change the column in the step.",
+            "Bảng không có cột phù hợp. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
         ),
         Failure::UnfitCell => label(
             locale,
@@ -656,8 +742,8 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::DuplicateKey => label(
             locale,
-            "Join found the same key in several rows of one table. A Join that says how it compares needs each key once in its second table; an older one, in both. Remove the duplicates there, or change the step.",
-            "Ghép bảng gặp cùng một khoá ở nhiều dòng của một bảng. Bước có cài đặt cách so sánh cần mỗi khoá một lần ở bảng thứ hai; bước kiểu cũ cần ở cả hai bảng. Hãy bỏ trùng ở đó, hoặc đổi cài đặt của bước.",
+            "The same key is in several rows of one table. Compare tables needs each key once in both tables. Join tables needs it once in its second table; an older Join, in both. Remove the duplicates there, or change the step.",
+            "Một bảng có cùng một khoá ở nhiều dòng. So sánh bảng cần mỗi khoá một lần ở cả hai bảng. Ghép bảng cần một lần ở bảng thứ hai; bước Ghép bảng kiểu cũ cần ở cả hai bảng. Hãy bỏ trùng ở đó, hoặc đổi cài đặt của bước.",
         ),
         Failure::UnsupportedOption("encoding") => label(
             locale,
@@ -671,13 +757,13 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::UnsupportedOption("sheet") => label(
             locale,
-            "Type the sheet name in the step. This version does not take it from a variable.",
-            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ biến.",
+            "Type the sheet name in the step. This version does not take it from a data item.",
+            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ mục dữ liệu.",
         ),
         Failure::UnsupportedOption("range") => label(
             locale,
-            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a variable.",
-            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ biến.",
+            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a data item.",
+            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ mục dữ liệu.",
         ),
         _ => return None,
     };
@@ -719,6 +805,46 @@ pub(super) fn caught_outcome(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unreadable_compare_format_names_the_column_table_and_fix_in_both_languages() {
+        use super::{CompareColumnProblem, Locale, compare_column_words};
+        use lensweft_editor::workflow::typed_table::CellCompare;
+
+        let problem = CompareColumnProblem::Format(CellCompare::Text { ignore_case: false });
+        assert_eq!(
+            compare_column_words("Counted", "amount", problem, Locale::En),
+            "Column “amount” in “Counted” cannot be read as text. Choose a different format for this column in the step, or correct the data that feeds the table."
+        );
+        assert_eq!(
+            compare_column_words("Counted", "amount", problem, Locale::Vi),
+            "Không đọc được cột “amount” trong bảng “Counted” dạng văn bản. Hãy chọn định dạng khác cho cột trong bước này hoặc sửa dữ liệu đưa vào bảng."
+        );
+    }
+
+    #[test]
+    fn shared_table_requires_distinct_steps_and_the_same_output() {
+        use lensweft_editor::Id;
+        use lensweft_runtime::runtime_v1::StepTable;
+        let table = |node: &str, output: &str| StepTable {
+            node: Id::new(node).unwrap(),
+            output: Id::new(output).unwrap(),
+            rows: 1,
+            columns: 1,
+            source_rows: vec![],
+            right_alone: None,
+            overwritten_in_loop: false,
+        };
+        let output = Id::new("result").unwrap();
+        let mut tables = vec![
+            table("a", "result"),
+            table("a", "result"),
+            table("b", "other"),
+        ];
+        assert!(!super::shared_table(&tables, &output));
+        tables.push(table("b", "result"));
+        assert!(super::shared_table(&tables, &output));
+    }
+
     #[test]
     fn only_a_refused_failed_or_timed_out_run_is_a_problem() {
         use super::{Failure, Locale, NativeTerminal as End};

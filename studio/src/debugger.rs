@@ -118,6 +118,8 @@ fn authored_binding_mode(
 ) -> Option<BindingMode> {
     Some(match role {
         FieldRole::Input => match input {
+            // Structured Text belongs only to Call, never a catalog field.
+            Some(AuthoredInput::TextParts(_)) => return None,
             Some(AuthoredInput::Variable(_)) => BindingMode::VariableReference,
             Some(
                 AuthoredInput::Text(_)
@@ -127,6 +129,7 @@ fn authored_binding_mode(
                 | AuthoredInput::Date(_)
                 | AuthoredInput::Integer(_)
                 | AuthoredInput::Duration(_)
+                | AuthoredInput::TargetRef(_)
                 | AuthoredInput::Json(_)
                 | AuthoredInput::PdfPageList(_)
                 | AuthoredInput::FilePathList(_),
@@ -3410,13 +3413,13 @@ impl Studio {
                                                         Msg::Source("Literal", "Giá trị trực tiếp")
                                                     }
                                                     BindingMode::VariableReference => Msg::Source(
-                                                        "Variable reference",
-                                                        "Tham chiếu biến",
+                                                        "Data item reference",
+                                                        "Tham chiếu mục dữ liệu",
                                                     ),
                                                     BindingMode::VariableDestination => {
                                                         Msg::Source(
-                                                            "Variable destination",
-                                                            "Biến đích",
+                                                            "Data item destination",
+                                                            "Mục dữ liệu đích",
                                                         )
                                                     }
                                                     BindingMode::NotSet => Msg::NotSet,
@@ -8451,8 +8454,8 @@ mod search_tests {
             let labels = if compact {
                 [
                     "Thiết lập văn bản còn thiếu",
-                    "Nhập văn bản gốc hoặc chọn biến đầu vào Text.",
-                    "Nhập chuỗi cần tìm hoặc chọn biến đầu vào Text.",
+                    "Nhập văn bản gốc hoặc chọn đầu vào Text.",
+                    "Nhập chuỗi cần tìm hoặc chọn đầu vào Text.",
                 ]
             } else {
                 [
@@ -8766,13 +8769,13 @@ mod search_tests {
                     [
                         "Đầu vào · Đường dẫn tệp: Giá trị trực tiếp",
                         "Đầu vào · Dấu phân cách: Chưa đặt",
-                        "Đầu ra · Bảng kết quả: Biến đích",
+                        "Đầu ra · Bảng kết quả: Mục dữ liệu đích",
                     ]
                 } else {
                     [
                         "Input · File path: Literal",
                         "Input · Separator: Not set",
-                        "Output · Table result: Variable destination",
+                        "Output · Table result: Data item destination",
                     ]
                 },
             ),
@@ -8785,15 +8788,15 @@ mod search_tests {
                 ],
                 if compact {
                     [
-                        "Đầu vào · Văn bản gốc: Tham chiếu biến",
+                        "Đầu vào · Văn bản gốc: Tham chiếu mục dữ liệu",
                         "Đầu vào · Thay bằng: Giá trị trực tiếp",
-                        "Đầu ra · Văn bản kết quả: Biến đích",
+                        "Đầu ra · Văn bản kết quả: Mục dữ liệu đích",
                     ]
                 } else {
                     [
-                        "Input · Source text: Variable reference",
+                        "Input · Source text: Data item reference",
                         "Input · Replace with: Literal",
-                        "Output · Text result: Variable destination",
+                        "Output · Text result: Data item destination",
                     ]
                 },
             ),

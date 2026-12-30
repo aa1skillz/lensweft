@@ -764,8 +764,8 @@ impl Shape {
             E::Variable => (
                 at,
                 Msg::Source(
-                    "This variable is gone or holds something else. Choose another one.",
-                    "Biến này không còn hoặc chứa kiểu khác. Hãy chọn biến khác.",
+                    "This data item is unavailable or holds another type. Choose another one.",
+                    "Mục dữ liệu này không còn hoặc chứa kiểu khác. Hãy chọn mục khác.",
                 ),
             ),
             E::Value => (at, NO_NUMBER),
@@ -1402,8 +1402,8 @@ impl Studio {
                 place: Open::Rule(key, Part::Value(0)),
                 id: format!("shape-{key}-value").into(),
                 label: format!("{}, {}", card.name, card.say("value", "giá trị")).into(),
-                button: card.say("Use a variable", "Dùng biến"),
-                gone: card.say("Variable not found", "Không tìm thấy biến"),
+                button: card.say("Use a data item", "Dùng mục dữ liệu"),
+                gone: card.say("Data item not found", "Không tìm thấy mục dữ liệu"),
                 icon: Icon::Variable,
                 type_again: Some(card.say("Type a value", "Nhập giá trị")),
                 kind,

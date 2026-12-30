@@ -282,6 +282,31 @@ static DATA_LOOKUP_V2: LazyLock<Entry> = LazyLock::new(|| {
         &TYPED_LOOKUP_FIELDS
     })
 });
+pub const COMPARE_VERSION: u32 = 3;
+pub static COMPARE_FIELDS: [Field; 4] = [
+    typed_field("left", Role::Input, FieldType::DataTable),
+    typed_field("right", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+];
+
+static DATA_JOIN_V3: LazyLock<Entry> = LazyLock::new(|| Entry {
+    title: Titles {
+        en: "Compare tables",
+        vi: "So sánh bảng",
+    },
+    aliases: &[
+        "compare",
+        "reconcile",
+        "differences",
+        "match",
+        "đối soát",
+        "so sánh",
+        "chênh lệch",
+    ],
+    ..typed_profile(DATA_JOIN_ID, COMPARE_VERSION, |_| &COMPARE_FIELDS)
+});
+
 static DATA_JOIN_V2: LazyLock<Entry> =
     LazyLock::new(|| typed_profile(DATA_JOIN_ID, TYPED_JOIN_VERSION, |_| &TYPED_JOIN_FIELDS));
 
@@ -631,6 +656,40 @@ static SCRIPT_JAVASCRIPT_V2: LazyLock<Entry> = LazyLock::new(|| {
     }
 });
 
+pub const SCRIPT_PYTHON_ID: &str = "script.python";
+pub const SCRIPT_PYTHON_AUTHORING_VERSION: u32 = 2;
+
+/// The source is part of the workflow. Saving it grants no permission to run it.
+static SCRIPT_PYTHON_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(SCRIPT_PYTHON_ID).expect("v1 catalog row");
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: SCRIPT_PYTHON_AUTHORING_VERSION,
+            effect: Effect::Arbitrary,
+            capabilities: &[SCRIPT_PYTHON_ID],
+            fields: &SCRIPT_PYTHON_V2_FIELDS,
+        }),
+    }
+});
+
+static SCRIPT_PYTHON_V2_FIELDS: [Field; 2] = [
+    typed_field("script", Role::Input, FieldType::JSON),
+    Field {
+        required: false,
+        ..typed_field("results", Role::Output, FieldType::Record)
+    },
+];
+
 /// The exact case-sensitive Text vocabulary for date.boundary@1.which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonthBoundary {
@@ -829,6 +888,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     if id == DATA_LOOKUP_ID && version == Some(TYPED_TABLE_VERSION) {
         return Ok(&DATA_LOOKUP_V2);
     }
+    if id == DATA_JOIN_ID && version == Some(COMPARE_VERSION) {
+        return Ok(&DATA_JOIN_V3);
+    }
     if id == DATA_JOIN_ID && version == Some(TYPED_JOIN_VERSION) {
         return Ok(&DATA_JOIN_V2);
     }
@@ -858,6 +920,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == SET_VARIABLE_ID && version == Some(SET_VARIABLE_FORMULA_VERSION) {
         return Ok(&SET_VARIABLE_V3);
+    }
+    if id == SCRIPT_PYTHON_ID && version == Some(SCRIPT_PYTHON_AUTHORING_VERSION) {
+        return Ok(&SCRIPT_PYTHON_V2);
     }
     if id == SCRIPT_JAVASCRIPT_ID && version == Some(SCRIPT_JAVASCRIPT_PURE_VERSION) {
         return Ok(&SCRIPT_JAVASCRIPT_V2);

@@ -13,6 +13,7 @@ fn run(workflow: &str, ago: Duration, end: End) -> Run {
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,
+        stop_id: None,
         step: failed.then(|| Step {
             number: 2,
             name: "Read the orders".into(),
@@ -97,6 +98,44 @@ fn name(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
 
 fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
     studio.read_with(cx, |s, _| s.run_list.as_ref().unwrap().chosen)
+}
+
+#[gpui::test]
+fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
+    settle(cx);
+    if cx.debug_bounds("right-panel-tabs").is_none() {
+        press(cx, "toggle-properties");
+    }
+    for (locale, data, results) in [
+        (Locale::En, "Data", "Results"),
+        (Locale::Vi, "Dữ liệu", "Kết quả"),
+    ] {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        // Data's own group sits inside the newly labelled sheet group.
+        for (selector, expected, count) in [("lower-data", data, 2), ("lower-results", results, 1)]
+        {
+            press(cx, selector);
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let labels: Vec<_> = nodes
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Group")
+                .filter_map(|aria| aria["label"].as_str())
+                .collect();
+            assert_eq!(
+                labels.iter().filter(|&&label| label == expected).count(),
+                count,
+                "{locale:?} {selector}: {labels:?}"
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -222,14 +261,7 @@ fn the_list_is_turned_off_and_removed_only_after_a_question(app: &mut TestAppCon
     assert!(says(cx, "No run of this workflow is in the list."));
 }
 
-#[gpui::test]
-fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestAppContext) {
-    // Another new workflow with the same first name ran yesterday.
-    let (studio, kept, cx) = listed(
-        app,
-        (1440., 900.),
-        vec![run(FLOW, HOUR * 24, End::Finished)],
-    );
+fn replace_with_log(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     studio.update_in(cx, |s, w, c| {
         let say = lensweft_editor::Action::catalog(
             "system.log",
@@ -252,17 +284,189 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
         let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc.unwrap()));
         s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
     });
-    open(&studio, cx);
-    assert!(cx.debug_bounds("run-list-row-0").is_none());
-    assert!(says(cx, "No run of this workflow is in the list."));
-    cx.simulate_keystrokes("ctrl-f5");
+}
+
+fn wait_for_log_report(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     for _ in 0..200 {
         cx.executor().advance_clock(Duration::from_millis(20));
         settle(cx);
         if studio.read_with(cx, |s, _| s.last_report().is_some()) {
-            break;
+            return;
         }
     }
+    panic!("Log run did not produce a report");
+}
+
+#[gpui::test]
+fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
+    replace_with_log(&studio, cx);
+    settle(cx);
+    press(cx, "runtime-v1-run");
+    wait_for_log_report(&studio, cx);
+    for locale in [Locale::En, Locale::Vi] {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        press(cx, "results-tab-earlier");
+        look(&studio, cx);
+        let panel = cx.debug_bounds("results-earlier").unwrap();
+        let names = match locale {
+            Locale::En => ["All 1, All runs", "Issues 0, Runs with problems"],
+            Locale::Vi => [
+                "Tất cả 1, Tất cả lượt chạy",
+                "Vấn đề 0, Lượt chạy có vấn đề",
+            ],
+        };
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        for ((id, counter), name) in [
+            ("run-list-all", "run-list-all-count"),
+            ("run-list-problems", "run-list-problems-count"),
+        ]
+        .into_iter()
+        .zip(names)
+        {
+            let filter = cx.debug_bounds(id).expect(id);
+            let count = cx.debug_bounds(counter).expect(counter);
+            assert_eq!(panel.intersect(&filter), filter, "{locale:?} {id}");
+            assert_eq!(filter.intersect(&count), count, "{locale:?} {counter}");
+            assert!(count.size.width > px(0.), "{locale:?} {counter}");
+            assert!(
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Button" && aria["label"] == name
+                }),
+                "{locale:?} {id} missing accessible name {name}"
+            );
+        }
+        let row = cx.debug_bounds("run-list-row-0").expect("visible run row");
+        assert_eq!(row.size.height, px(ROW));
+        let viewport = studio.read_with(cx, |s, _| {
+            s.run_list
+                .as_ref()
+                .unwrap()
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .bounds()
+        });
+        assert_eq!(viewport.intersect(&row), row, "{locale:?} {viewport:?}");
+        assert_eq!(panel.intersect(&row), row, "{locale:?}");
+        let details = cx.debug_bounds("run-list-details").unwrap();
+        assert_eq!(panel.intersect(&details), details, "{locale:?}");
+        press(cx, "run-list-row-0");
+        cx.simulate_keystrokes("tab enter");
+        settle(cx);
+        assert!(cx.debug_bounds("run-details-back").is_some(), "{locale:?}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.debug_bounds("run-list-row-0").is_some());
+
+        // Tab reaches List settings from the list through Details.
+        cx.simulate_keystrokes("tab tab enter");
+        settle(cx);
+        let storage = cx
+            .debug_bounds("run-list-storage")
+            .expect("run history settings");
+        for id in ["run-list-keep", "run-list-clear"] {
+            let control = cx.debug_bounds(id).expect(id);
+            assert_eq!(storage.intersect(&control), control, "{locale:?} {id}");
+        }
+        let keep_name = match locale {
+            Locale::En => "Keep history",
+            Locale::Vi => "Lưu lịch sử",
+        };
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            node["aria"]["role"] == "CheckBox" && node["aria"]["label"] == keep_name
+        }));
+        cx.simulate_keystrokes("tab end");
+        settle(cx);
+        cx.update(|_, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.details.offset().y < px(0.), "{locale:?}");
+        });
+        let retention = cx.debug_bounds("run-list-retention").unwrap();
+        assert_eq!(storage.intersect(&retention), retention, "{locale:?}");
+        assert!(says(
+            cx,
+            match locale {
+                Locale::En => "90 days",
+                Locale::Vi => "90 ngày",
+            }
+        ));
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.focus.clear.is_focused(w), "{locale:?}");
+        });
+        let clear = cx.debug_bounds("run-list-clear").unwrap();
+        let focused = clear.dilate(px(metrics::FOCUS * 2.));
+        assert_eq!(storage.intersect(&focused), focused, "{locale:?}");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        settle(cx);
+        let confirmation = cx.debug_bounds("run-list-storage").unwrap();
+        let warning = cx.debug_bounds("run-list-question").unwrap();
+        assert_eq!(confirmation.intersect(&warning), warning, "{locale:?}");
+        assert!(says(
+            cx,
+            match locale {
+                Locale::En =>
+                    "Remove the runs of all workflows from this computer? This cannot be undone.",
+                Locale::Vi => "Xóa lượt chạy của mọi quy trình khỏi máy này? Không thể hoàn tác.",
+            }
+        ));
+        for id in ["run-list-remove", "run-list-remain"] {
+            let control = cx.debug_bounds(id).expect(id);
+            assert_eq!(confirmation.intersect(&control), control, "{locale:?} {id}");
+        }
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert_eq!(list.details.offset(), Default::default(), "{locale:?}");
+            assert!(list.focus.answers[1].is_focused(w), "{locale:?}");
+        });
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.debug_bounds("run-list-question").is_none());
+        let storage = cx.debug_bounds("run-list-storage").unwrap();
+        let clear = cx.debug_bounds("run-list-clear").unwrap();
+        assert_eq!(storage.intersect(&clear), clear, "{locale:?}");
+        cx.update(|w, c| {
+            let list = studio.read(c).run_list.as_ref().unwrap();
+            assert!(list.focus.clear.is_focused(w), "{locale:?}");
+        });
+        let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+        assert!(log.flush(Duration::from_secs(10)));
+        assert_eq!(log.snapshot().runs.len(), 1);
+        press(cx, "run-list-settings-back");
+        assert!(cx.debug_bounds("run-list-row-0").is_some());
+    }
+}
+
+#[gpui::test]
+fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestAppContext) {
+    // Another new workflow with the same first name ran yesterday.
+    let (studio, kept, cx) = listed(
+        app,
+        (1440., 900.),
+        vec![run(FLOW, HOUR * 24, End::Finished)],
+    );
+    replace_with_log(&studio, cx);
+    open(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+    assert!(says(cx, "No run of this workflow is in the list."));
+    cx.simulate_keystrokes("ctrl-f5");
+    wait_for_log_report(&studio, cx);
     press(cx, "results-tab-earlier");
     look(&studio, cx);
     assert!(cx.debug_bounds("run-list-row-0").is_some());
@@ -403,21 +607,26 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
     };
     let (studio, _kept, cx) = listed(app, (1440., 900.), (0..60).map(many).collect());
     open(&studio, cx);
-    // The widths on each side of every column that comes or goes.
+    // Keep the list usable while the dock reflows across the workbench bands.
     let widths = [
-        1440., 1200., 1116., 1100., 950., 940., 760., 720., 700., 640., 616., 600.,
+        1920., 1440., 1200., 1116., 1100., 950., 940., 760., 720., 700., 640., 616., 600.,
     ];
     let extents = widths.map(|width| (width, 430.));
     for extent in extents.into_iter().chain([(1440., 900.), (420., 400.)]) {
         cx.simulate_resize(size(px(extent.0), px(extent.1)));
         look(&studio, cx);
+        let panel = cx.debug_bounds("results-earlier").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.right() <= panel.left());
         let inside = |cx: &mut VisualTestContext, name: &'static str| {
             let at = cx
                 .debug_bounds(name)
                 .unwrap_or_else(|| panic!("{name} at {extent:?}"));
             assert!(
-                at.origin.x >= px(0.) && at.right() <= px(extent.0) && at.bottom() <= px(extent.1),
-                "{name} at {extent:?}: {at:?}"
+                panel.contains(&at.origin)
+                    && at.right() <= panel.right()
+                    && at.bottom() <= panel.bottom(),
+                "{name} at {extent:?}: {at:?} inside {panel:?}"
             );
             at
         };
@@ -431,17 +640,80 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
             inside(cx, name);
         }
         let row = inside(cx, "run-list-row-0");
-        assert!(row.size.height == px(ROW) && row.size.width >= px(380.));
+        assert_eq!(row.size.height, px(ROW));
+        assert!(row.size.width >= px(160.), "{extent:?}: {row:?}");
         let ended = inside(cx, "run-list-ended-0").size.width;
-        assert!(ended >= px(150.), "{extent:?}: {ended:?}");
-        let details = cx.debug_bounds("run-details").is_some();
-        assert_eq!(details, extent.0 >= WITH_DETAILS, "{extent:?}");
-        // The reason of a failed run is there at every size.
-        press(cx, "run-list-row-1");
+        assert!(ended >= px(88.), "{extent:?}: {ended:?}");
+        inside(cx, "run-list-details");
+        press(cx, "run-list-row-0");
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        assert!(cx.update(|w, c| {
+            studio
+                .read(c)
+                .run_list
+                .as_ref()
+                .unwrap()
+                .focus
+                .open_details
+                .is_focused(w)
+        }));
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        inside(cx, "run-details-back");
+        let details = inside(cx, "run-details");
+        for (selector, name) in [
+            ("run-details-file-0", "orders.csv"),
+            ("run-details-file-1", "customers.csv"),
+        ] {
+            assert!(says(cx, name), "{extent:?}: {name}");
+            let file = cx.debug_bounds(selector).unwrap();
+            assert!(details.contains(&file.center()), "{extent:?}: {file:?}");
+        }
+        assert!(cx.update(|w, c| {
+            studio
+                .read(c)
+                .run_list
+                .as_ref()
+                .unwrap()
+                .focus
+                .details
+                .is_focused(w)
+        }));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(chosen(&studio, cx), 0);
+        assert!(cx.update(|w, c| {
+            studio
+                .read(c)
+                .run_list
+                .as_ref()
+                .unwrap()
+                .focus
+                .list
+                .is_focused(w)
+        }));
+        assert_eq!(cx.debug_bounds("designer-scroll"), Some(canvas));
+        // The reason of a failed run is there at every size, even if the list
+        // must scroll to bring the second row into view.
+        cx.simulate_keystrokes("down");
         look(&studio, cx);
+        assert_eq!(chosen(&studio, cx), 1);
+        let rows = inside(cx, "run-list");
+        let next = cx
+            .debug_bounds("run-list-row-1")
+            .unwrap_or_else(|| panic!("second run at {extent:?}"));
+        assert!(
+            rows.contains(&next.center()),
+            "{extent:?}: {rows:?} / {next:?}"
+        );
         assert!(says(cx, "A table does not have a column"), "{extent:?}");
-        if !details {
-            inside(cx, "run-list-why");
+        inside(cx, "run-list-why");
+        if extent == (420., 400.) {
+            press(cx, "run-list-details");
+            assert!(says(cx, "A table does not have a column"));
+            press(cx, "run-details-back");
+            assert_eq!(chosen(&studio, cx), 1);
         }
         // In the smallest window the reason takes the room of a row.
         cx.simulate_keystrokes("up");
@@ -450,10 +722,50 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         // Only what is in sight is drawn.
         assert!(cx.debug_bounds("run-list-row-59").is_none());
         press(cx, "run-list-clear");
+        inside(cx, "run-list-question");
         inside(cx, "run-list-remove");
         inside(cx, "run-list-remain");
         press(cx, "run-list-remain");
+        assert!(cx.debug_bounds("run-list-question").is_none());
+        inside(cx, "run-list-row-0");
     }
+}
+
+#[gpui::test]
+fn the_run_files_can_be_read_with_the_keyboard_in_a_tiny_dock(app: &mut TestAppContext) {
+    let mut earlier = run(FLOW, HOUR, End::Finished);
+    earlier.files = Files::of(
+        [
+            "orders.csv",
+            "customers.csv",
+            "products.csv",
+            "warehouses.csv",
+            "returns.csv",
+            "invoices.csv",
+            "payments.csv",
+            "shipments.csv",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        false,
+    );
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![earlier]);
+    open(&studio, cx);
+    let details_button = cx.debug_bounds("run-list-details").unwrap();
+    let dock = cx.debug_bounds("results-earlier").unwrap();
+    assert_eq!(dock.intersect(&details_button), details_button);
+    cx.simulate_keystrokes("tab enter");
+    settle(cx);
+    let details = cx.debug_bounds("run-details").unwrap();
+    assert!(says(cx, "orders.csv") && says(cx, "customers.csv"));
+    cx.simulate_keystrokes("end");
+    settle(cx);
+    let last_file = cx.debug_bounds("run-details-file-7").unwrap();
+    assert!(details.contains(&last_file.center()));
+    cx.simulate_keystrokes("shift-tab enter");
+    settle(cx);
+    assert!(cx.debug_bounds("run-list-details").is_some());
 }
 
 #[test]

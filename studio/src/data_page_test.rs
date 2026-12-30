@@ -66,13 +66,40 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    if matches!(selector, "lower-data" | "lower-results")
+        && cx.debug_bounds("right-panel-tabs").is_none()
+    {
+        click(cx, "toggle-properties");
+    }
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, Default::default());
     settle(cx);
 }
 
+fn settle_type_picker(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    settle(cx);
+}
+
+fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
+    click(cx, "data-port-type-select");
+    settle_type_picker(cx);
+    click(cx, selector);
+    settle_type_picker(cx);
+    assert!(cx.debug_bounds(selector).is_none());
+}
+
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
     cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+}
+
+fn file_data(cx: &mut VisualTestContext) {
+    click(cx, "file-trigger");
+    keys(
+        cx,
+        "home down down down down down down down down down enter",
+    );
 }
 
 fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String> {
@@ -84,6 +111,197 @@ fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String>
 
 fn table(csv: &str) -> Value {
     Value::Table(result_export::tests::read_table(csv.as_bytes()))
+}
+
+#[gpui::test]
+fn data_more_counts_loop_and_log_references(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1200., 850.));
+    let OpenedWorkflow::Editable(example) =
+        decode(include_bytes!("../samples/start-list.lwflow")).unwrap()
+    else {
+        panic!("list example must be editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::En;
+        s.replace_document(Document::Editable(Box::new(Draft::new(example))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    click(cx, "data-name-more");
+    assert!(says(cx, "References in this workflow"));
+    assert!(says(cx, "For each item"));
+    click(cx, "variable-lens-0");
+    assert!(says(cx, "References · All branches · 2/2"));
+    assert!(says(cx, "#1 · Split text"));
+    assert!(says(cx, "#2 · For each item: uses it"));
+    keys(cx, "escape");
+    click(cx, "variable-lens-1");
+    assert!(says(cx, "References · All branches · 1/1"));
+    assert!(says(cx, "#3 · Log message: uses it"));
+    assert!(cx.debug_bounds("binding-use-0").is_none());
+    keys(cx, "escape");
+    assert!(says(cx, "Log message"));
+    assert!(!says(cx, "No matching references."));
+}
+
+#[gpui::test]
+fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    let before = named(&studio, cx);
+    click(cx, "data-find");
+    cx.simulate_input("Orders");
+    settle(cx);
+    click(cx, "data-new");
+    assert!(says(cx, "Manage data…"));
+    click(cx, "data-name-more");
+    cx.simulate_input("Approved");
+    settle(cx);
+    click(cx, "variable-type-0");
+    click(cx, "add-variable");
+    assert!(says(cx, "Approved, Yes or no"));
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        let added = draft
+            .document()
+            .variables()
+            .iter()
+            .find(|v| v.name == "Approved")
+            .unwrap();
+        let page = s.data.0.as_ref().unwrap();
+        assert_eq!(page.chosen.as_ref(), Some(&added.id));
+        assert!(page.find.read(c).value().is_empty());
+        assert!(
+            page.items
+                .iter()
+                .any(|(id, focus)| id == &added.id && focus.is_focused(w))
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let list = &page.scroll[0];
+        let all = listed(draft);
+        let at = all
+            .iter()
+            .position(|variable| variable.id == added.id)
+            .unwrap();
+        let row = list
+            .bounds_for_item(data_list_row(draft, &all, at))
+            .unwrap();
+        assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
+fn closing_manage_data_from_new_value_restores_the_new_value_button(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 480.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    click(cx, "data-name-more");
+    assert!(studio.read_with(cx, |s, _| s.variables.is_some()));
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    cx.update(|w, c| {
+        let page = studio.read(c).data.0.as_ref().unwrap();
+        assert!(page.new.is_rendered(w) && page.new.is_focused(w));
+    });
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-new-line").is_some());
+}
+
+#[gpui::test]
+fn file_data_opens_and_reveals_the_dock_after_check(app: &mut TestAppContext) {
+    for focus in [false, true] {
+        let (studio, cx) = mount(app, (640., 512.));
+        if focus {
+            keys(cx, "ctrl-alt-f");
+        }
+        for already_open in [false, true] {
+            keys(cx, "f5");
+            assert!(cx.debug_bounds("check-panel").is_some());
+            assert_eq!(studio.read_with(cx, |s, _| s.data_open()), already_open);
+            file_data(cx);
+            assert!(cx.debug_bounds("check-panel").is_none());
+            let data = cx.debug_bounds("data-page").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(canvas.right() <= data.left());
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert_eq!(s.workbench.focus, focus);
+                assert!(s.results_have_keys(w, c));
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn file_data_reveals_an_invalid_saved_integer_after_entering_focus(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 512.));
+    let mut wire: serde_json::Value = serde_json::from_slice(&draft().workflow_bytes()).unwrap();
+    wire["variables"][1]["type"] = json!("Integer");
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable fixture");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-saved");
+    cx.simulate_input("2 5");
+    keys(cx, "ctrl-alt-f");
+    assert!(cx.debug_bounds("data-page").is_none());
+
+    file_data(cx);
+    assert!(cx.debug_bounds("data-saved").is_some());
+    assert!(cx.debug_bounds("data-saved-wrong").is_some());
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= cx.debug_bounds("data-page").unwrap().left());
+    studio.read_with(cx, |s, c| {
+        assert!(s.workbench.focus);
+        let page = s.data.0.as_ref().unwrap();
+        assert_eq!(page.saved.as_ref().unwrap().text(c), "2 5");
+        let draft = s.document.editable().unwrap();
+        assert!(draft.document().saved_value(&id("note")).is_none());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    keys(cx, "ctrl-a");
+    cx.simulate_input("25");
+    keys(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            draft.document().saved_value(&id("note")),
+            Some(&lensweft_editor::SavedValue::Integer(25))
+        );
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}
+
+#[gpui::test]
+fn saved_value_marks_pending_edits_until_applied(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-saved");
+    cx.simulate_input("Draft");
+    settle(cx);
+    assert!(says(cx, "Unsaved changes."));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.document().saved_value(&id("note")).is_none());
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    keys(cx, "enter");
+    assert!(!says(cx, "Unsaved changes."));
+    assert!(says(cx, "Config: saved values"));
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1)
+    });
 }
 
 const ORDERS: &str = "Order,Customer,Amount,Due\n\
@@ -109,24 +327,17 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
-    for words in [
-        "Tables",
-        "Asked when it runs",
-        "Variables",
-        "Orders, Table",
-        "Note, Text",
-    ] {
+    for words in ["Inputs", "Outputs", "Data", "Orders, Table", "Note, Text"] {
         assert!(says(cx, words), "{words}");
     }
-    // The tables come first, and the keyboard is on the first of them.
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
+    assert!(says(cx, "no saved default"));
+    assert!(says(cx, "No step uses it."));
+    assert!(!says(cx, "required at run time"));
+    click(cx, "data-item-orders");
     assert!(says(cx, "Run the workflow to see its columns and rows."));
     assert!(says(cx, "No step fills it."));
-    keys(cx, "down down");
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
-    assert!(says(cx, "You give it when the workflow runs."));
-    keys(cx, "end");
-    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-item-footer");
     // To the step that fills it.
     click(cx, "data-from-0");
     assert!(cx.debug_bounds("data-page").is_some());
@@ -135,7 +346,9 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert_eq!(draft.selected, Some(id("trim")));
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    // Escape closes it.
+    // Switch back to Properties, then reopen Data and close it with Escape.
+    click(cx, "right-properties-tab");
+    assert!(cx.debug_bounds("data-page").is_none());
     click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
     keys(cx, "escape");
@@ -244,6 +457,8 @@ fn the_page_follows_the_language(app: &mut TestAppContext) {
         page.find.read(c).value().to_owned()
     };
     assert_eq!(studio.read_with(cx, find), "orders");
+    click(cx, "data-new");
+    assert!(says(cx, "Quản lý dữ liệu…"));
 }
 
 /// Only the first columns are listed and counted, and the arrows stay in sight.
@@ -397,6 +612,64 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     cx.simulate_input("zzz");
     settle(cx);
     assert!(says(cx, "Nothing has this name."));
+    assert!(cx.debug_bounds("data-main").is_none());
+    assert!(cx.debug_bounds("data-from-0").is_none());
+    for (index, section, add, label) in [
+        (0, "data-inputs-section", "data-add-input", "Add input"),
+        (1, "data-outputs-section", "data-add-output", "Add output"),
+    ] {
+        let section = cx.debug_bounds(section).unwrap();
+        let action = cx.debug_bounds(add).unwrap();
+        assert_eq!(section.intersect(&action), action);
+        assert!(says(cx, label));
+        let focus = studio.read_with(cx, |s, _| {
+            s.data.0.as_ref().unwrap().add_ports[index].clone()
+        });
+        cx.update(|w, c| w.focus(&focus, c));
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("data-port-form").is_none());
+        cx.update(|w, _| assert!(focus.is_focused(w)));
+    }
+    click(cx, "data-find");
+    keys(cx, "ctrl-a backspace");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert!(cx.debug_bounds("data-from-0").is_some());
+}
+
+#[gpui::test]
+fn empty_port_sections_contain_their_actions_in_a_narrow_dock(app: &mut TestAppContext) {
+    for (locale, input, output) in [
+        (Locale::En, "Add input", "Add output"),
+        (Locale::Vi, "Thêm đầu vào", "Thêm đầu ra"),
+    ] {
+        let (studio, cx) = mount(app, (520., 480.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-find");
+        cx.simulate_input("zzz");
+        settle(cx);
+
+        let list = cx.debug_bounds("data-list").unwrap();
+        let inputs = cx.debug_bounds("data-inputs-section").unwrap();
+        let outputs = cx.debug_bounds("data-outputs-section").unwrap();
+        let empty = cx.debug_bounds("data-none").unwrap();
+        assert!(inputs.bottom() <= outputs.top() && outputs.bottom() <= empty.top());
+        for (section, add, label) in [
+            (inputs, "data-add-input", input),
+            (outputs, "data-add-output", output),
+        ] {
+            let action = cx.debug_bounds(add).unwrap();
+            assert_eq!(list.intersect(&section), section);
+            assert_eq!(section.intersect(&action), action);
+            assert!(says(cx, label));
+        }
+    }
 }
 
 #[gpui::test]
@@ -566,8 +839,15 @@ fn named(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
-    for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
+    for extent in [(1920., 1080.), (1024., 700.), (640., 480.), (420., 480.)] {
         let (studio, cx) = mount(app, extent);
+        if extent == (1024., 700.) {
+            studio.update(cx, |s, c| {
+                s.locale = Locale::Vi;
+                c.notify();
+            });
+            settle(cx);
+        }
         click(cx, "lower-data");
         if cx.debug_bounds("data-new").is_none() {
             click(cx, "data-back");
@@ -575,6 +855,14 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
         let before = named(&studio, cx);
         click(cx, "data-new");
         assert!(cx.debug_bounds("data-new-line").is_some(), "{extent:?}");
+        let fields = cx.debug_bounds("data-new-fields").unwrap();
+        let name = cx.debug_bounds("data-name").unwrap();
+        assert_eq!(fields.intersect(&name), name);
+        for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+            let action = cx.debug_bounds(selector).unwrap();
+            assert_eq!(fields.intersect(&action), action, "{extent:?}: {selector}");
+        }
+        assert!(cx.debug_bounds("data-new").is_none());
         // Escape takes the line away and nothing else.
         keys(cx, "escape");
         assert!(
@@ -593,7 +881,8 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
         assert_eq!(named(&studio, cx), before);
         cx.simulate_input(" to pay");
         settle(cx);
-        click(cx, "data-kind-3");
+        click(cx, "data-name-type-select");
+        keys(cx, "home down down down enter");
         click(cx, "data-name-asks");
         click(cx, "data-name-keep");
         assert!(cx.debug_bounds("data-new-line").is_none());
@@ -601,6 +890,12 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
             named(&studio, cx).last().unwrap(),
             "orders to pay Date Input"
         );
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.status_text().as_ref(),
+                s.locale.label(Msg::VariableInputAdded)
+            );
+        });
         let new = chosen(&studio, cx).unwrap();
         let name = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -614,6 +909,318 @@ fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn narrow_new_value_keeps_the_form_and_actions_reachable(app: &mut TestAppContext) {
+    for extent in [(352., 320.), (640., 320.), (1440., 900.)] {
+        for locale in [Locale::En, Locale::Vi] {
+            check_new_value_layout(app, extent, locale);
+        }
+    }
+}
+
+fn check_new_value_layout(app: &mut TestAppContext, extent: (f32, f32), locale: Locale) {
+    let (studio, cx) = mount(app, extent);
+    studio.update(cx, |s, c| {
+        s.locale = locale;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    if cx.debug_bounds("data-new").is_none() {
+        click(cx, "data-back");
+    }
+    click(cx, "data-new");
+
+    let fields = cx.debug_bounds("data-new-fields").unwrap();
+    let name = cx.debug_bounds("data-name").unwrap();
+    assert!(
+        name.size.width >= px(120.),
+        "{extent:?} {locale:?}: {name:?}"
+    );
+    assert_eq!(fields.intersect(&name), name);
+    let kind = cx.debug_bounds("data-name-type-select").unwrap();
+    let ask = cx.debug_bounds("data-name-asks").unwrap();
+    assert!(name.bottom() < kind.top() && kind.bottom() < ask.top());
+    assert_eq!(fields.intersect(&kind), kind);
+    assert_eq!(kind.left(), name.left());
+    assert_eq!(kind.right(), name.right());
+    if extent.0 < 1000. {
+        assert_eq!(name.left() - fields.left(), fields.right() - name.right());
+        assert!(name.size.width >= fields.size.width - px(16.));
+    }
+    for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        assert!(
+            ask.bottom() <= bounds.top()
+                && name.left() <= bounds.left()
+                && bounds.right() <= name.right(),
+            "{extent:?} {locale:?}: {selector} {bounds:?} exceeds {name:?}"
+        );
+    }
+    for selector in ["data-name-keep", "data-name-leave"] {
+        let action = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&action),
+            action,
+            "{extent:?} {locale:?}: {selector}"
+        );
+    }
+    assert!(says(cx, view::say(locale, "Use as input", "Làm đầu vào")));
+    check_name_type_accessibility(cx, locale, false);
+    assert!(cx.debug_bounds("data-kind-0").is_none());
+    let focus = studio.read_with(cx, |s, c| {
+        s.data
+            .0
+            .as_ref()
+            .unwrap()
+            .naming
+            .as_ref()
+            .unwrap()
+            .focus_handle(c)
+    });
+    cx.update(|w, _| assert!(focus.is_rendered(w) && focus.is_focused(w)));
+    let typed = view::say(
+        locale,
+        "Delivery date for international customer orders",
+        "Ngày giao hàng cho các đơn hàng quốc tế",
+    );
+    cx.simulate_input(typed);
+    let before = named(&studio, cx);
+    keys(cx, "tab");
+    let type_focus = cx.update(|w, c| w.focused(c).unwrap());
+    assert_ne!(focus, type_focus);
+    assert!(cx.debug_bounds("data-name-preview").is_some());
+    assert!(says(cx, typed));
+    keys(cx, "down");
+    let list = cx.debug_bounds("data-name-type-list").unwrap();
+    assert_eq!(fields.intersect(&list), list, "{extent:?} {locale:?}");
+    check_name_type_accessibility(cx, locale, true);
+    let first = cx.debug_bounds("data-kind-0").unwrap();
+    assert_eq!(list.intersect(&first), first);
+    keys(cx, "end");
+    let list = cx.debug_bounds("data-name-type-list").unwrap();
+    let last = cx.debug_bounds("data-kind-5").unwrap();
+    assert_eq!(list.intersect(&last), last);
+    if extent.0 < 1000. {
+        let first_visible = cx.debug_bounds("data-kind-2").unwrap();
+        assert_eq!(list.top(), first_visible.top());
+    }
+    check_name_type_active_option(cx, view::type_words(Scalar::List, locale), false);
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(type_focus.is_focused(w)));
+
+    keys(cx, "space");
+    check_name_type_accessibility(cx, locale, true);
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "shift-tab");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(focus.is_focused(w)));
+
+    assert!(cx.debug_bounds("data-name-preview").is_none());
+    keys(cx, "end");
+    cx.simulate_input(" 2027");
+
+    keys(cx, "tab enter tab");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(!type_focus.is_focused(w)));
+    for selector in ["data-name-keep", "data-name-leave", "data-name-more"] {
+        keys(cx, "tab");
+        let button = cx.debug_bounds(selector).unwrap();
+        assert_eq!(
+            fields.intersect(&button),
+            button,
+            "{extent:?} {locale:?}: {selector}"
+        );
+    }
+    for _ in 0..5 {
+        keys(cx, "shift-tab");
+    }
+    cx.update(|w, _| assert!(focus.is_focused(w)));
+    let name = cx.debug_bounds("data-name").unwrap();
+    assert_eq!(fields.intersect(&name), name);
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        &format!("{typed} 2027 Text Local")
+    );
+}
+
+fn check_name_type_accessibility(cx: &mut VisualTestContext, locale: Locale, expanded: bool) {
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let nodes = tree["nodes"].as_object().unwrap();
+    let label = view::say(locale, "Type", "Loại");
+    let aria = nodes
+        .values()
+        .map(|node| &node["aria"])
+        .find(|aria| aria["role"] == "ComboBox" && aria["label"] == label)
+        .expect("Type combobox in the mounted accessibility tree");
+    assert_eq!(aria["expanded"], expanded);
+    let actions = aria["on_action"].as_array().unwrap();
+    assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
+}
+
+fn check_name_type_active_option(cx: &mut VisualTestContext, label: &str, selected: bool) {
+    let tree: serde_json::Value =
+        cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let active = tree["active_descendant_focus"]
+        .as_str()
+        .expect("active Type option in the mounted accessibility tree");
+    let aria = &tree["nodes"][active]["aria"];
+    assert_eq!(aria["role"], "ListBoxOption");
+    assert_eq!(aria["label"], label);
+    assert_eq!(aria["selected"], selected);
+}
+
+#[gpui::test]
+fn a_click_on_the_blurred_name_reaches_the_visible_prefix(app: &mut TestAppContext) {
+    check_blurred_name_clicks(app);
+}
+
+fn check_blurred_name_clicks(app: &mut TestAppContext) {
+    let name = "Ngày giao hàng cho các đơn hàng quốc tế";
+    for prefix in ["", "Ngày "] {
+        let (studio, cx) = mount(app, (352., 320.));
+        studio.update(cx, |s, c| {
+            s.locale = Locale::Vi;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        if cx.debug_bounds("data-new").is_none() {
+            click(cx, "data-back");
+        }
+        click(cx, "data-new");
+        cx.simulate_input(name);
+        keys(cx, "end tab");
+        let preview = cx.debug_bounds("data-name-preview-text").unwrap();
+        let offset = if prefix.is_empty() {
+            px(-1.)
+        } else {
+            cx.update(|w, _| {
+                let run = gpui::TextRun {
+                    len: name.len(),
+                    font: crate::style::interface_font(),
+                    color: rgb(0).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                w.text_system()
+                    .shape_line(name.into(), px(metrics::BODY), &[run], None)
+                    .x_for_index(prefix.len())
+            })
+        };
+        assert!(preview.left() + offset < preview.right());
+        cx.simulate_click(
+            point(preview.left() + offset, preview.center().y),
+            Default::default(),
+        );
+        settle(cx);
+        assert!(cx.debug_bounds("data-name-preview").is_none());
+        cx.simulate_input("X");
+        keys(cx, "enter");
+        assert_eq!(
+            named(&studio, cx).last().unwrap(),
+            &format!("{prefix}X{} Text Local", &name[prefix.len()..]),
+            "click after {prefix:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_type_picker_dismisses_before_form_actions_and_accepts_a_mouse_choice(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    cx.simulate_input("Number of orders");
+    settle(cx);
+    let before = named(&studio, cx);
+    click(cx, "data-name-type-select");
+    let at = cx.debug_bounds("data-name-keep").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    settle(cx);
+    assert_eq!(named(&studio, cx), before);
+    assert!(cx.debug_bounds("data-new-line").is_some());
+
+    click(cx, "data-name-type-select");
+    click(cx, "data-kind-1");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    assert_eq!(named(&studio, cx), before);
+    click(cx, "data-name-keep");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Number of orders Integer Local"
+    );
+}
+
+#[gpui::test]
+fn a_new_data_draft_keeps_its_type_and_text_focus_when_the_dock_reopens(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    let before = named(&studio, cx);
+    click(cx, "data-new");
+    let field = cx.update(|w, c| w.focused(c).unwrap());
+    cx.simulate_input("Original delivery");
+    settle(cx);
+    click(cx, "data-name-type-select");
+    keys(cx, "home down down down enter");
+    click(cx, "data-name-asks");
+    click(cx, "data-name-type-select");
+    keys(cx, "end ctrl-alt-b");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-name-type-list").is_none());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    keys(cx, "tab enter");
+    assert!(cx.debug_bounds("data-name-type-list").is_some());
+    check_name_type_active_option(cx, "Date", true);
+    keys(cx, "escape");
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("data-new-line").is_none());
+    cx.simulate_resize(size(px(640.), px(480.)));
+    settle(cx);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-new-line").is_some());
+    assert!(cx.debug_bounds("data-main").is_none());
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-content").is_none());
+    click(cx, "lower-data");
+    cx.update(|w, _| assert!(field.is_rendered(w) && field.is_focused(w)));
+    let canvas = cx.debug_bounds("designer-scroll").unwrap();
+    assert!(canvas.right() <= cx.debug_bounds("right-panel-content").unwrap().left());
+    assert_eq!(named(&studio, cx), before);
+    keys(cx, "end");
+    cx.simulate_input(" date");
+    settle(cx);
+    keys(cx, "enter");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Original delivery date Date Input"
+    );
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx), before);
+}
+
+#[gpui::test]
 fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "lower-data");
@@ -621,10 +1228,14 @@ fn a_list_is_never_asked_for(app: &mut TestAppContext) {
     cx.simulate_input("Names");
     settle(cx);
     click(cx, "data-name-asks");
-    click(cx, "data-kind-5");
+    click(cx, "data-name-type-select");
+    keys(cx, "end enter");
     click(cx, "data-name-asks");
     click(cx, "data-name-keep");
     assert_eq!(named(&studio, cx).last().unwrap(), "Names List Local");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.status_text().as_ref(), s.locale.label(Msg::VariableAdded));
+    });
 }
 
 #[gpui::test]
@@ -677,9 +1288,730 @@ fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
         assert!(s.lit_data(s.document.editable().unwrap()).is_none());
     });
     click(cx, "data-item-footer");
-    click(cx, "lower-close");
+    click(cx, "toggle-properties");
     assert!(cx.debug_bounds("flowchart-data-pill").is_none());
 }
 
 #[path = "data_saved_test.rs"]
 mod saved_values;
+
+#[gpui::test]
+fn dock_width_controls_the_data_panes_with_the_canvas_still_visible(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        w.focus(&s.dock_properties_tab, c);
+        c.notify();
+    });
+    settle(cx);
+    let snapshot = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        (
+            draft.workflow_bytes(),
+            draft.editor().history_state(),
+            draft.selected.clone(),
+            s.camera,
+            s.workbench.pref(crate::workbench::Side::Right).size,
+        )
+    };
+    let before = studio.read_with(cx, snapshot);
+    keys(cx, "down enter");
+    let canvas = |cx: &mut VisualTestContext| cx.debug_bounds("designer-scroll").unwrap();
+    let dock = |cx: &mut VisualTestContext| cx.debug_bounds("right-panel-content").unwrap();
+    let original = dock(cx);
+    let original_canvas = canvas(cx);
+    assert!(original_canvas.right() <= original.left());
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    settle(cx);
+    assert!(canvas(cx).size.width > original_canvas.size.width);
+    assert_eq!(dock(cx).size.width, original.size.width);
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    settle(cx);
+    click(cx, "data-item-footer");
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
+
+    let grip = cx.debug_bounds("right-splitter").unwrap().center();
+    let moved = grip + point(px(84.), px(0.));
+    cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+    settle(cx);
+    let narrower = dock(cx);
+    assert_eq!(narrower.size.width, original.size.width - px(84.));
+    assert!(canvas(cx).right() <= narrower.left());
+    assert!(cx.debug_bounds("data-list").is_none());
+    assert!(cx.debug_bounds("data-main").is_some());
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-back");
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_none());
+    click(cx, "data-item-footer");
+    cx.update(|w, c| assert!(studio.read(c).data.0.as_ref().unwrap().back.is_focused(w)));
+    click(cx, "data-back");
+    click(cx, "data-find");
+    cx.simulate_input("foo");
+    settle(cx);
+
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("results-none").is_some());
+    assert_eq!(dock(cx), narrower);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-item-footer").is_some());
+    assert!(cx.debug_bounds("data-item-orders").is_none());
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("right-panel-content").is_none());
+    assert!(canvas(cx).size.width > px(900.));
+    cx.update(|w, c| assert!(studio.read(c).properties_trigger.is_focused(w)));
+
+    click(cx, "lower-data");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert_eq!(dock(cx), narrower);
+    assert!(cx.debug_bounds("data-item-orders").is_none());
+    let split = cx.debug_bounds("right-splitter").unwrap().center();
+    cx.simulate_mouse_down(split, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(split, MouseButton::Left, Default::default());
+    settle(cx);
+    keys(cx, "right");
+    assert!(dock(cx).size.width < narrower.size.width);
+    keys(cx, "home");
+    assert_eq!(dock(cx), original);
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
+    assert!(canvas(cx).right() <= dock(cx).left());
+    assert!(cx.debug_bounds("flowchart-title-trim").is_some());
+    assert!(before == studio.read_with(cx, snapshot));
+}
+
+#[gpui::test]
+fn escape_cancels_the_live_right_splitter_without_leaving_the_dock(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let preference = |s: &Studio, _: &App| s.workbench.pref(Side::Right).size;
+    let initial = studio.read_with(cx, preference);
+    for tab in [lower_panel::Tab::Results, lower_panel::Tab::Data] {
+        match tab {
+            lower_panel::Tab::Results => click(cx, "lower-results"),
+            lower_panel::Tab::Data => {
+                click(cx, "lower-data");
+                click(cx, "data-add-input");
+                keys(cx, "ctrl-a");
+                cx.simulate_input("Original customer request");
+                settle(cx);
+            }
+        }
+        let original = cx.debug_bounds("right-panel-content").unwrap();
+        let grip = cx.debug_bounds("right-splitter").unwrap().center();
+        let moved = grip + point(px(64.), px(0.));
+        cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Default::default());
+        settle(cx);
+        let live = cx.debug_bounds("right-panel-content").unwrap();
+        assert!(live.size.width < original.size.width);
+        keys(cx, "escape");
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(cx.debug_bounds("right-panel-content"), Some(original));
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= original.left());
+        studio.read_with(cx, |s, _| {
+            assert!(s.workbench.drag.is_none());
+            assert_eq!(s.lower_tab(), Some(tab));
+        });
+        assert_eq!(studio.read_with(cx, preference), initial);
+    }
+    assert!(cx.debug_bounds("data-port-form").is_some());
+    click(cx, "data-port-apply");
+    assert_eq!(
+        named(&studio, cx).last().unwrap(),
+        "Original customer request Text Input"
+    );
+}
+
+#[gpui::test]
+fn dock_keeps_staged_ports_when_the_window_resizes_and_the_tab_closes(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    for (button, name, scope) in [
+        (
+            "data-add-input",
+            "Original onboarding request for a customer collecting an international shipment",
+            Scope::Input,
+        ),
+        (
+            "data-add-output",
+            "Validated customer onboarding summary for the international shipping report",
+            Scope::Output,
+        ),
+    ] {
+        click(cx, button);
+        keys(cx, "ctrl-a");
+        cx.simulate_input(name);
+        settle(cx);
+        if scope == Scope::Input {
+            click(cx, "data-port-default-set");
+            cx.simulate_input("International");
+            settle(cx);
+        }
+        let field = cx.update(|w, c| w.focused(c).unwrap());
+        cx.simulate_resize(size(px(640.), px(480.)));
+        settle(cx);
+        cx.update(|w, _| assert!(field.is_focused(w)));
+        let panel = cx.debug_bounds("right-panel-content").unwrap();
+        let apply = cx.debug_bounds("data-port-apply").unwrap();
+        let name_field = cx.debug_bounds("data-port-name").unwrap();
+        assert!(name_field.right() <= panel.right());
+        assert!(cx.debug_bounds("data-port-full-name").is_none());
+        assert!(says(cx, name));
+        assert!(apply.right() <= panel.right() && apply.bottom() <= panel.bottom());
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= panel.left());
+        click(cx, "lower-results");
+        assert!(cx.debug_bounds("data-port-form").is_none());
+        click(cx, "lower-data");
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        click(cx, "toggle-properties");
+        assert!(cx.debug_bounds("right-panel-content").is_none());
+        click(cx, "lower-data");
+        cx.update(|w, _| assert!(field.is_focused(w)));
+        let undo = studio.read_with(cx, |s, _| {
+            s.document.editable().unwrap().editor().undo_depth()
+        });
+        click(cx, "data-port-apply");
+        let title = cx.debug_bounds("data-title").unwrap();
+        let remove = cx.debug_bounds("data-delete-port").unwrap();
+        assert!(title.size.height > px(metrics::TITLE_LINE));
+        assert!(title.bottom() < remove.top() && remove.right() <= panel.right());
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let last = draft.document().variables().last().unwrap();
+            assert_eq!(last.name, name);
+            assert_eq!(last.scope, scope);
+            if scope == Scope::Input {
+                assert_eq!(
+                    draft.document().saved_value(&last.id),
+                    Some(&lensweft_editor::SavedValue::Text("International".into()))
+                );
+            }
+            assert_eq!(draft.editor().undo_depth(), undo + 1);
+        });
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        settle(cx);
+        let title = cx.debug_bounds("data-title").unwrap();
+        let remove = cx.debug_bounds("data-delete-port").unwrap();
+        assert!(title.size.height > px(metrics::TITLE_LINE));
+        assert!(title.bottom() < remove.top());
+    }
+}
+
+#[gpui::test]
+fn data_page_port_forms_name_the_value_and_keep_actions_in_the_dock(app: &mut TestAppContext) {
+    for (locale, input_name, output_name) in [
+        (Locale::En, "Input name", "Output name"),
+        (Locale::Vi, "Tên đầu vào", "Tên đầu ra"),
+    ] {
+        let (studio, cx) = mount(app, (640., 480.));
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        for (selector, name) in [
+            ("data-add-input", input_name),
+            ("data-add-output", output_name),
+        ] {
+            click(cx, selector);
+            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            let fields = cx.debug_bounds("data-port-fields").unwrap();
+            let label_and_field = cx.debug_bounds("data-port-name").unwrap();
+            let heading = cx.debug_bounds("data-port-heading").unwrap();
+            assert!(canvas.right() <= dock.left() && canvas.size.width > px(0.));
+            assert!(heading.bottom() < label_and_field.top());
+            assert_eq!(fields.intersect(&label_and_field), label_and_field);
+            assert!(says(cx, name));
+            for selector in ["data-port-apply", "data-port-cancel"] {
+                let button = cx.debug_bounds(selector).unwrap();
+                assert_eq!(dock.intersect(&button), button);
+                assert!(button.top() >= fields.bottom());
+            }
+            keys(cx, "escape");
+            assert!(cx.debug_bounds("data-port-form").is_none());
+        }
+    }
+}
+
+#[gpui::test]
+fn dock_announces_a_fresh_result_until_inspected(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("results-mark").is_some());
+    assert!(says(cx, "New results"));
+    let tabs = cx.debug_bounds("lower-tabs").unwrap();
+    click(cx, "lower-results");
+    assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
+    assert!(cx.debug_bounds("results-mark").is_none());
+    click(cx, "results-tab-steps");
+    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("results-mark").is_none());
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("run-summary-step-trim").is_some());
+}
+
+#[gpui::test]
+fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-item-orders");
+    click(cx, "lower-results");
+    click(cx, "lower-data");
+    studio.update_in(cx, |s, w, c| s.follow_step(&id("trim"), w, c));
+    settle(cx);
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    let pin = cx.debug_bounds("lower-follow").unwrap();
+    assert!(pin.bottom() <= cx.debug_bounds("lower-panel").unwrap().bottom());
+    assert!(says(cx, "Unpin to follow the selected step"));
+    studio.update_in(cx, |s, w, c| w.focus(&s.sheet.chip, c));
+    keys(cx, "space");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert!(says(cx, "Keep this selection when changing steps"));
+}
+
+#[gpui::test]
+fn data_page_adds_typed_ports_with_one_undo_and_unique_output_names(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    studio.update_in(cx, |s, _, c| {
+        s.locale = Locale::En;
+        s.apply_theme(true, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    assert!(cx.debug_bounds("data-port-form").is_some());
+    assert!(says(cx, "Runs can ask for this value when a step uses it."));
+    cx.simulate_input("Approved");
+    settle(cx);
+    pick_port_kind(cx, "data-port-kind-4");
+    click(cx, "data-port-apply");
+    let input = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let input = draft.document().variables().last().unwrap();
+        assert_eq!((input.scope, input.ty), (Scope::Input, Scalar::Boolean));
+        assert_eq!(input.name, "Approved");
+        assert_eq!(draft.editor().undo_depth(), 1);
+        input.id.clone()
+    });
+    assert!(says(cx, "No run yet."));
+    click(cx, "data-saved-no");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(
+            draft.document().saved_value(&input),
+            Some(&lensweft_editor::SavedValue::Boolean(false))
+        );
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+    if cx.debug_bounds("data-back").is_some() {
+        click(cx, "data-back");
+    }
+    click(cx, "data-add-output");
+    click(cx, "data-port-apply");
+    if cx.debug_bounds("data-back").is_some() {
+        click(cx, "data-back");
+    }
+    click(cx, "data-add-output");
+    click(cx, "data-port-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let all = draft.document().variables();
+        assert_eq!(all[all.len() - 2].name, "Output");
+        assert_eq!(all[all.len() - 1].name, "Output 2");
+        assert_eq!(all[all.len() - 1].scope, Scope::Output);
+        assert_eq!(draft.editor().undo_depth(), 4);
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(named(&studio, cx).last().unwrap(), "Output Text Output");
+}
+
+#[gpui::test]
+fn data_page_remove_defaults_to_cancel_refuses_reads_and_keeps_a_producer(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    app_prompt_and_input(&studio, cx);
+    let body = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().document().body().to_vec()
+    });
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("data-by-0").is_some());
+    click(cx, "data-delete-port");
+    assert!(says(cx, "Remove the references from those steps"));
+    assert!(says(cx, "#1"));
+    assert!(cx.debug_bounds("prompt-answer-1").is_none());
+    keys(cx, "enter");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Note Text Input")
+    );
+
+    click(cx, "data-item-footer");
+    click(cx, "data-delete-port");
+    assert!(says(cx, "The value stays in Data"));
+    keys(cx, "enter");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Footer Text Output")
+    );
+    click(cx, "data-delete-port");
+    click(cx, "prompt-answer-1");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables()[0].scope, Scope::Local);
+        assert_eq!(draft.document().variables()[0].id, id("footer"));
+        assert_eq!(draft.document().body(), body);
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+    keys(cx, "ctrl-z");
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Footer Text Output")
+    );
+}
+
+fn app_prompt_and_input(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, _, c| {
+        crate::ui::prompt::install(c);
+        let draft = s.document.editable_mut().unwrap();
+        let document = draft.document();
+        let command = lensweft_editor::Command::SetBinding {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            node_id: id("trim"),
+            binding: lensweft_editor::Binding::Field {
+                action: "text.trim".into(),
+                version: 1,
+                change: lensweft_editor::Change::Input {
+                    key: "text".into(),
+                    value: Some(Input::Variable(id("note"))),
+                },
+            },
+        };
+        draft.workflow_draft_mut().dispatch(command).unwrap();
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn data_page_port_name_history_stays_in_the_open_form(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    app_prompt_and_input(&studio, cx);
+    click(cx, "lower-data");
+    for (button, name) in [
+        ("data-add-input", "Incoming"),
+        ("data-add-output", "Outgoing"),
+    ] {
+        click(cx, button);
+        keys(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+        });
+        cx.simulate_input(name);
+        settle(cx);
+        assert!(says(cx, name));
+        keys(cx, "ctrl-z");
+        assert!(!says(cx, name));
+        keys(cx, "ctrl-shift-z");
+        assert!(says(cx, name));
+        // Typing continues in the same field after redo.
+        cx.simulate_input(" port");
+        settle(cx);
+        assert!(says(cx, &format!("{name} port")));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), 1);
+            assert_eq!(draft.document().variables().len(), 4);
+        });
+        keys(cx, "escape");
+    }
+}
+
+#[gpui::test]
+fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut TestAppContext) {
+    for (extent, locale, label) in [
+        ((1440., 900.), Locale::En, "Value type"),
+        ((640., 480.), Locale::Vi, "Kiểu giá trị"),
+    ] {
+        let (studio, cx) = mount(app, extent);
+        studio.update_in(cx, |s, _, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        click(cx, "lower-data");
+        click(cx, "data-add-input");
+        cx.simulate_input("Delivery reference");
+        settle(cx);
+        assert!(says(cx, "ComboBox") && says(cx, label));
+        assert!(says(cx, "CheckBox"));
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        keys(cx, "tab");
+        let trigger = cx.update(|w, c| w.focused(c).unwrap());
+        keys(cx, "down");
+        assert!(cx.debug_bounds("data-port-kind-0").is_some());
+        assert!(says(cx, "MenuItemRadio"));
+        cx.update(|_, c| assert!(herogpui_components::extend::focus_visible(c)));
+        keys(cx, "escape");
+        settle_type_picker(cx);
+        assert!(cx.debug_bounds("data-port-kind-0").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+
+        keys(cx, "down");
+        for _ in 0..4 {
+            keys(cx, "down");
+        }
+        keys(cx, "enter");
+        settle_type_picker(cx);
+        assert!(cx.debug_bounds("data-port-kind-4").is_none());
+        assert!(cx.debug_bounds("data-port-form").is_some());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+        click(cx, "data-port-apply");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let input = draft.document().variables().last().unwrap();
+            assert_eq!(input.name, "Delivery reference");
+            assert_eq!(input.ty, Scalar::Boolean);
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+    }
+}
+
+#[gpui::test]
+fn data_page_input_types_explain_run_prompt_support(app: &mut TestAppContext) {
+    let (_, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    cx.simulate_input("Payload");
+    settle(cx);
+    for selector in ["data-port-kind-2", "data-port-kind-3"] {
+        pick_port_kind(cx, selector);
+        assert!(says(cx, "This type is unavailable in the Run input form."));
+        assert!(!says(cx, "Required."));
+    }
+    click(cx, "data-port-apply");
+    assert!(says(cx, "This type is unavailable in the Run input form."));
+    assert!(!says(cx, "required at run time"));
+}
+
+#[gpui::test]
+fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppContext) {
+    use lensweft_editor::{Date, SavedValue};
+
+    let (studio, cx) = mount(app, (640., 430.));
+    click(cx, "lower-data");
+    for (name, kind, text, value) in [
+        ("Unset", "data-port-kind-0", "", None),
+        (
+            "Blank",
+            "data-port-kind-0",
+            "",
+            Some(SavedValue::Text(String::new())),
+        ),
+        (
+            "Approved",
+            "data-port-kind-4",
+            "",
+            Some(SavedValue::Boolean(false)),
+        ),
+        (
+            "Count",
+            "data-port-kind-5",
+            "0",
+            Some(SavedValue::Integer(0)),
+        ),
+        (
+            "Due",
+            "data-port-kind-6",
+            "2028-02-29",
+            Some(SavedValue::Date(Date::from_wire("2028-02-29").unwrap())),
+        ),
+    ] {
+        click(cx, "data-add-input");
+        cx.simulate_input(name);
+        settle(cx);
+        if kind == "data-port-kind-6" {
+            // Date is last and may be below the popup's scroll viewport.
+            // The popup opens at the current value; End reveals Date.
+            keys(cx, "tab");
+            keys(cx, "down");
+            settle_type_picker(cx);
+            keys(cx, "end");
+            assert!(cx.debug_bounds(kind).is_some());
+            keys(cx, "enter");
+            settle_type_picker(cx);
+            assert!(cx.debug_bounds(kind).is_none());
+        } else {
+            pick_port_kind(cx, kind);
+        }
+        click(cx, "data-port-default-set");
+        if value.is_none() {
+            click(cx, "data-port-default-set");
+            assert!(cx.debug_bounds("data-port-default-value").is_none());
+        }
+        if kind == "data-port-kind-4" {
+            click(cx, "data-port-default-yes");
+            click(cx, "data-port-default-no");
+        }
+        if !text.is_empty() {
+            cx.simulate_input(text);
+            settle(cx);
+        }
+        click(cx, "data-port-apply");
+        let input = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let input = draft.document().variables().last().unwrap();
+            assert_eq!(input.name, name);
+            assert_eq!(draft.document().saved_value(&input.id), value.as_ref());
+            assert_eq!(draft.editor().undo_depth(), 1);
+            input.id.clone()
+        });
+        keys(cx, "ctrl-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().variables().len(), 4);
+            assert_eq!(draft.document().saved_value(&input), None);
+            assert_eq!(draft.editor().undo_depth(), 0);
+        });
+        keys(cx, "ctrl-shift-z");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.document().variables().last().unwrap().id, input);
+            assert_eq!(draft.document().saved_value(&input), value.as_ref());
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+        keys(cx, "ctrl-z");
+        if cx.debug_bounds("data-back").is_some() {
+            click(cx, "data-back");
+        }
+    }
+}
+
+#[gpui::test]
+fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
+    app: &mut TestAppContext,
+) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-add-input");
+    cx.simulate_input("Requested");
+    settle(cx);
+    pick_port_kind(cx, "data-port-kind-5");
+    click(cx, "data-port-default-set");
+    click(cx, "data-port-apply");
+    assert!(says(cx, "Enter a whole number, like 25."));
+    cx.simulate_input("bad number");
+    settle(cx);
+    assert!(says(cx, "bad number"));
+    keys(cx, "ctrl-z");
+    assert!(!says(cx, "bad number"));
+    keys(cx, "ctrl-shift-z");
+    assert!(says(cx, "bad number"));
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables().len(), 4);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    pick_port_kind(cx, "data-port-kind-3");
+    assert!(cx.debug_bounds("data-port-default-value").is_none());
+    click(cx, "data-port-apply");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let input = draft.document().variables().last().unwrap();
+        assert_eq!(input.ty, Scalar::Record);
+        assert_eq!(draft.document().saved_value(&input.id), None);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}
+
+#[gpui::test]
+fn data_page_delete_only_filtered_input_returns_focus_to_search(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (420., 480.));
+    studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
+    click(cx, "lower-data");
+    click(cx, "data-find");
+    cx.simulate_input("Note");
+    settle(cx);
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("data-back").is_some());
+    click(cx, "data-delete-port");
+    click(cx, "prompt-answer-1");
+    assert!(cx.debug_bounds("data-back").is_none());
+    assert!(cx.debug_bounds("data-find").is_some());
+    assert!(cx.debug_bounds("data-item-footer").is_none());
+    assert_eq!(chosen(&studio, cx), None);
+    cx.update(|w, c| {
+        let s = studio.read(c);
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables().len(), 3);
+        let page = s.data.0.as_ref().unwrap();
+        assert!(page.find.focus_handle(c).is_focused(w));
+    });
+    keys(cx, "ctrl-a backspace");
+    assert!(cx.debug_bounds("data-item-footer").is_some());
+}
+
+#[gpui::test]
+fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |_, _, c| crate::ui::prompt::install(c));
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-delete-port");
+    assert!(says(cx, "No step uses it."));
+    studio.update_in(cx, |s, _, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let document = draft.document();
+        let command = lensweft_editor::Command::RenameVariable {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            variable: id("note"),
+            name: "Review note".into(),
+        };
+        draft.workflow_draft_mut().dispatch(command).unwrap();
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "prompt-answer-1");
+    assert!(says(cx, "The draft changed while the dialog was open."));
+    assert!(
+        named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Review note Text Input")
+    );
+    click(cx, "data-delete-port");
+    assert!(says(cx, "Delete input “Review note”?"));
+    click(cx, "prompt-answer-1");
+    assert!(
+        !named(&studio, cx)
+            .iter()
+            .any(|entry| entry == "Review note Text Input")
+    );
+    keys(cx, "ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.document().variables()[1].id, id("note"));
+        assert_eq!(draft.document().variables()[1].name, "Review note");
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
+}

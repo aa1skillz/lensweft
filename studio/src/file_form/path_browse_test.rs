@@ -387,7 +387,7 @@ fn a_saved_path_is_browsed_and_a_variable_has_no_dialog(app: &mut TestAppContext
     frame(cx);
     studio.read_with(cx, |s, _| {
         let form = form(s);
-        assert!(form.rows[0].literal().is_none(), "bound to a variable");
+        assert!(form.rows[0].literal().is_none(), "bound to a data item");
         assert!(form.path_browse.focus(0, &form.rows[0]).is_none());
     });
     assert!(cx.debug_bounds("path-browse-0").is_none());

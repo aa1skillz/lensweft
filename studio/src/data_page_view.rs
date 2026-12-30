@@ -5,11 +5,14 @@ use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::{Modifiers, relative};
 
-const LIST: f32 = 264.;
+const LIST: f32 = 248.;
+const COMPACT_LIST: f32 = 240.;
+/// Use compact heading and picker sizing in narrow New value forms.
+const COMPACT_NAME_FORM: f32 = 360.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
-const ITEM: f32 = 40.;
+const ITEM: f32 = metrics::BUTTON;
 pub(super) const COLUMN: f32 = 52.;
 /// How wide the bar of a column stands, with its heading above it.
 const FILLED: f32 = 130.;
@@ -18,7 +21,7 @@ pub(super) fn say(locale: Locale, en: &'static str, vi: &'static str) -> &'stati
     locale.label(Msg::Source(en, vi))
 }
 
-pub(super) fn type_words(ty: Scalar, locale: Locale) -> &'static str {
+pub(in crate::studio) fn type_words(ty: Scalar, locale: Locale) -> &'static str {
     match ty {
         Scalar::DataTable => say(locale, "Table", "Bảng"),
         Scalar::Text => say(locale, "Text", "Văn bản"),
@@ -29,6 +32,7 @@ pub(super) fn type_words(ty: Scalar, locale: Locale) -> &'static str {
         Scalar::FolderPath => say(locale, "Folder", "Thư mục"),
         Scalar::Json => "JSON",
         Scalar::List => say(locale, "List of texts", "Danh sách văn bản"),
+        Scalar::Record => say(locale, "Record", "Bản ghi"),
         _ => say(locale, "Value", "Giá trị"),
     }
 }
@@ -39,6 +43,9 @@ pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
         Scalar::FilePath | Scalar::FolderPath => (Icon::File, Family::File),
         Scalar::Date => (Icon::Calendar, Family::Neutral),
         Scalar::Integer => (Icon::Hash, Family::Number),
+        Scalar::Boolean => (Icon::Branch, Family::Logic),
+        Scalar::List => (Icon::List, Family::Logic),
+        Scalar::Json | Scalar::Record => (Icon::Json, Family::Text),
         _ => (Icon::FormatText, Family::Text),
     }
 }
@@ -162,6 +169,27 @@ impl Studio {
         let locale = self.locale;
         let narrow = page.narrow;
         let wide = width >= WIDE;
+        let root = || {
+            div()
+                .id("data-page")
+                .debug_selector(|| "data-page".into())
+                .role(Role::Group)
+                .aria_label(locale.label(TITLE))
+                .key_context("VariablesTab")
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .bg(rgb(theme.workspace))
+                .text_color(rgb(theme.ink))
+        };
+        if let Some(form) = &page.port_form {
+            return Some(root().child(self.add_port_view(form, width, theme, cx)));
+        }
+        if let Some(form) = self.data_new_line(page, width < COMPACT_NAME_FORM, theme, cx) {
+            return Some(root().child(form));
+        }
         let pane = |at: usize, id: &'static str| {
             div()
                 .id(id)
@@ -173,41 +201,62 @@ impl Studio {
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll[at])
         };
-        let shown = page.chosen.as_ref();
-        let shown = shown.and_then(|id| {
-            let mut all = draft.document().variables().iter();
-            all.find(|variable| variable.id == *id)
-        });
-        let list = (!narrow || !page.detail || shown.is_none()).then(|| {
+        // Retain the stable selection for clearing the search, but only
+        // render details for a row that is still in the filtered list.
+        let all = found(draft, &page.find, cx);
+        let shown = all
+            .iter()
+            .copied()
+            .find(|variable| Some(&variable.id) == page.chosen.as_ref());
+        let detail = page.detail;
+        let list_width = if narrow {
+            width
+        } else if wide {
+            LIST + metrics::SPACE_16
+        } else {
+            LIST
+        };
+        let list = (!narrow || !detail || shown.is_none()).then(|| {
             div()
+                .id("data-list-region")
                 .flex()
                 .flex_col()
                 .flex_none()
                 .min_h_0()
                 .h_full()
+                .track_focus(&page.list_focus)
                 .map(|list| {
                     if narrow {
                         list.w_full()
                     } else {
-                        list.w(px(LIST))
+                        list.w(px(list_width))
                     }
                 })
                 .when(!narrow, |list| {
-                    list.border_r_1().border_color(rgb(theme.border))
+                    list.bg(rgb(theme.panel))
+                        .border_r_1()
+                        .border_color(rgb(theme.border))
                 })
-                .child(self.data_head(page, theme, cx))
-                .children(self.data_new_line(page, theme, cx))
-                .child(self.data_list(page, draft, pane(0, "data-list"), theme, cx))
+                .child(self.data_head(page, list_width, theme, cx))
+                .child(self.data_list(page, draft, all, list_width, theme, cx))
         });
-        let one = shown.filter(|_| !narrow || page.detail).map(|variable| {
+        let one = shown.filter(|_| !narrow || detail).map(|variable| {
             let around = self.data_around(page, draft, variable, theme, cx);
             let side = wide && around.is_some();
+            let before = !side && page.rows.is_none() && page.saved.is_none();
+            let (before, after) = if before {
+                (around, None)
+            } else {
+                (None, around)
+            };
             let main = pane(1, "data-main")
+                .track_focus(&page.detail_focus)
                 .flex_1()
                 .child(self.data_title(page, variable, narrow, theme, cx))
                 .children(self.saved_value_view(page, variable, theme, cx))
+                .children(before)
                 .child(self.data_body(page, variable, theme, cx))
-                .when(!side, |main| main.children(around.map(|part| part.pb_4())));
+                .when(!side, |main| main.children(after.map(|part| part.pb_4())));
             // Shown once: beside the table, or below it.
             let beside = side.then(|| {
                 let around = self.data_around(page, draft, variable, theme, cx);
@@ -227,54 +276,53 @@ impl Studio {
                 .child(main)
                 .children(beside)
         });
-        Some(
-            div()
-                .id("data-page")
-                .debug_selector(|| "data-page".into())
-                .role(Role::Group)
-                .aria_label(locale.label(TITLE))
-                // The keys of a step never act from this page.
-                .key_context("VariablesTab")
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .bg(rgb(theme.workspace))
-                .text_color(rgb(theme.ink))
-                .rounded(px(metrics::CARD_RADIUS))
-                .children(list)
-                .children(one),
-        )
+        Some(root().children(list).children(one))
     }
 
-    fn data_head(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+    fn data_head(&self, page: &Page, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let new = parts
             .button(
                 "data-new",
                 Button::Secondary,
-                say(locale, "New", "Thêm"),
+                say(locale, "New value", "Thêm giá trị"),
                 Some(Icon::Plus),
             )
             .debug_selector(|| "data-new".into())
-            .aria_label(say(locale, "New table or variable", "Thêm bảng hoặc biến"))
+            .aria_description(say(
+                locale,
+                "Create a table or another workflow value",
+                "Tạo bảng hoặc giá trị khác cho quy trình",
+            ))
             .flex_none()
             .track_focus(&page.new);
         let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
+        let compact = width < COMPACT_LIST;
+        let manage = parts
+            .button(
+                "data-manage",
+                if compact { Button::Icon } else { Button::Quiet },
+                say(locale, "Manage data…", "Quản lý dữ liệu…"),
+                (compact || width >= 300.).then_some(Icon::Settings),
+            )
+            .debug_selector(|| "data-manage".into())
+            .flex_none()
+            .track_focus(&page.manage)
+            .text_color(rgb(theme.muted));
         div()
             .flex()
-            .items_center()
+            .flex_col()
             .flex_none()
             .gap_2()
             .px_3()
             .pt_3()
             .pb_2()
+            .border_b_1()
+            .border_color(rgb(theme.border))
             .child(
                 div()
                     .relative()
-                    .flex_1()
                     .min_w_0()
                     .debug_selector(|| "data-find".into())
                     .child(page.find.clone())
@@ -289,31 +337,121 @@ impl Studio {
                             .child(Icon::Search.glyph(theme.muted)),
                     ),
             )
-            .child(new)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(new)
+                    .when(page.naming.is_none(), |actions| {
+                        actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
+                            if !s.saved_value_holds(w, c) {
+                                s.open_variables(w, c);
+                            }
+                        }))
+                    }),
+            )
     }
 
     fn data_list(
         &self,
         page: &Page,
         draft: &Draft,
-        list: Stateful<Div>,
+        all: Vec<&Variable>,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let all = found(draft, &page.find, cx);
+        let compact = width < COMPACT_LIST;
         let order: Rc<[Id]> = all.iter().map(|variable| variable.id.clone()).collect();
-        let mut list = list
+        let mut list = div()
+            .id("data-list")
+            .debug_selector(|| "data-list".into())
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&page.scroll[0])
             .role(Role::List)
             .aria_label(say(
                 locale,
-                "Tables and variables of the workflow",
-                "Bảng và biến của quy trình",
+                "Tables and data items in the workflow",
+                "Bảng và mục dữ liệu của quy trình",
             ))
             .flex_1()
-            .gap(px(2.))
             .px_2()
             .pb_3();
+        let mut at = 0;
+        for group in Part::ORDER {
+            let count = all[at..]
+                .iter()
+                .take_while(|variable| part(draft.document(), variable) == group)
+                .count();
+            let port = group.port();
+            if count == 0 && port.is_none() {
+                continue;
+            }
+            let words = match group {
+                Part::Tables => say(locale, "Tables", "Bảng"),
+                Part::Asked => say(locale, "Inputs", "Đầu vào"),
+                Part::Config => say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn"),
+                Part::Variables => say(locale, "Data", "Dữ liệu"),
+                Part::Outputs => say(locale, "Outputs", "Đầu ra"),
+            };
+            let label = heading(words, theme)
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(port.is_some() && !compact, |label| {
+                    label
+                        .text_size(px(metrics::BODY))
+                        .text_color(rgb(theme.ink))
+                })
+                .child(Parts::new(theme, Density::Compact).caption(locale.quantity(count)));
+            let header = div()
+                .id(words)
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .min_h(px(metrics::ROW_COMPACT))
+                .child(label)
+                .when_some(port, |section, port| {
+                    section.when(page.naming.is_none(), |section| {
+                        section.child(self.add_port_button(page, port, compact, theme, cx))
+                    })
+                });
+            let section = div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .px_2()
+                .child(header)
+                .when_some(port, |section, port| {
+                    let id = match port {
+                        ports::Port::Input => "data-inputs-section",
+                        ports::Port::Output => "data-outputs-section",
+                    };
+                    section
+                        .debug_selector(move || id.into())
+                        .when(!compact, |section| {
+                            section.pt_2().pb_1().child(
+                                Parts::new(theme, Density::Compact).note(port.purpose(locale)),
+                            )
+                        })
+                });
+            list = list.child(section);
+            for (offset, &variable) in all[at..at + count].iter().enumerate() {
+                list = list.child(self.data_item(page, variable, at + offset, &order, theme, cx));
+            }
+            at += count;
+        }
         if all.is_empty() {
             let words = match draft.document().variables().is_empty() {
                 true => say(
@@ -327,7 +465,7 @@ impl Studio {
                     "Không có gì mang tên này.",
                 ),
             };
-            return list.child(
+            list = list.child(
                 div()
                     .id("data-none")
                     .debug_selector(|| "data-none".into())
@@ -338,23 +476,6 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(words),
             );
-        }
-        let mut before = None;
-        for (at, variable) in all.into_iter().enumerate() {
-            let part = part(draft.document(), variable);
-            if before != Some(part) {
-                before = Some(part);
-                let words = match part {
-                    Part::Tables => say(locale, "Tables", "Bảng"),
-                    Part::Asked => say(locale, "Asked when it runs", "Hỏi khi chạy"),
-                    Part::Config => {
-                        say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn")
-                    }
-                    Part::Variables => say(locale, "Variables", "Biến"),
-                };
-                list = list.child(heading(words, theme).px_2().pt_3());
-            }
-            list = list.child(self.data_item(page, variable, at, &order, theme, cx));
         }
         list
     }
@@ -367,9 +488,15 @@ impl Studio {
         match rows {
             Some(rows) => {
                 let rows = results::row_words(rows, self.locale);
-                match self.is_of_the_last_round(&variable.id) {
-                    true => format!("{rows}, {}", say(self.locale, "last round", "vòng cuối")),
-                    false => rows,
+                match self.result_round(&variable.id) {
+                    Some(results::Round::Last) => {
+                        format!("{rows}, {}", say(self.locale, "last round", "vòng cuối"))
+                    }
+                    Some(results::Round::Earlier) => format!(
+                        "{rows}, {}",
+                        say(self.locale, "earlier round", "vòng trước")
+                    ),
+                    None => rows,
                 }
             }
             None => type_words(variable.ty, self.locale).into(),
@@ -390,8 +517,7 @@ impl Studio {
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
             return Some(table.rows().len());
         }
-        let mut sizes = report.tables.iter().rev();
-        Some(sizes.find(|size| size.output == *id)?.rows)
+        Some(results::current_table(&report, id)?.rows)
     }
 
     fn data_item(
@@ -419,7 +545,12 @@ impl Studio {
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        let shown = shown.unwrap_or(caption);
+        // Keep the full type in the accessible name and the detail pane.
+        let shown = match (shown, variable.ty, self.locale) {
+            (Some(value), _, _) => value,
+            (None, Scalar::List, Locale::Vi) => "DS văn bản".into(),
+            _ => caption,
+        };
         let (icon, family) = type_tile(variable.ty);
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);
@@ -428,34 +559,44 @@ impl Studio {
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
+            .tooltip(rail::status_tip(theme, &read))
             .aria_label(read)
             .aria_selected(on)
             .when_some(focus, |item, focus| item.track_focus(&focus))
-            .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
-            .when(on, |row| row.bg(rgb(theme.selection)))
+            .hover(move |row| {
+                row.bg(rgb(if on {
+                    theme.tone(Family::Table).fill
+                } else {
+                    theme.hover
+                }))
+            })
+            .when(on, |row| row.bg(rgb(theme.tone(Family::Table).fill)))
             .h_auto()
             .min_h(px(ITEM))
             .w_full()
             .flex_none()
             .px_2()
             .gap(px(10.))
-            .child(Parts::new(theme, Density::Compact).tile(icon, family))
+            .child(icon.glyph(theme.tone(family).ink).flex_none())
+            .py_1()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(variable.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.5))
-                    .truncate()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(shown),
+                    .child(
+                        div()
+                            .whitespace_normal()
+                            .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
+                            .child(variable.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(metrics::CAPTION))
+                            .line_height(px(metrics::CAPTION_LINE))
+                            .text_color(rgb(theme.muted))
+                            .child(shown),
+                    ),
             )
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
@@ -496,7 +637,19 @@ impl Studio {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let (icon, family) = type_tile(variable.ty);
-        let words = self.data_words(page, variable);
+        let words = if page
+            .saved
+            .as_ref()
+            .is_some_and(|field| field.is_of(&variable.id) && field.pending(cx))
+        {
+            format!(
+                "{}, {}",
+                type_words(variable.ty, locale),
+                say(locale, "unsaved changes", "chưa lưu thay đổi")
+            )
+        } else {
+            self.data_words(page, variable)
+        };
         // The columns have something to say only where the whole table is there.
         let table = page.rows.is_some() && self.data_is_whole(&variable.id);
         let back = narrow.then(|| {
@@ -521,7 +674,8 @@ impl Studio {
             .then(|| self.data_comes(variable, theme, cx))
             .flatten();
         let writes = self.data_rename(page, &variable.id, theme, cx);
-        let name = writes.unwrap_or_else(|| {
+        let editing = writes.is_some();
+        let rename = (!editing).then(|| {
             let id = variable.id.clone();
             let words = say(locale, "Rename", "Đổi tên");
             let rename = parts
@@ -529,25 +683,9 @@ impl Studio {
                 .debug_selector(|| "data-rename".into())
                 .flex_none()
                 .track_focus(&page.rename);
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .id("data-title")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(variable.name.clone())
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(metrics::TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(variable.name.clone()),
-                )
-                .child(in_memory_run::pressed(rename, cx, move |s, w, c| {
-                    s.start_data_name(Some(id.clone()), w, c);
-                }))
+            in_memory_run::pressed(rename, cx, move |s, w, c| {
+                s.start_data_name(Some(id.clone()), w, c);
+            })
         });
         div()
             .flex()
@@ -556,30 +694,55 @@ impl Studio {
             .gap_1()
             .px_4()
             .py(px(10.))
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .children(back)
+            .children(comes)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(parts.tile(icon, family).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(writes.unwrap_or_else(|| {
+                                div().child(
+                                    div()
+                                        .id("data-title")
+                                        .debug_selector(|| "data-title".into())
+                                        .role(Role::Heading)
+                                        .aria_level(2)
+                                        .aria_label(variable.name.clone())
+                                        .whitespace_normal()
+                                        .text_size(px(metrics::TITLE))
+                                        .line_height(px(metrics::TITLE_LINE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(variable.name.clone()),
+                                )
+                            }))
+                            .child(
+                                div()
+                                    .id("data-words")
+                                    .debug_selector(|| "data-words".into())
+                                    .role(Role::Label)
+                                    .aria_label(words.clone())
+                                    .whitespace_normal()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(words),
+                            ),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_3()
-                    .children(comes)
-                    .child(parts.tile(icon, family))
-                    .child(
-                        div().flex_1().min_w(px(150.)).child(name).child(
-                            div()
-                                .id("data-words")
-                                .debug_selector(|| "data-words".into())
-                                .role(Role::Label)
-                                .aria_label(words.clone())
-                                .whitespace_normal()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(words),
-                        ),
-                    )
+                    .gap_2()
+                    .children(rename)
+                    .children((!editing).then(|| self.selection_pin(theme, cx)).flatten())
+                    .children(self.delete_port_button(page, variable, theme, cx))
                     .when(table, |head| {
                         head.child(
                             parts
@@ -592,7 +755,7 @@ impl Studio {
             )
     }
 
-    /// "Orders 1,284 → Keep overdue →" before the name of a table that one step
+    /// "Orders · 1,284 rows → Keep overdue" before the name of a table that one step
     /// makes out of another one.
     fn data_comes(&self, variable: &Variable, theme: Theme, cx: &Context<Self>) -> Option<Div> {
         let locale = self.locale;
@@ -613,24 +776,33 @@ impl Studio {
                 .debug_selector(move || id.into())
                 .aria_label(says)
                 .px_2()
-                .max_w(px(170.))
+                .max_w(px(200.))
+                .min_w_0()
+                .flex_initial()
                 .rounded(px(metrics::CHIP_RADIUS))
-                .bg(rgb(theme.hover))
+                .bg(rgb(theme.panel))
+                .hover(move |link| link.bg(rgb(theme.selection)))
                 .text_size(px(metrics::CAPTION))
                 .child(div().min_w_0().truncate().child(words))
         };
         let table = match self.data_rows(&from.id) {
-            Some(rows) => format!("{} {}", from.name, locale.quantity(rows)),
+            Some(rows) => format!("{} · {}", from.name, results::row_words(rows, locale)),
             None => from.name.clone(),
         };
         let title = draft.localized_title(step, locale).to_owned();
         let (from, step) = (from.id.clone(), step.id().clone());
         let arrow = || Icon::Right.glyph(theme.muted).flex_none();
         let show = |words: &str| format!("{}: {words}", say(locale, "Show", "Hiện"));
-        let table = link("data-comes-table", show(&table), table)
-            .on_click(cx.listener(move |s, _, w, c| s.choose_data(&from, w, c)));
-        let step = link("data-comes-step", show(&title), title)
-            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&step, w, c)));
+        let table = in_memory_run::pressed(
+            link("data-comes-table", show(&table), table),
+            cx,
+            move |s, w, c| s.choose_data(&from, w, c),
+        );
+        let step = in_memory_run::pressed(
+            link("data-comes-step", show(&title), title),
+            cx,
+            move |s, w, c| s.show_run_step(&step, w, c),
+        );
         Some(
             div()
                 .flex()
@@ -639,8 +811,7 @@ impl Studio {
                 .gap_1()
                 .child(table)
                 .child(arrow())
-                .child(step)
-                .child(arrow()),
+                .child(step),
         )
     }
 
@@ -662,16 +833,24 @@ impl Studio {
         }
         let kind = type_words(variable.ty, locale);
         let draft = self.document.editable();
-        match draft.map(|draft| super::part(draft.document(), variable)) {
+        let words = match draft.map(|draft| super::part(draft.document(), variable)) {
             Some(Part::Config) => {
-                let saved = say(locale, "saved in the workflow", "lưu trong quy trình");
+                let saved = say(locale, "saved default", "giá trị mặc định lưu sẵn");
                 format!("{kind}, {saved}")
             }
-            Some(Part::Asked) => {
-                let asked = say(locale, "asked when it runs", "được hỏi khi chạy");
-                format!("{kind}, {asked}")
+            Some(Part::Asked) if lensweft_editor::SavedValue::TYPES.contains(&variable.ty) => {
+                let default = say(locale, "no saved default", "chưa lưu giá trị mặc định");
+                format!("{kind}, {default}")
             }
             _ => kind.into(),
+        };
+        if variable.scope == Scope::Input && self.last_run().is_none() {
+            format!(
+                "{words} · {}",
+                say(locale, "No run yet.", "Chưa có lượt chạy.")
+            )
+        } else {
+            words
         }
     }
 
@@ -679,13 +858,19 @@ impl Studio {
     fn about_the_last_run(&self, id: &Id) -> String {
         let locale = self.locale;
         let mut words = String::new();
-        if self.is_of_the_last_round(id) {
-            words += say(
+        words += match self.result_round(id) {
+            Some(results::Round::Last) => say(
                 locale,
                 ", the last round of its loop only",
                 ", chỉ vòng cuối của vòng lặp",
-            );
-        }
+            ),
+            Some(results::Round::Earlier) => say(
+                locale,
+                ", from an earlier round of its loop",
+                ", từ một vòng trước của vòng lặp",
+            ),
+            None => "",
+        };
         if let Some((report, _)) = self.last_run() {
             if report.terminal != Terminal::Succeeded {
                 words += say(
@@ -714,17 +899,14 @@ impl Studio {
     /// How many columns the table has. Not all of them have to be kept.
     fn data_width(&self, id: &Id, kept: usize) -> usize {
         let whole = self.kept_table(id).filter(|(_, at)| at.is_none());
-        let size = whole.and_then(|(report, _)| {
-            let mut sizes = report.tables.iter().rev();
-            Some(sizes.find(|size| size.output == *id)?.columns)
-        });
+        let size = whole.and_then(|(report, _)| Some(results::current_table(&report, id)?.columns));
         size.unwrap_or(kept)
     }
 
     /// How many rows are kept of a table that is not whole, and how many it had.
     fn data_rows_kept(&self, id: &Id) -> Option<(usize, usize)> {
         let (report, _) = self.kept_table(id)?;
-        let table = report.tables.iter().rev().find(|size| size.output == *id)?;
+        let table = results::current_table(&report, id)?;
         let kept = report.first_rows.get(&table.node, id)?;
         Some((kept.rows.len(), table.rows))
     }
@@ -770,16 +952,35 @@ impl Studio {
                     )
                     .child(plain("data-value", value).pt_1())
                     .into_any_element(),
-                // Its field above says what comes of it.
-                None if { page.saved.as_ref() }.is_some_and(|one| one.is_of(&variable.id)) => {
+                None if variable.scope == Scope::Input
+                    && variable.ty != Scalar::DataTable
+                    && self.last_run().is_none() =>
+                {
                     div().into_any_element()
+                }
+                None if variable.scope == Scope::Output
+                    && self.document.editable().is_some_and(|draft| {
+                        lensweft_editor::workflow::column_identity::definable_table(
+                            draft.document(),
+                            &variable.id,
+                        )
+                    }) =>
+                {
+                    let route = locale.label(predicate_picker::OUTPUT_COLUMNS_ROUTE);
+                    let words = match locale {
+                        Locale::En => format!("Set up columns for later steps in {route}."),
+                        Locale::Vi => format!("Thiết lập cột cho các bước sau tại {route}."),
+                    };
+                    plain("data-output-columns-route", words)
+                        .text_color(rgb(theme.muted))
+                        .into_any_element()
                 }
                 None => {
                     let words = match variable.ty {
                         _ if self.last_run().is_some() => say(
                             locale,
-                            "The last run did not keep what was in it.",
-                            "Lượt chạy vừa rồi không giữ lại giá trị này.",
+                            "The last run did not keep what was in it. It may still have had a value.",
+                            "Lượt chạy vừa rồi không giữ lại giá trị này. Điều này không có nghĩa là giá trị trống.",
                         ),
                         Scalar::DataTable => say(
                             locale,
@@ -841,7 +1042,9 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h(px(metrics::ROW_COMPACT * 7.))
+                .min_h(px(metrics::ROW_COMPACT * 5.))
+                .px_3()
+                .pb_3()
                 .children(few)
                 .child(
                     div()
@@ -1010,9 +1213,9 @@ impl Studio {
             .flex_col()
             .gap_1()
             .px_4()
-            .pt_3()
+            .pt_1()
             .children(column);
-        let parts = [
+        let mut parts = [
             (
                 say(locale, "Comes from", "Đến từ"),
                 uses.map(|uses| &uses.writers),
@@ -1024,18 +1227,19 @@ impl Studio {
                 "data-by",
             ),
         ];
-        for (at, (words, steps, id)) in parts.into_iter().enumerate() {
+        if variable.scope == Scope::Input {
+            parts.swap(0, 1);
+        }
+        for (words, steps, id) in parts {
             around = around.child(heading(words, theme).pt_3());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
-                let none = match (at, part(draft.document(), variable)) {
-                    (0, Part::Config) => say(locale, "The value saved here.", "Giá trị lưu ở đây."),
-                    (0, Part::Asked) => say(
-                        locale,
-                        "You give it when the workflow runs.",
-                        "Bạn nhập khi quy trình chạy.",
-                    ),
-                    (0, _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
+                let none = match (id, part(draft.document(), variable)) {
+                    ("data-from", Part::Config) => {
+                        say(locale, "The value saved here.", "Giá trị lưu ở đây.")
+                    }
+                    ("data-from", Part::Asked) => super::ports::input_source(variable.ty, locale),
+                    ("data-from", _) => say(locale, "No step fills it.", "Chưa có bước nào điền."),
                     _ => say(locale, "No step uses it.", "Chưa có bước nào dùng."),
                 };
                 around = around.child(
@@ -1071,10 +1275,12 @@ impl Studio {
             Locale::Vi => format!("Bước {number}"),
         };
         // The same picture as on the flowchart.
-        let tile = Parts::new(theme, Density::Compact).tile(node_icon(node), node_family(node));
+        let tile = node_icon(node)
+            .glyph(theme.tone(node_family(node)).ink)
+            .flex_none();
         let go = say(locale, "Show the step", "Hiện bước này");
         let step = node.id().clone();
-        button_base(theme, (part, at))
+        let row = button_base(theme, (part, at))
             .debug_selector(move || format!("{part}-{at}"))
             .aria_label(format!("{go}: {name}, {caption}"))
             .h_auto()
@@ -1087,19 +1293,21 @@ impl Studio {
             .child(tile)
             .child(
                 div()
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(caption),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(
-                        div()
-                            .text_size(px(metrics::CAPTION))
-                            .line_height(px(metrics::CAPTION_LINE))
-                            .text_color(rgb(theme.muted))
-                            .child(caption),
-                    ),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
             )
-            .child(Icon::Right.glyph(theme.muted).flex_none())
-            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&step, w, c)))
+            .child(Icon::Right.glyph(theme.muted).flex_none());
+        in_memory_run::pressed(row, cx, move |s, w, c| s.show_run_step(&step, w, c))
     }
 
     fn data_chosen_column(

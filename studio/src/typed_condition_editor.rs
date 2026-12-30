@@ -29,7 +29,10 @@ struct ConditionFilter {
 
 impl ConditionFilter {
     fn new(theme: Theme, locale: Locale, cx: &mut Context<Studio>) -> Self {
-        let title = locale.label(Msg::Source("Find Boolean variable", "Tìm biến Boolean"));
+        let title = locale.label(Msg::Source(
+            "Find Boolean data item",
+            "Tìm mục dữ liệu Boolean",
+        ));
         let input =
             cx.new(|cx| TextInput::single_line(theme, "", title, cx).with_diagnostic_caret());
         let focus = input.focus_handle(cx);
@@ -566,8 +569,8 @@ impl Studio {
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child(self.locale.label(Msg::Source(
-                            "Choose a Boolean value or an available variable. Apply to commit.",
-                            "Chọn giá trị Boolean hoặc biến khả dụng. Áp dụng để lưu thay đổi.",
+                            "Choose a Boolean value or an available data item. Apply to commit.",
+                            "Chọn giá trị Boolean hoặc mục dữ liệu khả dụng. Áp dụng để lưu thay đổi.",
                         ))),
                 )
                 .when_some(editor.filter.as_ref(), |body, filter| {
@@ -575,16 +578,16 @@ impl Studio {
                         (None, Locale::En) => "Search must be at most 256 UTF-8 bytes.".to_owned(),
                         (None, Locale::Vi) => "Bộ lọc tối đa 256 byte UTF-8.".to_owned(),
                         (Some(indices), Locale::En) if indices.is_empty() => {
-                            "No matching Boolean variables.".to_owned()
+                            "No matching Boolean data items.".to_owned()
                         }
                         (Some(indices), Locale::Vi) if indices.is_empty() => {
-                            "Không có biến Boolean phù hợp.".to_owned()
+                            "Không có mục dữ liệu Boolean phù hợp.".to_owned()
                         }
                         (Some(indices), Locale::En) => {
-                            format!("{} Boolean variables. Select to stage.", indices.len())
+                            format!("{} Boolean data items. Select to stage.", indices.len())
                         }
                         (Some(indices), Locale::Vi) => {
-                            format!("{} biến Boolean. Chọn để chuẩn bị.", indices.len())
+                            format!("{} mục dữ liệu Boolean. Chọn để chuẩn bị.", indices.len())
                         }
                     };
                     body.child(

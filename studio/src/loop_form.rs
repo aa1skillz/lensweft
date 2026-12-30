@@ -14,8 +14,8 @@ const CHOOSE: Msg = Msg::Source(
     "Hãy chọn danh sách cần lặp.",
 );
 const NAME_TAKEN: Msg = Msg::Source(
-    "Enter an item name that no other variable uses.",
-    "Hãy nhập tên phần tử chưa có biến nào dùng.",
+    "Enter an item name that is not already used in Data.",
+    "Hãy nhập tên phần tử chưa được dùng trong Dữ liệu.",
 );
 const NO_LIST: Msg = Msg::Source(
     "No list is ready at this point. Add a step before it that makes a list, such as Split text, then add the loop.",

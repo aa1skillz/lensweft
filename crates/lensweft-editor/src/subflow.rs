@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    all_nodes, if_v2, prior_text, Branch, Callees, EditError, Id, Input, Node, Scalar, Scope,
-    Variable, Variables, WorkflowDocument,
+    all_nodes, if_v2, prior_text, Callees, EditError, Id, Input, Node, Scalar, Scope, Variable,
+    Variables, WorkflowDocument,
 };
 
 /// The most subflows of one workflow.
@@ -61,6 +61,8 @@ fn calls(body: &[Node]) -> impl Iterator<Item = (&Id, &Id)> {
 /// What a call has to know of a subflow.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signature {
+    pub(crate) port_tokens: HashMap<Id, std::sync::Arc<()>>,
+    pub(crate) returns: bool,
     id: Id,
     inputs: Vec<Variable>,
     outputs: Vec<SubflowOutput>,
@@ -92,6 +94,18 @@ impl Signature {
         };
         Ok(Self {
             id: document.id().clone(),
+            returns: document.falls_through(document.body()),
+            port_tokens: document
+                .variables()
+                .iter()
+                .filter(|v| matches!(v.scope, Scope::Input | Scope::Output))
+                .map(|v| {
+                    (
+                        v.id.clone(),
+                        document.variables.declaration_tokens[&v.id].clone(),
+                    )
+                })
+                .collect(),
             inputs: of(Scope::Input).collect(),
             outputs: of(Scope::Output)
                 .map(|variable| SubflowOutput {
@@ -174,6 +188,13 @@ impl WorkflowDocument {
     /// This workflow with other subflows. A call keeps what its subflow still
     /// has; one without its subflow is refused.
     pub(crate) fn with_subflows(&self, mut wanted: Vec<Subflow>) -> Result<Self, EditError> {
+        // A draft can hold defaults, but v1 only stores them on root inputs.
+        if wanted
+            .iter()
+            .any(|one| !one.document.variables.saved.is_empty())
+        {
+            return Err(EditError::InvalidScope);
+        }
         let exists: HashSet<_> = wanted.iter().map(|one| one.document.id().clone()).collect();
         let bodies =
             std::iter::once(self.body()).chain(wanted.iter().map(|one| one.document.body()));
@@ -184,6 +205,7 @@ impl WorkflowDocument {
         }
         let mut arranged = Vec::with_capacity(wanted.len());
         let mut known: Vec<Signature> = Vec::with_capacity(wanted.len());
+        let mut stale_mapping = false;
         while !wanted.is_empty() {
             let ready = |one: &Subflow| {
                 one.calls()
@@ -194,64 +216,67 @@ impl WorkflowDocument {
                 .position(ready)
                 .ok_or(EditError::SubflowCycle)?;
             let mut subflow = wanted.remove(next);
-            subflow.document = subflow
-                .document
-                .rebuilt(Callees::Before(known.clone()), &known)?;
+            let rebuilt = subflow.document.rebuilt(Callees::Before(known.clone()))?;
+            // A pending sibling may contain Calls the parent has never seen.
+            // Compare before replacing the signatures those Calls were authored against.
+            stale_mapping |= !subflow.document.keeps_mapped_ports(&rebuilt);
+            subflow.document = rebuilt;
             subflow.document.revision = Subflow::REVISION;
             known.push(Signature::of(&subflow.document)?);
             arranged.push(subflow);
         }
-        self.rebuilt(Callees::Own(arranged), &known)
+        // Keep missing or incompatible binding diagnostics ahead of identity errors.
+        let changed = self.rebuilt(Callees::Own(arranged))?;
+        if stale_mapping {
+            return Err(EditError::InvalidId);
+        }
+        Ok(changed)
     }
 
-    /// All checks of a document again, after its calls lost what is not in `known`.
-    fn rebuilt(&self, callees: Callees, known: &[Signature]) -> Result<Self, EditError> {
-        let mut body = self.body.clone();
-        fit_calls(&mut body, known);
+    fn keeps_mapped_ports(&self, rebuilt: &Self) -> bool {
+        all_nodes(self.body()).all(|node| {
+            let Node::Call {
+                subflow,
+                inputs,
+                outputs,
+                ..
+            } = node
+            else {
+                return true;
+            };
+            let original = self.signature(subflow);
+            let replacement = rebuilt.signature(subflow);
+            inputs.keys().chain(outputs.keys()).all(|id| {
+                original
+                    .and_then(|s| s.port_tokens.get(id))
+                    .zip(replacement.and_then(|s| s.port_tokens.get(id)))
+                    .is_some_and(|(old, new)| std::sync::Arc::ptr_eq(old, new))
+            })
+        })
+    }
+
+    /// All checks of a document again against the resulting callee signatures.
+    fn rebuilt(&self, callees: Callees) -> Result<Self, EditError> {
         let variables = self.variables.ordered.clone();
         // The table forms in it were admitted when it was opened or edited.
-        Self::from_projected(
+        let mut rebuilt = Self::from_projected(
             self.id.clone(),
             self.revision,
-            body,
+            self.body.clone(),
             variables,
             callees,
             true,
         )?
-        .with_saved_values(self.variables.saved.clone())
+        .with_saved_values(self.variables.saved.clone())?;
+        rebuilt
+            .variables
+            .declaration_tokens
+            .clone_from(&self.variables.declaration_tokens);
+        Ok(rebuilt)
     }
 
     pub(crate) fn signature(&self, id: &Id) -> Option<&Signature> {
         self.callable.iter().find(|one| &one.id == id)
-    }
-}
-
-fn fit_calls(body: &mut [Node], known: &[Signature]) {
-    for node in body {
-        if let Node::Call {
-            subflow,
-            inputs,
-            outputs,
-            ..
-        } = node
-        {
-            let signature = known.iter().find(|one| &one.id == subflow);
-            let wants = |id: &Id| signature?.inputs.iter().find(|wanted| &wanted.id == id);
-            inputs.retain(|id, input| {
-                // The type of a variable is checked with the whole document.
-                let fits =
-                    |ty| matches!(input, Input::Variable(_)) || literal_type(input) == Some(ty);
-                wants(id).is_some_and(|wanted| fits(wanted.ty))
-            });
-            outputs.retain(|id, _| {
-                signature.is_some_and(|one| one.outputs().any(|made| &made.id == id))
-            });
-        }
-        for branch in Branch::ALL {
-            if let Some(body) = node.branch_mut(branch) {
-                fit_calls(body, known);
-            }
-        }
     }
 }
 
@@ -296,6 +321,7 @@ pub(crate) fn signatures(
 
 fn literal_type(input: &Input) -> Option<Scalar> {
     Some(match input {
+        Input::TextParts(parts) if crate::message::validate_parts(parts).is_ok() => Scalar::Text,
         Input::Text(text) if text.len() <= crate::SET_VARIABLE_TEXT_MAX_BYTES => Scalar::Text,
         Input::FilePath(path) if !path.trim().is_empty() => Scalar::FilePath,
         Input::FolderPath(path) if !path.trim().is_empty() => Scalar::FolderPath,
@@ -320,6 +346,13 @@ pub(crate) fn check_call(
     let declared = |id: &Id| variables.by_id.get(id).map(|at| &variables.ordered[*at]);
     for (input, value) in inputs {
         let wanted = signature.inputs.iter().find(|wanted| &wanted.id == input);
+        if let Input::TextParts(parts) = value {
+            for (source, expected) in parts.iter().filter_map(crate::MessagePart::reference) {
+                if declared(source).map(|variable| variable.ty) != Some(expected) {
+                    return Err(EditError::InvalidBinding);
+                }
+            }
+        }
         let ty = match value {
             Input::Variable(id) => declared(id).map(|variable| variable.ty),
             literal => literal_type(literal),

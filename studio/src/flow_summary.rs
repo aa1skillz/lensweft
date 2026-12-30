@@ -13,7 +13,7 @@ fn steps(draft: &Draft) -> usize {
     while let Some(node) = pending.pop() {
         found += 1;
         match node {
-            Node::Action { .. } | Node::Call { .. } => {}
+            Node::Action { .. } | Node::Control { .. } | Node::Call { .. } => {}
             Node::ForEach { body, .. } => pending.extend(body),
             Node::Try {
                 body, catch_body, ..
@@ -155,6 +155,8 @@ impl Studio {
                 .whitespace_normal()
                 .child(words)
         };
+        // A drawer covers the Data tab. Only there is the shortcut needed.
+        let drawer = self.workbench.drawer.is_some();
         div().p_3().child(
             div()
                 .id("r4-flow-summary")
@@ -189,18 +191,23 @@ impl Studio {
                         ),
                 )
                 .children(press_next.map(|(words, icon, go)| {
-                    press("flow-next", Button::Secondary, words, icon, go)
+                    press("flow-next", Button::Secondary, words, icon, go).when(!drawer, |button| {
+                        button.track_focus(&self.flow_summary_focus)
+                    })
                 }))
-                .child(
-                    press(
-                        "flow-data",
-                        Button::Quiet,
-                        say("Tables and values", "Bảng và giá trị"),
-                        Icon::Table,
-                        |s, w, c| s.toggle_data(w, c),
+                .when(drawer, |panel| {
+                    panel.child(
+                        press(
+                            "flow-data",
+                            Button::Quiet,
+                            say("Tables and values", "Bảng và giá trị"),
+                            Icon::Table,
+                            |s, w, c| s.toggle_data(w, c),
+                        )
+                        .justify_start()
+                        .track_focus(&self.flow_summary_focus),
                     )
-                    .track_focus(&self.flow_summary_focus),
-                ),
+                }),
         )
     }
 }
@@ -323,9 +330,19 @@ mod tests {
                 test.debug_bounds("flow-next").is_none(),
                 "Run is on the bar"
             );
-            let data = test.debug_bounds("flow-data").unwrap().center();
+            assert!(test.debug_bounds("flow-data").is_none());
+            let data = test.debug_bounds("lower-data").unwrap().center();
+            assert!(
+                test.debug_bounds("right-panel-tabs")
+                    .unwrap()
+                    .contains(&data)
+            );
             test.simulate_click(data, gpui::Modifiers::default());
             draw(test);
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
+            let panel = test.debug_bounds("right-panel-content").unwrap();
+            assert!(canvas.right() <= panel.left());
+            assert!(test.debug_bounds("lower-bar").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.data_open());
                 let d = s.document.editable().unwrap();

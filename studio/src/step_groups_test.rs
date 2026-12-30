@@ -144,6 +144,34 @@ fn a_group_is_copied_cut_pasted_and_removed_with_one_undo_each(app: &mut TestApp
 }
 
 #[gpui::test]
+fn reopening_the_same_workflow_clears_copied_steps(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steps.lwflow");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".into()));
+    press(&studio, cx, "b", Modifiers::default());
+    keys(cx, "ctrl-c escape");
+
+    studio.update_in(cx, |s, w, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let id = draft.document().id().clone();
+        draft.save_as(&path).unwrap();
+        assert!(!s.load_file_with_outcome(dir.path().join("missing.lwflow"), w, c));
+        assert!(s.group_reason(Cmd::PasteSteps).is_none());
+
+        assert!(s.load_file_with_outcome(path, w, c));
+        assert_eq!(s.document.editable().unwrap().document().id(), &id);
+    });
+    settle(cx);
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "ctrl-v");
+    assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), 0);
+    assert!(studio.read_with(cx, |s, _| s.copied_steps.is_none()));
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "keep");
+}
+
+#[gpui::test]
 fn a_group_moves_as_one_and_a_refusal_changes_nothing(app: &mut TestAppContext) {
     let (studio, cx) = open(app, View::Steps);
     press(&studio, cx, "c", Modifiers::default());
@@ -662,6 +690,7 @@ fn placing(studio: &Entity<Studio>, cx: &VisualTestContext) -> bool {
 #[gpui::test]
 fn arrows_and_enter_choose_where_the_copies_go(app: &mut TestAppContext) {
     let (studio, cx) = open_branches(app);
+    cx.simulate_accessibility_activation();
     press(&studio, cx, "save", Modifiers::default());
     keys(cx, "ctrl-c");
     assert!(cx.debug_bounds("placing-dock").is_some());
@@ -699,6 +728,9 @@ fn arrows_and_enter_choose_where_the_copies_go(app: &mut TestAppContext) {
     press(&studio, cx, "save", Modifiers::default());
     keys(cx, "ctrl-c end");
     assert!(told(&studio, cx).unwrap_err().contains("Orders"));
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Arrows to choose a place"));
+    assert!(!tree.contains("Ctrl+V or Enter to paste"));
     let before = undos(&studio, cx);
     enter(cx);
     assert_eq!(undos(&studio, cx), before);
@@ -885,6 +917,7 @@ fn a_move_that_ended_leaves_nothing_to_paste(app: &mut TestAppContext) {
     keys(cx, "ctrl-c");
     press(&studio, cx, "d", Modifiers::default());
     assert!(placing(&studio, cx));
+    assert!(cx.debug_bounds("placing-keys").is_none());
     let place = studio.read_with(cx, |s, _| {
         let controls = s.canvas_controls.borrow();
         let mut places = controls.values().filter(|one| one.target.is_some());
@@ -894,4 +927,96 @@ fn a_move_that_ended_leaves_nothing_to_paste(app: &mut TestAppContext) {
     settle(cx);
     keys(cx, "delete");
     assert_eq!(body(&studio, cx), all);
+}
+
+#[gpui::test]
+fn placement_hints_follow_the_focused_slot_and_cancel_mode(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Steps);
+    cx.simulate_accessibility_activation();
+    let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "ctrl-c home");
+    assert!(cx.debug_bounds("placing-keys").is_some());
+    assert!(tree(cx).contains("Ctrl+V or Enter to paste"));
+    assert!(tree(cx).contains("Cancel paste"));
+    keys(cx, "ctrl-v");
+    let after = body(&studio, cx);
+    assert_eq!(after[1..], ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), 1);
+    keys(cx, "ctrl-z");
+    studio.update_in(cx, |s, _, c| {
+        s.locale = Locale::Vi;
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "ctrl-x home");
+    assert!(tree(cx).contains("Ctrl+V hoặc Enter để chuyển"));
+    assert!(tree(cx).contains("Hủy chuyển"));
+    let cancel = cx.debug_bounds("placing-stop").unwrap().center();
+    cx.simulate_click(cancel, Modifiers::default());
+    settle(cx);
+    assert!(!placing(&studio, cx));
+    assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), 0);
+}
+
+#[gpui::test]
+fn copied_call_survives_escape_but_cannot_read_a_replacement_loop_item(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    let text = |s: &str| json!({"kind":"literal","value":{"type":"Text","value":s}});
+    let wire = json!({
+        "schema_version":1,"workflow_id":"steps","name":"Steps","revision":1,
+        "resources":[],"layout":{"positions":{}},
+        "variables":[{"id":"parts","name":"Parts","type":"List","scope":"local"},
+                     {"id":"input_2","name":"Item","type":"Text","scope":"local"}],
+        "body":[{"kind":"action","id":"split","action":"text.split","version":1,
+                 "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}},
+                {"kind":"for_each","id":"each","items":"parts","item":"input_2","body":[
+                    {"kind":"call","version":1,"id":"call","subflow":"tidy",
+                     "inputs":{"first":{"kind":"variable","id":"input_2"}},"outputs":{}}]}],
+        "subflows":[{"id":"tidy","name":"Tidy","layout":{"positions":{}},
+            "variables":[{"id":"first","name":"First","type":"Text","scope":"input"}],"body":[]}]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable loop")
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(flow);
+        draft.view = View::Flowchart;
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "call", Modifiers::default());
+    keys(cx, "ctrl-c escape");
+    assert!(!placing(&studio, cx));
+    press(&studio, cx, "each", Modifiers::default());
+    keys(cx, "delete");
+    assert_eq!(body(&studio, cx), ["split"]);
+    studio.update_in(cx, |s, _, c| {
+        assert!(s.group_reason(Cmd::PasteSteps).is_none());
+        let draft = s.document.editable_mut().unwrap();
+        assert_eq!(draft.document().revision(), 2);
+        draft
+            .add_workflow_input_with_diagnostic(
+                draft.document().id().clone(),
+                2,
+                "Replacement",
+                lensweft_editor::Scalar::Text,
+            )
+            .unwrap();
+        assert_eq!(
+            draft.document().variables().last().unwrap().id.as_str(),
+            "input_2_1"
+        );
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "split", Modifiers::default());
+    keys(cx, "ctrl-v");
+    assert_eq!(body(&studio, cx), ["split"]);
+    assert_eq!(undos(&studio, cx), 2);
 }

@@ -5,12 +5,13 @@ mod tables;
 
 use lensweft_editor::workflow::{column_identity::saved::decode_for_run, OpenedWorkflow};
 use lensweft_runtime::runtime_v1::*;
-use lensweft_wait::StopSignal;
+use lensweft_wait::{Deadline, StopSignal};
 use serde_json::{json, Value as Json};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use tables::*;
 
-const VARIABLES: [(&str, &str, &str); 6] = [
+const VARIABLES: [(&str, &str, &str); 7] = [
+    ("flag", "Boolean", "input"),
     ("path", "FilePath", "input"),
     ("asked", "Text", "input"),
     ("orders", "DataTable", "local"),
@@ -143,6 +144,131 @@ fn a_question_that_would_be_asked_again_and_the_waits_are_told_too() {
             at("rest", Failure::WaitsTooLong),
         ]
     );
+}
+
+#[test]
+fn a_stop_skips_only_unreachable_waits_in_check_and_run() {
+    let stop = json!({"id":"finish","kind":"stop","version":1});
+    let day = wait("day", 24);
+    assert_eq!(found(vec![stop.clone(), day.clone()], &[]), []);
+    assert_eq!(
+        found(vec![day.clone(), stop.clone()], &[]),
+        [at("day", Failure::WaitsTooLong)]
+    );
+    assert_eq!(
+        found(vec![stop.clone(), notify("later")], &[]),
+        [at("later", Failure::UnsupportedAction)]
+    );
+    let call = json!({"id":"call","kind":"call","version":1,"subflow":"child",
+        "inputs":{},"outputs":{}});
+    let mut doc: Json = serde_json::from_slice(&wire(&[], vec![call, day])).unwrap();
+    doc["subflows"] = json!([{"id":"child","name":"Child","layout":{"positions":{}},
+        "variables":[],"body":[stop]}]);
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let key = run_key(&bytes);
+    let report = run_with_waits(
+        Request {
+            workflow: &bytes,
+            workflow_id: &key.workflow_id,
+            revision: key.revision,
+            revision_hash: key.revision_hash,
+            generation: key.generation,
+            inputs: &HashMap::new(),
+            control: &StopSignal::default().control(),
+            deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+        },
+        Host::default(),
+        &|_| {},
+    );
+    assert_eq!(report.terminal, Terminal::WorkflowStopped);
+    assert_eq!(report.events.last().unwrap().node, id("finish"));
+}
+
+#[test]
+fn a_wait_after_a_branch_counts_only_paths_that_can_reach_it() {
+    let stop = json!({"id":"finish","kind":"stop","version":1});
+    let other = json!({"id":"other","kind":"stop","version":1});
+    let choice = |condition: Json, otherwise: Json| {
+        json!({"id":"branch","kind":"if","version":2,
+        "condition":condition,"then":[stop],"else":otherwise})
+    };
+    let attempt = |catch: Json| {
+        json!({"id":"try","kind":"try","version":1,
+        "attempts":1,"wait_seconds":0,"body":[stop],"catch":catch})
+    };
+    for node in [
+        choice(literal("Boolean", json!(true)), json!([])),
+        choice(from("flag"), json!([other])),
+        attempt(json!([other])),
+    ] {
+        assert_eq!(found(vec![node, wait("day", 24)], &[]), []);
+    }
+    for node in [
+        choice(literal("Boolean", json!(false)), json!([])),
+        choice(from("flag"), json!([])),
+        attempt(json!([])),
+    ] {
+        assert_eq!(
+            found(vec![node, wait("day", 24)], &[]),
+            [at("day", Failure::WaitsTooLong)]
+        );
+    }
+    let branch = choice(from("flag"), json!([wait("half", 12)]));
+    assert_eq!(
+        found(vec![branch, wait("rest", 12)], &[]),
+        [at("rest", Failure::WaitsTooLong)]
+    );
+    let rows = each("each", "orders", "word", vec![stop]);
+    assert_eq!(
+        found(
+            vec![read("read", "orders.csv", "orders"), rows, wait("day", 24)],
+            &[]
+        ),
+        [at("day", Failure::WaitsTooLong)]
+    );
+}
+
+#[test]
+fn fixed_waits_follow_literal_conditions_inside_tries_and_calls() {
+    let stop = |id: &str| json!({"kind":"stop","version":1,"id":id});
+    let attempt = |id: &str, step: Json, catch: Json| {
+        json!({"kind":"try","version":1,
+        "id":id,"attempts":1,"wait_seconds":0,"body":[step],"catch":[catch]})
+    };
+    for take in [true, false] {
+        let choice = json!({"kind":"if","version":2,"id":"choice",
+            "condition":literal("Boolean",json!(take)),"then":[stop("done")],"else":[]});
+        let inner = attempt("inner", choice, stop("caught"));
+        let expected = if take {
+            vec![]
+        } else {
+            vec![at("day", Failure::WaitsTooLong)]
+        };
+        assert_eq!(found(vec![inner.clone(), wait("day", 24)], &[]), expected);
+        let call = json!({"kind":"call","version":1,"id":"visit","subflow":"child",
+            "inputs":{},"outputs":{}});
+        let outer = attempt("outer", call, stop("failed"));
+        let mut doc: Json =
+            serde_json::from_slice(&wire(&[], vec![outer, wait("day", 24)])).unwrap();
+        doc["subflows"] = json!([{"id":"child","name":"Child","layout":{"positions":{}},
+            "variables":[],"body":[inner]}]);
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let Ok(OpenedWorkflow::Editable(draft)) = decode_for_run(&bytes) else {
+            panic!("editable workflow")
+        };
+        let issues = check(draft.editor().document(), &[], false);
+        let got: Vec<_> = issues
+            .into_iter()
+            .map(|issue| {
+                (
+                    issue.node.map(|node| node.as_str().to_owned()),
+                    issue.failure,
+                    None,
+                )
+            })
+            .collect();
+        assert_eq!(got, expected);
+    }
 }
 
 #[test]

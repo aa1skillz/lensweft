@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -10,7 +10,7 @@ use lensweft_editor::workflow::{
 };
 use lensweft_editor::{
     Action, Binding, Bindings, Branch, BranchStep, Command, EditError, EditorSession,
-    HistoryStateId, Id, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
+    HistoryStateId, Id, Input, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
     WorkflowDocument,
 };
 
@@ -215,6 +215,13 @@ pub struct Target {
 }
 
 impl Target {
+    pub(crate) fn in_loop(&self) -> bool {
+        self.slot
+            .scope
+            .iter()
+            .any(|step| step.branch == Branch::Body)
+    }
+
     // Key by structural path and left anchor, so focus can return to the same
     // location after an insertion adds a new gap to its right.
     pub fn key(&self) -> String {
@@ -478,6 +485,10 @@ impl Draft {
                     false => crate::catalog::LOOP_TITLE,
                 }
             }
+            Node::Control { kind, .. } => lensweft_catalog::resolve(kind.catalog_id(), None)
+                .map_or(Msg::Source(kind.catalog_id(), ""), |entry| {
+                    Msg::Source(entry.title.en, entry.title.vi)
+                }),
             Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
@@ -598,8 +609,8 @@ impl Draft {
         self.insert_configured_with_diagnostic(&target.slot, action, local)
             .map_err(|error| match error {
                 DraftEditError::Edit(EditError::InvalidVariableName) => Msg::Source(
-                    "Enter a unique local variable name without control characters.",
-                    "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+                    "Enter a unique local data item name without control characters.",
+                    "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
                 ),
                 other => bounded_authoring_error(other),
             })
@@ -981,21 +992,10 @@ impl Draft {
     // namespace. This chooses a prospective ID; only Editor dispatch can
     // validate the current target and publish an edit.
     pub(super) fn fresh_authored_id(&self, prefix: &str, revision: u64) -> Id {
-        let document = self.document();
         let base = format!("{prefix}_{revision}");
         let mut candidate = id(&base);
         for suffix in 1.. {
-            if &candidate != document.id()
-                && !document.variables().iter().any(|v| v.id == candidate)
-                && find_node(document.body(), &candidate).is_none()
-                // An ID is unique in the workflow and all of its subflows.
-                && document.subflows().iter().all(|subflow| {
-                    let inside = &subflow.document;
-                    &candidate != inside.id()
-                        && !inside.variables().iter().any(|v| v.id == candidate)
-                        && find_node(inside.body(), &candidate).is_none()
-                })
-            {
+            if self.editor().can_allocate_declaration_id(&candidate) {
                 break;
             }
             candidate = id(&format!("{base}_{suffix}"));
@@ -1018,6 +1018,34 @@ impl Draft {
             revision: self.document().revision(),
             node_id: self.selected_node()?.id().clone(),
         })
+    }
+
+    pub(super) fn set_call_inputs(
+        &mut self,
+        target: &BindingTarget,
+        inputs: BTreeMap<Id, Input>,
+    ) -> Result<bool, Msg> {
+        if !self.additional_steps.is_empty() || self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        let Some(Node::Call { outputs, .. }) = self.selected_node() else {
+            return Err(Msg::FormStale);
+        };
+        self.workflow
+            .dispatch_with_diagnostic(Command::SetCall {
+                workflow: target.workflow.clone(),
+                revision: target.revision,
+                node_id: target.node_id.clone(),
+                inputs,
+                outputs: outputs.clone(),
+            })
+            .map_err(|error| match error {
+                DraftEditError::Edit(
+                    EditError::InvalidBinding | EditError::UnavailableBinding { .. },
+                ) => Msg::BindingUnavailable,
+                other => bounded_authoring_error(other),
+            })?;
+        Ok(self.document().revision() != target.revision)
     }
 
     pub(super) fn add_workflow_input_with_diagnostic(
@@ -2780,6 +2808,7 @@ pub fn node_detail(node: &Node) -> &str {
         } => "Condition · True",
         Node::ForEach { .. } => "control.for_each",
         Node::Try { .. } => "control.try",
+        Node::Control { kind, .. } => kind.catalog_id(),
         Node::Call { .. } => "control.call",
         Node::If { .. } => "Condition · False",
         Node::IfV2 {
@@ -2793,7 +2822,7 @@ pub fn node_detail(node: &Node) -> &str {
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Variable(_),
             ..
-        } => "Condition · Boolean variable",
+        } => "Condition · Boolean data item",
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Rules(_),
             ..

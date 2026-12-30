@@ -5,6 +5,7 @@
 //!
 //! A run only hands an entry over. One thread per window owns the file, so a
 //! slow, locked, full or damaged disk delays and fails nothing but the list.
+use lensweft_editor::Id;
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
@@ -50,15 +51,17 @@ pub(crate) enum End {
     BusinessReason,
     /// It came to its end, but a Try gave up on some of the work.
     FinishedAfterErrors,
+    WorkflowStopped,
 }
 
 impl End {
-    const ALL: [(Self, &str); 5] = [
+    const ALL: [(Self, &str); 6] = [
         (Self::Finished, "finished"),
         (Self::Failed, "failed"),
         (Self::Stopped, "stopped"),
         (Self::BusinessReason, "business_reason"),
         (Self::FinishedAfterErrors, "finished_after_errors"),
+        (Self::WorkflowStopped, "workflow_stopped"),
     ];
 
     fn key(self) -> &'static str {
@@ -152,6 +155,8 @@ pub(crate) struct Run {
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
     pub(crate) end: End,
+    /// Stable ID of the authored Stop, even inside a subflow.
+    pub(crate) stop_id: Option<Id>,
     /// Where a run that did not finish ended, when that was at a step.
     pub(crate) step: Option<Step>,
     /// Only of a run that failed.
@@ -416,6 +421,7 @@ impl Run {
             started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
             end: self.end,
+            stop_id: self.stop_id,
             step: self.step.map(|step| Step {
                 number: step.number,
                 name: tidy(&step.name),
@@ -437,7 +443,7 @@ impl Run {
     }
 
     fn encode(&self) -> Value {
-        json!({
+        let mut value = json!({
             "workflow": self.workflow,
             "started": millis(self.started),
             "duration": whole_millis(self.duration),
@@ -449,11 +455,17 @@ impl Run {
             "folder": self.files.folder,
             "rows_read": self.rows_read,
             "rows_made": self.rows_made,
-        })
+        });
+        // Older readers recognize an extra field as a newer file.
+        if self.end == End::WorkflowStopped {
+            value["stop_id"] = json!(self.stop_id.as_ref().map(Id::as_str));
+        }
+        value
     }
 
     fn decode(value: &Value) -> Result<Self, Problem> {
-        fields(value, 11)?;
+        let authored = value["end"] == End::WorkflowStopped.key();
+        fields(value, if authored { 12 } else { 11 })?;
         // Every field is there, also one without a value.
         let given = |key: &str| match value.get(key) {
             None => Err(Problem::Damaged),
@@ -480,6 +492,13 @@ impl Run {
                 .ok_or(Problem::Damaged)?,
             duration: Duration::from_millis(number(&value["duration"])?),
             end: End::from_key(text(&value["end"])?).ok_or(Problem::Damaged)?,
+            stop_id: if authored {
+                given("stop_id")?
+                    .map(|id| Id::new(text(id)?).map_err(|_| Problem::Damaged))
+                    .transpose()?
+            } else {
+                None
+            },
             step,
             // A kind of error that this version does not know.
             error: given("error")?
@@ -875,6 +894,7 @@ mod tests {
             // Real entries arrive after their end, never before it.
             duration: Duration::ZERO,
             end: End::Finished,
+            stop_id: None,
             step: Some(Step {
                 number: 2,
                 name: "Filter rows".into(),
@@ -910,6 +930,21 @@ mod tests {
             ..Log::default()
         };
         fs::write(dir.join(FILE), log.encode()).unwrap();
+    }
+
+    #[test]
+    fn only_a_workflow_stop_saves_a_valid_control_id() {
+        let mut run = at(now(), "Orders");
+        run.end = End::WorkflowStopped;
+        run.stop_id = Some(Id::new("finish").unwrap());
+        let mut wire = run.encode();
+        assert_eq!(wire["end"], "workflow_stopped");
+        assert_eq!(wire["stop_id"], "finish");
+        assert_eq!(Run::decode(&wire), Ok(run));
+        wire["stop_id"] = json!("../file");
+        assert_eq!(Run::decode(&wire), Err(Problem::Damaged));
+        wire["end"] = json!("stopped");
+        assert_eq!(Run::decode(&wire), Err(Problem::Newer));
     }
 
     #[test]

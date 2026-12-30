@@ -29,7 +29,7 @@ fn control(studio: &Entity<Studio>, cx: &VisualTestContext, key: &str) -> Canvas
     studio.read_with(cx, |s, _| s.canvas_controls.borrow()[key].clone())
 }
 
-/// How many thin places the next frame draws.
+/// How many thin places the next frame highlights.
 fn drawn(cx: &mut VisualTestContext) -> usize {
     take_places();
     draw(cx);
@@ -44,7 +44,7 @@ const END: &str = "insert/intake_valid";
 fn a_place_between_rows_shows_with_the_pointer_and_the_keyboard(cx: &mut TestAppContext) {
     let (studio, cx) = open(cx);
     cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
-    assert_eq!(drawn(cx), 0, "nothing at rest");
+    assert_eq!(drawn(cx), 0, "no highlight at rest");
     let gap = control(&studio, cx, BETWEEN);
     let place = gap.bounds.get();
     let above = control(&studio, cx, "node-intake").bounds.get();

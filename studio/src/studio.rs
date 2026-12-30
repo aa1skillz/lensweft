@@ -14,7 +14,7 @@ use gpui::{
     size,
 };
 use lensweft_editor::workflow::WorkflowError;
-use lensweft_editor::{Action, Branch, Id, Node, Orientation};
+use lensweft_editor::{Action, Branch, Control, Id, Node, Orientation};
 
 use crate::{
     catalog::{Entry, Filter, LOG, Locale, MESSAGE_LABEL, MESSAGE_VI},
@@ -90,6 +90,8 @@ mod step_name;
 mod step_open;
 #[path = "step_summary.rs"]
 mod step_summary;
+#[path = "subflow_canvas.rs"]
+mod subflow_canvas;
 #[path = "subflow_steps.rs"]
 mod subflow_steps;
 #[path = "typed_condition_editor.rs"]
@@ -98,6 +100,8 @@ use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
 
+#[path = "call_form.rs"]
+mod call_form;
 // Final release reopens and reads the resource. Keep this entire command out
 // of interactive builds until delivery can validate without blocking the UI.
 #[cfg(all(test, target_os = "linux"))]
@@ -395,6 +399,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", BackTab, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Results")),
+        KeyBinding::new("ctrl-alt-f", ToggleFocus, Some("Results")),
+        KeyBinding::new("ctrl-alt-b", ToggleProperties, Some("Results")),
         KeyBinding::new("tab", Tab, Some("Results")),
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Results")),
@@ -403,6 +409,7 @@ pub fn bind_keys(cx: &mut App) {
         #[cfg(test)]
         KeyBinding::new("ctrl-alt-f5", SimulateDraft, Some("Results")),
         KeyBinding::new("ctrl-f5", RunInMemory, Some("Results")),
+        KeyBinding::new("ctrl-f5", RunInMemory, Some("CheckPanel")),
         KeyBinding::new("f10", StepByStep, Some("Results")),
         KeyBinding::new("ctrl-f10", RunUpToStep, Some("Results")),
         KeyBinding::new("ctrl-z", Undo, Some("Results")),
@@ -616,6 +623,8 @@ pub struct Studio {
     runtime_run_trigger: FocusHandle,
     run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
+    /// Native Read CSV choices attached to steps in this open workflow.
+    read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
     results: Option<results::Results>,
     /// The view Results shows in place of the flowchart or the steps.
@@ -631,6 +640,8 @@ pub struct Studio {
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
+    subflow_canvas: Option<subflow_canvas::Visit>,
+    open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
@@ -703,6 +714,7 @@ pub struct Studio {
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
     properties_trigger: FocusHandle,
+    dock_properties_tab: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
     /// The card whose step was opened in the panel that lies over the canvas.
@@ -745,6 +757,7 @@ enum NodePresentation {
         digits: usize,
     },
     Flow {
+        width: f32,
         scale: f32,
         ordinal: usize,
         /// In a branch that the last run did not take.
@@ -766,7 +779,11 @@ struct JsonEditorNavigation {
     input_scroll: gpui::ScrollAnchor,
 }
 
+#[path = "log_parts.rs"]
+mod log_parts;
+
 struct MessageEdit {
+    log: Option<log_parts::Editor>,
     // The existing Log route has no Parse JSON binding pin.
     json: Option<JsonTextEditPin>,
     file_info: Option<file_info_properties::Edit>,
@@ -781,29 +798,9 @@ struct MessageEdit {
 enum Phase {
     Search(Rc<ActionSearch>),
     Bindings(Box<BindingForm>),
-    Configure(&'static Entry, Entity<TextInput>),
+    Configure(&'static Entry, Box<log_parts::Insert>),
     Loop(Box<loop_form::LoopForm>),
-}
-
-impl Phase {
-    fn configure(
-        entry: &'static Entry,
-        theme: Theme,
-        locale: Locale,
-        cx: &mut Context<Studio>,
-    ) -> Self {
-        Phase::Configure(
-            entry,
-            cx.new(|cx| {
-                TextInput::new(
-                    theme,
-                    locale.label(Msg::EnterMessage),
-                    locale.label(Msg::MessageRequired),
-                    cx,
-                )
-            }),
-        )
-    }
+    Call(Box<call_form::CallForm>),
 }
 
 struct Picker {
@@ -831,8 +828,10 @@ struct Picker {
     grouping: Option<grouping_picker::GroupingPicker>,
     grouping_offer_focus: FocusHandle,
     grouping_offer_epoch: std::cell::RefCell<Option<Rc<grouping_picker::Offer>>>,
-    predicate_offer_focus: [FocusHandle; 6],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 6]>,
+    predicate_offer_focus: [FocusHandle; 7],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 7]>,
+    columns_offer_focus: FocusHandle,
+    columns_offer_epoch: std::cell::RefCell<Option<Rc<predicate_picker::ColumnsOffer>>>,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -847,8 +846,9 @@ impl Focusable for Phase {
         match self {
             Self::Search(search) => search.focus_handle(cx),
             Self::Bindings(form) => form.controls(cx)[0].clone(),
-            Self::Configure(_, input) => input.focus_handle(cx),
+            Self::Configure(_, form) => form.input.focus_handle(cx),
             Self::Loop(form) => form.first_focus(cx),
+            Self::Call(form) => form.first_focus(),
         }
     }
 }
@@ -870,8 +870,8 @@ impl Picker {
     fn value<'a>(&self, cx: &'a App) -> &'a str {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
-            Phase::Bindings(_) | Phase::Loop(_) => "",
-            Phase::Configure(_, input) => input.read(cx).value(),
+            Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => "",
+            Phase::Configure(_, form) => form.input.read(cx).value(),
         }
     }
 
@@ -885,20 +885,20 @@ impl Picker {
         match &self.phase {
             Phase::Search(search) => search.is_composing(cx),
             Phase::Bindings(form) => form.composing(cx),
-            Phase::Configure(_, input) => input.read(cx).is_composing(),
+            Phase::Configure(_, form) => form.input.read(cx).is_composing(),
             Phase::Loop(form) => form.is_composing(cx),
+            Phase::Call(form) => form.is_composing(cx),
         }
     }
 
     fn field(&self, theme: Theme) -> AnyElement {
         match &self.phase {
-            Phase::Bindings(_) | Phase::Loop(_) => {
-                unreachable!("binding fields render together")
+            Phase::Bindings(_) | Phase::Configure(..) | Phase::Loop(_) | Phase::Call(_) => {
+                unreachable!("configuration fields render together")
             }
             Phase::Search(search) => search
                 .field(self.filter.locale, theme, "lensweft.action-picker.search")
                 .into_any_element(),
-            Phase::Configure(_, input) => input.clone().into_any_element(),
         }
     }
 
@@ -1073,6 +1073,7 @@ impl Studio {
             in_memory_generation: 0,
             run_list: None,
             last_answers: HashMap::new(),
+            read_file_choices: HashMap::new(),
             own_runs: Default::default(),
             run_left: None,
             run_key: None,
@@ -1080,6 +1081,8 @@ impl Studio {
             comfortable: false,
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
+            subflow_canvas: None,
+            open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
             focus_trigger: cx.focus_handle().tab_stop(true),
@@ -1144,6 +1147,7 @@ impl Studio {
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
             properties_trigger: cx.focus_handle().tab_stop(true),
+            dock_properties_tab: cx.focus_handle().tab_stop(true),
             before_focus: None,
             before_focus_drawer: None,
             drawer_from: None,
@@ -1235,16 +1239,34 @@ impl Studio {
         self.error = error;
     }
 
+    fn editing_child(&self) -> bool {
+        self.subflow_canvas
+            .as_ref()
+            .is_some_and(subflow_canvas::Visit::editing)
+    }
+
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
+        }
+        // Keep staged child text until the user explicitly applies or cancels.
+        if self.editing_child() {
+            return false;
+        }
+        // Close belongs to the parent. Leave the visit before
+        // checking pending Data and before offering the normal Save action.
+        if self.subflow_canvas.take().is_some() {
+            window.focus(&self.open_subflow_focus, cx);
+            cx.notify();
         }
         // A refused value stays pending, so the question below still asks.
         self.leave_inline(window, cx);
         let refused = !self.keep_saved_value(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
-            matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
-                || picker.predicate.is_some()
+            matches!(
+                picker.phase,
+                Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_)
+            ) || picker.predicate.is_some()
                 || picker.grouping.is_some()
                 || picker.table_form.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
@@ -1306,6 +1328,9 @@ impl Studio {
         discard: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         recovery: ReplacementRecovery,
     ) {
+        if self.editing_child() {
+            return;
+        }
         self.cancel_resize();
         self.file_busy = true;
         cx.notify();
@@ -1407,7 +1432,8 @@ impl Studio {
             &mut Context<Self>,
         ) + 'static,
     ) {
-        if self.file_busy
+        if self.editing_child()
+            || self.file_busy
             || self.open_file_request.is_some()
             || self.picker.is_some()
             || self.property.is_some()
@@ -1487,6 +1513,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.editing_child() {
+            return false;
+        }
         match Document::open(path) {
             Ok(document) => {
                 let title = document.title();
@@ -1519,13 +1548,17 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_child() {
+            return;
+        }
+        self.subflow_canvas = None;
         self.home = None;
         self.nothing_open = false;
         self.step_name = None;
         self.in_memory = None;
         self.results = None;
-        self.sheet.results = false;
-        self.close_data();
+        self.sheet = results_sheet::Sheet::new(cx);
+        self.data = Default::default();
         self.run_list = None;
         self.last_answers.clear();
         self.own_runs = Default::default();
@@ -1561,10 +1594,12 @@ impl Studio {
         self.known_columns = Default::default();
         self.looked = None;
         self.given_columns = Default::default();
+        self.read_file_choices.clear();
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
+        self.copied_steps = None;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {
             csv_step::select_shipped(draft);
@@ -1574,6 +1609,7 @@ impl Studio {
         self.camera = Camera::default();
         self.before_focus = None;
         self.before_focus_drawer = None;
+        self.workbench.right_dock_in_focus = false;
         self.workbench.drawer = None;
         self.canvas_controls.get_mut().clear();
         self.scroll.set_offset(Point::default());
@@ -1629,7 +1665,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Result<(), WorkflowError>> {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.subflow_canvas.is_some()
+            || self.file_busy
+            || self.picker.is_some()
+            || self.property.is_some()
+        {
             return None;
         }
         self.close_menu(window, cx);
@@ -1802,7 +1842,17 @@ impl Studio {
         let phase = if search {
             Phase::Search(Rc::new(ActionSearch::new(cx)))
         } else {
-            Phase::configure(&LOG, theme, self.locale, cx)
+            let draft = self.document.editable().expect("editable picker target");
+            Phase::Configure(
+                &LOG,
+                Box::new(log_parts::Insert::new(
+                    draft,
+                    &target,
+                    self.document_session.clone(),
+                    (theme, self.locale),
+                    cx,
+                )),
+            )
         };
         let restore_panel = [Panel::Actions, Panel::Properties]
             .into_iter()
@@ -1838,6 +1888,8 @@ impl Studio {
             grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
+            columns_offer_focus: cx.focus_handle().tab_stop(true),
+            columns_offer_epoch: std::cell::RefCell::default(),
             preview_edit_search: cx.focus_handle().tab_stop(true),
             show_every: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
@@ -1997,10 +2049,11 @@ impl Studio {
         else {
             return;
         };
-        let Some(entry) = picker.available(cx) else {
-            return;
-        };
-        self.choose_entry(entry, window, cx);
+        if let Some(entry) = picker.available(cx) {
+            self.choose_entry(entry, window, cx);
+        } else {
+            self.pick_searched_compare(window, cx);
+        }
     }
 
     /// Open what a row of the flow group needs before it stands in the workflow.
@@ -2013,8 +2066,7 @@ impl Studio {
                     picker.configuration_return = returning;
                 }
             }
-            crate::catalog::TRY_ID => self.insert_try(w, c),
-            _ => {
+            crate::catalog::LOOP_ID => {
                 let returning = self.configuration_search_return(entry, w, c);
                 // A table that is ready here is what a loop is mostly for.
                 if !self.open_row_loop_form(w, c) {
@@ -2023,6 +2075,7 @@ impl Studio {
                     picker.configuration_return = returning;
                 }
             }
+            _ => self.insert_control(entry, w, c),
         }
     }
 
@@ -2071,7 +2124,19 @@ impl Studio {
         else {
             return;
         };
-        picker.phase = Phase::configure(entry, theme, picker.filter.locale, cx);
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        picker.phase = Phase::Configure(
+            entry,
+            Box::new(log_parts::Insert::new(
+                draft,
+                &picker.target,
+                self.document_session.clone(),
+                (theme, picker.filter.locale),
+                cx,
+            )),
+        );
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
@@ -2093,6 +2158,14 @@ impl Studio {
             .is_some_and(|picker| matches!(picker.phase, Phase::Loop(_)))
         {
             self.submit_loop(window, cx);
+            return;
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| matches!(picker.phase, Phase::Call(_)))
+        {
+            self.submit_call(window, cx);
             return;
         }
         let recheck = self.picker.as_ref().and_then(|picker| {
@@ -2161,17 +2234,23 @@ impl Studio {
             }
             return;
         }
-        let Phase::Configure(entry, input) = &picker.phase else {
+        let Phase::Configure(entry, form) = &picker.phase else {
             return;
         };
-        let input = input.read(cx);
-        if input.is_composing() {
+        if form.input.read(cx).is_composing() {
             return;
         }
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        match draft.insert(&picker.target, entry, input.value()) {
+        match form.apply(
+            entry,
+            draft,
+            &picker.target,
+            &self.document_session,
+            picker.filter.locale,
+            cx,
+        ) {
             Ok(()) => {
                 self.set_notice(Msg::AddedLog, false);
                 self.close_picker(window, cx);
@@ -2280,10 +2359,20 @@ impl Studio {
         }
         if let Some(edit) = &self.property {
             let input = edit.input.focus_handle(cx);
-            let mut controls = edit
-                .file_info
+            let log_stops = edit
+                .log
                 .as_ref()
-                .map_or_else(|| vec![&input], |edit| edit.focus_controls(&input, window));
+                .map(|log| log.field_order(&edit.input, cx));
+            let mut controls = if let Some(stops) = &log_stops {
+                stops
+                    .iter()
+                    .filter(|stop| stop.is_rendered(window))
+                    .collect()
+            } else {
+                edit.file_info
+                    .as_ref()
+                    .map_or_else(|| vec![&input], |edit| edit.focus_controls(&input, window))
+            };
             controls.extend([&edit.cancel, &edit.apply]);
             let navigation =
                 edit.json.as_ref().map(|pin| &pin.navigation).filter(|nav| {
@@ -2293,6 +2382,10 @@ impl Studio {
                 controls.push(&nav.jump);
             }
             cycle(&controls, window, cx);
+            if let Some(log) = &edit.log {
+                log.reveal_focus(&edit.input, window, cx);
+                cx.notify();
+            }
             if let Some(nav) = navigation
                 && nav.jump.is_focused(window)
             {
@@ -2355,9 +2448,10 @@ impl Studio {
                     controls.extend(picker.search_stops(window, cx));
                     controls
                 }
-                Phase::Configure(_, input) => vec![input.focus_handle(cx)],
+                Phase::Configure(_, form) => form.editor.field_order(&form.input, cx),
                 Phase::Bindings(form) => form.controls(cx),
                 Phase::Loop(form) => form.controls(cx),
+                Phase::Call(form) => form.controls(cx),
             };
             if let Some(focus) = self.configuration_back_focus(window, cx) {
                 controls.push(focus);
@@ -2378,11 +2472,17 @@ impl Studio {
                     self.reveal_picker_result(picker, &results, index);
                     cx.notify();
                 }
+            } else if let Phase::Configure(_, form) = &picker.phase {
+                form.editor.reveal_focus(&form.input, window, cx);
+                cx.notify();
             } else if let Phase::Bindings(form) = &picker.phase {
                 form.reveal_focus(window, cx);
                 cx.notify();
             } else if let Phase::Loop(form) = &picker.phase {
                 form.reveal_focus(window);
+                cx.notify();
+            } else if let Phase::Call(form) = &picker.phase {
+                form.reveal_focus(window, cx);
                 cx.notify();
             }
             return;
@@ -2425,7 +2525,10 @@ impl Studio {
 
     /// Bring a control of Properties into view, moving no more than needed.
     fn scroll_properties_to(&self, target: Bounds<Pixels>, window: &mut Window) {
-        let scroll = &self.binding_scroll.scroll;
+        Self::scroll_to_control(&self.binding_scroll.scroll, target, window);
+    }
+
+    fn scroll_to_control(scroll: &ScrollHandle, target: Bounds<Pixels>, window: &mut Window) {
         let viewport = scroll.bounds();
         let offset = scroll.offset();
         let dy = if target.top() < viewport.top() {
@@ -2512,56 +2615,29 @@ impl Studio {
         }
     }
 
-    /// The flowchart or the steps with the panels, and Data or Results under them
-    /// or over all of it.
+    fn footer_height(&self, _shell: &Shell) -> f32 {
+        0.
+    }
+
+    /// The right dock owns Data and Results. The Canvas keeps its full height
+    /// and no longer reserves a lower footer for those views.
     fn workbench_body(
         &self,
         mut shell: Shell,
-        window: &Window,
+        progress: f32,
+        _window: &Window,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let gap = shell.layout.chrome.status;
-        let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        if let Some(tab) = self.lower_tab().filter(|_| self.page_open()) {
-            let width = f32::from(window_frame::screen_size(window).width);
-            return body
-                .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .px(px(gap as f32))
-                        .pb(px(gap as f32))
-                        .child(TabPlace::Below.wrap(self.lower_view(tab, width, theme, cx))),
-                );
-        }
-        let (left, width) = (shell.layout.canvas.x, shell.layout.canvas.w);
-        let below = div()
-            .absolute()
-            .bottom(px(gap as f32))
-            .left(px(left as f32));
-        let Some(tab) = self.lower_split() else {
-            let corner = self.lower_corner(theme, cx);
-            // Beside the buttons of the canvas, or above them in a narrow one.
-            let flow = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
-            let above = flow && width < lower_panel::BESIDE_BUTTONS;
-            let lift = if above { shell.canvas_bar() } else { 0. } + 8.;
-            return body
-                .child(self.editor_body_above(&shell, theme, 0., cx))
-                .children(corner.map(|names| below.ml_2().mb(px(lift)).child(names)));
-        };
-        let height = self.lower_height(window);
-        shell.layout.canvas.h = (shell.layout.canvas.h - height as i32 - gap).max(0);
-        body.child(self.editor_body_above(&shell, theme, height + gap as f32, cx))
-            .child(
-                below
-                    .w(px(width as f32))
-                    .h(px(height))
-                    .child(TabPlace::Below.wrap(self.lower_view(tab, width as f32, theme, cx)))
-                    .children(self.sheet_edge(height, window, cx)),
-            )
+        let reserve = progress;
+        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(self.editor_body_above(&shell, theme, reserve, cx))
     }
 
     /// The same body with `reserve` DIP kept free below the Canvas only, so what
@@ -2597,7 +2673,8 @@ impl Studio {
                         (layout.side_strip_width(Side::Right) + shell.beside) as f32
                     ))
                     .child(match &self.document {
-                        Document::Editable(draft) if reserve > 0. => div()
+                        Document::Editable(draft) => div()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
@@ -2606,9 +2683,6 @@ impl Studio {
                             .child(self.designer(draft, shell, theme, cx))
                             .child(div().flex_none().h(px(reserve)))
                             .into_any_element(),
-                        Document::Editable(draft) => {
-                            self.designer(draft, shell, theme, cx).into_any_element()
-                        }
                         Document::ReadOnly { path, workflow } => self
                             .read_only_view(
                                 path,
@@ -2627,7 +2701,9 @@ impl Studio {
                             cx,
                         )))
                     })
-                    .children(self.closed_panel_toggles(layout, theme, cx))
+                    .when(!self.page_open(), |body| {
+                        body.children(self.closed_panel_toggles(layout, theme, cx))
+                    })
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.
@@ -2718,31 +2794,14 @@ impl Studio {
             .child(self.library(draft, theme, cx))
     }
 
-    fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
-            return;
-        }
-        if self.begin_current_file_info(window, cx) {
-            return;
-        }
-        self.close_menu(window, cx);
-        self.cancel_resize();
-        cx.stop_active_drag(window);
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        let (target, value, json_output) = if let Some((target, value)) = draft.message_target() {
-            (target, value, None)
-        } else if let Some(node) = draft.selected_node()
-            && let Some((value, output)) =
-                portable_json_draft::editable_text(node, draft.document().variables())
-            && let Some(target) = draft.binding_target()
-        {
-            (target, value, Some(output.clone()))
-        } else {
-            return;
-        };
-        let input = if json_output.is_some() {
+    fn step_text_input(
+        &self,
+        draft: &Draft,
+        value: &str,
+        json: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        if json {
             let label = self.locale.label(Msg::FieldSource);
             let caret = draft.selected_node().and_then(|node| {
                 let variables = draft.document().variables();
@@ -2761,15 +2820,62 @@ impl Studio {
             })
         } else {
             cx.new(|cx| {
-                TextInput::multiline(
+                let mut input = TextInput::multiline(
                     self.theme(),
                     value,
                     self.locale.label(Msg::EnterMessage),
                     self.locale.label(Msg::MessageRequired),
                     cx,
                 )
+                .with_log_query();
+                input.set_inline_slot(log_parts::editing_parts(draft).is_some());
+                input
             })
+        }
+    }
+
+    fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+            return;
+        }
+        if self.begin_current_file_info(window, cx) {
+            return;
+        }
+        self.close_menu(window, cx);
+        self.cancel_resize();
+        cx.stop_active_drag(window);
+        let Some(draft) = self.document.editable() else {
+            return;
         };
+        let tail;
+        let (target, value, json_output) = if let Some((target, value)) = draft.message_target() {
+            (target, value, None)
+        } else if let Some(parts) = log_parts::editing_parts(draft)
+            && let Some(target) = draft.binding_target()
+        {
+            let start = parts
+                .iter()
+                .rposition(|p| p.reference().is_some())
+                .map_or(0, |i| i + 1);
+            let text = parts[start..]
+                .iter()
+                .filter_map(|p| match p {
+                    lensweft_editor::MessagePart::Literal(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            tail = text;
+            (target, tail.as_str(), None)
+        } else if let Some(node) = draft.selected_node()
+            && let Some((value, output)) =
+                portable_json_draft::editable_text(node, draft.document().variables())
+            && let Some(target) = draft.binding_target()
+        {
+            (target, value, Some(output.clone()))
+        } else {
+            return;
+        };
+        let input = self.step_text_input(draft, value, json_output.is_some(), cx);
         let json = json_output.map(|output| JsonTextEditPin {
             session: Rc::clone(&self.document_session),
             output,
@@ -2790,6 +2896,15 @@ impl Studio {
         });
         window.focus(&input.focus_handle(cx), cx);
         self.property = Some(MessageEdit {
+            log: json.is_none().then(|| {
+                log_parts::Editor::new(
+                    draft,
+                    Rc::clone(&self.document_session),
+                    &input,
+                    self.locale,
+                    cx,
+                )
+            }),
             json,
             file_info: None,
             standalone_repair: None,
@@ -2854,6 +2969,14 @@ impl Studio {
                 // The field is Text. JSON syntax is advisory, never an
                 // Apply gate or a substitute for the existing Editor check.
                 draft.set_saved_parse_json_literal(&edit.target, value, self.locale)
+            } else if let Some(log) = &edit.log {
+                log.apply(
+                    draft,
+                    &self.document_session,
+                    &edit.target,
+                    value,
+                    self.locale,
+                )
             } else {
                 draft.set_message(&edit.target, value)
             };
@@ -3056,6 +3179,8 @@ impl Studio {
                         .anchor_scroll(Some(pin.navigation.input_scroll.clone()))
                         .child(edit.input.clone())
                         .into_any_element()
+                } else if let Some(editor) = self.log_controls(edit, draft, theme, cx) {
+                    editor.into_any_element()
                 } else {
                     edit.input.clone().into_any_element()
                 })
@@ -3080,23 +3205,35 @@ impl Studio {
                             crate::ui::dialog::secondary(theme, button(theme, "cancel-message"))
                                 .debug_selector(|| "cancel-message".into())
                                 .track_focus(&edit.cancel)
+                                .when_some(
+                                    edit.log.as_ref().and_then(|log| {
+                                        log.scroll_reveal(&edit.cancel, &edit.input, cx)
+                                    }),
+                                    |button, reveal| button.relative().child(reveal),
+                                )
                                 .key_context("PickerCancel")
                                 .px_2()
                                 .child(self.locale.label(Msg::Cancel))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(Dismiss), cx)
-                                }),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.finish_message(false, window, cx)
+                                })),
                         )
                         .child(
                             crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
                                 .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
+                                .when_some(
+                                    edit.log.as_ref().and_then(|log| {
+                                        log.scroll_reveal(&edit.apply, &edit.input, cx)
+                                    }),
+                                    |button, reveal| button.relative().child(reveal),
+                                )
                                 .key_context("MessageApply")
                                 .px_2()
                                 .child(self.locale.label(Msg::Apply))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(ApplyMessage), cx)
-                                }),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.finish_message(true, window, cx)
+                                })),
                         ),
                 )
                 .when_some(edit.json.as_ref(), |body, pin| {
@@ -3166,7 +3303,10 @@ impl Studio {
                         .on_click(cx.listener(|this, _, window, cx| this.edit_message(window, cx))),
                 )
                 .children(
-                    self.log_source_button(draft, theme, cx)
+                    log_parts::saved(draft)
+                        .is_none()
+                        .then(|| self.log_source_button(draft, theme, cx))
+                        .flatten()
                         .map(|insert| div().absolute().top(px(2.)).right(px(2.)).child(insert)),
                 )
                 .into_any_element()
@@ -3256,10 +3396,24 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
+                .child(self.dock_bar(theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
-        let content = if let Some(Node::Action {
+        let content = if let Some(parts) = log_parts::editing_parts(draft) {
+            div()
+                .p_3()
+                .child(
+                    self.step_heading(draft, &LOG, theme, cx)
+                        .debug_selector(|| "log-edit-heading".into()),
+                )
+                .child(self.message_field(
+                    &log_parts::summary(draft, &parts, self.locale),
+                    theme,
+                    draft,
+                    false,
+                    cx,
+                ))
+        } else if let Some(Node::Action {
             action: action @ Action::Catalog(node),
             ..
         }) = draft.selected_node()
@@ -3352,10 +3506,14 @@ impl Studio {
                     locale.label(try_step::TIMES),
                     self.try_properties(draft, id, *retry, theme, cx),
                 ),
+                Node::Control { kind, .. } => (
+                    locale.label(Msg::Source("What it does", "Tác dụng")),
+                    Self::property_value(locale.label(library::control_description(*kind)), theme)
+                        .into_any_element(),
+                ),
                 Node::Call { .. } => (
                     locale.label(Msg::Source("Subflow", "Quy trình con")),
-                    Self::property_value(&crate::model::call_words(draft, node, locale), theme)
-                        .into_any_element(),
+                    self.call_properties(draft, node, theme, cx),
                 ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(match condition {
@@ -3517,7 +3675,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
+            .child(self.dock_bar(theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),
@@ -3830,6 +3988,17 @@ impl Studio {
         let words;
         let mut aloud = None;
         let detail = match node {
+            Node::Action {
+                action: Action::Catalog(step),
+                ..
+            } if step.message_parts().is_some() => {
+                words = log_parts::summary(
+                    draft,
+                    step.message_parts().unwrap_or_default(),
+                    self.locale,
+                );
+                &words
+            }
             // Never the id of an action: a step without a line of its own says
             // what it uses, or that it does not run.
             Node::Action {
@@ -3869,10 +4038,17 @@ impl Studio {
                 };
                 &words
             }
+            Node::Control { kind, .. } => self.locale.label(match kind {
+                Control::Continue => Msg::Source("Next iteration", "Sang lượt tiếp theo"),
+                Control::Break => Msg::Source("Exit loop", "Thoát vòng lặp"),
+                Control::Stop => Msg::Source("End run", "Kết thúc lần chạy"),
+            }),
             _ => node_detail(node),
         };
         let named = flowchart_node_output::named(draft, node, self.locale);
         let output = named.as_ref().map(flowchart_node_output::Named::caption);
+        let narrow_card =
+            matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
         let selected = draft.step_selected(&id);
         let (element, control) =
@@ -3996,13 +4172,12 @@ impl Studio {
                 .on_click(names)
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
-                .mr(px(flow_ordinal.filter(|_| self.choices.numbers).map_or(
-                    0.,
-                    |ordinal| {
+                .mr(px(flow_ordinal
+                    .filter(|_| self.choices.numbers && !(narrow_card && mark.is_some()))
+                    .map_or(0., |ordinal| {
                         let digits = ordinal.to_string().len() as f32;
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
-                    },
-                )))
+                    })))
                 .truncate()
                 .into_any_element()
         };
@@ -4081,6 +4256,7 @@ impl Studio {
                         None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
                     };
                     div().flex_none().flex().items_center().justify_center()
+                        .when(narrow_card, |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
                         .when(quiet, |tile| tile.opacity(if passed { 0.4 } else { 0.6 }))
@@ -4172,7 +4348,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opens_properties = Self::compact(window) && self.workbench.drawer != Some(Side::Left);
+        let opens_properties = Self::compact(window)
+            && self.workbench.drawer != Some(Side::Left)
+            && self.lower_tab().is_none()
+            && !self.show_panel(Panel::Properties, window);
         // Wide and compact cards both act on the exact visit that painted them.
         if self.blocked(cx)
             || !window.is_window_active()
@@ -4214,6 +4393,38 @@ impl Studio {
         passed
     }
 
+    fn literal_conditions(nodes: &[Node], conditions: &mut HashMap<Id, bool>) {
+        for node in nodes {
+            match node {
+                Node::If {
+                    id,
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    conditions.insert(id.clone(), *condition);
+                    Self::literal_conditions(then_body, conditions);
+                    Self::literal_conditions(else_body, conditions);
+                }
+                Node::IfV2 {
+                    id,
+                    condition: lensweft_editor::IfV2Condition::Literal(value),
+                    then_body,
+                    else_body,
+                } => {
+                    conditions.insert(id.clone(), *value);
+                    Self::literal_conditions(then_body, conditions);
+                    Self::literal_conditions(else_body, conditions);
+                }
+                _ => {
+                    for (_, children) in node.arms() {
+                        Self::literal_conditions(children, conditions);
+                    }
+                }
+            }
+        }
+    }
+
     fn flowchart(
         &self,
         draft: &Draft,
@@ -4224,22 +4435,6 @@ impl Studio {
     ) -> Div {
         let orientation = draft.editor().orientation();
 
-        let flows = flowchart_node_output::Flows::new(
-            draft,
-            graph.items.iter().filter_map(|item| match item.kind {
-                Kind::Node(node, _) => Some(node),
-                // Its line goes on from the last step.
-                Kind::Block(steps, _) => steps.last(),
-                _ => None,
-            }),
-        );
-        let (bx, by, dx, dy) = match orientation {
-            Orientation::Vertical => (0., -7., 4., 0.),
-            Orientation::Horizontal => (-7., 0., 0., 4.),
-        };
-        // A loop's return line meets its card from the side.
-        let side = (by, bx, dy, dx);
-        let rise = (0., 7., 4., 0.);
         let passed = self.passed_arms(&graph.arms);
         let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);
         // The other arm was passed by, so the run went along this one.
@@ -4251,32 +4446,32 @@ impl Studio {
         let went: Vec<bool> = (graph.arms.iter().zip(&passed))
             .map(|(arm, passed)| !passed && forks.contains(&parent(arm)))
             .collect();
-        let ink = |source, arm| {
-            let passed = is_passed(arm);
+        // A literal condition is known before a run. Only quiet its wire,
+        // without claiming execution or disabling authoring in either arm.
+        let mut literal_conditions = HashMap::new();
+        Self::literal_conditions(draft.root().nodes, &mut literal_conditions);
+        let mut skipped = Vec::with_capacity(graph.arms.len());
+        for arm in &graph.arms {
+            let literal = arm.steps.scope.last().and_then(|step| {
+                literal_conditions.get(&step.parent).copied().map(|value| {
+                    matches!(
+                        (value, step.branch),
+                        (true, Branch::Else) | (false, Branch::Then)
+                    )
+                })
+            }) == Some(true);
+            skipped.push(literal || arm.outer.is_some_and(|outer| skipped[outer]));
+        }
+        let ink = |_source: crate::graph::Source<'_>, arm: Option<usize>| {
+            let passed = is_passed(arm) || arm.is_some_and(|arm| skipped[arm]);
             let color = if passed {
                 theme.control_outline
             } else {
-                flows.ink(source, theme)
+                theme.meaningful_edge
             };
             flowchart_paint::Ink { color, passed }
         };
-        let arrows = graph
-            .arrows
-            .into_iter()
-            .map(|arrow| (arrow, (bx, by, dx, dy)))
-            .chain(graph.returns.into_iter().map(|arrow| (arrow, side)))
-            .chain(graph.rises.into_iter().map(|arrow| (arrow, rise)))
-            .filter(|_| flowchart_paint::show_arrowheads(z))
-            .map(|(arrow, (bx, by, dx, dy))| {
-                let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
-                let corners = [
-                    (x, y),
-                    (x + bx + dx, y + by + dy),
-                    (x + bx - dx, y + by - dy),
-                ];
-                (corners, ink(arrow.source, arrow.arm))
-            })
-            .collect();
+        let connectors = Self::graph_paths(&graph, orientation, z, ink);
         let folds = graph.folds.clone();
         let frames = graph.frames.iter().map(|frame| {
             let passed = is_passed(frame.arm);
@@ -4311,20 +4506,6 @@ impl Studio {
                 Some(self.fold_tag(what, count, edge, theme, cx))
             })
             .collect();
-        let connectors = Self::flowchart_paths(
-            graph
-                .segments
-                .into_iter()
-                .map(|line| {
-                    let ((x1, y1), (x2, y2)) = (line.from, line.to);
-                    (
-                        ((x1 * z, y1 * z), (x2 * z, y2 * z)),
-                        ink(line.source, line.arm),
-                    )
-                })
-                .collect(),
-            arrows,
-        );
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
@@ -4427,6 +4608,7 @@ impl Studio {
                         node,
                         self.locale.label(scope),
                         NodePresentation::Flow {
+                            width: item.size.0,
                             scale: z,
                             ordinal,
                             passed: is_passed(item.arm),
@@ -4449,12 +4631,20 @@ impl Studio {
                     .into_any_element(),
                 // Too small for the text: Steps and the card still say it.
                 Kind::Branch(label)
-                    if label == crate::graph::LOOP_CAPTION && !flowchart_paint::show_detail(z) =>
+                    if (label == crate::graph::LOOP_CAPTION
+                        || label == crate::graph::LOOP_EXIT_CAPTION)
+                        && !flowchart_paint::show_detail(z) =>
                 {
                     gpui::Empty.into_any_element()
                 }
                 Kind::Branch(label) if label == crate::graph::LOOP_CAPTION => {
                     flowchart_paint::loop_caption(orientation, self.locale.label(label), z)
+                        .text_color(rgb(theme.muted))
+                        .into_any_element()
+                }
+                Kind::Branch(label) if label == crate::graph::LOOP_EXIT_CAPTION => {
+                    flowchart_paint::loop_caption(orientation, self.locale.label(label), z)
+                        .debug_selector(|| "flowchart-loop-exit".into())
                         .text_color(rgb(theme.muted))
                         .into_any_element()
                 }
@@ -4524,6 +4714,52 @@ impl Studio {
             .child(icon.glyph(theme.muted).size(px(14. * z)))
             .when(z >= 0.75, |d| d.child(label))
             .into_any_element()
+    }
+
+    fn graph_paths(
+        graph: &Graph,
+        orientation: Orientation,
+        z: f32,
+        ink: impl Fn(crate::graph::Source<'_>, Option<usize>) -> flowchart_paint::Ink,
+    ) -> AnyElement {
+        let (bx, by, dx, dy) = match orientation {
+            Orientation::Vertical => (0., -7., 4., 0.),
+            Orientation::Horizontal => (-7., 0., 0., 4.),
+        };
+        // A loop's return line meets its card from the side.
+        let side = (by, bx, dy, dx);
+        let rise = (0., 7., 4., 0.);
+        let arrows = graph
+            .arrows
+            .iter()
+            .map(|arrow| (arrow, (bx, by, dx, dy)))
+            .chain(graph.returns.iter().map(|arrow| (arrow, side)))
+            .chain(graph.rises.iter().map(|arrow| (arrow, rise)))
+            .filter(|_| flowchart_paint::show_arrowheads(z))
+            .map(|(arrow, (bx, by, dx, dy))| {
+                let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
+                let corners = [
+                    (x, y),
+                    (x + bx + dx, y + by + dy),
+                    (x + bx - dx, y + by - dy),
+                ];
+                (corners, ink(arrow.source, arrow.arm))
+            })
+            .collect();
+        Self::flowchart_paths(
+            graph
+                .segments
+                .iter()
+                .map(|line| {
+                    let ((x1, y1), (x2, y2)) = (line.from, line.to);
+                    (
+                        ((x1 * z, y1 * z), (x2 * z, y2 * z)),
+                        ink(line.source, line.arm),
+                    )
+                })
+                .collect(),
+            arrows,
+        )
     }
 
     fn flowchart_paths(
@@ -4874,14 +5110,17 @@ impl Studio {
         let view = match draft.view {
             View::Flowchart => {
                 self.navigation.rows.set(self.row_width(draft, shell));
+                self.navigation
+                    .dock_lane
+                    .set((shell.layout.right_navigation > 0).then_some(shell.graph_viewport().0));
                 let graph = self.flow_graph(draft);
                 let z = self
                     .camera
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
-                // The canvas goes on behind the floating buttons, and its end
-                // scrolls clear of them.
+                // The canvas extends behind the footer. Leave enough room
+                // to scroll its end fully into view.
                 let height = px(graph.size.1 * z + under);
                 Some(
                     self.flowchart(draft, graph, z, theme, cx)
@@ -4915,7 +5154,7 @@ impl Studio {
                         div()
                             .px(px(steps_indent::Indent::SIDE_INSET))
                             .pt_3()
-                            .pb(px(self.under_steps()))
+                            .pb_3()
                             .flex()
                             .flex_col()
                             .w_full()
@@ -4944,7 +5183,7 @@ impl Studio {
         let scroll_height = if draft.view == View::Flowchart {
             self.graph_viewport_with_overview(shell).1
         } else {
-            pane_height - head
+            (pane_height - head).max(0.)
         };
         let scroll = div()
             .id("designer-scroll")
@@ -4968,18 +5207,14 @@ impl Studio {
                     .child(div().flex_none().h(px(12.)))
                     .children(rows)
                     .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .h(px(self.under_steps()))
-                            .child(
-                                // GPUI records direct child bounds before prepainting
-                                // its children. This sentinel certifies their exact
-                                // current row projection, including same-count edits.
-                                canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
-                                    .absolute()
-                                    .size(px(0.)),
-                            ),
+                        div().relative().flex_none().h(px(metrics::SPACE_12)).child(
+                            // GPUI records direct child bounds before prepainting
+                            // its children. This sentinel certifies their exact
+                            // current row projection, including same-count edits.
+                            canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
+                                .absolute()
+                                .size(px(0.)),
+                        ),
                     )
             });
         let scroll = if draft.view == View::Flowchart {
@@ -5037,19 +5272,39 @@ impl Studio {
                 )
             })
             .child(TabPlace::Steps.wrap(scroll))
-            // After the steps, so the dots of the ground stay below it.
-            .children(self.canvas_tools(draft, shell, theme, cx))
-            .when(draft.view == View::Flowchart, |designer| {
+            .when_some(zoom, |designer, zoom| {
+                let measured = self.navigation.buttons.clone();
                 designer.child(
                     div()
                         .id("designer-camera-strip")
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
-                        .bottom(px(metrics::SPACE_8))
-                        .right(px(metrics::SPACE_8))
-                        .child(self.canvas_layout(zoom, shell, theme, cx)),
+                        .bottom_0()
+                        .right(shell.camera_footer_gap())
+                        .h(px(shell.canvas_bar()))
+                        .flex()
+                        .items_center()
+                        .occlude()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| measured.set(Some(bounds)),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
+                            div()
+                                .rounded(px(metrics::CARD_RADIUS))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .bg(rgb(theme.workspace))
+                                .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
+                        ),
                 )
             })
+            // After the steps, so the dots of the ground stay below it.
+            .children(self.canvas_tools(draft, shell, theme, cx))
             .children(self.empty_workflow_hint(draft, shell, theme, cx))
             .children(self.step_box_view(theme))
     }
@@ -5074,6 +5329,7 @@ impl Studio {
             // Retire the old search rows while even an equivalent query
             // is hidden under a live preview or configuration.
             picker.predicate_offer_epoch.borrow_mut().fill(None);
+            picker.columns_offer_epoch.take();
             Vec::new()
         };
         let grouping = picker.grouping.as_ref();
@@ -5095,6 +5351,7 @@ impl Studio {
                     .to_owned(),
             ),
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
+            Phase::Call(_) => Some(locale.label(call_form::TITLE).to_owned()),
             Phase::Loop(form) if form.editing() => Some(
                 locale
                     .label(Msg::Source("Edit loop", "Sửa vòng lặp"))
@@ -5103,7 +5360,17 @@ impl Studio {
             _ => None,
         };
         let add = locale.label(Msg::AddAction);
-        let title = edit.as_deref().unwrap_or(add).to_owned();
+        let browser_binding = match &picker.phase {
+            Phase::Bindings(form) if form.has_browser_picker_heading() => Some(form),
+            _ => None,
+        };
+        let mode = edit.as_deref().unwrap_or(add);
+        let title = browser_binding.map_or_else(
+            || mode.to_owned(),
+            |form| format!("{mode} · {}", locale.label(form.entry.title)),
+        );
+        let browser_step = browser_binding
+            .and_then(|form| form.browser_picker_step(self.document.editable()?, locale));
         let commit = if preview.is_some() {
             locale.label(Msg::Source("Configure", "Cấu hình"))
         } else if edit.is_some() {
@@ -5127,6 +5394,7 @@ impl Studio {
         let viewport = window_frame::dialog_size(window);
         let edit_all_width = match &picker.phase {
             Phase::Bindings(form) => form.edit_all_sheet_width(),
+            Phase::Call(_) => Some(px(picker_list::FORM)),
             _ => None,
         };
         let wide_sheet =
@@ -5147,6 +5415,9 @@ impl Studio {
             )
         };
         let place = self.picker_place(&picker.target, locale);
+        let caption = browser_step
+            .as_deref()
+            .or_else(|| edit.is_none().then_some(place.as_str()));
         // Steps that this place and these words can take beside the actions.
         let offers =
             (table_choice.is_some() || !predicate_offers.is_empty() || grouping_offer.is_some())
@@ -5166,6 +5437,9 @@ impl Studio {
             .debug_selector(|| "insert-picker".into())
             .role(Role::Dialog)
             .aria_label(title.clone())
+            .when_some(browser_binding.and(caption), |dialog, context| {
+                dialog.aria_description(context.to_owned())
+            })
             .when(
                 searching && picker.search_results(cx).iter().any(|row| row.can_insert()),
                 |dialog| {
@@ -5217,16 +5491,22 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .child(
                         div()
+                            .when(browser_binding.is_some(), |title| {
+                                title.debug_selector(|| "browser-picker-title".into())
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.))
                             .child(title),
                     )
-                    .when(edit.is_none(), |header| {
+                    .when_some(caption, |header, context| {
                         header.child(
                             div()
+                                .when(browser_binding.is_some(), |caption| {
+                                    caption.debug_selector(|| "browser-picker-context".into())
+                                })
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(place),
+                                .child(context.to_owned()),
                         )
                     })
             })
@@ -5279,13 +5559,22 @@ impl Studio {
                     form.child(self.binding_fields(bindings, field_cap, locale, theme, cx))
                 }
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
+                Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
                 _ => form,
             })
-            .when(matches!(picker.phase, Phase::Configure(..)), |form| {
-                form.child(
+            .map(|body| {
+                let Phase::Configure(_, form) = &picker.phase else {
+                    return body;
+                };
+                body.child(
                     div()
+                        .id("log-add-fields")
+                        .debug_selector(|| "log-add-fields".into())
                         .flex()
                         .flex_col()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&form.scroll)
                         .gap_2()
                         .p_3()
                         .child(
@@ -5294,6 +5583,7 @@ impl Studio {
                                 .items_center()
                                 .gap_2()
                                 .py_1()
+                                .debug_selector(|| "log-add-heading".into())
                                 .child(Icon::Log.glyph(theme.accent))
                                 .child(
                                     div()
@@ -5303,6 +5593,7 @@ impl Studio {
                         )
                         .child(
                             div()
+                                .debug_selector(|| "log-add-message-label".into())
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(format!(
@@ -5311,7 +5602,7 @@ impl Studio {
                                     locale.label(Msg::Required)
                                 )),
                         )
-                        .child(picker.field(theme)),
+                        .child(self.log_insert_controls(form, theme, cx)),
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.
@@ -5331,6 +5622,7 @@ impl Studio {
             })
             // Escape and a press outside close the search.
             .when(!searching, |form| {
+                let browser_strategy_open = self.browser_strategy_menu().is_some();
                 form.child(
                     ui::dialog::footer()
                         .px_3()
@@ -5347,11 +5639,31 @@ impl Studio {
                         .child(
                             crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                                 .debug_selector(|| "cancel-insert".into())
-                                .key_context("PickerCancel")
+                                .key_context(if browser_strategy_open {
+                                    "ActivateChoice"
+                                } else {
+                                    "PickerCancel"
+                                })
                                 .track_focus(&picker.cancel)
                                 .px_3()
                                 .aria_label(cancel)
                                 .child(cancel)
+                                .when(browser_strategy_open, |button| {
+                                    // Escape can dismiss the menu while the Cancel button has focus.
+                                    let painted = picker.cancel.clone();
+                                    button.on_action(cx.listener(
+                                        move |this, _: &ActivateChoice, window, cx| {
+                                            if this.picker.as_ref().is_some_and(|current| {
+                                                current.cancel == painted
+                                                    && painted.is_rendered(window)
+                                                    && !current.is_composing(cx)
+                                            }) && !this.dismiss_picker_action_preview(window, cx)
+                                            {
+                                                this.cancel_picker(window, cx);
+                                            }
+                                        },
+                                    ))
+                                })
                                 .on_click(cx.listener({
                                     let painted = picker.cancel.clone();
                                     move |this, _, window, cx| {
@@ -5391,11 +5703,18 @@ impl Studio {
                                     .track_focus(&picker.submit)
                                     .aria_label(commit.clone())
                                     .child(commit)
-                                    .on_click(
-                                        |_, window, cx| {
-                                            window.dispatch_action(Box::new(Submit), cx)
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            if matches!(
+                                                this.picker.as_ref().map(|picker| &picker.phase),
+                                                Some(Phase::Configure(..))
+                                            ) {
+                                                this.submit(window, cx);
+                                            } else {
+                                                window.dispatch_action(Box::new(Submit), cx);
+                                            }
                                         },
-                                    ),
+                                    )),
                                 )
                             },
                         ),
@@ -5430,7 +5749,17 @@ impl Studio {
                         .justify_center()
                         .child(
                             div()
-                                .debug_selector(|| "r4-edit-all-sheet".into())
+                                .debug_selector({
+                                    let call = matches!(picker.phase, Phase::Call(_));
+                                    move || {
+                                        if call {
+                                            "call-input-sheet"
+                                        } else {
+                                            "r4-edit-all-sheet"
+                                        }
+                                        .into()
+                                    }
+                                })
                                 .child(form),
                         )
                         .into_any_element()
@@ -5471,6 +5800,7 @@ impl Studio {
     /// Another screen lies in front of the workbench.
     fn is_covered(&self) -> bool {
         self.home.is_some()
+            || self.subflow_canvas.is_some()
             || self.smart_layout_preview.is_some()
             || self.binding_lens.is_some()
             || self.variables.is_some()
@@ -5504,6 +5834,13 @@ impl Studio {
             // The run has its own frame, without the notices.
             self.recheck_height.set(0.);
             return self.in_memory_view(panel, window, cx);
+        }
+        if let Some(visit) = &self.subflow_canvas {
+            if visit.editing() || visit.current(self) {
+                return self.subflow_screen(visit, window, cx);
+            }
+            self.subflow_canvas = None;
+            self.focus_selection(window, cx);
         }
         if let Some(preview) = &self.smart_layout_preview {
             return self
@@ -5739,12 +6076,18 @@ impl Studio {
             .on_action(
                 cx.listener(|this, _: &ChooseResult, window, cx| this.choose_result(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
+            .on_action(cx.listener(|this, _: &Submit, window, cx| {
+                if !this.log_picker_key(true, window, cx) {
+                    this.submit(window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &EditMessage, window, cx| this.edit_message(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ApplyMessage, window, cx| {
-                this.finish_message(true, window, cx)
+                if !this.log_picker_key(true, window, cx) {
+                    this.finish_message(true, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &SearchCommands, window, cx| {
                 this.open_palette(None, window, cx)
@@ -5756,6 +6099,9 @@ impl Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.log_picker_key(false, window, cx) {
+                    return;
+                }
                 if this.step_box_cancel(cx) {
                     return;
                 }
@@ -5790,6 +6136,15 @@ impl Studio {
                 if this.picker.is_none() && this.stop_placing(window, cx) {
                     return;
                 }
+                if this
+                    .workbench
+                    .drag
+                    .is_some_and(|drag| drag.side == Side::Right)
+                {
+                    this.cancel_resize();
+                    cx.notify();
+                    return;
+                }
                 if this.picker.is_none() && this.dismiss_results(window, cx) {
                     return;
                 }
@@ -5801,7 +6156,7 @@ impl Studio {
                     return;
                 }
                 if let Some(picker) = &this.picker {
-                    if !picker.is_composing(cx) {
+                    if !picker.is_composing(cx) && !this.dismiss_browser_strategy(window, cx) {
                         this.cancel_picker(window, cx);
                     }
                     return;
@@ -5892,7 +6247,7 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.workbench_body(shell.clone(), window, theme, cx))
+                            .child(self.workbench_body(shell.clone(), 0., window, theme, cx))
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
@@ -5993,6 +6348,9 @@ fn node_icon(node: &Node) -> Icon {
         Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::ForEach { .. } => library::library_icon(&crate::catalog::LOOP),
         Node::Try { .. } => library::icons::glyph("control.try").unwrap_or(Icon::Branch),
+        Node::Control { kind, .. } => {
+            library::icons::glyph(kind.catalog_id()).unwrap_or(Icon::Branch)
+        }
         Node::Call { .. } => Icon::Actions,
         Node::Action {
             action: Action::Log { .. },
@@ -6011,10 +6369,45 @@ fn node_icon(node: &Node) -> Icon {
 /// The family that colours a step's tile and the line leaving it.
 fn node_family(node: &Node) -> crate::style::Family {
     match node {
-        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } => {
-            crate::style::Family::Logic
-        }
+        Node::Control { .. }
+        | Node::If { .. }
+        | Node::IfV2 { .. }
+        | Node::ForEach { .. }
+        | Node::Try { .. } => crate::style::Family::Logic,
         Node::Call { .. } => crate::style::Family::Neutral,
         Node::Action { action, .. } => library::icons::family(action.id()),
+    }
+}
+
+#[cfg(test)]
+mod literal_condition_tests {
+    use super::*;
+
+    #[test]
+    fn literal_conditions_are_collected_once_across_nested_arms() {
+        let id = |key: &str| Id::new(key).unwrap();
+        let nested = Node::If {
+            id: id("nested"),
+            condition: false,
+            then_body: vec![],
+            else_body: vec![],
+        };
+        let dynamic = Node::IfV2 {
+            id: id("dynamic"),
+            condition: lensweft_editor::IfV2Condition::Variable(id("flag")),
+            then_body: vec![nested],
+            else_body: vec![],
+        };
+        let root = Node::If {
+            id: id("root"),
+            condition: true,
+            then_body: vec![dynamic],
+            else_body: vec![],
+        };
+        let mut conditions = HashMap::new();
+        Studio::literal_conditions(&[root], &mut conditions);
+        assert_eq!(conditions.get(&id("root")), Some(&true));
+        assert_eq!(conditions.get(&id("nested")), Some(&false));
+        assert!(!conditions.contains_key(&id("dynamic")));
     }
 }

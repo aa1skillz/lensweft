@@ -291,10 +291,7 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
                 Node::Call {
                     inputs, outputs, ..
                 } => {
-                    let read = inputs.values().filter_map(|input| match input {
-                        Input::Variable(id) => Some(id),
-                        _ => None,
-                    });
+                    let read = inputs.values().flat_map(Input::call_sources);
                     for id in outputs.values().chain(read) {
                         produced.remove(id);
                     }
@@ -328,6 +325,7 @@ pub(super) fn rename_copy(
         }
     };
     match node {
+        Node::Control { id, .. } => *id = fresh(id)?,
         Node::Action { id, action } => {
             *id = fresh(id)?;
             // A saved table step names its table once more inside each column
@@ -338,6 +336,7 @@ pub(super) fn rename_copy(
                 let typed = |action: &CatalogAction| {
                     workflow::typed_table::saved_typed_table(action).is_some()
                         || workflow::typed_join::saved_typed_join(action).is_some()
+                        || workflow::typed_join::saved_compare(action).is_some()
                 };
                 let was_typed = typed(action);
                 // Before the tables: their longer names can end the reading.
@@ -376,8 +375,12 @@ pub(super) fn rename_copy(
         } => {
             *id = fresh(id)?;
             for input in inputs.values_mut() {
-                if let Input::Variable(source) = input {
-                    remap(source);
+                match input {
+                    Input::Variable(source) => remap(source),
+                    Input::TextParts(parts) => {
+                        parts.iter_mut().for_each(|part| part.rebind(locals))
+                    }
+                    _ => {}
                 }
             }
             if rebind_private {

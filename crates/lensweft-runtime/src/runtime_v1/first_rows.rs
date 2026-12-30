@@ -2,7 +2,8 @@
 //! no large table stays in memory for them. Only tables come here: the runtime
 //! has no secret values, and a type for them must never be added to this.
 use crate::csv::DataTable;
-use lensweft_editor::Id;
+use lensweft_editor::workflow::typed_table::CellCompare;
+use lensweft_editor::{Id, Variable, WorkflowDocument};
 
 /// A screen of rows to look through, while the run has used little of its room.
 pub(super) const ROWS: usize = 50;
@@ -82,11 +83,67 @@ impl StepRows {
 /// In execution order. A table that no longer fits is left out, and later
 /// smaller ones can still follow: look for the step and its output.
 #[derive(Default)]
-pub struct FirstRows(Vec<StepRows>);
+pub struct FirstRows {
+    rows: Vec<StepRows>,
+    duplicate: Option<(Id, bool, Vec<String>)>,
+    compare_column_problem: Option<(Variable, bool, CompareColumnProblem)>,
+}
+
+/// Why Compare tables could not use a column. For display only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompareColumnProblem {
+    Missing,
+    Ambiguous,
+    Format(CellCompare),
+}
 
 impl FirstRows {
+    /// The table of an unusable Compare column, whether its name is shared
+    /// by another data item, and why the comparison could not use it.
+    pub fn compare_column_problem(&self) -> Option<(&Variable, bool, CompareColumnProblem)> {
+        self.compare_column_problem
+            .as_ref()
+            .map(|(table, shared, problem)| (table, *shared, *problem))
+    }
+
+    pub(super) fn set_compare_column_problem(
+        &mut self,
+        document: &WorkflowDocument,
+        table: &Id,
+        problem: CompareColumnProblem,
+    ) {
+        let mut variables = std::iter::once(document.variables()).chain(
+            document
+                .subflows()
+                .iter()
+                .map(|subflow| subflow.document.variables()),
+        );
+        self.compare_column_problem = variables.find_map(|vars| {
+            let table = vars.iter().find(|var| &var.id == table)?;
+            let shared = vars
+                .iter()
+                .any(|var| var.id != table.id && var.name == table.name);
+            Some((table.clone(), shared, problem))
+        });
+    }
+
+    /// A duplicate key for display only, with each cell shortened to 100
+    /// characters. True for the second table. Never included in events or logs.
+    pub fn duplicate_key(&self, node: &Id) -> Option<(bool, &[String])> {
+        let (step, right, cells) = self.duplicate.as_ref()?;
+        (node == step).then_some((*right, cells))
+    }
+
+    pub(super) fn clear_duplicate(&mut self) {
+        self.duplicate = None;
+    }
+
+    pub(super) fn set_duplicate(&mut self, node: &Id, right: bool, key: Vec<String>) {
+        self.duplicate = Some((node.clone(), right, key));
+    }
+
     pub fn get(&self, node: &Id, output: &Id) -> Option<&StepRows> {
-        let mut steps = self.0.iter();
+        let mut steps = self.rows.iter();
         steps.find(|step| step.node == *node && step.output == *output)
     }
 
@@ -98,22 +155,23 @@ impl FirstRows {
         ] {
             let step = StepRows::new(node, output, table, most);
             if used + step.bytes <= room {
-                self.0.push(step);
+                self.rows.push(step);
                 return;
             }
         }
     }
 
     fn bytes(&self) -> usize {
-        self.0.iter().map(|step| step.bytes).sum()
+        self.rows.iter().map(|step| step.bytes).sum()
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.rows.len()
     }
 
     pub(super) fn truncate(&mut self, len: usize) {
-        self.0.truncate(len);
+        self.clear_duplicate();
+        self.rows.truncate(len);
     }
 }
 
@@ -173,8 +231,8 @@ mod tests {
         assert!(kept.bytes() <= MAX_FIRST_ROWS_BYTES);
         assert!(kept.get(&id("n511"), &id("t")).is_none());
         // The first ones have a screen of rows, the later ones a few.
-        assert_eq!(kept.0[0].rows.len(), ROWS);
-        assert_eq!(kept.0[held - 1].rows.len(), FEW_ROWS);
+        assert_eq!(kept.rows[0].rows.len(), ROWS);
+        assert_eq!(kept.rows[held - 1].rows.len(), FEW_ROWS);
         // A new round frees its place.
         kept.truncate(held - 1);
         kept.add(&id("again"), &id("t"), &wide);

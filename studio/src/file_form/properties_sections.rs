@@ -225,7 +225,7 @@ mod tests {
                     "r4-property-field-required-3",
                     "r4-property-field-type-3",
                     "file-edit-3",
-                    Msg::Source("Output destination", "Biến đích"),
+                    Msg::Source("Output destination", "Mục dữ liệu đích"),
                 ),
             ] {
                 let field = test.debug_bounds(row).unwrap();

@@ -57,7 +57,7 @@ const SELECT_SESSION: Msg = Msg::Source(
 );
 const NO_TABLE: Msg = Msg::Source(
     "No writable DataTable destination",
-    "Không có biến DataTable đích có thể ghi",
+    "Không có mục dữ liệu DataTable đích có thể ghi",
 );
 const NAME_REQUIRED: Msg = Msg::Source(
     "Enter a unique local Excel session name without control characters.",

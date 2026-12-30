@@ -103,6 +103,7 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
         };
         tick(test, 3);
         assert!(test.debug_bounds("run-progress").is_none(), "it would blink");
+        assert!(test.debug_bounds("toolbar-run-time").is_none());
         // Two steps ended and the third began.
         limit.set(1);
         for _ in 0..20 {
@@ -149,6 +150,12 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
             active.progress.time()
         });
         assert_eq!(time, "1:01");
+        if bounds.0 >= 1024. {
+            let clock = test.debug_bounds("toolbar-run-time").unwrap();
+            let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
+            assert!(clock.right() <= stop.left());
+            assert_eq!(studio.read_with(test, |s, _| s.toolbar_run_time()), Some(time));
+        }
         // Escape is no way to lose a run. Nor is a key of the workbench.
         test.simulate_keystrokes("escape delete");
         test.run_until_parked();
@@ -156,6 +163,7 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
         limit.set(16);
         hold.set(false);
         wait_for(test, "run-results-status");
+        assert!(test.debug_bounds("toolbar-run-time").is_none());
         assert!(test.debug_bounds("run-progress").is_none());
         test.simulate_keystrokes("escape");
         test.run_until_parked();
@@ -630,5 +638,49 @@ fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
             assert_eq!(report.generation, fresh.run.get());
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
         });
+    }
+}
+
+#[gpui::test]
+fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for count in [3, 30] {
+        let draft = trims(count, Input::Text("sample".into()));
+        let (studio, test) = open_setup(app, draft, Locale::En, (1440., 900.));
+        let hold = studio.read_with(test, |s, _| {
+            s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
+        });
+        hold.set(true);
+        click_on(test, "runtime-v1-submit");
+        test.executor().advance_clock(Duration::from_millis(600));
+        loop_draw(test);
+        let list = test.debug_bounds("run-progress-steps").unwrap();
+        let panel = test.debug_bounds("run-progress").unwrap();
+        assert!(test.debug_bounds("toolbar-run-time").is_some());
+        assert!(test.debug_bounds("run-progress-time").is_none());
+        assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
+        if count == 3 {
+            assert!(panel.size.height <= px(210.), "{panel:?}");
+            assert!(list.contains(&test.debug_bounds("run-progress-step-trim_2").unwrap().center()));
+        } else {
+            assert!(list.size.height < px(30. * metrics::ROW_COMPACT));
+            test.update(|w, c| {
+                let focus = studio.read(c).progress_list_focus();
+                w.focus(&focus, c);
+            });
+            for (key, row) in [("home", "run-progress-step-trim_0"), ("end", "run-progress-step-trim_29")] {
+                test.simulate_keystrokes(key);
+                loop_draw(test);
+                loop_draw(test);
+                let target = test.debug_bounds(row).unwrap();
+                assert!(list.contains(&target.center()), "{row} {target:?} {list:?}");
+            }
+        }
+        hold.set(false);
+        wait_for(test, "run-results-status");
     }
 }

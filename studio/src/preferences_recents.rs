@@ -86,6 +86,19 @@ pub(in crate::studio) struct RecentStore {
     unsaved_removals: Recents,
 }
 
+fn history_lock(
+    dir: &Path,
+    mut elapsed: impl FnMut() -> Duration,
+    mut pause: impl FnMut(),
+) -> Result<File, Access> {
+    loop {
+        match writer_lock(dir, LOCK) {
+            Err(Access::Conflict) if elapsed() < LOCK_WAIT => pause(),
+            result => return result,
+        }
+    }
+}
+
 impl RecentStore {
     pub(in crate::studio) fn load(dir: PathBuf) -> Self {
         let (entries, access) = match Self::snapshot(&dir) {
@@ -126,9 +139,24 @@ impl RecentStore {
     }
 
     pub(in crate::studio) fn edit(&mut self, edit: &RecentEdit<'_>) -> Result<(), Access> {
+        self.edit_with_lock(edit, |dir| {
+            let start = Instant::now();
+            history_lock(
+                dir,
+                || start.elapsed(),
+                || std::thread::sleep(Duration::from_millis(2)),
+            )
+        })
+    }
+
+    fn edit_with_lock(
+        &mut self,
+        edit: &RecentEdit<'_>,
+        acquire: impl FnOnce(&Path) -> Result<File, Access>,
+    ) -> Result<(), Access> {
         let result = match edit {
             RecentEdit::Visit(path, ..) if !storable(path) => Err(Access::Failed),
-            _ => self.publish_edit(edit),
+            _ => self.publish_edit(edit, acquire),
         };
         match result {
             Ok(mut latest) => {
@@ -168,20 +196,16 @@ impl RecentStore {
         }
     }
 
-    fn publish_edit(&self, edit: &RecentEdit<'_>) -> Result<Recents, Access> {
+    fn publish_edit(
+        &self,
+        edit: &RecentEdit<'_>,
+        acquire: impl FnOnce(&Path) -> Result<File, Access>,
+    ) -> Result<Recents, Access> {
         use Access::{Conflict, Failed};
         if self.access != Access::Writable {
             return Err(self.access);
         }
-        let deadline = Instant::now() + LOCK_WAIT;
-        let _lock = loop {
-            match writer_lock(&self.dir, LOCK) {
-                Err(Conflict) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(2))
-                }
-                result => break result?,
-            }
-        };
+        let _lock = acquire(&self.dir)?;
         let (mut entries, baseline, access) = Self::snapshot(&self.dir)?;
         if access != Access::Writable {
             return Err(access);
@@ -269,14 +293,38 @@ mod tests {
         let south = dir.path().join("south/same.lwflow");
         let mut a = open();
         let mut b = open();
-        let barrier = std::sync::Barrier::new(2);
+        // Hold the first lock until the other writer actually contends.
+        // Keep disk flush latency out of the simulated retry clock.
+        const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+        let (locked, ready) = std::sync::mpsc::channel();
+        let (busy, contended) = std::sync::mpsc::channel();
+        let (published, done) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                barrier.wait();
-                a.edit(&RecentEdit::Visit(&north, 30, None)).unwrap();
+            let first = &mut a;
+            let visit = RecentEdit::Visit(&north, 30, None);
+            scope.spawn(move || {
+                first
+                    .edit_with_lock(&visit, |dir| {
+                        let lock = writer_lock(dir, LOCK)?;
+                        locked.send(()).unwrap();
+                        contended.recv_timeout(SYNC_TIMEOUT).unwrap();
+                        Ok(lock)
+                    })
+                    .unwrap();
+                published.send(()).unwrap();
             });
-            barrier.wait();
-            b.edit(&RecentEdit::Visit(&south, 20, None)).unwrap();
+            ready.recv_timeout(SYNC_TIMEOUT).unwrap();
+            b.edit_with_lock(&RecentEdit::Visit(&south, 20, None), |dir| {
+                history_lock(
+                    dir,
+                    || Duration::ZERO,
+                    || {
+                        busy.send(()).unwrap();
+                        done.recv_timeout(SYNC_TIMEOUT).unwrap();
+                    },
+                )
+            })
+            .unwrap();
         });
         let both = vec![(north.clone(), 30), (south.clone(), 20)];
         assert_eq!(open().entries, both);
@@ -322,6 +370,18 @@ mod tests {
         let mut layout = Store::load(dir.path().into()).unwrap();
         layout.save(&State::default()).unwrap();
         assert_eq!(open().entries, expected);
+    }
+
+    #[test]
+    fn history_lock_retries_before_the_deadline_and_stops_at_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let _held = writer_lock(dir.path(), LOCK).unwrap();
+        let mut times = [Duration::from_millis(499), Duration::from_millis(500)].into_iter();
+        let mut pauses = 0;
+        let result = history_lock(dir.path(), || times.next().unwrap(), || pauses += 1);
+        assert_eq!(result.unwrap_err(), Access::Conflict);
+        assert_eq!(pauses, 1);
+        assert_eq!(times.next(), None);
     }
 
     #[test]

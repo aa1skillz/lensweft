@@ -43,6 +43,7 @@ impl RunSupport {
         }
         Self::when(match node {
             Node::Action { action, .. } => runs_action(action.id(), action.version()),
+            Node::Control { kind, .. } => runtime_v1::is_supported_control(kind.catalog_id()),
             Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
             Node::ForEach { .. } => runtime_v1::is_supported_control(crate::catalog::LOOP_ID),
             // Its steps are judged one by one, where the run is checked.

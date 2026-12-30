@@ -60,6 +60,11 @@ pub(in crate::studio) fn listed(
         return entries;
     }
     let named = |entry: &Entry| {
+        // The loop itself takes its common name before "Thoát vòng lặp"
+        // (Break), which contains the same words at the end.
+        if entry.id == crate::catalog::LOOP_ID && words == "vong lap" {
+            return 0;
+        }
         // An English word finds its action in a Vietnamese window too.
         let titles = [locale, Locale::En].map(|of| fold_search(of.label(entry.title)));
         let places = titles.iter().filter_map(|title| title.find(&words));

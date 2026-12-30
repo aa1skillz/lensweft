@@ -61,9 +61,9 @@ fn saved(draft: &Draft) -> Option<(&Input, &Id)> {
     let variables = draft.document().variables();
     let binding = step.bindings().inputs.get(path.key)?;
     match binding {
-        Input::FilePath(_) => {}
+        Input::FilePath(_) => (),
         Input::Variable(id) => {
-            declared(variables, id, path)?;
+            path_source(draft, id)?;
         }
         _ => return None,
     }
@@ -82,9 +82,8 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
     match binding {
         Input::FilePath(_) => Some(locale.label(PRIVATE_PATH_CONFIGURED).to_owned()),
         Input::Variable(id) => {
-            let (field, _) = fields()?;
             let variables = draft.document().variables();
-            let source = declared(variables, id, field)?;
+            let source = path_source(draft, id)?;
             let scope = locale.label(match source.scope {
                 Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
                 Scope::Local => Msg::Source("Local", "Cục bộ"),
@@ -97,44 +96,54 @@ fn path_source_summary(draft: &Draft, binding: &Input, locale: Locale) -> Option
     }
 }
 
-fn next_choice<'a>(variables: &'a [Variable], selected: Option<&Id>) -> Option<&'a Variable> {
-    step_path(variables, selected, ChoiceStep::Next)
+fn path_source<'a>(draft: &'a Draft, id: &Id) -> Option<&'a Variable> {
+    path_choices(draft)
+        .into_iter()
+        .find(|variable| &variable.id == id)
+}
+
+fn path_choices(draft: &Draft) -> Vec<&Variable> {
+    let Some((path, _)) = fields() else {
+        return Vec::new();
+    };
+    let earlier: std::collections::HashSet<_> = file_form::saved_file_info_prior_paths(draft)
+        .into_iter()
+        .collect();
+    draft
+        .document()
+        .variables()
+        .iter()
+        .filter(|variable| {
+            variable.validate_reference(path).is_ok() || earlier.contains(&variable.id)
+        })
+        .collect()
+}
+
+fn next_choice<'a>(choices: &[&'a Variable], selected: Option<&Id>) -> Option<&'a Variable> {
+    step_path(choices, selected, ChoiceStep::Next)
 }
 
 fn step_path<'a>(
-    variables: &'a [Variable],
+    choices: &[&'a Variable],
     selected: Option<&Id>,
     step: ChoiceStep,
 ) -> Option<&'a Variable> {
-    let (path, _) = fields()?;
-    let position = if let Some(selected) = selected {
-        // A retired or ambiguous selection must never become a different ID.
-        declared(variables, selected, path)?;
-        Some(
-            variables
+    let position = match selected {
+        // A retired selection must never become a different ID.
+        Some(selected) => Some(
+            choices
                 .iter()
                 .position(|variable| &variable.id == selected)?,
-        )
-    } else {
-        None
-    };
-    let eligible = |variable: &&Variable| {
-        variable.validate_reference(path).is_ok()
-            && declared(variables, &variable.id, path).is_some()
+        ),
+        None => None,
     };
     match (step, position) {
-        (ChoiceStep::Next, Some(i)) => variables[i + 1..]
-            .iter()
-            .chain(&variables[..i])
-            .find(eligible),
-        (ChoiceStep::Previous, Some(i)) => variables[..i]
-            .iter()
-            .rev()
-            .chain(variables[i + 1..].iter().rev())
-            .find(eligible),
-        (ChoiceStep::Next | ChoiceStep::First, _) => variables.iter().find(eligible),
-        (ChoiceStep::Previous | ChoiceStep::Last, _) => variables.iter().rev().find(eligible),
+        (ChoiceStep::Next, Some(i)) => choices.get(i + 1).or_else(|| choices[..i].first()),
+        (ChoiceStep::Previous, Some(i)) => choices[..i].last().or_else(|| choices[i + 1..].last()),
+        (ChoiceStep::Next | ChoiceStep::First, _) => choices.first(),
+        (ChoiceStep::Previous | ChoiceStep::Last, _) => choices.last(),
     }
+    .copied()
 }
 
 // Shared physical directional keys; the caller still owns the exact field.
@@ -266,11 +275,10 @@ impl Edit {
         }
     }
 
-    fn staged(&self, value: &str, variables: &[Variable]) -> Option<Input> {
+    fn staged(&self, value: &str, draft: &Draft) -> Option<Input> {
         if self.variable {
-            let (path, _) = fields()?;
             let selected = self.selected.as_ref()?;
-            declared(variables, selected, path)?;
+            path_source(draft, selected)?;
             Some(Input::Variable(selected.clone()))
         } else {
             // Never use trim's result as the value. A legacy blank can be kept
@@ -383,11 +391,7 @@ impl Studio {
             state.variable_focus.clone()
         } else if variable {
             if next_choice(
-                self.document
-                    .editable()
-                    .expect("checked")
-                    .document()
-                    .variables(),
+                &path_choices(self.document.editable().expect("checked")),
                 state.selected.as_ref(),
             )
             .is_some()
@@ -401,6 +405,7 @@ impl Studio {
         };
         window.focus(&focus, cx);
         self.property = Some(MessageEdit {
+            log: None,
             json: None,
             file_info: Some(state),
             standalone_repair: None,
@@ -436,7 +441,7 @@ impl Studio {
         if !pin.matches(&self.document_session, draft) {
             return;
         }
-        let variables = draft.document().variables();
+        let choices = path_choices(draft);
         let edit = self.property.as_mut().expect("checked");
         let state = edit.file_info.as_mut().expect("checked");
         if edit.input.read(cx).is_composing() || state.record.is_some() {
@@ -446,23 +451,23 @@ impl Studio {
             if !state.variable {
                 return;
             }
-            let Some(next) = step_path(variables, state.selected.as_ref(), step)
+            let Some(next) = step_path(&choices, state.selected.as_ref(), step)
                 .filter(|next| Some(&next.id) != state.selected.as_ref())
             else {
                 return;
             };
             state.selected = Some(next.id.clone());
-            if next_choice(variables, state.selected.as_ref()).is_none() {
+            if next_choice(&choices, state.selected.as_ref()).is_none() {
                 window.focus(&state.mode_focus, cx);
             }
         } else {
-            if !state.variable && next_choice(variables, None).is_none() {
+            if !state.variable && next_choice(&choices, None).is_none() {
                 return;
             }
             state.variable = !state.variable;
             if state.variable
                 && let Some(id) = &state.selected
-                && fields().is_some_and(|(path, _)| declared(variables, id, path).is_none())
+                && !choices.iter().any(|variable| &variable.id == id)
             {
                 state.selected = None;
             }
@@ -571,9 +576,7 @@ impl Studio {
             }
         } else if apply {
             let draft = self.document.editable_mut().expect("checked");
-            let Some(value) =
-                state.staged(edit.input.read(cx).value(), draft.document().variables())
-            else {
+            let Some(value) = state.staged(edit.input.read(cx).value(), draft) else {
                 edit.error = Some(self.locale.label(Msg::BindingUnavailable));
                 let input = edit.input.focus_handle(cx);
                 window.focus(state.path_retry_focus(&input, &edit.cancel, window), cx);
@@ -740,7 +743,7 @@ impl Studio {
             if state.record.is_some() {
                 return Some(self.file_info_record_editor(edit, state, draft, theme, cx));
             }
-            let vars = draft.document().variables();
+            let choices = path_choices(draft);
             let mode = self.locale.label(if state.variable {
                 Msg::FormVariable
             } else {
@@ -748,7 +751,7 @@ impl Studio {
             });
             let mode_pin = state.pin.clone();
             let mut body = div().flex().flex_col().gap_2().key_context("MessageEditor");
-            if state.variable || next_choice(vars, None).is_some() {
+            if state.variable || next_choice(&choices, None).is_some() {
                 body = body.child(
                     // Like the existing reference choice, a mode click owns
                     // one native key release; held input must not toggle it.
@@ -766,15 +769,15 @@ impl Studio {
             if !state.variable {
                 body = body.child(edit.input.clone());
             } else {
-                let selected = state.selected.as_ref().and_then(|id| {
-                    let (path, _) = fields()?;
-                    declared(vars, id, path)
-                });
+                let selected = state
+                    .selected
+                    .as_ref()
+                    .and_then(|id| choices.iter().find(|variable| &variable.id == id).copied());
                 let caption = selected.map_or_else(
                     || mode.to_owned(),
                     |v| format!("{} · {}", v.name, v.id.as_str()),
                 );
-                if next_choice(vars, state.selected.as_ref()).is_some() {
+                if next_choice(&choices, state.selected.as_ref()).is_some() {
                     let choose_pin = state.pin.clone();
                     let key_pin = state.pin.clone();
                     // Let the native button consume one press/release. The
@@ -833,6 +836,38 @@ impl Studio {
             self.locale.label(RECORD_DESTINATION),
             record_destination_caption(current, self.locale)?
         );
+        let scope = self.locale.label(match current.scope {
+            Scope::Local => Msg::Source("Local", "Cục bộ"),
+            Scope::Output => Msg::Source("Output", "Đầu ra"),
+            Scope::Input => return None,
+        });
+        let destination = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("file-info-destination-name")
+                    .debug_selector(|| "file-info-destination-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(file_form::variable_label(
+                        current,
+                        &file_form::name_counts(variables),
+                    )),
+            )
+            .child(
+                div()
+                    .id("file-info-destination-scope")
+                    .debug_selector(|| "file-info-destination-scope".into())
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(scope),
+            );
         let source_label = self.locale.label(PATH_SOURCE);
         let source_summary = path_source_summary(draft, &pin.original, self.locale)?;
         let record_open = pin.clone();
@@ -845,8 +880,9 @@ impl Studio {
                 .debug_selector(|| "edit-file-info-destination".into())
                 .track_focus(&self.file_focus[1])
                 .px_2()
-                .aria_label(caption.clone())
-                .child(div().min_w_0().truncate().child(caption))
+                .aria_label(caption)
+                .child(destination)
+                .child(Icon::Expanded.glyph(theme.muted).flex_none())
                 .on_click(cx.listener(move |this, _, w, c| {
                     this.begin_file_info(record_open.clone(), true, w, c)
                 }))
@@ -856,8 +892,10 @@ impl Studio {
                 .id("file-info-destination-incumbent")
                 .debug_selector(|| "file-info-destination-incumbent".into())
                 .role(Role::Label)
-                .aria_label(caption.clone())
-                .child(caption)
+                .aria_label(caption)
+                .flex()
+                .px_2()
+                .child(destination)
                 .into_any_element()
         };
         Some(
@@ -940,6 +978,50 @@ mod tests {
             }
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn saved_file_info_path_source_refuses_missing_and_later_ids() {
+        let mut wire = workflow(json!({"kind":"variable","id":"report_path"}), false);
+        let variables = wire["variables"].as_array_mut().unwrap();
+        variables.extend([
+            json!({"id":"report_path","name":"Report path","type":"Text","scope":"local"}),
+            json!({"id":"published_path","name":"Published path","type":"Text","scope":"output"}),
+            json!({"id":"later_path","name":"Later path","type":"Text","scope":"local"}),
+        ]);
+        let trim = |id: &str, output: &str| {
+            json!({"id":id,"kind":"action","action":"text.trim","version":1,
+                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" report.csv "}}},
+                "outputs":{"text":output}})
+        };
+        let body = wire["body"].as_array_mut().unwrap();
+        body.insert(0, trim("prepare", "report_path"));
+        body.insert(1, trim("publish", "published_path"));
+        body.push(trim("later", "later_path"));
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("expected editable File Info workflow");
+        };
+        let mut draft = Draft::new(workflow);
+        draft.selected = Some(Id::new("inspect").unwrap());
+        for (name, scope) in [
+            ("path_in", Scope::Input),
+            ("report_path", Scope::Local),
+            ("published_path", Scope::Output),
+        ] {
+            assert_eq!(
+                path_source(&draft, &Id::new(name).unwrap()).unwrap().scope,
+                scope
+            );
+        }
+        for name in ["retired_path", "later_path", "wrong_scope"] {
+            assert!(
+                path_source(&draft, &Id::new(name).unwrap()).is_none(),
+                "{name}"
+            );
+        }
+        assert!(Pin::current(&Rc::new(()), &draft).is_some());
     }
 
     fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
@@ -2186,6 +2268,14 @@ mod tests {
             json!({"id":"local_record","name":"Record","type":"Record","scope":"local"}),
             json!({"id":"input_record","name":"Record","type":"Record","scope":"input"}),
         ]);
+        let assert_destination_layout = |cx: &mut gpui::VisualTestContext| {
+            let control = cx.debug_bounds("edit-file-info-destination").unwrap();
+            let name = cx.debug_bounds("file-info-destination-name").unwrap();
+            let scope = cx.debug_bounds("file-info-destination-scope").unwrap();
+            assert!(name.size.width > px(0.) && scope.size.width > px(0.));
+            assert!(control.left() <= name.left() && name.right() < scope.left());
+            assert!(scope.right() <= control.right());
+        };
         let aria_label = |cx: &mut gpui::VisualTestContext, selector, expected: &str| {
             cx.update(|w, app| {
                 w.refresh();
@@ -2210,12 +2300,12 @@ mod tests {
             (
                 Locale::En,
                 "File Info destination · Saves to a workflow result · Record · record_out",
-                "File Info destination · Saves to a workflow variable · Record · local_record",
+                "File Info destination · Saves to workflow data · Record · local_record",
             ),
             (
                 Locale::Vi,
                 "Đích thông tin tệp · Lưu vào kết quả của quy trình · Record · record_out",
-                "Đích thông tin tệp · Lưu vào biến của quy trình · Record · local_record",
+                "Đích thông tin tệp · Lưu vào dữ liệu quy trình · Record · local_record",
             ),
         ] {
             studio.update(cx, |s, c| {
@@ -2224,6 +2314,7 @@ mod tests {
             });
             install(&studio, cx, &wire);
             let before = snapshot(&studio, cx);
+            assert_destination_layout(cx);
             aria_label(cx, "edit-file-info-destination", output);
             click(cx, "edit-file-info-destination");
             aria_label(cx, "file-info-destination-choice", output);
@@ -2245,6 +2336,7 @@ mod tests {
             applied["revision"] = json!(10);
             applied["body"][0]["outputs"]["info"] = json!("local_record");
             assert_eq!(snapshot(&studio, cx), (applied.clone(), before.1 + 1));
+            assert_destination_layout(cx);
             aria_label(cx, "edit-file-info-destination", local);
             let bytes =
                 studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());

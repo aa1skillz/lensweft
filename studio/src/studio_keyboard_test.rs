@@ -12,6 +12,112 @@ use gpui::{
 use super::{Studio, bind_keys};
 use crate::model::{Draft, View, node_detail};
 
+#[gpui::test]
+fn right_dock_rail_stays_between_the_canvas_and_content(cx: &mut gpui::TestAppContext) {
+    use super::{Locale, Msg, data_page, lower_panel::Tab};
+
+    cx.update(|app| {
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("alt-1");
+    for (width, height, locale) in [
+        (1440., 900., Locale::En),
+        (728., 568., Locale::Vi),
+        (352., 320., Locale::En),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        if cx.debug_bounds("right-panel-tabs").is_none() {
+            let open = cx
+                .debug_bounds("toggle-properties")
+                .expect("show right panel");
+            cx.simulate_click(open.center(), Default::default());
+            cx.run_until_parked();
+        }
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.focus(&s.dock_properties_tab, c);
+            c.notify();
+        });
+        cx.run_until_parked();
+        let tabs = cx
+            .debug_bounds("right-panel-tabs")
+            .expect("right panel tab group");
+        let column = cx.debug_bounds("right-panel-column").unwrap();
+        let properties = cx.debug_bounds("right-properties-tab").unwrap();
+        let data = cx.debug_bounds("lower-data").expect("Data");
+        let results = cx.debug_bounds("lower-results").expect("Results");
+        assert!(tabs.left() >= px(0.) && tabs.top() >= px(0.));
+        assert!(tabs.right() <= px(width) && tabs.bottom() <= px(height));
+        assert!((f32::from(tabs.center().y - column.center().y)).abs() <= 1.);
+        assert!(properties.bottom() <= data.top() && data.bottom() <= results.top());
+        for tab in [properties, data, results] {
+            assert!(tabs.contains(&tab.center()));
+            assert!((f32::from(tab.center().x - tabs.center().x)).abs() <= 1.);
+            assert!(tab.size.width >= px(24.) && tab.size.height >= px(24.));
+        }
+        assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= tabs.left());
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            assert!(studio.read(c).sheet.tabs[0].is_focused(w));
+            let tree = w.debug_a11y_tree_json().unwrap();
+            for name in [
+                Msg::Properties,
+                data_page::TITLE,
+                Msg::Source("Results", "Kết quả"),
+            ]
+            .map(|message| locale.label(message))
+            {
+                assert!(
+                    tree.contains(name),
+                    "missing {name} in the accessibility tree"
+                );
+            }
+        });
+        let tip = cx.debug_bounds("right-panel-focus-tip").unwrap();
+        assert!(tip.left() >= tabs.right() && tip.right() <= px(width));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Data)));
+        let dock = cx.debug_bounds("right-panel-content").unwrap();
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        let nav = cx.debug_bounds("right-panel-tabs").unwrap();
+        assert_eq!(nav.center().y, tabs.center().y);
+        assert!(canvas.size.width > px(0.) && canvas.right() <= nav.left());
+        assert!(nav.right() <= dock.left());
+        let camera = cx.debug_bounds("designer-camera-strip").unwrap();
+        assert!(
+            camera.left() >= canvas.left() && camera.right() <= canvas.right(),
+            "{width}×{height}: camera {camera:?}, canvas {canvas:?}"
+        );
+        let close = cx
+            .debug_bounds("toggle-properties")
+            .expect("hide right panel");
+        cx.simulate_click(close.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("data-page").is_none());
+        assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        studio.update_in(cx, |s, w, _| assert!(s.properties_trigger.is_focused(w)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        studio.update_in(cx, |s, w, c| w.focus(&s.dock_properties_tab, c));
+        cx.simulate_keystrokes("end space");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), Some(Tab::Results)));
+        assert_eq!(cx.debug_bounds("right-panel-tabs"), Some(nav));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert_eq!(s.lower_tab(), None));
+        studio.update_in(cx, |s, w, _| assert!(s.focus.is_focused(w)));
+    }
+}
+
 #[test]
 fn keyboard_insertion_and_property_edits_share_cross_view_undo() {
     let outcome = Rc::new(Cell::new(None));
@@ -337,7 +443,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert!(!draft(studio, cx).editor().can_undo());
 
     // Generic Wait now also offers the distinct typed System authoring action.
-    // Keep the reference-only refusal journey on the shared element query.
+    // The shared element query finds an offline Browser form and a passive Desktop row.
     press(window, cx, &["a", "w", "a", "i", "t"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
     let search = picker.phase.focus_handle(cx);
@@ -372,10 +478,25 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, false)]
+        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
     );
-    press(window, cx, &["enter"]);
-    assert!(studio.read(cx).picker.as_ref().unwrap().searching());
+    let browser = picker.available(cx).expect("authorable Browser Wait");
+    assert_eq!(browser.id, "browser.wait");
+    assert_eq!(
+        super::library::RunSupport::of(browser),
+        super::library::RunSupport::EditOnly
+    );
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "d", "e", "s", "k", "t", "o", "p", ".", "w", "a", "i", "t", "enter",
+        ],
+    );
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(picker.searching() && search.is_focused(window));
+    assert_eq!(picker.value(cx), "desktop.wait");
+    assert!(picker.available(cx).is_none());
     press(window, cx, &["escape"]);
     assert!(studio.read(cx).picker.is_none());
     assert_eq!(draft(studio, cx).document(), &original);
@@ -1015,7 +1136,19 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     let mut heights = Vec::new();
                     for group in entries.chunk_by(|a, b| a.group == b.group) {
                         heights.push(32.); // heading
-                        heights.extend(group.iter().map(|_| if comfortable { 44. } else { 36. }));
+                        // A second line explains unavailable actions and loop-only controls.
+                        let in_loop = state
+                            .document
+                            .editable()
+                            .unwrap()
+                            .target_after_selection()
+                            .in_loop();
+                        heights.extend(group.iter().map(|entry| {
+                            let detail = !entry.can_insert()
+                                || !super::library::RunSupport::of(entry).runs()
+                                || (entry.needs_loop() && !in_loop);
+                            if comfortable || detail { 44. } else { 36. }
+                        }));
                     }
                     let rows: Vec<_> = (0..heights.len())
                         .map(|i| list.bounds_for_item(i).unwrap())
@@ -1099,7 +1232,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     let path = studio.read(cx).document.path().map(ToOwned::to_owned);
     window.focus(&focus, cx);
     // Generic Wait also offers the typed System action. Keep the passive
-    // Library Enter control on the exact shared desktop/browser element query.
+    // Library Enter control on the exact Desktop identity after checking both matches.
     press(window, cx, &["w", "a", "i", "t"]);
     let system = studio
         .read(cx)
@@ -1114,7 +1247,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
         cx,
         &[
             "ctrl-a", "w", "a", "i", "t", "space", "f", "o", "r", "space", "e", "l", "e", "m", "e",
-            "n", "t", "enter",
+            "n", "t",
         ],
     );
     let s = studio.read(cx);
@@ -1126,8 +1259,29 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, false)]
+        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
     );
+    let browser = s
+        .library_results(cx)
+        .into_iter()
+        .find(|entry| entry.id == "browser.wait")
+        .unwrap();
+    assert_eq!(
+        super::library::RunSupport::of(browser),
+        super::library::RunSupport::EditOnly
+    );
+    press(
+        window,
+        cx,
+        &[
+            "ctrl-a", "d", "e", "s", "k", "t", "o", "p", ".", "w", "a", "i", "t", "enter",
+        ],
+    );
+    let s = studio.read(cx);
+    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert_eq!(s.library_search.value(cx), "desktop.wait");
+    assert!(matches!(s.library_results(cx).as_slice(), [entry]
+        if entry.id == "desktop.wait" && !entry.can_insert()));
     assert_eq!(s.document.path(), path.as_deref());
     assert_eq!(draft(studio, cx).selected, selected);
     assert_eq!(draft(studio, cx).document().revision(), revision);
@@ -1327,7 +1481,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
     press(window, cx, &["x", "enter"]);
     assert_eq!(
         studio.read(cx).picker.as_ref().unwrap().error,
-        Some("Chọn biến đích kiểu Text.")
+        Some("Chọn mục dữ liệu đích kiểu Text.")
     );
     press(window, cx, &["escape"]);
     assert_eq!(draft(studio, cx).workflow_bytes(), before);
@@ -1552,6 +1706,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
 fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     use lensweft_editor::{Action, Id, Input, Node};
     let original = draft(studio, cx).document().clone();
+    let history_before = draft(studio, cx).editor().history_state();
     let focus = studio.read(cx).library_search.focus_handle(cx);
     window.focus(&focus, cx);
     press(
@@ -1573,21 +1728,31 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         Some(("file.read_text", 1))
     );
     press(window, cx, &["enter"]);
-    assert!(matches!(
-        studio.read(cx).picker.as_ref().unwrap().phase,
-        super::Phase::Bindings(_)
-    ));
-    // Pass the file dialog, then cycle each input from literal to its sole type-compatible input variable.
-    // The destination cycles past the local variable to the declared output.
-    press(
-        window,
-        cx,
-        &[
-            "tab", "tab", "space", "tab", "tab", "space", "tab", "space", "space", "tab", "tab",
-            "enter",
-        ],
-    );
+    let assert_choice = |cx: &App, key, expected| {
+        let picker = studio.read(cx).picker.as_ref().expect("Read Text Insert");
+        let super::Phase::Bindings(form) = &picker.phase else {
+            panic!("expected Read Text bindings");
+        };
+        assert_eq!(form.test_choice_id(key), expected, "{key}");
+    };
+    assert_choice(cx, "path", None);
+    // Tab past Browse to the path choice. The earlier Trim writes `dest`,
+    // which precedes the workflow FilePath input in declaration order.
+    press(window, cx, &["tab", "tab", "space"]);
+    assert_choice(cx, "path", Some("dest"));
+    press(window, cx, &["space"]);
+    assert_choice(cx, "path", Some("path_in"));
+    press(window, cx, &["tab", "tab", "space"]);
+    assert_choice(cx, "encoding", Some("encoding_in"));
+    press(window, cx, &["tab", "space"]);
+    assert_choice(cx, "text", Some("dest"));
+    press(window, cx, &["space"]);
+    assert_choice(cx, "text", Some("out"));
+    assert_eq!(draft(studio, cx).document(), &original);
+    assert_eq!(draft(studio, cx).editor().history_state(), history_before);
+    press(window, cx, &["tab", "tab", "enter"]);
     let current = draft(studio, cx);
+    assert_eq!(current.editor().undo_depth(), 1);
     let Node::Action {
         action: Action::Catalog(node),
         ..

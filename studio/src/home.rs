@@ -24,20 +24,14 @@ const FIRST_STARTS: usize = 4;
 
 /// The name of a template and one line about what comes out of it.
 fn start_text(start: Example, locale: Locale) -> (&'static str, &'static str) {
-    match start {
-        // The guides call the same workflow an exercise.
-        Example::Review => (
-            locale.label(Msg::Source(
-                "Check for an attachment",
-                "Kiểm tra tệp đính kèm",
-            )),
-            locale.label(Msg::Source(
-                "Takes one of two ways and says which one.",
-                "Đi theo một trong hai nhánh và cho biết nhánh nào.",
-            )),
-        ),
-        _ => (start.title(locale), start.description(locale)),
-    }
+    let title = match start {
+        Example::Review => locale.label(Msg::Source(
+            "Check for an attachment (demo)",
+            "Mô phỏng kiểm tra tệp đính kèm",
+        )),
+        _ => start.title(locale),
+    };
+    (title, start.description(locale))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

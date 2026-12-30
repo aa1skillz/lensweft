@@ -1,10 +1,10 @@
-//! The files and folders one run would read, each confirmed by the user in Run setup.
-//! A path in the workflow only asks. The exact file that was open when the
-//! user chose it is the one that the run may read, for this run alone.
+//! The files and folders one run would read. A path in the workflow only asks.
+//! Run setup takes an explicit choice, including a Read CSV choice made for
+//! that step in the open workflow, and issues grants for this run alone.
 use super::*;
 use lensweft_editor::WorkflowDocument;
 use lensweft_runtime::{
-    ReadError, SelectedFile,
+    ReadError, RememberedFile, SelectedFile,
     file_grants::FileGrants,
     folder::SelectedFolder,
     runtime_v1::{Access, NeededPath, ReadPlace, RunKey, file_needs},
@@ -137,7 +137,7 @@ impl Selection {
 /// One step that asks for the path of its row.
 struct Reading {
     place: ReadPlace,
-    title: String,
+    destination: String,
     access: Access,
 }
 
@@ -157,13 +157,17 @@ struct Row {
 impl Row {
     /// The name of the file that a step names itself, without its folder.
     fn short_name(&self) -> String {
-        let path = self.literal().map(std::path::Path::new);
+        self.name_at(self.literal())
+    }
+
+    fn name_at(&self, path: Option<&str>) -> String {
+        let path = path.map(std::path::Path::new);
         let name = path.and_then(|path| path.file_name()?.to_str());
         name.map_or_else(|| self.caption.clone(), run_results::readable)
     }
 
-    fn folder(&self) -> Option<String> {
-        let folder = std::path::Path::new(self.literal()?).parent()?.to_str()?;
+    fn folder(path: Option<&str>) -> Option<String> {
+        let folder = std::path::Path::new(path?).parent()?.to_str()?;
         (!folder.is_empty()).then(|| run_results::readable(folder))
     }
 
@@ -179,6 +183,12 @@ impl Row {
         !self.kept && (self.literal().is_none() || self.want.file.is_some() || self.want.folder)
     }
 
+    fn offers_original(&self) -> bool {
+        self.literal().is_some_and(
+            |path| !matches!(&self.choice, Choice::Ready(chosen) if chosen.path == path),
+        )
+    }
+
     fn first_focus(&self) -> &FocusHandle {
         if self.literal().is_some() {
             &self.confirm
@@ -188,8 +198,7 @@ impl Row {
     }
 
     fn controls(&self) -> impl Iterator<Item = &FocusHandle> {
-        self.literal()
-            .is_some()
+        self.offers_original()
             .then_some(&self.confirm)
             .into_iter()
             .chain(self.browses().then_some(&self.browse))
@@ -206,6 +215,11 @@ pub(in crate::studio) struct ChosenInput {
 
 type Granted = (FileGrants, Vec<ChosenInput>);
 
+pub(super) struct Restore {
+    ticket: Rc<()>,
+    file: RememberedFile,
+}
+
 #[derive(Default)]
 pub(in crate::studio) struct Files {
     rows: Vec<Row>,
@@ -220,8 +234,19 @@ impl Files {
         locale: Locale,
         c: &App,
     ) -> Self {
+        Self::with_choices(draft, document, locale, c, None).0
+    }
+
+    pub(super) fn with_choices(
+        draft: &Draft,
+        document: &WorkflowDocument,
+        locale: Locale,
+        c: &App,
+        choices: Option<&HashMap<Id, RememberedFile>>,
+    ) -> (Self, Vec<Restore>) {
         let names = file_form::name_counts(document.variables());
         let mut rows: Vec<Row> = Vec::new();
+        let mut restore = Vec::new();
         for need in file_needs(document) {
             let title = |node: &Id| {
                 draft
@@ -242,6 +267,35 @@ impl Files {
                 Some(call) => format!("{call} › {own}"),
                 None => own.to_owned(),
             };
+            let output_table = draft.node(&need.node).and_then(|node| match node {
+                lensweft_editor::Node::Action {
+                    action: lensweft_editor::Action::Catalog(action),
+                    ..
+                } if need.calls.is_empty() => action.bindings().outputs.get("table"),
+                _ => None,
+            });
+            let table = output_table.and_then(|id| {
+                document.variables().iter().find(|variable| {
+                    variable.id == *id && variable.ty == lensweft_editor::Scalar::DataTable
+                })
+            });
+            let destination = if let Some(table) = table {
+                let label = locale.label(Msg::Source("Table:", "Bảng:"));
+                format!("{label} {}", run_results::readable(&table.name))
+            } else {
+                let label = locale.label(Msg::Source("Read by", "Được đọc bởi"));
+                format!("{label} {title}")
+            };
+            let picked = match (&need.path, need.access) {
+                (NeededPath::Literal(path), Access::Content { .. })
+                    if need.action == "csv.read" && need.calls.is_empty() =>
+                {
+                    choices
+                        .and_then(|choices| choices.get(&need.node))
+                        .filter(|file| file.scope() == path.as_str())
+                }
+                _ => None,
+            };
             let computed = matches!(need.path, NeededPath::Computed(_));
             let folder = computed || need.access == Access::Names;
             let reading = Reading {
@@ -249,12 +303,16 @@ impl Files {
                     calls: need.calls,
                     node: need.node,
                 },
-                title,
+                destination,
                 access: need.access,
             };
             // What two calls work out has one name, and need not be one folder.
             let alike = |row: &&mut Row| {
-                row.path == need.path
+                // A remembered choice belongs to one step even when two
+                // steps ask for the same path.
+                picked.is_none()
+                    && !matches!(row.choice, Choice::Opening(_))
+                    && row.path == need.path
                     && row.want.folder == folder
                     && (!computed || row.steps[0].place.calls == reading.place.calls)
             };
@@ -287,21 +345,32 @@ impl Files {
             };
             let mut want = Want::default();
             want.add(need.access, computed);
+            let choice = picked.map_or(Choice::Empty, |file| {
+                let ticket = Rc::new(());
+                restore.push(Restore {
+                    ticket: ticket.clone(),
+                    file: file.clone(),
+                });
+                Choice::Opening(ticket)
+            });
             rows.push(Row {
                 path: need.path,
                 want,
                 caption,
                 steps: vec![reading],
-                choice: Choice::Empty,
+                choice,
                 confirm: c.focus_handle().tab_stop(true),
                 browse: c.focus_handle().tab_stop(true),
                 kept: false,
             });
         }
-        Self {
-            rows,
-            validate: false,
-        }
+        (
+            Self {
+                rows,
+                validate: false,
+            },
+            restore,
+        )
     }
 
     pub(in crate::studio) fn all_chosen(&self) -> bool {
@@ -471,6 +540,36 @@ impl Files {
 }
 
 impl Studio {
+    pub(super) fn restore_run_files(
+        &mut self,
+        choices: Vec<Restore>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        for Restore { ticket, file } in choices {
+            let check = c.background_spawn(async move {
+                let control = Arc::new(StopSignal::default().control());
+                let deadline =
+                    Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
+                file.reopen(control, deadline)
+            });
+            c.spawn_in(w, async move |this, cx| {
+                let choice = check.await.map_or(Choice::Empty, |file| {
+                    Choice::Ready(Box::new(Selection {
+                        path: file.scope().to_owned(),
+                        file: Some(file),
+                        parent: None,
+                        folder: None,
+                    }))
+                });
+                let _ = this.update_in(cx, |s, w, c| {
+                    s.settle_run_file(&ticket, choice, false, w, c)
+                });
+            })
+            .detach();
+        }
+    }
+
     fn choosable_files(&mut self) -> Option<&mut Files> {
         let Some(panel) = self.in_memory.as_ref() else {
             // The rows beside an open form come from the same files.
@@ -577,12 +676,12 @@ impl Studio {
         ) else {
             return;
         };
-        let ready = matches!(choice, Choice::Ready(_));
-        files.rows[index].choice = choice;
         // Carry the keyboard on: the next file to choose, then Run.
         let held = files.rows[index]
             .controls()
             .any(|focus| focus.is_focused(w));
+        let ready = matches!(choice, Choice::Ready(_));
+        files.rows[index].choice = choice;
         let next = files
             .rows
             .iter()
@@ -625,8 +724,8 @@ impl Studio {
             (
                 Msg::Source("Files this run will read", "Các tệp lượt chạy này sẽ đọc"),
                 Msg::Source(
-                    "The workflow only asks. Nothing is read until you choose the file and press Run.",
-                    "Quy trình chỉ yêu cầu. Chưa đọc gì cho tới khi bạn chọn tệp và nhấn Chạy.",
+                    "Check the files, then press Run.",
+                    "Kiểm tra các tệp rồi nhấn Chạy.",
                 ),
             )
         };
@@ -732,23 +831,22 @@ impl Studio {
         c: &Context<Self>,
     ) -> Stateful<Div> {
         let l = self.locale;
-        let steps = row
+        let readers = row
             .steps
             .iter()
-            .map(|step| step.title.as_str())
+            .map(|step| step.destination.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let readers = format!(
-            "{} {steps}",
-            l.label(Msg::Source("Read by", "Được đọc bởi"))
-        );
+        let chosen = match &row.choice {
+            Choice::Ready(chosen) => Some(chosen.path.as_str()),
+            _ => None,
+        };
+        let path = chosen.or_else(|| row.literal());
+        let name = row.name_at(path);
+        let ready = chosen.is_some();
         let (state, tone, role) = match &row.choice {
-            Choice::Ready(chosen) => (
-                format!(
-                    "{} {}",
-                    l.label(Msg::Source("Ready:", "Sẵn sàng:")),
-                    run_results::readable(&chosen.path)
-                ),
+            Choice::Ready(_) => (
+                l.label(Msg::Source("Ready", "Sẵn sàng")).to_owned(),
                 theme.success,
                 Role::Status,
             ),
@@ -780,19 +878,21 @@ impl Studio {
                 Role::Status,
             ),
         };
-        let ready = match &row.choice {
-            Choice::Ready(chosen) => Some(chosen.path.as_str()),
-            _ => None,
-        };
-        // After another choice the file of the workflow can come back.
-        let offers = row.literal().is_some() && ready != row.literal();
-        let ready = ready.is_some();
-        let control = |focus: &FocusHandle, name: &'static str, text: &'static str| {
+        let status = chosen.map_or_else(
+            || state.clone(),
+            |path| format!("{state}: {}", run_results::readable(path)),
+        );
+        let control = |focus: &FocusHandle, selector: &'static str, text: &'static str| {
             let painted = focus.clone();
-            let button = button(theme, (ElementId::from(focus), name))
-                .debug_selector(move || format!("{name}-{index}"))
+            let target = if focus == &row.confirm {
+                &row.caption
+            } else {
+                &name
+            };
+            let button = button(theme, (ElementId::from(focus), selector))
+                .debug_selector(move || format!("{selector}-{index}"))
                 .track_focus(focus)
-                .aria_label(format!("{text} · {} · {steps}", row.caption))
+                .aria_label(format!("{text} · {target} · {readers}"))
                 .px_2()
                 .border_color(rgb(theme.control_outline))
                 .child(text);
@@ -802,7 +902,7 @@ impl Studio {
             .id(("run-file", index))
             .debug_selector(move || format!("run-file-{index}"))
             .role(Role::Group)
-            .aria_label(format!("{} · {readers}", row.caption))
+            .aria_label(format!("{name} · {readers}"))
             .flex()
             .flex_wrap()
             .flex_none()
@@ -817,9 +917,9 @@ impl Studio {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(row.short_name()),
+                            .child(name.clone()),
                     )
-                    .children(row.folder().map(|folder| {
+                    .children(Row::folder(path).map(|folder| {
                         // All of it, because it is what the user agrees to.
                         div()
                             .whitespace_normal()
@@ -832,25 +932,29 @@ impl Studio {
                             .truncate()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(readers),
+                            .child(readers.clone()),
                     )
                     .child(
                         div()
                             .id("run-file-state")
                             .debug_selector(move || format!("run-file-state-{index}"))
                             .role(role)
-                            .aria_label(state.clone())
+                            .aria_label(status)
                             .whitespace_normal()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(tone))
                             .child(state),
                     ),
             )
-            .when(offers, |line| {
+            .when(row.offers_original(), |line| {
                 line.child(control(
                     &row.confirm,
                     "run-file-confirm",
-                    l.label(if row.want.folder {
+                    l.label(if ready && row.want.folder {
+                        Msg::Source("Use workflow folder", "Dùng thư mục của quy trình")
+                    } else if ready && row.want.file.is_some() {
+                        Msg::Source("Use workflow file", "Dùng tệp của quy trình")
+                    } else if row.want.folder {
                         Msg::Source("Use this folder", "Dùng thư mục này")
                     } else if row.want.file.is_some() {
                         Msg::Source("Use this file", "Dùng tệp này")

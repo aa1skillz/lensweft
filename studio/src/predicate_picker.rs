@@ -4,15 +4,16 @@ use super::*;
 use crate::catalog::{Group, fold_search};
 use gpui::Subscription;
 use lensweft_editor::{
-    InsertionSlot, Scalar,
+    InsertionSlot, Scalar, Scope,
     workflow::{
         column_identity::{
             ColumnRef,
             authoring_provider::{
-                NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
-                PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets,
-                StagedPredicate, StagedSavedPredicate,
+                MetadataError, NativePredicateOperation, PredicateApplyIssue,
+                PredicateConsumerVisit, PredicateSavedStage, PredicateSchemaLease, PredicateStage,
+                PredicateTargets, StagedPredicate, StagedSavedPredicate, TableMetadata,
             },
+            definable_table,
         },
         predicate::{
             PredicateAdvice, PredicateColumnClause, PredicateOperator, filter_authoring_fields,
@@ -31,19 +32,22 @@ enum Offered {
     Sort,
     Group,
     MapColumns,
+    Compare,
     Join,
     Validate,
 }
 
-const OFFERED: [Offered; 6] = [
+const OFFERED: [Offered; 7] = [
     Offered::Filter,
     Offered::Sort,
     Offered::Group,
     Offered::MapColumns,
+    Offered::Compare,
     Offered::Join,
     Offered::Validate,
 ];
 use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
+use variables::DEFINE_COLUMNS;
 const INCOMPLETE: Msg = Msg::Source(
     "Add at least one rule and choose each result table.",
     "Thêm ít nhất một quy tắc và chọn từng bảng kết quả.",
@@ -60,6 +64,14 @@ const REFUSED: Msg = Msg::Source(
     "The action could not be added with these rules and destinations. No change was saved.",
     "Không thể thêm thao tác với các quy tắc và đích này. Không lưu thay đổi.",
 );
+const COMPARE_NEEDS_TABLES: Msg = Msg::Source(
+    "Add two tables first. Use Read CSV or Read Excel file.",
+    "Thêm hai bảng trước. Dùng Đọc CSV hoặc Đọc tệp Excel.",
+);
+pub(super) const OUTPUT_COLUMNS_ROUTE: Msg = Msg::Source(
+    "Manage data → Output tables → Define columns",
+    "Quản lý dữ liệu → Bảng đầu ra → Định nghĩa cột",
+);
 // Exact lower also checks structural/escaped bytes during Stage.
 const MAX_RULE_TEXT_BYTES: usize = 4096;
 const MAX_RULES: usize = 32;
@@ -72,6 +84,7 @@ impl Offered {
             Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
             Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
             Self::MapColumns => Msg::Source("Map columns", "Ánh xạ cột"),
+            Self::Compare => Msg::Source("Compare tables", "So sánh bảng"),
             Self::Join => Msg::Source("Join tables", "Nối bảng"),
             Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
         }
@@ -83,7 +96,7 @@ impl Offered {
             Self::Sort => "data.sort",
             Self::Group => "data.group",
             Self::MapColumns => "data.map_columns",
-            Self::Join => "data.join",
+            Self::Join | Self::Compare => "data.join",
             Self::Validate => "data.validate",
         }
     }
@@ -94,6 +107,7 @@ impl Offered {
             Self::Sort => "picker-sort-authorized",
             Self::Group => "picker-group-authorized",
             Self::MapColumns => "picker-map-columns-authorized",
+            Self::Compare => "picker-compare-authorized",
             Self::Join => "picker-join-authorized",
             Self::Validate => "picker-validate-authorized",
         }
@@ -105,9 +119,29 @@ impl Offered {
         self != Self::Validate
     }
 
+    fn has_readable_column(self, schema: &TableMetadata) -> bool {
+        schema.columns().iter().any(|column| {
+            let spec = column.spec();
+            spec.available
+                && !spec.nullable
+                && (spec.kind == Scalar::Text || (self.is_typed() && spec.kind == Scalar::Integer))
+        })
+    }
+
     /// Whether the search is for this step: its name, its ID or a word that the
     /// catalog knows it by.
     fn found_by(self, query: &str, locale: Locale) -> bool {
+        if self == Self::Compare {
+            let version = lensweft_catalog::COMPARE_VERSION;
+            return crate::catalog::registered_entry(self.id(), version).is_some_and(|entry| {
+                query.split_once('@').map_or_else(
+                    || entry.matches(&fold_search(query)),
+                    |(id, typed)| {
+                        typed.parse() == Ok(version) && id.eq_ignore_ascii_case(self.id())
+                    },
+                )
+            });
+        }
         if let Some((id, version)) = query.split_once('@') {
             // Versioned IDs are an exact lookup even for actions offered
             // outside the general Studio Catalog. Never fall back by title.
@@ -153,6 +187,51 @@ impl Offer {
             && self.group == other.group
             && self.locale == other.locale
     }
+}
+
+pub(super) struct ColumnsOffer {
+    pin: DraftPin,
+    lease: Option<Rc<()>>,
+    table: Id,
+    slot: InsertionSlot,
+    search: FocusHandle,
+    query: String,
+    group: Option<Group>,
+    locale: Locale,
+    issue: OutputColumnsIssue,
+    selected: Option<Id>,
+}
+
+impl ColumnsOffer {
+    fn same_paint(&self, other: &Self) -> bool {
+        self.pin.revision == other.pin.revision
+            && self.pin.orientation == other.pin.orientation
+            && Rc::ptr_eq(&self.pin.session, &other.pin.session)
+            && match (&self.lease, &other.lease) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.table == other.table
+            && self.slot == other.slot
+            && self.search == other.search
+            && self.query == other.query
+            && self.group == other.group
+            && self.locale == other.locale
+            && self.issue == other.issue
+            && self.selected == other.selected
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputColumnsIssue {
+    Undefined,
+    SortKey,
+}
+
+enum OutputColumnsRepair<'a> {
+    One(&'a Id, OutputColumnsIssue),
+    Several { includes_defined: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -355,26 +434,26 @@ fn error_advice(error: PredicateApplyIssue) -> Msg {
 }
 
 impl Studio {
+    pub(super) fn predicate_search_available(&self, picker: &Picker, cx: &App) -> bool {
+        picker.searching()
+            && picker.action_preview.is_none()
+            && !picker.family_menu_open
+            && !picker.is_composing(cx)
+            && !self.file_busy
+            && self.settings.is_none()
+            && self.palette.is_none()
+            && self.property.is_none()
+            && self.typed_json_edit.is_none()
+            && self.variables.is_none()
+            && self.binding_lens.is_none()
+            && self.debugger.is_none()
+            && self.test_panel.is_none()
+            && self.live_presentation.is_none()
+            && picker.filter.group.is_none_or(|group| group == Group::Data)
+    }
+
     fn predicate_offer(&self, step: Offered, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
-        if !picker.searching()
-            || picker.action_preview.is_some()
-            || picker.family_menu_open
-            || picker.is_composing(cx)
-            || self.file_busy
-            || self.settings.is_some()
-            || self.palette.is_some()
-            || self.property.is_some()
-            || self.typed_json_edit.is_some()
-            || self.variables.is_some()
-            || self.binding_lens.is_some()
-            || self.debugger.is_some()
-            || self.test_panel.is_some()
-            || self.live_presentation.is_some()
-            || picker
-                .filter
-                .group
-                .is_some_and(|group| group != Group::Data)
-        {
+        if !self.predicate_search_available(picker, cx) {
             return None;
         }
         let locale = picker.filter.locale;
@@ -390,6 +469,11 @@ impl Studio {
             .filter(|a| a.pin.matches(self))?;
         // Present an offer only for a table with live authored columns. This
         // read does not issue proof and cannot use a same-caption sibling.
+        if step == Offered::Compare {
+            let tables = self.comparison_tables(picker);
+            let [_, (left, _)] = tables.first_chunk()?;
+            return self.table_offer(step, left.clone(), picker, cx);
+        }
         if step == Offered::Join {
             let tables = picker.join_tables(draft, attached, &self.document_session);
             let [left, _] = tables.first_chunk()?;
@@ -400,19 +484,294 @@ impl Studio {
             .attachment
             .describe_schema(draft.document(), &self.document_session, source)
             .ok()?;
-        if !schema.columns().iter().any(|column| {
-            let spec = column.spec();
-            // Such as the count of a Group.
-            let whole = step.is_typed() && spec.kind == Scalar::Integer;
-            let read = spec.kind == Scalar::Text || whole;
-            read && spec.available && !spec.nullable
-        }) {
+        if !step.has_readable_column(schema) {
             return None;
         }
         if !step.is_typed() {
             eligible_destinations(draft, source, NativePredicateOperation::Validate)?;
         }
         self.table_offer(step, source.clone(), picker, cx)
+    }
+
+    fn output_columns_repair<'a>(
+        &'a self,
+        picker: &Picker,
+        cx: &App,
+    ) -> Option<OutputColumnsRepair<'a>> {
+        if picker.saved_table.is_some()
+            || self.open_file_request.is_some()
+            || !self.predicate_search_available(picker, cx)
+        {
+            return None;
+        }
+        let locale = picker.filter.locale;
+        let query = picker.value(cx).trim();
+        if fold_search(query).is_empty() || !OFFERED.iter().any(|step| step.found_by(query, locale))
+        {
+            return None;
+        }
+        let for_sort = Offered::Sort.found_by(query, locale);
+        let draft = self.document.editable()?;
+        let document = draft.document();
+        let attached = self
+            .tabular_metadata
+            .as_ref()
+            .filter(|a| a.pin.matches(self));
+        if !for_sort
+            && (OFFERED
+                .iter()
+                .any(|&step| self.predicate_offer(step, picker, cx).is_some())
+                || (attached.is_some() && self.readable_tables(picker).len() >= 2))
+        {
+            return None;
+        }
+        let prior = draft.editor().prior_tables(&picker.target.slot).ok()?;
+        let mut repairs = prior.into_iter().filter_map(|id| {
+            if !document
+                .variables()
+                .iter()
+                .any(|variable| &variable.id == id && variable.scope == Scope::Output)
+                || !definable_table(document, id)
+            {
+                return None;
+            }
+            let schema = attached.map_or(Err(MetadataError::SchemaUnavailable), |a| {
+                a.attachment
+                    .describe_schema(document, &self.document_session, id)
+            });
+            let issue = match schema {
+                Err(MetadataError::SchemaUnavailable) => OutputColumnsIssue::Undefined,
+                Ok(schema) if for_sort && !Offered::Sort.has_readable_column(schema) => {
+                    OutputColumnsIssue::SortKey
+                }
+                _ => return None,
+            };
+            Some((id, issue))
+        });
+        let (first, issue) = repairs.next()?;
+        Some(if let Some((_, second)) = repairs.next() {
+            OutputColumnsRepair::Several {
+                includes_defined: issue == OutputColumnsIssue::SortKey
+                    || second == OutputColumnsIssue::SortKey
+                    || repairs.any(|(_, issue)| issue == OutputColumnsIssue::SortKey),
+            }
+        } else {
+            OutputColumnsRepair::One(first, issue)
+        })
+    }
+
+    pub(super) fn sort_source_ready(&self, table: &Id) -> bool {
+        self.tabular_metadata
+            .as_ref()
+            .filter(|a| a.pin.matches(self))
+            .zip(self.document.editable())
+            .and_then(|(a, draft)| {
+                a.attachment
+                    .describe_schema(draft.document(), &self.document_session, table)
+                    .ok()
+            })
+            .is_some_and(|schema| Offered::Sort.has_readable_column(schema))
+    }
+
+    fn columns_offer(
+        &self,
+        picker: &Picker,
+        table: &Id,
+        issue: OutputColumnsIssue,
+        cx: &App,
+    ) -> Option<ColumnsOffer> {
+        Some(ColumnsOffer {
+            pin: DraftPin::current(self)?,
+            lease: self
+                .tabular_metadata
+                .as_ref()
+                .map(|attached| attached.lease.clone()),
+            table: table.clone(),
+            slot: picker.target.slot.clone(),
+            search: picker.phase.focus_handle(cx),
+            query: picker.value(cx).to_owned(),
+            group: picker.filter.group,
+            locale: picker.filter.locale,
+            issue,
+            selected: picker.table_choice.clone(),
+        })
+    }
+
+    fn predicate_columns_needed(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let locale = picker.filter.locale;
+        let mut cache = picker.columns_offer_epoch.borrow_mut();
+        let (words, current, sort_key) = match self.output_columns_repair(picker, cx) {
+            Some(OutputColumnsRepair::One(table, issue)) => {
+                let name = source_caption(self.document.editable()?, table)?;
+                let words = match (issue, locale) {
+                    (OutputColumnsIssue::Undefined, Locale::En) => {
+                        format!("No columns defined for “{name}”.")
+                    }
+                    (OutputColumnsIssue::Undefined, Locale::Vi) => {
+                        format!("Chưa định nghĩa cột cho “{name}”.")
+                    }
+                    (OutputColumnsIssue::SortKey, Locale::En) => {
+                        format!(
+                            "Sort rows needs a Text or Integer column in “{name}” with Allow null off."
+                        )
+                    }
+                    (OutputColumnsIssue::SortKey, Locale::Vi) => {
+                        format!(
+                            "Sắp xếp hàng cần cột Text hoặc Integer trong “{name}” đã tắt Cho phép null."
+                        )
+                    }
+                };
+                (
+                    words,
+                    self.columns_offer(picker, table, issue, cx),
+                    issue == OutputColumnsIssue::SortKey,
+                )
+            }
+            Some(OutputColumnsRepair::Several { includes_defined }) => {
+                let route = locale.label(OUTPUT_COLUMNS_ROUTE);
+                let need = locale.label(if includes_defined {
+                    Msg::Source(
+                        "Several tables need sortable columns.",
+                        "Nhiều bảng cần cột có thể sắp xếp.",
+                    )
+                } else {
+                    Msg::Source(
+                        "Several tables need columns.",
+                        "Nhiều bảng cần định nghĩa cột.",
+                    )
+                });
+                let words = match locale {
+                    Locale::En => {
+                        format!("{need} Choose a table in Data → {route}.")
+                    }
+                    Locale::Vi => {
+                        format!("{need} Chọn bảng trong Dữ liệu → {route}.")
+                    }
+                };
+                (words, None, includes_defined)
+            }
+            None => {
+                *cache = None;
+                return None;
+            }
+        };
+        if cache
+            .as_deref()
+            .zip(current.as_ref())
+            .is_none_or(|(painted, current)| !painted.same_paint(current))
+        {
+            *cache = current.map(Rc::new);
+        }
+        let action = cache.as_ref().map(|offer| {
+            let click = Rc::clone(offer);
+            let key = Rc::clone(offer);
+            let label = locale.label(DEFINE_COLUMNS);
+            let control = button(theme, ("picker-define-columns", Rc::as_ptr(offer) as usize))
+                .debug_selector(|| "picker-define-columns".into())
+                .track_focus(&picker.columns_offer_focus)
+                .key_context("ActivateChoice")
+                .aria_label(label)
+                .aria_description(words.clone())
+                .child(label)
+                .capture_key_down(cx.listener(|_, event: &KeyDownEvent, w, c| {
+                    if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        w.prevent_default();
+                        c.stop_propagation();
+                    }
+                }))
+                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                    if s.picker
+                        .as_ref()
+                        .is_some_and(|p| p.columns_offer_focus.is_focused(w))
+                    {
+                        s.begin_picker_columns(&key, w, c);
+                    }
+                }))
+                .on_click(cx.listener(move |s, _, w, c| s.begin_picker_columns(&click, w, c)));
+            div()
+                .flex()
+                .px_1()
+                .pb_1()
+                .child(crate::ui::dialog::secondary(theme, control))
+        });
+        let title = locale.label(if sort_key {
+            Msg::Source("Sortable column needed", "Cần cột có thể sắp xếp")
+        } else {
+            Msg::Source("Columns needed", "Cần định nghĩa cột")
+        });
+        Some(
+            div()
+                .id("picker-columns-repair")
+                .px_1()
+                .pb_1()
+                .child(
+                    div()
+                        .id("picker-columns-needed")
+                        .debug_selector(|| "picker-columns-needed".into())
+                        .role(Role::Status)
+                        .aria_label(format!("{title}. {words}"))
+                        .px_1()
+                        .py_1()
+                        .whitespace_normal()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            div()
+                                .id("picker-columns-detail")
+                                .min_w_0()
+                                .text_color(rgb(theme.muted))
+                                .when(action.is_some(), |detail| {
+                                    detail
+                                        .line_clamp(if sort_key { 3 } else { 2 })
+                                        .tooltip(commands::tip(theme, &words))
+                                })
+                                .child(words),
+                        ),
+                )
+                .children(action),
+        )
+    }
+
+    pub(super) fn begin_picker_columns(
+        &mut self,
+        offer: &Rc<ColumnsOffer>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        if !w.is_window_active()
+            || !offer.pin.matches(self)
+            || !offer.search.is_rendered(w)
+            || !picker.columns_offer_focus.is_rendered(w)
+            || picker
+                .columns_offer_epoch
+                .borrow()
+                .as_ref()
+                .is_none_or(|paint| !Rc::ptr_eq(paint, offer))
+            || !matches!(self.output_columns_repair(picker, cx), Some(OutputColumnsRepair::One(id, issue)) if id == &offer.table && issue == offer.issue)
+            || self
+                .columns_offer(picker, &offer.table, offer.issue, cx)
+                .is_none_or(|current| !offer.same_paint(&current))
+        {
+            return;
+        }
+        let for_sort = Offered::Sort.found_by(offer.query.trim(), offer.locale);
+        let current_sort_source = for_sort
+            .then(|| self.predicate_offer(Offered::Sort, picker, cx))
+            .flatten()
+            .map(|current| current.table.clone());
+        self.open_picker_columns(
+            &offer.table,
+            &offer.pin,
+            for_sort,
+            current_sort_source,
+            w,
+            cx,
+        );
     }
 
     fn table_offer(
@@ -439,6 +798,137 @@ impl Studio {
     /// The place and the draft that a form for a saved Join speaks of.
     pub(super) fn join_offer_for(&self, left: Id, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
         self.table_offer(Offered::Join, left, picker, cx)
+    }
+
+    /// The two closest compatible tables, keeping workflow order in the form.
+    pub(super) fn begin_compare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_ref().filter(|picker| picker.searching()) else {
+            return;
+        };
+        let tables = self.comparison_tables(picker);
+        let Some([(right, _), (left, _)]) = tables.first_chunk() else {
+            if let Some(picker) = self.picker.as_mut() {
+                picker.error = Some(picker.filter.locale.label(Msg::Source(
+                    "Compare tables needs two tables with known columns. Check the files or define their columns in Data.",
+                    "Cần hai bảng đã biết cột để so sánh. Hãy kiểm tra tệp hoặc khai báo cột trong Dữ liệu.",
+                )));
+                cx.notify();
+            }
+            return;
+        };
+        let Some(offer) = self.table_offer(Offered::Compare, left.clone(), picker, cx) else {
+            return;
+        };
+        self.open_compare_form(&offer, [left.clone(), right.clone()], tables, w, cx);
+    }
+
+    pub(super) fn comparison_tables(&self, picker: &Picker) -> Vec<(Id, String)> {
+        let Some((draft, attached)) = self.document.editable().zip(self.tabular_metadata.as_ref())
+        else {
+            return Vec::new();
+        };
+        self.readable_tables(picker)
+            .into_iter()
+            .filter(|(id, _)| {
+                attached
+                    .attachment
+                    .describe_schema(draft.document(), &self.document_session, id)
+                    .is_ok_and(|schema| Offered::Compare.has_readable_column(schema))
+            })
+            .collect()
+    }
+
+    fn compare_unavailable_advice(&self, picker: &Picker) -> String {
+        let locale = picker.filter.locale;
+        if let Some(draft) = self.document.editable()
+            && let Ok(prior) = draft.editor().prior_tables(&picker.target.slot)
+        {
+            let issue = prior
+                .iter()
+                .find_map(|table| self.file_columns_issue(draft, table, locale));
+            if let Some(issue) = issue {
+                let fix = locale.label(Msg::Source(
+                    "Fix the columns before comparing.",
+                    "Sửa các cột trước khi so sánh.",
+                ));
+                return format!("{fix} {issue}");
+            }
+            if prior.len() >= 2 {
+                let available = self.comparison_tables(picker);
+                let table = prior
+                    .iter()
+                    .find(|&&table| available.iter().all(|(id, _)| id != table));
+                if let Some(table) = table.and_then(|id| source_caption(draft, id)) {
+                    let table = run_results::excerpt(&table, false);
+                    return match locale {
+                        Locale::En => format!(
+                            "The columns in “{table}” are still unknown. Choose its file again or define its columns in Data."
+                        ),
+                        Locale::Vi => format!(
+                            "Chưa biết các cột trong bảng “{table}”. Hãy chọn lại tệp hoặc khai báo cột trong Dữ liệu."
+                        ),
+                    };
+                }
+                return locale.label(Msg::Source(
+                    "Compare tables needs two tables with known columns. Choose their files again or define their columns in Data.",
+                    "Cần hai bảng đã biết cột để so sánh. Hãy chọn lại tệp hoặc khai báo cột trong Dữ liệu.",
+                )).into();
+            }
+        }
+        locale.label(COMPARE_NEEDS_TABLES).into()
+    }
+
+    /// A search result that explains what to fix, with no offer or activation.
+    fn unavailable_compare_row(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &App,
+    ) -> Option<Stateful<Div>> {
+        let step = Offered::Compare;
+        let locale = picker.filter.locale;
+        let query = picker.value(cx).trim();
+        if query.is_empty()
+            || picker.saved_table.is_some()
+            || !self.predicate_search_available(picker, cx)
+            || !step.found_by(query, locale)
+        {
+            return None;
+        }
+        let title = locale.label(step.title());
+        let status = locale.label(Msg::Source("Not ready", "Chưa dùng được"));
+        let advice = self.compare_unavailable_advice(picker);
+        let entry = crate::catalog::registered_entry(step.id(), lensweft_catalog::COMPARE_VERSION);
+        let heading = picker_list::offer_row_with_tile(
+            div().id("picker-compare-title").flex().items_center(),
+            step.id(),
+            title,
+            entry,
+            theme,
+        );
+        Some(
+            div()
+                .id("picker-compare-unavailable")
+                .debug_selector(|| "picker-compare-unavailable".into())
+                .role(Role::Note)
+                .aria_label(format!("{title} · {status}. {advice}"))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .rounded(px(metrics::CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .child(heading.child(div().px_2().text_color(rgb(theme.muted)).child(status)))
+                .child(
+                    div()
+                        .px_2()
+                        .pb_2()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .whitespace_normal()
+                        .child(advice),
+                ),
+        )
     }
 
     /// The table that was read first gives the rows, the closest one matches.
@@ -469,7 +959,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        OFFERED
+        let mut buttons: Vec<_> = OFFERED
             .into_iter()
             .enumerate()
             .filter_map(|(index, step)| {
@@ -483,7 +973,12 @@ impl Studio {
                     {
                         cache[index] = current;
                     }
-                    cache[index].clone()?
+                    cache[index].clone()
+                };
+                let Some(offer) = offer else {
+                    return (step == Offered::Compare)
+                        .then(|| self.unavailable_compare_row(picker, theme, cx))
+                        .flatten();
                 };
                 let key = offer.clone();
                 let selector = step.selector();
@@ -506,6 +1001,10 @@ impl Studio {
                                 "Add calculated columns, put texts together, rename or leave out columns. The workflow changes when you apply.",
                                 "Thêm cột tính, ghép chữ, đổi tên hoặc bỏ cột. Quy trình chỉ đổi khi bạn áp dụng.",
                             ),
+                            Offered::Compare => Msg::Source(
+                                "Find changed values and rows that appear in only one table.",
+                                "Tìm giá trị thay đổi và các hàng chỉ có trong một bảng.",
+                            ),
                             Offered::Join => Msg::Source(
                                 "Add the columns of a second table where the rows match. The workflow changes when you apply.",
                                 "Thêm cột của bảng thứ hai ở những hàng khớp. Quy trình chỉ đổi khi bạn áp dụng.",
@@ -520,7 +1019,10 @@ impl Studio {
                             ),
                         }))
                         .map(|row| {
-                            picker_list::offer_row(row, step.id(), label, theme)
+                            let compare = (step == Offered::Compare).then(|| {
+                                crate::catalog::registered_entry(step.id(), lensweft_catalog::COMPARE_VERSION)
+                            }).flatten();
+                            picker_list::offer_row_with_tile(row, step.id(), label, compare, theme)
                         })
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.begin_native_predicate(&offer, w, c);
@@ -530,7 +1032,26 @@ impl Studio {
                         })),
                 )
             })
-            .collect()
+            .collect();
+        buttons.extend(self.predicate_columns_needed(picker, theme, cx));
+        buttons
+    }
+
+    pub(super) fn pick_searched_compare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|picker| !picker.value(cx).trim().is_empty())
+        else {
+            return;
+        };
+        let Some(at) = OFFERED.iter().position(|step| *step == Offered::Compare) else {
+            return;
+        };
+        let offer = picker.predicate_offer_epoch.borrow()[at].clone();
+        if let Some(offer) = offer {
+            self.begin_native_predicate(&offer, w, cx);
+        }
     }
 
     fn begin_native_predicate(
@@ -564,6 +1085,7 @@ impl Studio {
             Offered::Sort => self.open_sort_form(offer, None, w, cx),
             Offered::Group => self.open_group_form(offer, None, w, cx),
             Offered::MapColumns => self.open_shape_form(offer, None, w, cx),
+            Offered::Compare => self.begin_compare(w, cx),
             Offered::Join => self.begin_join(offer, w, cx),
             Offered::Validate => self.start_predicate_form(offer, w, cx),
         }
@@ -591,7 +1113,7 @@ impl Studio {
             Offered::Sort => return self.open_sort_form(&offer, Some(node), w, cx),
             Offered::Group => return self.open_group_form(&offer, Some(node), w, cx),
             Offered::MapColumns => return self.open_shape_form(&offer, Some(node), w, cx),
-            Offered::Join | Offered::Validate => {}
+            Offered::Compare | Offered::Join | Offered::Validate => {}
         }
         let (input, outputs) = ("schema", ["valid", "errors"]);
         let Some(lensweft_editor::Input::Json(literal)) = node.bindings().inputs.get(input) else {

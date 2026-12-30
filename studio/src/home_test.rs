@@ -339,6 +339,39 @@ fn the_search_looks_in_workflows_and_templates(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn home_and_help_disclose_the_fixed_attachment_condition(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1024., 700.));
+    click(cx, "designer-home");
+    for (locale, condition, effect, heading) in [
+        (
+            Locale::En,
+            "fixed Boolean",
+            "No file is read",
+            "Open an example",
+        ),
+        (
+            Locale::Vi,
+            "Boolean cố định",
+            "không đọc tệp",
+            "Mở quy trình mẫu",
+        ),
+    ] {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        let home = tree(cx);
+        assert!(home.contains(condition) && home.contains(effect));
+        click(cx, "home-help");
+        let help = tree(cx);
+        assert!(help.contains(condition) && help.contains(effect));
+        assert!(help.contains(heading));
+        keys(cx, "escape");
+    }
+}
+
+#[gpui::test]
 fn settings_and_help_open_over_home_and_give_it_back(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "designer-home");

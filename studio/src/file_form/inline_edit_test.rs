@@ -567,7 +567,10 @@ fn named(nodes: &[Value], role: &str, label: &str) -> usize {
 fn u1_inline_fields_have_names_roles_and_reasons(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
-    for (locale, button) in [(Locale::En, "Use a variable"), (Locale::Vi, "Dùng biến")] {
+    for (locale, button) in [
+        (Locale::En, "Use a data item"),
+        (Locale::Vi, "Dùng mục dữ liệu"),
+    ] {
         mount(&studio, cx, locale, false, SIZES[1], "pad");
         click_row(&studio, cx, 0);
         let tree = nodes(cx);

@@ -9,28 +9,26 @@ pub(super) fn description(
 ) -> &'static str {
     locale.label(match (mode.allow_unset, has_variables) {
         (true, true) => Msg::Source(
-            "Cycle Unset, Value and Variable. Expression and Resource are unavailable: this editor cannot author those bindings.",
-            "Chuyển giữa Chưa đặt, Giá trị và Biến. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
+            "Cycle Unset, Value and Data. Expression and Resource are unavailable: this editor cannot author those bindings.",
+            "Chuyển giữa Chưa đặt, Giá trị và Dữ liệu. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
         ),
         (true, false) => Msg::Source(
-            "Cycle Unset and Value. Variable is unavailable: no eligible declaration. Expression and Resource cannot be authored here.",
-            "Chuyển giữa Chưa đặt và Giá trị. Biến chưa khả dụng: không có khai báo phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
+            "Cycle Unset and Value. Data is unavailable: no eligible item. Expression and Resource cannot be authored here.",
+            "Chuyển giữa Chưa đặt và Giá trị. Dữ liệu chưa khả dụng: không có mục phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
         ),
         (false, true) => Msg::Source(
-            "Cycle Value and Variable. Expression and Resource are unavailable: this editor cannot author those bindings.",
-            "Chuyển giữa Giá trị và Biến. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
+            "Cycle Value and Data. Expression and Resource are unavailable: this editor cannot author those bindings.",
+            "Chuyển giữa Giá trị và Dữ liệu. Biểu thức và Tài nguyên chưa hỗ trợ: trình sửa không thể tạo các liên kết này.",
         ),
         (false, false) => Msg::Source(
-            "Value only. Variable is unavailable: no eligible declaration. Expression and Resource cannot be authored here.",
-            "Chỉ Giá trị. Biến chưa khả dụng: không có khai báo phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
+            "Value only. Data is unavailable: no eligible item. Expression and Resource cannot be authored here.",
+            "Chỉ Giá trị. Dữ liệu chưa khả dụng: không có mục phù hợp. Không thể tạo Biểu thức và Tài nguyên tại đây.",
         ),
     })
 }
 
-/// A passive Hero Chip shows the actual selected source mode. The adjacent
-/// muted label lists withheld modes; neither is a second focusable control.
-/// The complete localized reason is on the existing button's AX description
-/// and shared RailTip, so compact truncation never loses the explanation.
+/// The current source is the label of the existing mode button. The full
+/// availability explanation is on that button's AX description and RailTip.
 pub(super) fn content(
     index: usize,
     locale: Locale,
@@ -44,17 +42,6 @@ pub(super) fn content(
         TextMode::Value => Msg::EaModeValue,
         TextMode::Variable => Msg::EaModeVariable,
     });
-    let unavailable = locale.label(if has_variables {
-        Msg::Source(
-            "Expression / Resource · unavailable",
-            "Biểu thức / Tài nguyên · chưa hỗ trợ",
-        )
-    } else {
-        Msg::Source(
-            "Variable / Expression / Resource · unavailable",
-            "Biến / Biểu thức / Tài nguyên · chưa hỗ trợ",
-        )
-    });
     div()
         .flex()
         .flex_1()
@@ -64,18 +51,11 @@ pub(super) fn content(
         .child(
             div()
                 .debug_selector(move || format!("r4-binding-mode-current-{index}"))
-                .flex_none()
-                .child(run_rows::badge(theme, current, theme.muted)),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("r4-binding-mode-withheld-{index}"))
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(theme.muted))
-                .text_size(px(metrics::CAPTION))
-                .child(unavailable),
+                .text_color(rgb(theme.ink))
+                .child(current),
         )
         .when(direct_mode, |row| {
             row.child(

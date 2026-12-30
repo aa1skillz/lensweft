@@ -233,7 +233,7 @@ fn the_result_cannot_be_one_of_the_values(app: &mut TestAppContext) {
     choose(&studio, cx, part(1, Part::Column), 3);
     choose(&studio, cx, Open::Result(0), 0);
     click(cx, APPLY);
-    let own = "The text uses this variable. Choose another one for the result.";
+    let own = "The text uses this data item. Choose another one for the result.";
     assert_eq!(
         form(&studio, cx, |form, _| form
             .problem

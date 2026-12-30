@@ -9,8 +9,8 @@ impl Entry {
     }
 
     /// Code of the user. It has a form of its own.
-    pub(crate) fn runs_script(&self) -> bool {
-        (self.id, self.version) == lensweft_editor::script::SCRIPT_STEP
+    pub(crate) fn has_script_form(&self) -> bool {
+        lensweft_editor::script::is_script_step((self.id, self.version))
     }
 
     /// One line as in Excel. It has a form of its own.
@@ -18,8 +18,15 @@ impl Entry {
         (self.id, self.version) == lensweft_editor::formula::FORMULA_STEP
     }
 
+    pub(crate) fn compares_tables(&self) -> bool {
+        lensweft_editor::workflow::typed_join::is_compare(self.id, self.version)
+    }
+
     pub(crate) fn has_own_form(&self) -> bool {
-        self.composes_text() || self.calculates_value() || self.runs_script()
+        self.composes_text()
+            || self.calculates_value()
+            || self.has_script_form()
+            || self.compares_tables()
     }
 
     pub(crate) fn typed_pure_form(&self) -> bool {
@@ -76,10 +83,11 @@ pub(super) fn label(field: &Field) -> Option<Msg> {
         "left" => ("Left operand", "Toán hạng trái"),
         "right" => ("Right operand", "Toán hạng phải"),
         "operator" => ("Operator", "Toán tử"),
-        "value" if field.role == Role::Output => ("Destination", "Biến đích"),
-        "value" if field.ty == FieldType::Any => {
-            ("Value (destination type)", "Giá trị (theo kiểu biến đích)")
-        }
+        "value" if field.role == Role::Output => ("Destination", "Mục dữ liệu đích"),
+        "value" if field.ty == FieldType::Any => (
+            "Value (destination type)",
+            "Giá trị (theo kiểu mục dữ liệu đích)",
+        ),
         "value" => ("Value", "Giá trị"),
         "result" => ("Result", "Kết quả"),
         "path" => ("JSON Pointer", "Con trỏ JSON"),

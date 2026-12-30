@@ -41,7 +41,10 @@ impl SavedLocal {
                 TextInput::single_line(
                     theme,
                     "",
-                    locale.label(Msg::Source("Local variable name", "Tên biến cục bộ")),
+                    locale.label(Msg::Source(
+                        "Local data item name",
+                        "Tên mục dữ liệu cục bộ",
+                    )),
                     cx,
                 )
             }),
@@ -131,10 +134,13 @@ impl Studio {
         let ty = local.declaration.ty;
         let label: SharedString = match (local.active, locale) {
             (true, _) => locale
-                .label(Msg::Source("Use existing variable", "Dùng biến có sẵn"))
+                .label(Msg::Source(
+                    "Use existing data item",
+                    "Dùng mục dữ liệu có sẵn",
+                ))
                 .into(),
-            (false, Locale::En) => format!("Create local {ty:?} variable").into(),
-            (false, Locale::Vi) => format!("Tạo biến {ty:?} cục bộ").into(),
+            (false, Locale::En) => format!("Create local {ty:?} data item").into(),
+            (false, Locale::Vi) => format!("Tạo mục dữ liệu {ty:?} cục bộ").into(),
         };
         let painted = local.toggle.clone();
         let keyboard = painted.clone();

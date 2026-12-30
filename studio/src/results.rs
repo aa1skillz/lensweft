@@ -1,6 +1,6 @@
 //! What a finished run gave. It stays while the user goes on editing, until the
-//! next run starts or another workflow opens. After a run from the flowchart a
-//! sheet lies over the lower part of it; the view Results has the whole width.
+//! next report arrives or another workflow opens. Both the sheet and its
+//! expanded view stay within the workflow column.
 use super::*;
 use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};
@@ -108,13 +108,18 @@ pub(super) struct Results {
     until: Option<Until>,
     ended: Instant,
     summary: Summary,
-    /// What a loop made last, so that the run kept its last round only.
-    last_round: HashSet<Id>,
+    /// Which loop values survived the run.
+    rounds: HashMap<Id, Round>,
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
+    /// The table and the key that stopped a comparison.
+    repeated_key: Option<(String, String)>,
     pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
     item: Option<Item>,
+    has_final_table: bool,
+    show_items: bool,
+    show_export_options: bool,
     rows: Option<RowsView>,
     /// The chosen value as it is read, when it is no table.
     text: String,
@@ -123,6 +128,8 @@ pub(super) struct Results {
     peek: Option<Peek>,
     /// Another run began after this one.
     pub(super) older: bool,
+    /// The previous-run caption that was visible before a rerun started.
+    showed_previous_status: Cell<bool>,
     previous: Option<Previous>,
     focus: ResultsFocus,
     /// The list, what is chosen in it, and the steps.
@@ -136,6 +143,9 @@ struct ResultsFocus {
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
     save: FocusHandle,
+    items: FocusHandle,
+    log: FocusHandle,
+    export_options: FocusHandle,
     /// What stands between two values in a saved table.
     separators: [FocusHandle; Separator::ALL.len()],
     copy: FocusHandle,
@@ -153,35 +163,75 @@ pub(super) fn made_by(node: &Node) -> Vec<&Id> {
     }
 }
 
-/// The variables whose value at the end of the run is from a step in a loop. The
-/// workflow can change after the run, so this is known only while it ends.
-fn last_round(draft: &Draft, report: &RunReport) -> HashSet<Id> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Round {
+    Last,
+    Earlier,
+}
+
+/// Capture provenance before the workflow can change. An iteration that began
+/// after the write makes it earlier, even if a jump ended the loop early.
+fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
     let mut steps = HashMap::new();
     let mut pending: Vec<_> = { draft.document().body().iter() }
-        .map(|node| (node, false))
+        .map(|node| (node, Vec::new()))
         .collect();
-    while let Some((node, repeated)) = pending.pop() {
-        let made = made_by(node);
-        let repeated = repeated || matches!(node, Node::ForEach { .. });
-        steps.insert(node.id(), (repeated, made));
+    while let Some((node, mut loops)) = pending.pop() {
+        if matches!(node, Node::ForEach { .. }) {
+            loops.push(node.id());
+        }
         let arms = node.arms().flat_map(|(_, nodes)| nodes);
-        pending.extend(arms.map(|node| (node, repeated)));
+        pending.extend(arms.map(|node| (node, loops.clone())));
+        steps.insert(node.id(), (loops, made_by(node)));
     }
+    let mut later = HashSet::new();
     let mut last = HashMap::new();
-    for event in &report.events {
+    let mut events = report.events.iter().rev();
+    while let Some(event) = events.next() {
+        // Catch and retry roll back all preceding attempts of this Try.
+        // Skip their writes and iterations, including those in nested steps.
+        if matches!(event.phase, Phase::Selected(lensweft_editor::Branch::Catch))
+            || matches!(event.phase, Phase::Attempt { number, .. } if number > 1)
+        {
+            let _ = events.find(|start| {
+                start.node == event.node && matches!(start.phase, Phase::Attempt { number: 1, .. })
+            });
+            continue;
+        }
         let wrote = matches!(event.phase, Phase::Completed | Phase::Iteration { .. });
-        if let Some((repeated, made)) = steps.get(&event.node).filter(|_| wrote) {
-            last.extend(made.iter().map(|id| (*id, *repeated)));
+        if let Some((loops, made)) = steps.get(&event.node).filter(|_| wrote) {
+            let earlier = loops.iter().any(|id| later.contains(*id));
+            let round = if earlier { Round::Earlier } else { Round::Last };
+            for id in made {
+                last.entry(*id)
+                    .or_insert((!loops.is_empty()).then_some(round));
+            }
+        }
+        if matches!(event.phase, Phase::Iteration { .. }) {
+            later.insert(&event.node);
         }
     }
-    // An attempt that failed took back its tables, and these are the ones left.
+    // Failed attempts leave events, but their tables have been taken back.
     for table in &report.tables {
-        if let Some((repeated, _)) = steps.get(&table.node) {
-            last.insert(&table.output, *repeated);
-        }
+        let Some((loops, _)) = steps.get(&table.node) else {
+            continue;
+        };
+        let round = if table.overwritten_in_loop {
+            Some(Round::Earlier)
+        } else {
+            (!loops.is_empty()).then_some(Round::Last)
+        };
+        last.insert(&table.output, round);
     }
-    let last = last.into_iter().filter(|(_, repeated)| *repeated);
-    last.map(|(id, _)| id.clone()).collect()
+    last.into_iter()
+        .filter_map(|(id, round)| Some((id.clone(), round?)))
+        .collect()
+}
+
+/// A retained step can still offer its own preview after losing the variable.
+pub(super) fn current_table<'a>(report: &'a RunReport, id: &Id) -> Option<&'a StepTable> {
+    let table = report.tables.iter().rfind(|table| table.output == *id)?;
+    (!table.overwritten_in_loop).then_some(table)
 }
 
 impl Results {
@@ -203,17 +253,28 @@ impl Results {
             until,
         } = ended;
         // A stopped run gives nothing, not even by its steps. The log stays.
-        if stopped || report.terminal == Terminal::Stopped {
+        if stopped
+            || matches!(
+                report.terminal,
+                Terminal::Stopped | Terminal::WorkflowStopped | Terminal::Cancelled
+            )
+        {
             report.outputs.clear();
             report.tables.clear();
             report.first_rows = Default::default();
         }
         // A run that gave nothing takes nothing away.
         let failed = stopped || report.terminal != Terminal::Succeeded;
+        let show_items = before
+            .as_ref()
+            .is_some_and(|old| Rc::ptr_eq(&old.pin.session, &pin.session) && old.show_items);
         let previous = before.filter(|_| failed).and_then(Self::into_previous);
         let summary = Summary::capture(draft, &report, locale, cx);
         let mut items = Vec::new();
-        items.extend(run_results::problem(&report, locale).map(|_| Item::Problem));
+        let problem = run_results::problem(&report, locale).is_some()
+            || (failed && (report.rejected_node.is_some() || summary.failed_step().is_some()))
+            || (previous.is_some() && report.log.entries.is_empty() && report.caught.is_empty());
+        items.extend(problem.then_some(Item::Problem));
         items.extend((!report.caught.is_empty()).then_some(Item::Caught));
         items.extend((0..report.outputs.len()).map(Item::Output));
         let steps = (0..report.tables.len()).filter_map(|at| item_at(&report, at));
@@ -222,46 +283,73 @@ impl Results {
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
         let kept = previous.iter().flat_map(|old| 0..old.report.outputs.len());
         items.extend(kept.map(Item::Previous));
-        // The table that the workflow ends with is what the user ran it for. One
-        // that the user made a result goes before one that nothing reads, such as
-        // the rows of a Join without a partner.
-        let table = |item: &&Item| matches!(item, Item::Output(at) if matches!(report.outputs[*at].1, Value::Table(_)));
-        let output = |item: &&Item| matches!(item, Item::Output(_));
-        let item = items.first().filter(|item| **item == Item::Problem);
-        let variables = draft.document().variables();
-        let made = |item: &&Item| matches!(item, Item::Output(at) if variables.iter().any(|one| one.scope == lensweft_editor::Scope::Output && one.id == report.outputs[*at].0));
-        // Of these the one of the last step, and its first one where it has two.
-        // Without the steps, the last one.
-        let step = |item: &&Item| {
-            let Item::Output(at) = item else { return None };
-            let made = report
-                .tables
-                .iter()
-                .rfind(|one| one.output == report.outputs[*at].0)?;
-            let step = report.tables.iter().position(|one| one.node == made.node)?;
-            Some((step, std::cmp::Reverse(*at)))
-        };
-        let tables = || items.iter().filter(table);
+        // Use the last writer, even if an earlier step wrote a named Output.
+        // Within a step, prefer a declared Output, then its first table.
+        let explicit: HashSet<_> = draft
+            .document()
+            .variables()
+            .iter()
+            .filter(|variable| variable.scope == lensweft_editor::Scope::Output)
+            .map(|variable| &variable.id)
+            .collect();
+        let mut step_positions = HashMap::new();
+        let mut writers = HashMap::new();
+        for (at, table) in report.tables.iter().enumerate() {
+            if !table.overwritten_in_loop {
+                step_positions.insert(&table.node, at);
+                writers.insert(&table.output, &table.node);
+            }
+        }
+        let final_table = report
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, value))| matches!(value, Value::Table(_)))
+            .max_by_key(|(at, (id, _))| {
+                let step = writers.get(id).map(|node| step_positions[node]);
+                // Fall back to output order when there is no table provenance.
+                let order = if step.is_some() {
+                    report.outputs.len() - at
+                } else {
+                    *at
+                };
+                (step, explicit.contains(id), order)
+            })
+            .map(|(at, _)| Item::Output(at));
         // The user asked for this step.
         let chosen = until.as_ref().and_then(|until| {
             let at = { report.tables.iter() }.rposition(|table| table.node == until.step)?;
             let chosen = item_at(&report, at)?;
             items.iter().find(|item| **item == chosen)
         });
-        let item = item.or(chosen);
-        let item = item.or_else(|| tables().filter(made).max_by_key(step));
-        let item = item.or_else(|| tables().max_by_key(step));
-        let item = item.or_else(|| items.iter().rev().find(output));
-        let item = item.or(items.first()).copied();
+        let item = problem
+            .then_some(Item::Problem)
+            .or(chosen.copied())
+            .or(final_table)
+            .or_else(|| {
+                items
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|item| matches!(item, Item::Output(_)))
+            })
+            .or_else(|| items.first().copied());
+        if final_table.is_some()
+            && let Some(item @ Item::Output(_)) = item
+            && let Some(at) = items.iter().position(|other| *other == item)
+        {
+            items[..=at].rotate_right(1);
+        }
         let stop = || cx.focus_handle().tab_stop(true);
         let caught = report.caught.iter().map(|_| stop()).collect();
         Self {
             pin,
             identity,
             until,
+            repeated_key: repeated_key(draft, &report, summary.failed_step()),
             names: names(draft),
             summary,
-            last_round: last_round(draft, &report),
+            rounds: rounds(draft, &report),
             report: Arc::new(report),
             stopped,
             sent_inputs,
@@ -270,11 +358,15 @@ impl Results {
             page: Page::Results,
             items: items.into_iter().map(|item| (item, stop())).collect(),
             item,
+            has_final_table: final_table.is_some(),
+            show_items,
+            show_export_options: false,
             rows: None,
             text: String::new(),
             too_large_to_copy: false,
             peek: None,
             older: false,
+            showed_previous_status: Cell::new(false),
             previous,
             focus: ResultsFocus {
                 pages: std::array::from_fn(|_| stop()),
@@ -282,6 +374,9 @@ impl Results {
                 show: stop(),
                 caught,
                 save: stop(),
+                items: stop(),
+                log: stop(),
+                export_options: stop(),
                 separators: std::array::from_fn(|_| stop()),
                 copy: stop(),
             },
@@ -298,7 +393,10 @@ impl Results {
     pub(super) fn last_table(&self) -> Option<Id> {
         let whole = self.report.outputs.iter().rev();
         let whole = whole.filter(|(_, value)| matches!(value, Value::Table(_)));
-        let counted = self.report.tables.iter().rev().map(|table| &table.output);
+        let counted = self.report.tables.iter().rev();
+        let counted = counted
+            .filter(|table| !table.overwritten_in_loop)
+            .map(|table| &table.output);
         whole.map(|(id, _)| id).chain(counted).next().cloned()
     }
 
@@ -359,16 +457,24 @@ impl Results {
         items.find(|(item, _)| *item == wanted).map(|(_, f)| f)
     }
 
-    /// Where the keyboard starts: at the chosen item, or at what the sheet
-    /// shows where it has no list.
+    fn shows_item_list(&self, full: bool) -> bool {
+        if self.has_final_table {
+            self.show_items && self.items.len() > 1
+        } else {
+            (full || self.items.len() > 1) && !self.items.is_empty()
+        }
+    }
+
+    /// Focus the selected row when the list is visible, or the reader otherwise.
     fn first_focus(&self, sheet: &results_sheet::Sheet, cx: &App) -> FocusHandle {
-        let full = sheet.full || sheet.low;
-        match self.item.and_then(|item| self.item_focus(item)) {
-            Some(item) if full || self.items.len() > 1 => item.clone(),
-            Some(_) => match &self.rows {
-                Some(rows) => rows.focus_handle(cx),
-                None => self.focus.reading.clone(),
-            },
+        if self.shows_item_list(sheet.full || sheet.low)
+            && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
+        {
+            return focus.clone();
+        }
+        match &self.rows {
+            Some(rows) => rows.focus_handle(cx),
+            None if self.item.is_some() => self.focus.reading.clone(),
             None => sheet.tabs[1].clone(),
         }
     }
@@ -486,6 +592,7 @@ impl Results {
             return true;
         }
         self.item = Some(item);
+        self.show_export_options = false;
         self.open_rows(locale, window, cx);
         self.scroll[1].set_offset(point(px(0.), px(0.)));
         self.show_item();
@@ -517,7 +624,8 @@ fn item_at(report: &RunReport, at: usize) -> Option<Item> {
     let id = &table.output;
     // Another step can have written the same variable after this one.
     let mut writers = report.tables.iter();
-    let last = writers.rposition(|table| table.output == *id) == Some(at);
+    let last =
+        !table.overwritten_in_loop && writers.rposition(|table| table.output == *id) == Some(at);
     let whole = |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
     match report.outputs.iter().position(whole).filter(|_| last) {
         Some(at) => Some(Item::Output(at)),
@@ -543,8 +651,7 @@ fn few_cells(report: &RunReport, table: &StepTable) -> Option<Cells> {
 
 /// The first rows that the last step gave to this variable.
 pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
-    let mut tables = report.tables.iter().rev();
-    few_cells(report, tables.find(|table| table.output == *id)?)
+    few_cells(report, current_table(report, id)?)
 }
 
 /// Names can repeat. Only then the place that a name has in the workflow says
@@ -563,7 +670,33 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
     named.collect()
 }
 
+/// Only for the step that failed. Its tables are named as on the canvas.
+fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<(String, String)> {
+    let step = step?;
+    let (second, key) = report.first_rows.duplicate_key(step)?;
+    let Node::Action {
+        action: Action::Catalog(node),
+        ..
+    } = draft.node(step)?
+    else {
+        return None;
+    };
+    let side = if second { "right" } else { "left" };
+    let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
+        return None;
+    };
+    Some((names(draft).remove(table)?, run_results::quoted_key(key)))
+}
+
 impl Studio {
+    fn reveal_results_dock(&mut self) {
+        self.close_data();
+        self.show_properties_tab();
+        self.sheet.results = true;
+        self.workbench.drawer = None;
+        self.workbench.right_dock_in_focus = self.workbench.focus;
+    }
+
     /// The report of the run came. The workbench is free again.
     pub(super) fn show_ended_run(
         &mut self,
@@ -581,13 +714,12 @@ impl Studio {
         results.show_item();
         // A low window has no room for both, so the results get all of it.
         self.sheet.low = !Self::sheet_fits(window);
-        self.close_data();
-        self.sheet.results = true;
+        self.reveal_results_dock();
+        self.sheet.unread = true;
+        self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         if !self.lower_is_full() {
             results.page = Page::Results;
         }
-        // A drawer over the flowchart would hide them.
-        self.workbench.drawer = None;
         let focus = results.first_focus(&self.sheet, cx);
         window.focus(&focus, cx);
         self.results = Some(results);
@@ -650,10 +782,8 @@ impl Studio {
         self.results.is_some() && self.current_results().is_none()
     }
 
-    /// Whether a loop made what the last run kept of this one.
-    pub(super) fn is_of_the_last_round(&self, id: &Id) -> bool {
-        let results = self.results.as_ref();
-        results.is_some_and(|results| results.last_round.contains(id))
+    pub(super) fn result_round(&self, id: &Id) -> Option<Round> {
+        self.results.as_ref()?.rounds.get(id).copied()
     }
 
     /// The run that filled this table, and where the whole table is. A table
@@ -663,7 +793,7 @@ impl Studio {
         let table =
             |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
         let whole = report.outputs.iter().position(table);
-        let counted = report.tables.iter().any(|table| table.output == *id);
+        let counted = current_table(&report, id).is_some();
         (whole.is_some() || counted).then_some((report, whole))
     }
 
@@ -675,10 +805,14 @@ impl Studio {
     /// The open results go along with the step that is chosen in the workflow.
     pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        if !self.sheet.follow {
+        if !self
+            .lower_tab()
+            .is_some_and(|tab| self.sheet.follow[tab as usize])
+        {
             return;
         }
         if self.results_sheet().is_some()
+            && !self.last_run_is_old()
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
@@ -761,9 +895,8 @@ impl Studio {
         if self.saved_value_holds(window, cx) {
             return;
         }
-        self.close_data();
-        self.sheet.results = true;
-        self.workbench.drawer = None;
+        self.reveal_results_dock();
+        self.sheet.unread = false;
         if let Some(results) = &self.results {
             results.show_item();
             let focus = match results.page {
@@ -784,6 +917,7 @@ impl Studio {
             return;
         };
         results.page = page;
+        results.show_export_options = false;
         if page == Page::Steps && results.peek.is_none() {
             let failed = results.failed_step().cloned();
             let first = || results.report.tables.last().map(|table| table.node.clone());
@@ -806,12 +940,14 @@ impl Studio {
         let Some(focus) = results.item_focus(item).cloned() else {
             return;
         };
-        if results.item != Some(item) {
-            results.item = Some(item);
-            results.open_rows(locale, window, cx);
-            results.scroll[1].set_offset(point(px(0.), px(0.)));
-        }
+        self.sheet.follow[lower_panel::Tab::Results as usize] = false;
+        results.show(item, locale, window, cx);
         results.show_item();
+        let focus = if results.shows_item_list(self.sheet.full || self.sheet.low) {
+            focus
+        } else {
+            results.first_focus(&self.sheet, cx)
+        };
         window.focus(&focus, cx);
         cx.notify();
     }

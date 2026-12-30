@@ -25,7 +25,7 @@ pub(super) const GIVES: [Gives; 1] = [Gives {
 /// The letters that Properties shows of a long text.
 const SHOWN: usize = 400;
 const CHOOSE_VALUE: Msg = Msg::Source("Choose a value", "Chọn giá trị");
-const GONE: Msg = Msg::Source("Variable not found", "Không tìm thấy biến");
+const GONE: Msg = Msg::Source("Data item not found", "Không tìm thấy mục dữ liệu");
 const NOTHING: Msg = Msg::Source(
     "Type some text or add a value.",
     "Hãy nhập chữ hoặc thêm một giá trị.",
@@ -47,8 +47,8 @@ const TOO_LARGE: Msg = Msg::Source(
     "Quy trình sẽ quá lớn để lưu. Hãy bớt vài bước trước.",
 );
 const OWN_RESULT: Msg = Msg::Source(
-    "The text uses this variable. Choose another one for the result.",
-    "Văn bản đang dùng biến này. Hãy chọn biến khác cho kết quả.",
+    "The text uses this data item. Choose another one for the result.",
+    "Văn bản đang dùng mục dữ liệu này. Hãy chọn mục khác cho kết quả.",
 );
 
 enum What {
@@ -882,12 +882,16 @@ mod sketch_tests {
         let (text, places) = sketch(pieces.into_iter(), &names, Locale::Vi);
         assert_eq!(
             text,
-            "Chào [Khách hàng],\nhạn [Hạn, 31/12/2026][Không tìm thấy biến]"
+            "Chào [Khách hàng],\nhạn [Hạn, 31/12/2026][Không tìm thấy mục dữ liệu]"
         );
         let marked: Vec<_> = places.into_iter().map(|place| &text[place]).collect();
         assert_eq!(
             marked,
-            ["[Khách hàng]", "[Hạn, 31/12/2026]", "[Không tìm thấy biến]"]
+            [
+                "[Khách hàng]",
+                "[Hạn, 31/12/2026]",
+                "[Không tìm thấy mục dữ liệu]"
+            ]
         );
     }
 }

@@ -1,5 +1,4 @@
-//! What the workflow file keeps for something a run needs, written in Data.
-//! With a value there the run does not ask. Without one it does.
+//! Saved defaults for Run inputs, edited in Data.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::EntityInputHandler as _;
@@ -8,6 +7,7 @@ use lensweft_editor::{Command as Edit, EditError, SavedValue};
 use view::say;
 
 pub(super) struct SavedField {
+    pin: DraftPin,
     id: Id,
     ty: Scalar,
     /// What the file has now.
@@ -24,6 +24,16 @@ pub(super) struct SavedField {
 impl SavedField {
     pub(super) fn is_of(&self, variable: &Id) -> bool {
         self.id == *variable
+    }
+
+    pub(super) fn pending(&self, cx: &App) -> bool {
+        let raw = self.input.read(cx).value();
+        match self.was.as_ref() {
+            Some(SavedValue::Text(text)) => raw != text.as_str(),
+            Some(SavedValue::Boolean(_)) => false,
+            Some(value) => raw != typed(value),
+            None => !raw.is_empty(),
+        }
     }
 
     fn refusal(&self, cx: &App) -> Option<Msg> {
@@ -91,13 +101,17 @@ fn parsed(ty: Scalar, raw: &str) -> Result<Option<SavedValue>, Msg> {
     if raw.is_empty() {
         return Ok(None);
     }
+    parse_default(ty, raw).map(Some)
+}
+
+pub(super) fn parse_default(ty: Scalar, raw: &str) -> Result<SavedValue, Msg> {
     // White space is part of a text and of nothing else.
     let raw = if ty == Scalar::Text { raw } else { raw.trim() };
     Ok(match in_memory_run::answered(ty, raw)? {
-        Value::Text(_) => Some(SavedValue::Text(raw.into())),
-        Value::Integer(amount) => Some(SavedValue::Integer(amount)),
-        Value::Boolean(yes) => Some(SavedValue::Boolean(yes)),
-        Value::Date(day) => Some(SavedValue::Date(day)),
+        Value::Text(_) => SavedValue::Text(raw.into()),
+        Value::Integer(amount) => SavedValue::Integer(amount),
+        Value::Boolean(yes) => SavedValue::Boolean(yes),
+        Value::Date(day) => SavedValue::Date(day),
         _ => return Err(Msg::BindingUnavailable),
     })
 }
@@ -106,7 +120,11 @@ impl Studio {
     /// The field of the chosen one. The same one stays while its value does, so
     /// what is being typed is never lost to a change somewhere else.
     pub(super) fn open_saved_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(draft), Some(page)) = (self.document.editable(), self.data.0.as_ref()) else {
+        let (Some(pin), Some(draft), Some(page)) = (
+            DraftPin::current(self),
+            self.document.editable(),
+            self.data.0.as_mut(),
+        ) else {
             return;
         };
         let document = draft.document();
@@ -123,8 +141,14 @@ impl Studio {
             return;
         };
         let was = document.saved_value(&variable.id).cloned();
-        let old = page.saved.as_ref().filter(|old| old.is_of(&variable.id));
-        if old.is_some_and(|old| old.was == was && old.locale == self.locale) {
+        let mut old = page.saved.as_mut().filter(|old| old.is_of(&variable.id));
+        if let Some(old) = old
+            .as_mut()
+            .filter(|old| old.was == was && old.locale == self.locale)
+        {
+            if !old.pending(cx) {
+                old.pin = pin;
+            }
             return;
         }
         let keys = old.is_some_and(|old| old.first(cx).is_focused(window));
@@ -159,6 +183,7 @@ impl Studio {
         let changed = cx.observe(&input, |_, _, cx| cx.notify());
         let stop = || cx.focus_handle().tab_stop(true);
         let field = SavedField {
+            pin,
             id: variable.id.clone(),
             ty: variable.ty,
             was,
@@ -246,6 +271,7 @@ impl Studio {
         field.refused = None;
         let input = field.input.clone();
         input.update(cx, |input, cx| input.restore_value(&text, window, cx));
+        self.open_saved_field(window, cx);
         cx.notify();
         true
     }
@@ -268,10 +294,19 @@ impl Studio {
         if self.blocked(cx) {
             return true;
         }
-        let field = self.data.0.as_ref().and_then(|page| page.saved.as_ref());
-        let Some(variable) = field.map(|field| field.id.clone()) else {
+        let Some(field) = self.data.0.as_ref().and_then(|page| page.saved.as_ref()) else {
             return true;
         };
+        if !field.pin.same_steps(self) {
+            return self.refuse_saved_value(
+                Msg::Source(
+                    "The workflow changed. Press Esc and edit the value again.",
+                    "Quy trình đã thay đổi. Nhấn Esc rồi sửa lại giá trị.",
+                ),
+                cx,
+            );
+        }
+        let variable = field.id.clone();
         let Some(draft) = self.document.editable_mut() else {
             return true;
         };
@@ -313,8 +348,8 @@ impl Studio {
                     "Đã lưu vào quy trình · Ctrl+Z để hoàn tác",
                 ),
                 None => Msg::Source(
-                    "Each run asks for it · Ctrl+Z to undo",
-                    "Mỗi lần chạy sẽ hỏi · Ctrl+Z để hoàn tác",
+                    "Saved value cleared · Ctrl+Z to undo",
+                    "Đã xóa giá trị lưu sẵn · Ctrl+Z để hoàn tác",
                 ),
             };
             self.set_notice(words, false);
@@ -332,6 +367,7 @@ impl Studio {
         let text = field.was.as_ref().map(typed).unwrap_or_default();
         let (input, id) = (field.input.clone(), field.id.clone());
         input.update(cx, |input, cx| input.restore_value(&text, window, cx));
+        self.open_saved_field(window, cx);
         self.back_to_the_item(&id, window, cx);
         cx.notify();
     }
@@ -397,7 +433,7 @@ impl Studio {
                 .into_any_element(),
         };
         let ask = field.was.is_some().then(|| {
-            let words = say(locale, "Ask each time", "Hỏi mỗi lần");
+            let words = say(locale, "Clear saved value", "Xóa giá trị lưu sẵn");
             let ask = parts
                 .button("data-saved-ask", Button::Quiet, words, None)
                 .debug_selector(|| "data-saved-ask".into())
@@ -415,15 +451,20 @@ impl Studio {
         });
         let wrong = field.refusal(cx).map(|words| locale.label(words));
         let note = match field.was {
+            _ if field.pending(cx) => say(
+                locale,
+                "Unsaved changes. Press Enter or leave the field to apply. Esc discards changes. Never enter a password.",
+                "Chưa lưu thay đổi. Nhấn Enter hoặc rời ô để áp dụng. Nhấn Esc để bỏ thay đổi. Đừng nhập mật khẩu.",
+            ),
             Some(_) => say(
                 locale,
-                "Each run uses it and does not ask. It is saved in the workflow file, so never put a password here.",
-                "Mỗi lần chạy dùng luôn, không hỏi. Giá trị nằm trong tệp quy trình, nên đừng để mật khẩu ở đây.",
+                "Runs use this value when a step needs the input. It is saved in the workflow file, so never put a password here.",
+                "Lượt chạy dùng giá trị này khi có bước cần đầu vào. Giá trị nằm trong tệp quy trình, nên đừng để mật khẩu ở đây.",
             ),
             None => say(
                 locale,
-                "Empty: each run asks for it. With a value here, runs use it and do not ask.",
-                "Để trống: mỗi lần chạy sẽ hỏi. Có giá trị ở đây thì dùng luôn, không hỏi.",
+                "With no saved value, runs can ask for it when a step uses this input.",
+                "Khi chưa có giá trị lưu sẵn, lượt chạy có thể hỏi nếu có bước dùng đầu vào này.",
             ),
         };
         Some(
@@ -432,7 +473,8 @@ impl Studio {
                 .flex_none()
                 .flex_col()
                 .gap_2()
-                .p_4()
+                .px_4()
+                .py_2()
                 .child(view::heading(title, theme))
                 .child(
                     div()

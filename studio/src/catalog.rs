@@ -6,8 +6,8 @@ use lensweft_catalog::{
     SYSTEM_CONFIRM_ID, SYSTEM_WAIT_ID, SYSTEM_WAIT_MILLISECONDS_VERSION,
 };
 pub(crate) use lensweft_catalog::{SYSTEM_REQUEST_INPUT_ID, SYSTEM_REQUEST_INPUT_VERSION};
-use lensweft_editor::Action;
 pub(crate) use lensweft_editor::SET_VARIABLE_ID;
+use lensweft_editor::{Action, Control};
 
 include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 
@@ -192,9 +192,14 @@ const TRY: Entry = control(
     &["try catch error exception retry again fail thử lại bắt lỗi"],
 );
 
+fn control_entry(kind: Control) -> Entry {
+    let row = resolve(kind.catalog_id(), None).expect("catalog control");
+    control(row.id, Msg::Source(row.title.en, row.title.vi), row.aliases)
+}
+
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
 const NAVIGATION: Entry = Entry {
-    id: "browser.navigate",
+    id: BROWSER_NAVIGATE_ID,
     version: 1,
     group: Group::Browser,
     title: Msg::NavigateUrl,
@@ -202,6 +207,12 @@ const NAVIGATION: Entry = Entry {
     terms: &["Origin/redirect policy; bounded load"],
     binding_form: false,
 };
+pub(crate) const BROWSER_LAUNCH_ID: &str = "browser.launch";
+pub(crate) const BROWSER_NAVIGATE_ID: &str = "browser.navigate";
+pub(crate) const BROWSER_WAIT_ID: &str = "browser.wait";
+pub(crate) const BROWSER_GET_TEXT_ID: &str = "browser.get_text";
+pub(crate) const BROWSER_EXTRACT_TABLE_ID: &str = "browser.extract_table";
+pub(crate) const BROWSER_CLOSE_ID: &str = "browser.close";
 
 pub(crate) const BUSINESS_ID: &str = "queue.raise_business";
 pub(crate) const ENVIRONMENT_ID: &str = "system.environment";
@@ -298,10 +309,15 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
                     || id.starts_with("number.")
                     || id.starts_with("boolean.") =>
             {
-                "Logic & data data Variables"
+                "Logic & data"
             }
             Group::Data => "Logic & data data Data tables & JSON",
             Group::Clipboard => "Applications Mouse & keyboard Chuột và bàn phím Input Clipboard",
+            Group::Browser => match canonical.subgroup {
+                "session" => "Applications browser session Sessions & tabs",
+                "wait_extract" => "Applications browser wait_extract Wait & extract",
+                _ => "Applications browser Browser automation",
+            },
             _ => unreachable!(),
         },
     }
@@ -373,7 +389,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 105]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -399,21 +415,23 @@ static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
             ],
             binding_form: false,
         },
+        form_entry(BROWSER_LAUNCH_ID, Group::Browser, true),
         Entry {
-            id: "browser.wait",
-            version: 1,
-            group: Group::Browser,
-            title: Msg::WaitBrowser,
-            path: "Applications browser wait_extract Wait & extract",
             terms: &[
                 "Wait for element",
                 "wait until visible",
                 "chờ trang web",
                 WAIT_HINT,
             ],
-            binding_form: false,
+            ..form_entry(BROWSER_WAIT_ID, Group::Browser, true)
         },
-        NAVIGATION,
+        form_entry(BROWSER_GET_TEXT_ID, Group::Browser, true),
+        form_entry(BROWSER_EXTRACT_TABLE_ID, Group::Browser, true),
+        form_entry(BROWSER_CLOSE_ID, Group::Browser, true),
+        Entry {
+            binding_form: true,
+            ..NAVIGATION
+        },
         Entry {
             id: "browser.back",
             title: Msg::BrowserBack,
@@ -494,8 +512,8 @@ static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
         pure::v2(
             SET_VARIABLE_ID,
             Msg::Source(
-                "Set variable · Text, Boolean or Integer",
-                "Đặt biến · Text, Boolean hoặc Integer",
+                "Set data item · Text, Boolean or Integer",
+                "Đặt mục dữ liệu · Text, Boolean hoặc Integer",
             ),
         ),
         Entry {
@@ -540,6 +558,18 @@ static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
             lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
             Group::Data,
         ),
+        Entry {
+            title: Msg::Source("Python script", "Mã Python"),
+            ..pure::version(
+                lensweft_catalog::SCRIPT_PYTHON_ID,
+                lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION,
+                Group::Data,
+            )
+        },
+        Entry {
+            binding_form: false,
+            ..pure::version("data.join", lensweft_catalog::COMPARE_VERSION, Group::Data)
+        },
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
@@ -554,6 +584,9 @@ static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
         IF,
         LOOP,
         TRY,
+        control_entry(Control::Stop),
+        control_entry(Control::Break),
+        control_entry(Control::Continue),
         form_entry(CLIPBOARD_READ_ID, Group::Clipboard, true),
         form_entry(CLIPBOARD_WRITE_ID, Group::Clipboard, true),
     ]
@@ -1501,7 +1534,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             ),
             (
                 result,
-                Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+                Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
             ),
         ] {
             if std::ptr::eq(canonical, field) {
@@ -1568,7 +1601,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         for (canonical, label) in rows.into_iter().zip([
             Msg::Source("File path", "Đường dẫn tệp"),
             Msg::Source("Worksheet", "Trang tính"),
-            Msg::Source("Optional range", "Vùng (không bắt buộc)"),
+            Msg::Source("Range", "Vùng"),
             Msg::Source("Table destination", "Bảng đích"),
         ]) {
             if std::ptr::eq(field, canonical) {
@@ -1587,7 +1620,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             ),
             (
                 output,
-                Msg::Source("FilePath result variable", "Biến kết quả FilePath"),
+                Msg::Source("FilePath result data item", "Mục dữ liệu kết quả FilePath"),
             ),
         ] {
             if std::ptr::eq(field, canonical) {
@@ -1631,8 +1664,8 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         }
         if std::ptr::eq(field, file) {
             return Some(Msg::Source(
-                "Result FilePath variable",
-                "Biến FilePath kết quả",
+                "Result FilePath data item",
+                "Mục dữ liệu FilePath kết quả",
             ));
         }
     }
@@ -1663,13 +1696,13 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             (
                 Msg::Source("Destination folder path", "Đường dẫn thư mục đích"),
                 Msg::Source("If an output file exists", "Nếu tệp kết quả đã tồn tại"),
-                Msg::Source("Result List variable", "Biến List kết quả"),
+                Msg::Source("Result List data item", "Mục dữ liệu List kết quả"),
             )
         } else {
             (
                 Msg::Source("Destination PDF path", "Đường dẫn PDF đích"),
                 Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-                Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+                Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
             )
         };
         for (canonical, label) in fields.into_iter().zip([
@@ -1703,7 +1736,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             ),
             target,
             Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-            Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+            Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
         ]) {
             if std::ptr::eq(field, canonical) {
                 return Some(label);
@@ -1718,7 +1751,10 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
                 "Tên tệp mới (không kèm thư mục)",
             ),
             Msg::Source("If the name exists", "Nếu tên đã tồn tại"),
-            Msg::Source("Result FilePath destination", "Biến đích FilePath kết quả"),
+            Msg::Source(
+                "Result FilePath destination",
+                "Mục dữ liệu đích FilePath kết quả",
+            ),
         ]) {
             if std::ptr::eq(field, canonical) {
                 return Some(label);
@@ -1735,7 +1771,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         if std::ptr::eq(field, output) {
             return Some(Msg::Source(
                 "Approval destination",
-                "Biến đích lưu kết quả xác nhận",
+                "Mục dữ liệu đích lưu kết quả xác nhận",
             ));
         }
     }
@@ -1749,6 +1785,12 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
     }
     if month_boundary_field(field) {
         return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
+    }
+    if lensweft_editor::workflow::browser::fields(BROWSER_WAIT_ID, 1)
+        .and_then(|fields| fields.iter().find(|field| field.key == "condition"))
+        .is_some_and(|condition| std::ptr::eq(condition, field))
+    {
+        return Some(Msg::Source("Condition", "Điều kiện"));
     }
     if field.choices != Choices::Unspecified {
         return None;
@@ -1787,6 +1829,23 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             Msg::Source("Business exception code", "Mã ngoại lệ nghiệp vụ")
         }
         (Input, "message", Text, false) => Msg::Source("Optional message", "Thông báo (tùy chọn)"),
+        (Input, "profile", Text, true) => Msg::Source("Browser profile", "Hồ sơ trình duyệt"),
+        (Input, "headless", Boolean, true) => Msg::Source("Run headless", "Chạy không giao diện"),
+        (Input, "url", Text, true) => Msg::Source("URL", "URL"),
+        (Role::Input, "target", FieldType::TargetRef, true) => {
+            Msg::Source("Web target", "Mục tiêu web")
+        }
+        (Role::Input, "timeout", FieldType::Duration, true) => {
+            Msg::Source("Timeout (ms)", "Thời hạn (ms)")
+        }
+        (Input, "expected", Text, false) => Msg::Source("Expected text", "Văn bản mong đợi"),
+        (Role::Input, "stable_ms", FieldType::Duration, false) => {
+            Msg::Source("Stable for (ms)", "Ổn định trong (ms)")
+        }
+        (Role::Output, "session", FieldType::BrowserSession, true)
+        | (Role::VariableInput, "session", FieldType::BrowserSession, true) => {
+            Msg::Source("Browser session", "Phiên trình duyệt")
+        }
         (Output, "record", Record, true) => Msg::Source("Record", "Bản ghi"),
         (Output, "sha256", Text, true) => Msg::FieldSha256,
         (Output, "text", Text, true) => Msg::FieldText,
@@ -2067,6 +2126,14 @@ impl Entry {
             && request_input_v2_fields().is_some()
     }
 
+    pub(crate) fn browser_insert(&self) -> bool {
+        self.group == Group::Browser
+            && self.binding_form
+            && lensweft_editor::workflow::browser::fields(self.id, self.version).is_some()
+            && registered_entry(self.id, self.version)
+                .is_some_and(|entry| std::ptr::eq(self, entry))
+    }
+
     pub(crate) fn confirm_insert(&self) -> bool {
         (self.id, self.version) == (SYSTEM_CONFIRM_ID, SYSTEM_CONFIRM_AUTHORING_VERSION)
             && self.group == Group::System
@@ -2159,6 +2226,9 @@ impl Entry {
         }
         if self.id == SYSTEM_CONFIRM_ID {
             return self.confirm_insert();
+        }
+        if self.group == Group::Browser {
+            return false;
         }
         if self.id == FILE_UNZIP_ID {
             return self.file_unzip_insert();
@@ -2276,7 +2346,10 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
-        if self.runs_script() || self.calculates_value() {
+        if self.group == Group::Browser {
+            return self.browser_insert();
+        }
+        if self.has_script_form() || self.calculates_value() {
             return true;
         }
         if self.typed_pure_form() {
@@ -2333,7 +2406,7 @@ impl Entry {
             && fields.all(|f| binding_label(f).is_some())
     }
 
-    fn matches(&self, query: &str) -> bool {
+    pub(crate) fn matches(&self, query: &str) -> bool {
         let path = fold_search(&format!(
             "{} {}",
             self.path,
@@ -2396,13 +2469,13 @@ impl Entry {
         ) && fields.next().is_none()
     }
 
-    /// A row of the flow group, which holds steps and opens a form of its own.
     pub(crate) fn is_control(&self) -> bool {
         self.group == Group::Flow
     }
 
     pub fn can_insert(&self) -> bool {
-        self.uses_binding_form()
+        self.compares_tables()
+            || self.uses_binding_form()
             || self.is_control()
             || ((self.id, self.version) == (LOG_ID, LOG_VERSION) && Self::log_fields(self.fields()))
     }
@@ -2685,12 +2758,33 @@ mod tests {
             assert!(filter.results("clipboard.write@2").is_empty());
             filter.next_group();
             assert_eq!(filter.group, None);
-            assert_eq!(
-                filter
-                    .results("Applications / Browser automation / Wait & extract")
-                    .len(),
-                1
-            );
+            for query in [
+                "Applications / Browser automation / Wait & extract",
+                "Applications / Tự động hóa trình duyệt / Wait & extract",
+                "browser/wait_extract",
+            ] {
+                let found = filter.results(query);
+                assert_eq!(
+                    found
+                        .iter()
+                        .map(|entry| (entry.id, entry.version))
+                        .collect::<Vec<_>>(),
+                    [
+                        (BROWSER_WAIT_ID, 1),
+                        (BROWSER_GET_TEXT_ID, 1),
+                        (BROWSER_EXTRACT_TABLE_ID, 1),
+                    ],
+                    "{query}"
+                );
+                for entry in found {
+                    assert!(entry.browser_insert());
+                    assert!(entry.bind("x").is_err());
+                    assert_eq!(
+                        lensweft_catalog::availability(entry.id, Some(entry.version)),
+                        lensweft_catalog::Availability::Unsupported
+                    );
+                }
+            }
             assert_ne!(locale.label(desktop.title), locale.label(web.title));
         }
     }
@@ -2781,10 +2875,26 @@ mod tests {
                 (
                     "browser/navigation/Origin/redirect",
                     "browser.navigate",
-                    false,
+                    true,
                 ),
                 ("desktop/Wait for element", "desktop.wait", false),
-                ("browser/Wait for element", "browser.wait", false),
+                ("browser/Wait for element", BROWSER_WAIT_ID, true),
+                (
+                    "browser/wait_extract/shared action deadline",
+                    BROWSER_WAIT_ID,
+                    true,
+                ),
+                (
+                    "Tự động hóa trình duyệt / Wait & extract / Đọc văn bản web",
+                    BROWSER_GET_TEXT_ID,
+                    true,
+                ),
+                ("browser/session/browser.close", BROWSER_CLOSE_ID, true),
+                (
+                    "Browser automation / Sessions & tabs / Launch browser",
+                    BROWSER_LAUNCH_ID,
+                    true,
+                ),
                 ("Text & date/time / text.trim", "text.trim", true),
                 ("Excel và CSV / Đọc CSV", "csv.read", true),
                 ("Excel files / Read Excel file", EXCEL_READ_FILE_ID, true),
@@ -2810,6 +2920,8 @@ mod tests {
             for query in [
                 "desktop/navigation/reload",
                 "browser/navigation/wait",
+                "browser/wait_extract/launch",
+                "browser/wait_extract/browser.wait_url",
                 "browser//reload",
                 "browser/ / redirect",
                 "Text & date/time // trim",
@@ -2821,6 +2933,15 @@ mod tests {
             }
             assert_eq!(filter.results("browser/navigation").len(), 4);
             assert_eq!(filter.results("Wait for element").len(), 2);
+            // Broad terms can span the action title and its localized taxonomy.
+            assert_eq!(
+                filter
+                    .results("browser/session/Đóng trình duyệt")
+                    .iter()
+                    .map(|entry| (entry.id, entry.version))
+                    .collect::<Vec<_>>(),
+                [(BROWSER_LAUNCH_ID, 1), (BROWSER_CLOSE_ID, 1)]
+            );
             filter.group = Some(Group::Desktop);
             assert!(filter.results("browser/navigation/reload").is_empty());
         }
@@ -2840,7 +2961,11 @@ mod tests {
             SYSTEM_CHOOSE_FILE_ID,
             SYSTEM_CHOOSE_FOLDER_ID,
             "desktop.wait",
+            BROWSER_LAUNCH_ID,
             "browser.wait",
+            BROWSER_GET_TEXT_ID,
+            BROWSER_EXTRACT_TABLE_ID,
+            BROWSER_CLOSE_ID,
             "browser.navigate",
             "browser.back",
             "browser.forward",
@@ -2915,6 +3040,8 @@ mod tests {
             "list.slice",
             "list.reverse",
             lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+            lensweft_catalog::SCRIPT_PYTHON_ID,
+            "data.join",
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
@@ -2923,13 +3050,16 @@ mod tests {
             IF_ID,
             LOOP_ID,
             TRY_ID,
+            "control.stop",
+            "control.break",
+            "control.continue",
             CLIPBOARD_READ_ID,
             CLIPBOARD_WRITE_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
             if entry.is_control() {
-                // A container row: the contract lists it as control flow, not as an action.
+                // A control row: the contract lists it as control flow, not as an action.
                 let control = resolve(entry.id, None).unwrap();
                 assert_eq!(control.id, entry.id);
                 assert!(!matches!(control.kind, Kind::Action(_)));
@@ -2948,10 +3078,14 @@ mod tests {
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 SET_VARIABLE_ID if entry.version == 3 => 3,
+                "data.join" => lensweft_catalog::COMPARE_VERSION,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID => {
                     lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION
+                }
+                lensweft_catalog::SCRIPT_PYTHON_ID => {
+                    lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION
                 }
                 _ => 1,
             };
@@ -2959,7 +3093,19 @@ mod tests {
             assert_eq!(entry.version, approved_version);
             // Keep directed expectations independent of the projection.
             let expected: &[Key] = match entry.id {
+                BROWSER_LAUNCH_ID => &[Input("profile"), Input("headless"), Output("session")],
                 "browser.navigate" => &[Input("session"), Input("url")],
+                BROWSER_WAIT_ID => &[
+                    Input("session"),
+                    Input("target"),
+                    Input("timeout"),
+                    Input("condition"),
+                    Input("expected"),
+                    Input("stable_ms"),
+                ],
+                BROWSER_GET_TEXT_ID => &[Input("session"), Input("target"), Output("text")],
+                BROWSER_EXTRACT_TABLE_ID => &[Input("session"), Input("target"), Output("table")],
+                BROWSER_CLOSE_ID => &[Input("session")],
                 "browser.back" | "browser.forward" | "browser.reload" => &[Input("session")],
                 "file.checksum" => &[Input("path"), Output("sha256")],
                 "file.exists" => &[Input("path"), Output("exists")],
@@ -3127,10 +3273,18 @@ mod tests {
                         Output("text"),
                     ]
                 }
-                lensweft_catalog::SCRIPT_JAVASCRIPT_ID => &[Input("script"), Output("results")],
+                lensweft_catalog::SCRIPT_JAVASCRIPT_ID | lensweft_catalog::SCRIPT_PYTHON_ID => {
+                    &[Input("script"), Output("results")]
+                }
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
+                "data.join" => &[
+                    Input("left"),
+                    Input("right"),
+                    Input("options"),
+                    Output("table"),
+                ],
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
@@ -3165,6 +3319,7 @@ mod tests {
                     entry.id,
                     "system.log"
                         | lensweft_catalog::SCRIPT_JAVASCRIPT_ID
+                        | lensweft_catalog::SCRIPT_PYTHON_ID
                         | "text.case"
                         | "text.length"
                         | "text.compare"
@@ -3222,6 +3377,7 @@ mod tests {
                         | "date.boundary"
                         | "date.parse"
                         | DATE_FORMAT_ID
+                        | "data.join"
                         | "data.map_columns"
                         | "data.lookup"
                         | "data.parse_json"
@@ -3239,6 +3395,12 @@ mod tests {
                         | SYSTEM_CHOOSE_FILE_ID
                         | SYSTEM_CHOOSE_FOLDER_ID
                         | SYSTEM_REQUEST_INPUT_ID
+                        | BROWSER_LAUNCH_ID
+                        | BROWSER_NAVIGATE_ID
+                        | BROWSER_WAIT_ID
+                        | BROWSER_GET_TEXT_ID
+                        | BROWSER_EXTRACT_TABLE_ID
+                        | BROWSER_CLOSE_ID
                         | FILE_RENAME_ID
                         | ZIP_ID
                         | PDF_MERGE_ID
@@ -3253,6 +3415,33 @@ mod tests {
                 assert_eq!(message.role, Role::Input);
                 assert_eq!(message.ty, FieldType::Text);
                 assert!(message.required);
+            }
+        }
+    }
+
+    #[test]
+    fn compare_tables_search_finds_the_native_form() {
+        let entry = registered_entry("data.join", lensweft_catalog::COMPARE_VERSION).unwrap();
+        assert!(entry.can_insert() && !entry.uses_binding_form());
+        for (locale, words) in [
+            (Locale::En, ["compare", "reconcile", "differences", "match"]),
+            (
+                Locale::Vi,
+                ["so sánh", "đối soát", "chênh lệch", "data.join@3"],
+            ),
+        ] {
+            let filter = Filter {
+                locale,
+                group: Some(Group::Data),
+            };
+            for query in words {
+                assert!(
+                    filter
+                        .results(query)
+                        .iter()
+                        .any(|found| std::ptr::eq(*found, entry)),
+                    "{query}"
+                );
             }
         }
     }

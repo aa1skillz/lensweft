@@ -7,6 +7,15 @@ use lensweft_editor::{
     workflow::{ConfirmTimeoutMillis, DurationLiteral, FilePathList, JsonLiteral, PdfPageList},
 };
 
+const BROWSER_TIMEOUT_RANGE: Msg = Msg::Source(
+    "Enter a whole timeout in milliseconds from 1 to 3,600,000.",
+    "Nhập thời hạn mili giây nguyên từ 1 đến 3.600.000.",
+);
+const BROWSER_STABILITY_RANGE: Msg = Msg::Source(
+    "Enter 1 to 60,000 milliseconds of stability, or leave it blank.",
+    "Nhập thời gian ổn định từ 1 đến 60.000 mili giây hoặc để trống.",
+);
+
 pub(super) fn request_input_schema_literal(value: &str) -> Result<JsonLiteral, Msg> {
     let literal = JsonLiteral::parse_with_issue(value).map_err(|issue| {
         typed_json_binding::literal_message(issue, typed_json_binding::LiteralSurface::Factory)
@@ -26,6 +35,7 @@ enum LiteralKind {
         required: bool,
         split_separator: bool,
     },
+    Boolean,
     Date,
     Integer,
     DateAddAmount,
@@ -43,6 +53,9 @@ enum LiteralKind {
     FileCollectionPaths {
         merge: bool,
     },
+    BrowserTimeout {
+        required: bool,
+    },
 }
 
 impl LiteralKind {
@@ -56,8 +69,20 @@ impl LiteralKind {
                 required: field.required,
                 split_separator: field.key == "delimiter" && field.required,
             }),
+            FieldType::Boolean if field.key == "headless" => Some(Self::Boolean),
             FieldType::Date => Some(Self::Date),
             FieldType::FilePath => Some(Self::FilePath),
+            FieldType::Duration
+                if lensweft_editor::workflow::browser::fields(
+                    crate::catalog::BROWSER_WAIT_ID,
+                    1,
+                )
+                .is_some_and(|fields| fields.iter().any(|row| std::ptr::eq(row, field))) =>
+            {
+                Some(Self::BrowserTimeout {
+                    required: field.required,
+                })
+            }
             _ => None,
         }
     }
@@ -66,7 +91,11 @@ impl LiteralKind {
         match (self, prior) {
             (Self::Text { .. }, Some(Input::Text(text)))
             | (Self::FilePath, Some(Input::FilePath(text))) => text.clone(),
+            (Self::Boolean, Some(Input::Boolean(value))) => value.to_string(),
             (Self::Date, Some(Input::Date(date))) => date.to_string(),
+            (Self::BrowserTimeout { .. }, Some(Input::Duration(duration))) => {
+                duration.as_wire().to_owned()
+            }
             // Variable drafts are managed separately by the parent row. Never
             // prefill a literal from a reference or a different stored type.
             _ => String::new(),
@@ -83,6 +112,11 @@ impl LiteralKind {
                 required: false, ..
             } if value.is_empty() => Ok(None),
             Self::Text { .. } => Ok(Some(Input::Text(value.into()))),
+            Self::Boolean => match value {
+                "true" => Ok(Some(Input::Boolean(true))),
+                "false" => Ok(Some(Input::Boolean(false))),
+                _ => Err(Msg::Source("Enter true or false.", "Nhập true hoặc false.")),
+            },
             Self::Date => Date::from_wire(value)
                 .map(|date| Some(Input::Date(date)))
                 .ok_or(Msg::Source(
@@ -169,6 +203,18 @@ impl LiteralKind {
                 file_paths_from_json(value, minimum, required)
                     .map(|paths| Some(Input::FilePathList(paths)))
             }
+            Self::BrowserTimeout { required: false } if value.is_empty() => Ok(None),
+            Self::BrowserTimeout { required } => value
+                .parse::<u32>()
+                .ok()
+                .filter(|ms| (1..=if required { 3_600_000 } else { 60_000 }).contains(ms))
+                .and_then(|_| DurationLiteral::from_wire(value))
+                .map(|duration| Some(Input::Duration(duration)))
+                .ok_or(if required {
+                    BROWSER_TIMEOUT_RANGE
+                } else {
+                    BROWSER_STABILITY_RANGE
+                }),
             Self::PdfFolder if !FilePathList::valid_opaque_path_literal(value) => {
                 Err(PDF_FOLDER_REQUIRED)
             }
@@ -310,6 +356,38 @@ pub(super) struct LiteralEditor {
 }
 
 impl LiteralEditor {
+    pub(super) fn watch_browser_duration(
+        &self,
+        cx: &mut Context<Studio>,
+    ) -> Option<gpui::Subscription> {
+        let kind @ LiteralKind::BrowserTimeout { required } = self.kind else {
+            return None;
+        };
+        let range = if required {
+            BROWSER_TIMEOUT_RANGE
+        } else {
+            BROWSER_STABILITY_RANGE
+        };
+        Some(cx.observe(&self.input, move |studio, changed, cx| {
+            let Some(Picker {
+                phase: Phase::Bindings(form),
+                filter,
+                error,
+                ..
+            }) = &mut studio.picker
+            else {
+                return;
+            };
+            if *error == Some(filter.locale.label(range))
+                && form.rows.iter().any(|row| row.literal() == Some(&changed))
+                && kind.parse(changed.read(cx).value()).is_ok()
+            {
+                *error = None;
+                cx.notify();
+            }
+        }))
+    }
+
     pub(super) fn pure(
         field: &'static Field,
         prior: Option<&Input>,
@@ -364,6 +442,19 @@ impl LiteralEditor {
             return None;
         }
         let kind = LiteralKind::for_field(field)?;
+        if matches!(kind, LiteralKind::FilePath)
+            && field.key == "path"
+            && let Ok(entry) = lensweft_catalog::resolve("file.read_text", Some(1))
+            && let lensweft_catalog::Kind::Action(action) = &entry.kind
+            && action.fields.iter().any(|path| std::ptr::eq(path, field))
+        {
+            // Keep pasted paths exact while fitting a one-line value in the form.
+            let editor = Self::new_opaque_file_path(field, prior, theme, locale, cx);
+            editor
+                .input
+                .update(cx, |input, cx| input.fit_field_row(true, cx));
+            return Some(editor);
+        }
         let value = kind.seed(prior);
         let name = label(field, locale);
         let input = cx.new(|cx| match kind {
@@ -862,7 +953,10 @@ impl LiteralEditor {
     pub(super) fn fits_a_row(&self) -> bool {
         matches!(
             self.kind,
-            LiteralKind::Text { .. } | LiteralKind::Integer | LiteralKind::DateAddAmount
+            LiteralKind::Text { .. }
+                | LiteralKind::Boolean
+                | LiteralKind::Integer
+                | LiteralKind::DateAddAmount
         )
     }
 
@@ -888,6 +982,19 @@ pub(super) fn month_boundary_input(choice: Option<MonthBoundary>) -> Result<Inpu
 mod tests {
     use super::*;
     use lensweft_catalog::Choices;
+
+    #[test]
+    fn browser_wait_timeout_keeps_optional_stable_ms_omittable_and_bounded() {
+        let optional = LiteralKind::BrowserTimeout { required: false };
+        assert_eq!(optional.parse(""), Ok(None));
+        assert!(optional.parse("0").is_err());
+        assert!(optional.parse("60001").is_err());
+        assert!(optional.parse("60000").is_ok());
+        assert!(matches!(
+            LiteralKind::BrowserTimeout { required: true }.parse("1000"),
+            Ok(Some(Input::Duration(_)))
+        ));
+    }
 
     fn kind(key: &'static str, ty: FieldType, required: bool) -> LiteralKind {
         LiteralKind::for_field(&Field {

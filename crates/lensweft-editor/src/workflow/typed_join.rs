@@ -430,6 +430,7 @@ impl TypedJoin {
                 ]
                 .into(),
             },
+            text_parts: None,
             sort_columns: None,
         })))
     }
@@ -450,3 +451,6 @@ pub fn saved_typed_join(node: &CatalogAction) -> Option<TypedJoin> {
         _ => None,
     }
 }
+
+mod compare;
+pub use compare::*;

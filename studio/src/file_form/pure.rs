@@ -8,8 +8,8 @@ use lensweft_editor::{
 };
 
 pub(super) const NO_SCALAR: Msg = Msg::Source(
-    "No writable scalar variable",
-    "Không có biến vô hướng có thể ghi",
+    "No writable scalar data item",
+    "Không có mục dữ liệu vô hướng có thể ghi",
 );
 pub(super) const INTEGER_ERROR: Msg = Msg::Source(
     "Enter a signed 64-bit integer without spaces or leading zeros.",
@@ -28,7 +28,7 @@ pub(super) fn integer(field: &Field, raw: &str) -> Result<Input, Msg> {
     }
 }
 
-fn prior<'a>(
+pub(super) fn prior<'a>(
     draft: &'a Draft,
     target: PriorTextTarget<'_>,
     entry: &Entry,
@@ -37,6 +37,9 @@ fn prior<'a>(
     let editor = draft.editor();
     let (id, v) = (entry.id, entry.version);
     match field.ty {
+        FieldType::Any if (id, v) == ("var.set", 2) => {
+            return saved_scalar_sources(draft, target, field).unwrap_or_default();
+        }
         FieldType::List | FieldType::JSON => {
             editor.prior_produced_structured_sources(target, id, v, field, None)
         }
@@ -51,6 +54,35 @@ fn prior<'a>(
         _ => return Vec::new(),
     }
     .unwrap_or_default()
+}
+
+fn saved_scalar_sources<'a>(
+    draft: &'a Draft,
+    target: PriorTextTarget<'_>,
+    field: &Field,
+) -> Option<Vec<&'a Id>> {
+    let [input, output] = lensweft_editor::set_variable_scalar_fields()?;
+    let PriorTextTarget::Saved { node, .. } = target else {
+        return None;
+    };
+    if !std::ptr::eq(input, field) {
+        return None;
+    }
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = draft.node(node)?
+    else {
+        return None;
+    };
+    let bindings = step.bindings();
+    let destination = bindings.outputs.get(output.key)?;
+    let kind =
+        lensweft_editor::set_variable_scalar_type(bindings, draft.document().variables()).ok()?;
+    draft
+        .editor()
+        .prior_produced_scalar_sources(target, kind, destination)
+        .ok()
 }
 
 impl Row {
@@ -206,7 +238,10 @@ impl BindingForm {
             return Err(locale.label(if row.choices.is_empty() {
                 NO_SCALAR
             } else {
-                Msg::Source("Choose a scalar destination", "Chọn biến vô hướng đích")
+                Msg::Source(
+                    "Choose a scalar destination",
+                    "Chọn mục dữ liệu vô hướng đích",
+                )
             }));
         }
         let change = row.change(locale, cx)?;
@@ -242,8 +277,8 @@ impl BindingForm {
                 bindings.outputs.insert("value".into(), output.clone());
                 lensweft_editor::set_variable_scalar_type(&bindings, variables).map_err(|_| {
                     locale.label(Msg::Source(
-                        "Choose a different variable of the destination type.",
-                        "Chọn một biến khác có cùng kiểu với biến đích.",
+                        "Choose a different data item of the destination type.",
+                        "Chọn mục dữ liệu khác cùng kiểu với mục dữ liệu đích.",
                     ))
                 })?;
                 return Ok(change);

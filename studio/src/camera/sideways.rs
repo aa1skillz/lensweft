@@ -7,6 +7,35 @@ use gpui::canvas;
 
 const BAR: f32 = 8.;
 
+// Reflow a straight lane in world coordinates so paint, hit testing and the
+// overview agree. Zoom and pan still belong to the user. Keep the original
+// geometry for forks, loops and framed blocks with independent horizontal axes.
+fn fit_docked_lane(graph: &mut Graph<'_>, width: f32) {
+    const INSET: f32 = 6.;
+    if width >= graph.size.0
+        || width < Graph::LAST_WORDS + 2. * INSET
+        || !graph.arms.is_empty()
+        || !graph.frames.is_empty()
+        || !graph.returns.is_empty()
+    {
+        return;
+    }
+    let shift = (graph.size.0 - width) / 2.;
+    graph.size.0 = width;
+    for item in &mut graph.items {
+        let card_width = item.size.0.min(width - 2. * INSET);
+        item.origin.0 += (item.size.0 - card_width) / 2. - shift;
+        item.size.0 = card_width;
+    }
+    for line in &mut graph.segments {
+        line.from.0 -= shift;
+        line.to.0 -= shift;
+    }
+    for arrow in &mut graph.arrows {
+        arrow.tip.0 -= shift;
+    }
+}
+
 impl Studio {
     /// How wide a row of steps is. None: they stand on one line.
     pub(in super::super) fn row_width(&self, draft: &Draft, shell: &Shell) -> Option<f32> {
@@ -21,7 +50,16 @@ impl Studio {
         let folds = Rc::new(draft.folds());
         match self.navigation.rows.get() {
             Some(width) => Graph::rows(draft.root(), width, folds),
-            None => Graph::folded(draft.root(), draft.editor().orientation(), folds),
+            None => {
+                let orientation = draft.editor().orientation();
+                let mut graph = Graph::folded(draft.root(), orientation, folds);
+                if orientation == Orientation::Vertical
+                    && let Some(width) = self.navigation.dock_lane.get()
+                {
+                    fit_docked_lane(&mut graph, width);
+                }
+                graph
+            }
         }
     }
 

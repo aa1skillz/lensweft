@@ -189,7 +189,7 @@ pub(super) fn duplicate_recent_folder(path: &Path, recents: &[PathBuf]) -> Optio
 fn template_declaration_line(variable: &Variable, locale: super::Locale) -> String {
     let role = locale.label(match variable.scope {
         Scope::Input => Msg::Source("Input", "Đầu vào"),
-        Scope::Local => Msg::Source("Local", "Biến cục bộ"),
+        Scope::Local => Msg::Source("Local", "Mục dữ liệu cục bộ"),
         Scope::Output => Msg::Source("Output", "Đầu ra"),
     });
     let family = if variable.ty == Scalar::Json {
@@ -2925,7 +2925,7 @@ impl Studio {
             shape.steps,
             label(Msg::Source("Inputs", "Đầu vào")),
             shape.inputs,
-            label(Msg::Source("Locals", "Biến cục bộ")),
+            label(Msg::Source("Locals", "Mục dữ liệu cục bộ")),
             shape.locals,
             label(Msg::Source("Outputs", "Đầu ra")),
             shape.outputs
@@ -2943,6 +2943,10 @@ impl Studio {
             ));
             summary.push_str(&format!(" · {heading}: {names}"));
         }
+        if example == Example::Review {
+            summary.push_str(" · ");
+            summary.push_str(label(Msg::StartReviewHint));
+        }
         let mut declarations = metadata
             .declarations
             .iter()
@@ -2957,8 +2961,8 @@ impl Studio {
             declarations.push(format!(
                 "{}: {remaining}",
                 label(Msg::Source(
-                    "More variables in the example",
-                    "Biến khác trong mẫu",
+                    "More data items in the example",
+                    "Mục dữ liệu khác trong mẫu",
                 ))
             ));
         }
@@ -3244,6 +3248,9 @@ impl Studio {
             })
             .collect();
         dialog_shell("workspace-dialog", title, theme)
+            .when(matches!(page, Page::Resources | Page::Templates | Page::Welcome), |d| {
+                d.w(px(680.))
+            })
             .when_some(keyboard_back, |dialog, to| {
                 let paint = state.controls[last - 1].clone();
                 dialog.capture_key_down(cx.listener(move |s, event, w, cx| {
@@ -3253,8 +3260,8 @@ impl Studio {
             .when(details_expanded, |d| {
                 let hint = if page == Page::Resources {
                     Msg::Source(
-                        "Look at the steps and variables before you open an example.",
-                        "Xem các bước và biến của mẫu trước khi mở.",
+                        "Look at the steps and data before you open an example.",
+                        "Xem các bước và dữ liệu của mẫu trước khi mở.",
                     )
                 } else {
                     Msg::StartTemplatesHint
@@ -3649,6 +3656,7 @@ impl Studio {
                             .h(gpui::auto())
                             .px_3()
                             .py_2()
+                            .when(page == Page::Resources && self.home.is_some(), |d| d.py_1())
                             .border_color(rgb(theme.border))
                             .when(page == Page::Manager && intent == Intent::Open, |d| {
                                 d.bg(rgb(theme.selection)).border_color(rgb(theme.accent))
@@ -3666,7 +3674,7 @@ impl Studio {
                                     .child(
                                         div()
                                             .w_full()
-                                            .text_ellipsis()
+                                            .when(page == Page::Manager, |d| d.text_ellipsis())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(item.label.clone()),
                                     )
@@ -3808,6 +3816,27 @@ impl Studio {
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_workspace_control(i, &painted, Some(&intent), w, c)
                             }));
+                        // Keep one scroll item per focus target, even when Home omits
+                        // Commands and Manager. Headings never enter the tab order.
+                        if page == Page::Resources {
+                            let heading = match item.intent {
+                                Intent::Example(Example::Review) => Some(Msg::Source("Open an example", "Mở quy trình mẫu")),
+                                Intent::Commands => Some(Msg::Source("Commands and settings", "Lệnh và cài đặt")),
+                                Intent::Settings if self.home.is_some() => Some(Msg::Source("Customize Studio", "Tùy chỉnh Studio")),
+                                Intent::About => Some(Msg::Source("About and navigation", "Thông tin và điều hướng")),
+                                _ => None,
+                            };
+                            if let Some(heading) = heading {
+                                let label = self.locale.label(heading);
+                                return div().flex_none().w_full()
+                                    .child(div().id(("resource-heading", i))
+                                        .role(gpui::Role::Heading).aria_label(label)
+                                        .when(i > 0, |d| d.mt_2())
+                                        .mb_1().px_1().font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.ink)).child(label))
+                                    .child(row).into_any_element();
+                            }
+                        }
                         if !recent && !clear { return row.into_any_element(); }
                         let button = |action| self.recent_button(action, state.controls[i].clone(), i, theme, cx);
                         div().id(("manager-actions", i)).w_full().flex().flex_none().items_center().gap_2()

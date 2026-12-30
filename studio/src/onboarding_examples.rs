@@ -48,7 +48,7 @@ impl Example {
                         }
                     }
                     // The examples have no subflow.
-                    Node::Call { .. } => {}
+                    Node::Control { .. } | Node::Call { .. } => {}
                     Node::ForEach { body, .. } => collect(body, actions),
                     Node::Try {
                         body, catch_body, ..

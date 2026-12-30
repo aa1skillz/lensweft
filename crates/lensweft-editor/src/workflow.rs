@@ -5,6 +5,7 @@
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
 mod blocks;
+pub mod browser;
 pub mod column_identity;
 pub mod deduplicate_binding;
 mod duration;
@@ -37,7 +38,7 @@ use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
-use crate::{Command, EditError, EditorSession, Id, Orientation, Subflow};
+use crate::{Command, EditError, EditOrigin, EditorSession, Id, Orientation, Subflow};
 
 pub use blocks::StepBlock;
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
@@ -57,7 +58,10 @@ pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) ->
         ) | (
             "data.filter" | "data.group" | "data.map_columns" | "data.lookup",
             typed_table::TYPED_TABLE_VERSION
-        ) | ("data.join", typed_join::TYPED_JOIN_VERSION)
+        ) | (
+            "data.join",
+            typed_join::TYPED_JOIN_VERSION | typed_join::COMPARE_VERSION
+        )
     )
 }
 
@@ -288,16 +292,40 @@ impl From<DraftEditError> for EditError {
     }
 }
 
+/// A table form has already authenticated its live columns. Only history may
+/// replay that exact edit, with no reusable token or public command for it.
+#[derive(Clone, Debug)]
+struct CompareEdit {
+    target: column_identity::authoring_provider::TypedTableTarget,
+    incumbent: Option<crate::Action>,
+    action: crate::Action,
+    declare: Vec<crate::Variable>,
+}
+
+#[derive(Clone, Debug)]
+enum RecordedEdit {
+    Command(Box<Command>),
+    Compare(Box<CompareEdit>),
+}
+
 /// Dispatched edits that Undo can hand to Redo, newest last.
 #[derive(Clone, Debug, Default)]
 struct EditHistory {
-    applied_edits: Vec<(crate::HistoryStateId, Command)>,
-    redo_edits: Vec<Command>,
+    applied_edits: Vec<(crate::HistoryStateId, RecordedEdit)>,
+    redo_edits: Vec<RedoEdit>,
     redo_base: Option<crate::HistoryStateId>,
 }
 
+#[derive(Clone, Debug)]
+struct RedoEdit {
+    command: RecordedEdit,
+    // Only this replay can reclaim IDs retired by its own Undo.
+    reservations: Vec<Id>,
+    declarations: std::collections::HashMap<Id, std::sync::Arc<()>>,
+}
+
 pub struct WorkflowDraft {
-    editor: EditorSession,
+    editor: Box<EditorSession>,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
     history: Box<EditHistory>,
@@ -316,7 +344,7 @@ impl WorkflowDraft {
             metadata.set_orientation(editor.orientation());
         }
         Self {
-            editor,
+            editor: Box::new(editor),
             metadata: Box::new(metadata),
             source: None,
             history: Box::default(),
@@ -335,9 +363,12 @@ impl WorkflowDraft {
         let subflow = document.subflow(id)?;
         let opened = subflow.document.opened(document.callable_in(id));
         let mut editor = EditorSession::new(opened);
+        editor
+            .removed_declarations
+            .extend(self.editor.removed_declarations.iter().cloned());
         editor.orientation = v1::orientation(&subflow.look.layout);
         Some(Self {
-            editor,
+            editor: Box::new(editor),
             metadata: Box::new(v1::Metadata::of_subflow(subflow)),
             source: None,
             history: Box::default(),
@@ -358,7 +389,7 @@ impl WorkflowDraft {
     /// and no live columns.
     fn detached(&self) -> Self {
         Self {
-            editor: self.editor.detached(),
+            editor: Box::new(self.editor.detached()),
             metadata: self.metadata.clone(),
             source: None,
             history: Box::default(),
@@ -380,20 +411,28 @@ impl WorkflowDraft {
     }
 
     pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
-        self.dispatch_edit(command, false)
+        self.dispatch_edit(command, false, EditOrigin::Draft)
     }
 
     /// Preserve the unavailable binding's exact variable and consumer IDs.
     pub fn dispatch_step_edit(&mut self, command: Command) -> Result<(), DraftEditError> {
-        self.dispatch_edit(command, true)
+        self.dispatch_edit(command, true, EditOrigin::Draft)
     }
 
     /// Whether the steps would take this edit, tried on a copy. Nothing changes,
     /// and only the edit itself can tell that the file would get too large.
     pub fn would_take(&self, command: Command) -> Result<(), DraftEditError> {
+        // Paste must also survive reopening with the current subflow ports
+        // and copied metadata. Other edits can still shape an incomplete draft.
+        if matches!(command, Command::InsertSteps { .. }) {
+            return match self.detached().dispatch_step_edit(command) {
+                Err(DraftEditError::WireTooLarge) => Ok(()),
+                result => result,
+            };
+        }
         self.editor
             .detached()
-            .dispatch_with_authoring_wire(command, true, true, |_| Ok(()))
+            .dispatch_with_authoring_wire(command, EditOrigin::Draft, true, |_| Ok(()))
             .map_err(DraftEditError::Edit)
     }
 
@@ -401,6 +440,7 @@ impl WorkflowDraft {
         &mut self,
         command: Command,
         binding_detail: bool,
+        origin: EditOrigin,
     ) -> Result<(), DraftEditError> {
         let before = self.editor.history_state();
         // Every dispatched edit can be redone, so undoing a plain step or a
@@ -430,7 +470,7 @@ impl WorkflowDraft {
                     crate::UndoEntry::Deletion { node, locals, .. } => {
                         crate::all_nodes(std::slice::from_ref(node))
                             .any(|node| fresh.contains(node.id()))
-                            || locals.iter().any(|(_, var)| fresh.contains(&var.id))
+                            || locals.iter().any(|(_, var, _)| fresh.contains(&var.id))
                     }
                     _ => false,
                 });
@@ -462,6 +502,7 @@ impl WorkflowDraft {
         };
         let copied = matches!(&command, Command::InsertSteps { .. });
         let previous = self.editor.orientation();
+        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let mut projected_metadata =
             { renamed.as_ref() }.map(|(id, label)| self.metadata.with_label(id, label.as_deref()));
         let deleted = match &command {
@@ -503,6 +544,13 @@ impl WorkflowDraft {
             }
             _ => None,
         };
+        if let Some(state) = undo {
+            let mut restored = self.metadata.as_ref().clone();
+            restored.undo_regroup(state);
+            restored.restore_node(state);
+            restored.undo_rename(state);
+            projected_metadata = Some(restored);
+        }
         let blocks = blocks::BlockEdit::of(&command, self.layout(), self.editor.document().body())
             .map_err(DraftEditError::Edit)?;
         if blocks
@@ -511,14 +559,26 @@ impl WorkflowDraft {
         {
             return Ok(());
         }
-        let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
+        // Keep only the declarations this Undo takes out of the workflow.
+        // This includes implicit locals created by structural edits.
+        let reserved_before = undo.map(|_| {
+            // Removed ports keep their token for Undo, but cannot grant
+            // replay rights to an unrelated edit.
+            let variables = &self.editor.document.variables;
+            let active = variables
+                .by_id
+                .keys()
+                .map(|id| (id.clone(), variables.declaration_tokens[id].clone()))
+                .collect::<std::collections::HashMap<_, _>>();
+            (self.editor.removed_declarations.clone(), active)
+        });
         let metadata = projected_metadata
             .as_ref()
             .or(copied_metadata.as_ref())
             .unwrap_or(&self.metadata);
         // Preserve the existing depth-only authoring contract for these ordinary
         // Inserts; still count the full wire when size and depth both overflow.
-        let capacity_only = matches!(
+        let text_insert_capacity = matches!(
             &command,
             Command::InsertAction { action, slot, .. }
                 if crate::text_insert_preflights_capacity_only(action)
@@ -529,14 +589,16 @@ impl WorkflowDraft {
         );
         let mut wire_too_large = false;
         self.editor
-            .dispatch_with_authoring_wire(command, true, binding_detail, |candidate| {
+            .dispatch_with_authoring_wire(command, origin, binding_detail, |candidate| {
                 let regrouped = blocks.as_ref().map(|edit| {
                     let mut metadata = metadata.without_nodes(&[]);
                     edit.apply(&mut metadata, candidate.document().body());
                     metadata
                 });
                 let metadata = regrouped.as_ref().unwrap_or(metadata);
-                let checked = if capacity_only {
+                let checked = if undo.is_some() {
+                    v1::check_undo_capacity(candidate, metadata)
+                } else if text_insert_capacity {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
                     v1::encode(candidate, metadata).and_then(|bytes| {
@@ -585,7 +647,7 @@ impl WorkflowDraft {
         if let Some(projected) = copied_metadata.take() {
             self.metadata.adopt_node_fields(projected);
         }
-        if let Some(state) = undo {
+        if let (Some(state), Some((reserved_before, mut declarations))) = (undo, reserved_before) {
             if self
                 .history
                 .applied_edits
@@ -593,15 +655,28 @@ impl WorkflowDraft {
                 .is_some_and(|(edited, _)| *edited == state)
             {
                 let (_, command) = self.history.applied_edits.pop().expect("matched edit");
-                if let Command::DuplicateIfV2 { nodes, .. } | Command::InsertSteps { nodes, .. } =
-                    &command
-                {
-                    self.metadata.forget_copied_node_fields(nodes);
+                if let RecordedEdit::Command(command) = &command {
+                    if let Command::DuplicateIfV2 { nodes, .. }
+                    | Command::InsertSteps { nodes, .. } = command.as_ref()
+                    {
+                        self.metadata.forget_copied_node_fields(nodes);
+                    }
                 }
                 if self.history.redo_base != Some(before) {
                     self.history.redo_edits.clear();
                 }
-                self.history.redo_edits.push(command);
+                let reservations = self
+                    .editor
+                    .removed_declarations
+                    .difference(&reserved_before)
+                    .cloned()
+                    .collect();
+                declarations.retain(|id, _| !self.editor.document.variables.by_id.contains_key(id));
+                self.history.redo_edits.push(RedoEdit {
+                    command,
+                    reservations,
+                    declarations,
+                });
                 self.history.redo_base = Some(after);
             } else {
                 self.history.redo_edits.clear();
@@ -611,7 +686,9 @@ impl WorkflowDraft {
             self.history.redo_edits.clear();
             self.history.redo_base = None;
             if let Some(command) = replay {
-                self.history.applied_edits.push((after, command));
+                self.history
+                    .applied_edits
+                    .push((after, RecordedEdit::Command(Box::new(command))));
             }
         }
         if self.editor.orientation() != previous {
@@ -652,20 +729,34 @@ impl WorkflowDraft {
         if !self.can_redo() {
             return Err(DraftEditError::Edit(EditError::InvalidScope));
         }
-        let mut command = self
-            .history
-            .redo_edits
-            .last()
-            .expect("available redo")
-            .clone();
-        let current = self.editor.document().revision();
-        command.retarget(current);
         let mut pending = std::mem::take(&mut self.history.redo_edits);
-        if let Err(error) = self.dispatch_step_edit(command) {
+        let edit = pending.pop().expect("available redo");
+        // Copy after Undo can reserve another ID while replaying an
+        // earlier deletion. Reclaim it only for its recorded declaration.
+        let mut released = Vec::new();
+        for id in edit.reservations.iter().chain(edit.declarations.keys()) {
+            if self.editor.removed_declarations.remove(id) {
+                released.push(id.clone());
+            }
+        }
+        let result = match edit.command.clone() {
+            RecordedEdit::Command(mut command) => {
+                command.retarget(self.editor.document().revision());
+                self.dispatch_edit(*command, true, EditOrigin::Redo)
+            }
+            RecordedEdit::Compare(compare) => compare.replay(self),
+        };
+        if let Err(error) = result {
+            self.editor.removed_declarations.extend(released);
+            pending.push(edit);
             self.history.redo_edits = pending;
             return Err(error);
         }
-        pending.pop();
+        self.editor
+            .document
+            .variables
+            .declaration_tokens
+            .extend(edit.declarations);
         self.history.redo_base = Some(self.editor.history_state());
         self.history.redo_edits = pending;
         Ok(())
@@ -868,7 +959,7 @@ fn decode_owned(
             Ok(_) if respelled => ReadOnlyReason::UnsupportedV1("number literal spelling"),
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {
-                    editor,
+                    editor: Box::new(editor),
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
                     history: Box::default(),

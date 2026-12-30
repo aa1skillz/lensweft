@@ -233,3 +233,57 @@ fn a_preview_never_waits() {
     assert!(shown.reached);
     assert!(person.seen.borrow().is_empty());
 }
+
+#[test]
+fn the_stepper_sees_the_control_but_never_the_skipped_action() {
+    let body = vec![
+        json!({"kind":"break","version":1,"id":"leave"}),
+        trim("skip", from("part"), "one"),
+    ];
+    let wire = workflow(vec![
+        split("a,b"),
+        each("loop", "parts", "part", body),
+        json!({"kind":"stop","version":1,"id":"end"}),
+    ]);
+    let person = Watcher {
+        shown: "part",
+        ..Watcher::default()
+    };
+    assert_eq!(
+        person.run(&wire, 20_000).terminal,
+        Terminal::WorkflowStopped
+    );
+    assert_eq!(
+        *person.seen.borrow(),
+        [
+            "- > split: -",
+            "split > loop: -",
+            "split > leave: a",
+            "loop > end: -"
+        ]
+    );
+}
+
+#[test]
+fn external_cancellation_at_stop_takes_priority() {
+    let wire = workflow(vec![json!({"kind":"stop","version":1,"id":"end"})]);
+    let key = run_key(&wire);
+    let control = StopSignal::default().control();
+    let request = Request {
+        workflow: &wire,
+        workflow_id: &key.workflow_id,
+        revision: key.revision,
+        revision_hash: key.revision_hash,
+        generation: key.generation,
+        inputs: &HashMap::new(),
+        control: &control,
+        deadline: Deadline::after(Duration::from_secs(20)).unwrap(),
+    };
+    let report = run_reporting(request, &|update| {
+        if update.event.phase == Phase::Completed {
+            control.cancel();
+        }
+    });
+    assert_eq!(report.terminal, Terminal::Cancelled);
+    assert!(report.outputs.is_empty());
+}

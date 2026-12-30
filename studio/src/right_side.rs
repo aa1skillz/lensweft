@@ -67,11 +67,11 @@ impl Studio {
         });
     }
 
-    pub(super) fn properties_title(&self) -> impl IntoElement {
-        let words = self.locale.label(Msg::Properties);
+    pub(super) fn dock_title(&self, title: Msg, id: &'static str) -> impl IntoElement {
+        let words = self.locale.label(title);
         div()
-            .id("properties-title")
-            .debug_selector(|| "properties-title".into())
+            .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Heading)
             .aria_level(2)
             .aria_label(words)

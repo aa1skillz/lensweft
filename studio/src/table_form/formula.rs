@@ -28,7 +28,7 @@ const OFFERS: usize = 5;
 const EXCERPT: usize = 12;
 /// The letters that Properties shows of a long line.
 const SHOWN: usize = 400;
-const GONE: Msg = Msg::Source("Variable not found", "Không tìm thấy biến");
+const GONE: Msg = Msg::Source("Data item not found", "Không tìm thấy mục dữ liệu");
 const EXAMPLE: Msg = Msg::Source("Example value", "Giá trị thử");
 const NOTHING: Msg = Msg::Source(
     "Type a formula, such as 2 + 3 or UPPER(\"abc\").",
@@ -43,17 +43,17 @@ const TOO_LARGE: Msg = Msg::Source(
     "Quy trình sẽ quá lớn để lưu. Hãy bớt vài bước trước.",
 );
 const OWN_RESULT: Msg = Msg::Source(
-    "The formula uses this variable. Choose another one for the result.",
-    "Công thức đang dùng biến này. Hãy chọn biến khác cho kết quả.",
+    "The formula uses this data item. Choose another one for the result.",
+    "Công thức đang dùng mục dữ liệu này. Hãy chọn mục khác cho kết quả.",
 );
 const OTHER_KIND: Msg = Msg::Source(
-    "This variable holds another kind of value than the formula gives. Choose another one, or make a new one.",
-    "Biến này giữ loại giá trị khác với kết quả công thức. Hãy chọn biến khác hoặc tạo biến mới.",
+    "This data item holds a different kind of value than the formula gives. Choose another one, or create one.",
+    "Mục dữ liệu này giữ kiểu giá trị khác với kết quả công thức. Hãy chọn mục khác hoặc tạo mục mới.",
 );
 
 const TARGET_GONE: Msg = Msg::Source(
-    "The variable for the result is gone. Choose another one.",
-    "Biến nhận kết quả không còn. Hãy chọn biến khác.",
+    "The data item for the result is unavailable. Choose another one.",
+    "Mục dữ liệu nhận kết quả không còn. Hãy chọn mục khác.",
 );
 
 /// What each function takes and gives, in the order of the menu.

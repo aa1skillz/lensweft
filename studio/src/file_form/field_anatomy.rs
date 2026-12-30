@@ -5,8 +5,8 @@ use super::*;
 fn role_label(field: &Field, locale: Locale) -> &'static str {
     locale.label(match field.role {
         FieldRole::Input => Msg::Source("Input", "Đầu vào"),
-        FieldRole::Output => Msg::Source("Output destination", "Biến đích"),
-        FieldRole::VariableInput => Msg::Source("Variable input", "Biến đầu vào"),
+        FieldRole::Output => Msg::Source("Output destination", "Mục dữ liệu đích"),
+        FieldRole::VariableInput => Msg::Source("Data item input", "Đầu vào mục dữ liệu"),
         FieldRole::CredentialInput => Msg::Source("Credential input", "Thông tin xác thực đầu vào"),
     })
 }
@@ -305,8 +305,8 @@ pub(super) fn metadata(field: &Field, locale: Locale) -> (String, &'static str, 
         let typed = format!("{description} · {:?}", field.ty);
         if field.role == FieldRole::Output {
             let details = locale.label(Msg::Source(
-                "Stores the column names and rows in a workflow variable.",
-                "Lưu tên cột và các dòng vào một biến của quy trình.",
+                "Stores the column names and rows in a workflow data item.",
+                "Lưu tên cột và các dòng vào mục dữ liệu của quy trình.",
             ));
             format!("{typed}. {details}")
         } else {

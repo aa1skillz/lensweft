@@ -289,9 +289,11 @@ fn family(
             ..
         } => put_out(action.id(), action.version(), &step.bindings().outputs, ty),
         Node::Action { .. } | Node::Call { .. } => Family::Neutral,
-        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } => {
-            Family::Logic
-        }
+        Node::Control { .. }
+        | Node::If { .. }
+        | Node::IfV2 { .. }
+        | Node::ForEach { .. }
+        | Node::Try { .. } => Family::Logic,
     }
 }
 

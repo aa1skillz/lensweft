@@ -191,11 +191,15 @@ fn copies_have_their_own_results_and_keep_their_names() {
     assert_eq!(now["body"][5]["outputs"]["text"], "b");
     assert_eq!(now["body"][5]["label"], "My second step");
 
-    draft.dispatch(Command::Undo).unwrap();
-    assert_eq!(order(&draft).len(), 4);
-    assert_eq!(wire(&draft)["variables"].as_array().unwrap().len(), 4);
-    draft.redo().unwrap();
-    assert_eq!(wire(&draft)["body"][5]["label"], "My second step");
+    for _ in 0..2 {
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(order(&draft).len(), 4);
+        assert_eq!(wire(&draft)["variables"].as_array().unwrap().len(), 4);
+        draft.redo().unwrap();
+        let restored = wire(&draft);
+        assert_eq!(restored["body"], now["body"]);
+        assert_eq!(restored["variables"], now["variables"]);
+    }
 }
 
 #[test]

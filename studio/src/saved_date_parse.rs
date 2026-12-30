@@ -19,7 +19,7 @@ static SAVED_DATE_FORMAT_VALUE: std::sync::LazyLock<Entry> =
 static SAVED_DATE_PARSE_DESTINATION: std::sync::LazyLock<Entry> =
     std::sync::LazyLock::new(|| form_entry("date.parse", Group::Text, false));
 
-pub(crate) const DESTINATION_LABEL: Msg = Msg::Source("Date destination", "Biến Date đích");
+pub(crate) const DESTINATION_LABEL: Msg = Msg::Source("Date destination", "Mục dữ liệu Date đích");
 
 #[derive(Clone, Copy)]
 pub(crate) enum SavedDateParseInput {

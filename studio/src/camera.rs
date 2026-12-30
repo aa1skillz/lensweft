@@ -38,7 +38,7 @@ mod sideways;
 
 // GPUI delivers the first callback before layout. The following
 // frame can consume geometry measured for the new aperture.
-fn after_designer_layout(
+pub(super) fn after_designer_layout(
     w: &mut Window,
     cx: &Context<Studio>,
     action: impl FnOnce(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,
@@ -82,6 +82,17 @@ impl Shell {
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
+
+    pub(super) fn camera_footer_gap(&self) -> Pixels {
+        // At the smallest docked width, tighten the gaps to keep the full
+        // Layout and zoom controls within the canvas at their normal sizes.
+        if self.layout.right_navigation > 0 && self.layout.canvas.w < 160 {
+            px(0.)
+        } else {
+            px(footer::GAP)
+        }
+    }
+
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
         (rect.w as f32, (rect.h as f32 - self.canvas_bar()).max(0.))
@@ -113,9 +124,11 @@ pub(super) struct Navigation {
     zoom_in: OnceCell<FocusHandle>,
     /// How wide the rows are, as painted last. None: the steps are not in rows.
     pub(super) rows: Cell<Option<f32>>,
-    /// The part of the canvas behind its floating buttons.
+    /// Width available to a single vertical lane beside the right dock.
+    pub(super) dock_lane: Cell<Option<f32>>,
+    /// The part of the canvas behind its footer.
     pub(super) under: Cell<f32>,
-    /// Where they are, as painted last.
+    /// The bounds of that footer, as painted last.
     pub(super) buttons: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -465,8 +478,7 @@ impl Studio {
 }
 
 impl Studio {
-    /// Where a step has to be to be seen: the canvas without the part behind
-    /// its floating buttons, or the list.
+    /// Where a step has to be to be seen, clear of the footer.
     pub(super) fn clear_view(&self) -> Bounds<Pixels> {
         let mut bounds = self.scroll.bounds();
         bounds.size.height = (bounds.size.height - px(self.navigation.under.get())).max(px(0.));
@@ -520,6 +532,7 @@ impl Studio {
     fn navigable(&self, cx: &App) -> bool {
         // The pointer listeners sit on the window, above any dialog's occlusion.
         !self.blocked(cx)
+            && !self.page_open()
             && !self.variables_over_workbench()
             && self.workbench.drawer.is_none()
             && self.workbench.drag.is_none()
@@ -2140,7 +2153,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // Inside the outline of a pill.
+        // Leave a small gap for the focus ring.
         let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE - 2.);
         let canvas_width = shell.layout.canvas.w as f32;
         let fit_feedback = self.current_fit_feedback(scale, shell, cx);
@@ -2149,7 +2162,12 @@ impl Studio {
         let return_label = self
             .locale
             .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
-        let footer = footer::Footer::measure(canvas_width, shell.percent);
+        let room = if self.stacked_footer(shell) {
+            canvas_width
+        } else {
+            canvas_width - self.footer_controls_width(shell)
+        };
+        let footer = footer::Footer::measure(room, shell.percent);
         let overview = self.overview_hud(
             scale.is_some(),
             shell.graph_viewport(),
@@ -2164,13 +2182,12 @@ impl Studio {
                 + usize::from(overview.is_some()),
         );
         let parent = self.flow_parent_button(
-            scale.is_some() && parent_reveal::has_room(canvas_width, used),
+            scale.is_some() && parent_reveal::has_room(room, used),
             height,
             theme,
             cx,
         );
         let layout = self.locale.label(Msg::Layout);
-        let measured = self.navigation.buttons.clone();
         div()
             .id("camera-footer")
             .debug_selector(|| "camera-footer".into())
@@ -2178,25 +2195,17 @@ impl Studio {
             .track_focus(&self.camera_focus)
             // Nothing between the two groups reaches the canvas either.
             .occlude()
-            .child(
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
             .child(Self::pinch_events(cx))
             .child(self.restore_retired_camera_focus(scale, cx))
             .flex()
             .flex_nowrap()
             .items_center()
-            .gap(px(footer::GAP))
+            .gap(shell.camera_footer_gap())
             .text_size(px(shell.font))
             .line_height(px(shell.line))
             .when_some(scale, |bar, z| {
                 bar.child(
-                    footer::pill(theme)
+                    footer::group()
                         .children(parent)
                         .when_some(partial, |bar, (message, _)| {
                             bar.child(
@@ -2270,7 +2279,14 @@ impl Studio {
                             d.child(self.choice_menu(Menu::Layout, shell, theme, cx))
                         }),
                 )
-                .child(self.zoom_pill(
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(metrics::GLYPH))
+                        .bg(rgb(theme.border)),
+                )
+                .child(self.zoom_group(
                     z,
                     fit_feedback,
                     height,
@@ -2363,7 +2379,7 @@ impl Studio {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn zoom_pill(
+    fn zoom_group(
         &self,
         z: f32,
         fit_feedback: Option<(&'static str, bool)>,
@@ -2402,7 +2418,7 @@ impl Studio {
         }
         let label = self.locale.label(ZOOM);
         let open = self.menu == Some(Menu::Zoom);
-        footer::pill(theme)
+        footer::group()
             .child(self.zoom_step(false, z, height, footer.cell, theme, cx))
             .child(
                 button(theme, "zoom-reset")
@@ -2424,6 +2440,8 @@ impl Studio {
                     .aria_label(label)
                     .aria_description(description)
                     .aria_expanded(open)
+                    .gap_1()
+                    .when(open, |button| button.bg(rgb(theme.selection)))
                     .when(shortcut_available, |button| {
                         button.aria_keyshortcuts("Control+Enter")
                     })
@@ -2436,7 +2454,10 @@ impl Studio {
                             .text_size(px(shell.font * footer.text))
                             .whitespace_nowrap()
                             .child(format!("{:.0}%", z * 100.)),
-                    ),
+                    )
+                    .when(footer.chevron, |button| {
+                        button.child(Icon::Expanded.glyph(theme.muted))
+                    }),
             )
             .child(self.zoom_step(true, z, height, footer.cell, theme, cx))
             .when(open, |pill| {
@@ -3414,7 +3435,7 @@ mod selection_fit_tests {
     }
 
     #[gpui::test]
-    fn ctrl_wheel_beside_the_buttons_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    fn ctrl_wheel_above_the_footer_zooms_around_the_pointer(cx: &mut TestAppContext) {
         let (studio, cx) = mount_block(cx, false);
         cx.simulate_resize(size(px(1024.), px(620.)));
         draw(cx);
@@ -3451,7 +3472,7 @@ mod selection_fit_tests {
             });
             draw(cx);
         };
-        let beside = point(bar.left() - px(60.), bar.center().y);
+        let beside = point(bar.left() - px(60.), bar.top() - px(20.));
         let before = world(cx, beside);
         turn(cx, beside);
         let after = world(cx, beside);
@@ -3486,10 +3507,13 @@ mod selection_fit_tests {
                 let (pane, canvas) =
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();
-                // One row under everything that can be scrolled to.
-                assert_eq!(bar.top(), pane.bottom(), "{width}: {bar:?}");
-                assert_eq!(canvas.bottom() - bar.bottom(), px(metrics::SPACE_8));
-                assert_eq!(canvas.right() - bar.right(), px(metrics::SPACE_8));
+                // Camera controls occupy a small region at the end of the aperture.
+                assert!(cx.debug_bounds("lower-bar").is_none());
+                let footer = cx.debug_bounds("designer-camera-strip").unwrap();
+                assert_eq!(footer.top(), pane.bottom(), "{width}: {bar:?}");
+                assert!(footer.contains(&bar.center()));
+                assert!(bar.right() <= canvas.right() - px(metrics::SPACE_8));
+                assert!(bar.bottom() <= footer.bottom());
                 assert!(bar.left() >= pane.left(), "{width}: {bar:?} / {pane:?}");
                 let mut last = bar.left();
                 for selector in [
@@ -3522,6 +3546,8 @@ mod selection_fit_tests {
                     available,
                     "{width}"
                 );
+                // Fit lives in the percentage menu only.
+                assert!(cx.debug_bounds("canvas-fit").is_none());
                 // Every choice of the menu is in the window and works.
                 for id in [
                     "view.fit",
@@ -3607,7 +3633,8 @@ mod selection_fit_tests {
                 s.scroll_to(point(-max.x, -max.y), w);
             });
             draw(cx);
-            let bar = cx.debug_bounds("camera-footer").unwrap();
+            assert!(cx.debug_bounds("lower-bar").is_none());
+            let bar = cx.debug_bounds("designer-camera-strip").unwrap();
             studio.read_with(cx, |s, _| {
                 let end = s.world_to_screen(s.navigation.extent.get()).unwrap();
                 assert!((end.y - bar.top()).abs() <= px(1.), "{end:?} / {bar:?}");
@@ -3621,6 +3648,8 @@ mod selection_fit_tests {
         enum At {
             Action,
             Button,
+            Data,
+            Results,
             Step,
             Else,
         }
@@ -3648,6 +3677,8 @@ mod selection_fit_tests {
                     (true, ..) => At::Action,
                     (_, true, _) => At::Button,
                     (.., true) => At::Step,
+                    _ if s.sheet.tabs[0].is_focused(w) => At::Data,
+                    _ if s.sheet.tabs[1].is_focused(w) => At::Results,
                     _ => At::Else,
                 };
                 (at, home)
@@ -3661,10 +3692,12 @@ mod selection_fit_tests {
         }
         let first = |at| walk.iter().position(|a| *a == at).unwrap();
         let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
-        // The walk starts at the percentage: plus, Data, Results, the first
-        // place to add a step, the steps with their places, Properties, the
-        // bar, Actions with its switch, Overview, Layout, the three layouts and minus.
-        assert_eq!(first(At::Step), 5, "{walk:?}");
+        // From percentage, visit plus and the insertion point before the
+        // first step. The lower tabs now follow Properties in TabPlace::Below.
+        assert_eq!(first(At::Step), 3, "{walk:?}");
+        assert!(last(At::Step) < first(At::Data), "{walk:?}");
+        assert_eq!(first(At::Data) + 1, first(At::Results), "{walk:?}");
+        assert!(last(At::Results) < first(At::Action), "{walk:?}");
         assert!(last(At::Step) + 3 < first(At::Action), "{walk:?}");
         assert!(walk.len() - last(At::Action) <= 10, "{walk:?}");
     }
@@ -5824,24 +5857,30 @@ mod r3_aperture_producer_witness {
                 assert!(matches!(s.camera, Camera::Actual));
                 assert_eq!(s.scroll.offset(), Point::default());
                 let shell = s.measure_shell(w, c.text_scale_factor());
-                let (width, height) = shell.graph_viewport();
+                let width = shell.layout.canvas.w as f32;
+                let camera_height = shell.canvas_bar();
+                let height = shell.layout.canvas.h as f32 - camera_height;
                 let canvas = s.flow_bounds().unwrap();
                 let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);
                 assert_eq!(canvas.size, size(px(width), px(height)));
-                assert_eq!(body_bottom - canvas.bottom(), px(shell.canvas_bar()));
+                assert_eq!(body_bottom - canvas.bottom(), px(camera_height));
                 assert!(body_bottom <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 assert_eq!(snapshot(s), baseline);
                 (canvas, body_bottom)
             });
-            let footer = test
+            assert!(test.debug_bounds("lower-bar").is_none());
+            let camera_strip = test.debug_bounds("designer-camera-strip").unwrap();
+            let zoom = test
                 .debug_bounds("zoom-reset")
-                .expect("mounted Camera footer");
-            assert!(footer.left() >= canvas.left() && footer.right() <= canvas.right());
-            assert!(footer.top() >= canvas.bottom() && footer.bottom() <= shell_bottom);
+                .expect("mounted zoom control");
+            assert!(camera_strip.contains(&zoom.center()));
+            assert!(camera_strip.left() >= canvas.left() && camera_strip.right() <= canvas.right());
+            assert_eq!(camera_strip.top(), canvas.bottom());
+            assert_eq!(camera_strip.bottom(), shell_bottom);
             let start = point(canvas.left() + px(16.), canvas.center().y);
             let end = start - point(px(0.), px(38.));
-            test.simulate_mouse_down(footer.center(), MouseButton::Middle, Default::default());
+            test.simulate_mouse_down(zoom.center(), MouseButton::Middle, Default::default());
             test.simulate_mouse_move(end, MouseButton::Middle, Default::default());
             test.simulate_mouse_up(end, MouseButton::Middle, Default::default());
             assert_eq!(
@@ -5894,7 +5933,7 @@ mod r3_aperture_producer_witness {
             });
             assert!(test.debug_bounds("zoom-reset").is_none());
             eprintln!(
-                "R3-APERTURE-ONLY {locale:?} {width}x{height}: Steps={steps:?} wheel={steps_scroll:?}; Flowchart={canvas:?} pan={pan:?}; footer={footer:?}; Fit and history unchanged"
+                "R3-APERTURE-ONLY {locale:?} {width}x{height}: Steps={steps:?} wheel={steps_scroll:?}; Flowchart={canvas:?} pan={pan:?}; camera={camera_strip:?}; Fit and history unchanged"
             );
         }
     }
