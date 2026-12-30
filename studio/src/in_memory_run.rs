@@ -94,6 +94,15 @@ pub(super) enum Reach {
     StepByStep,
 }
 
+impl Reach {
+    fn python_mode(&self) -> runtime_v1::PythonMode {
+        match self {
+            Self::All | Self::StepByStep => runtime_v1::PythonMode::Whole,
+            Self::UpTo(id) => runtime_v1::PythonMode::UpTo(id.clone()),
+        }
+    }
+}
+
 /// How a run of a part of the workflow ended.
 struct Part {
     reached: bool,
@@ -699,11 +708,6 @@ impl Studio {
             }
             Reach::All | Reach::StepByStep => None,
         };
-        if part.as_ref().is_some_and(python_run::contains) {
-            self.set_notice(python_run::PARTIAL, true);
-            c.notify();
-            return;
-        }
         // What stops it is shown where it can be fixed.
         if self.check_holds_run(part.as_ref(), w, c) {
             return;
@@ -1125,8 +1129,11 @@ impl Studio {
         let python = match python {
             Some(python)
                 if has_python
-                    && !matches!(panel.reach, Reach::UpTo(_))
-                    && python.matches(&key, self.python_choice.selected.as_ref()) =>
+                    && python.matches(
+                        &panel.reach.python_mode(),
+                        &key,
+                        self.python_choice.selected.as_ref(),
+                    ) =>
             {
                 Some(python.confirmed())
             }
@@ -1296,11 +1303,20 @@ impl Studio {
             };
             let result = match (python, &reach) {
                 (Some((consent, python)), _) => {
-                    let ran =
-                        runtime_v1::run_with_python(request, host, consent, &*python, &deliver);
+                    let ran = runtime_v1::run_python(
+                        request,
+                        host,
+                        reach.python_mode(),
+                        consent,
+                        &*python,
+                        &deliver,
+                    );
                     Completed {
                         report: ran.report,
-                        part: None,
+                        part: ran.part.map(|part| Part {
+                            reached: part.reached,
+                            rounds: part.rounds,
+                        }),
                         python_failure: ran.failure,
                     }
                 }
@@ -1392,114 +1408,53 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if matches!(panel.reach, Reach::UpTo(_)) {
-            self.reject_python_setup(panel, python_run::PARTIAL, w, c);
-            return;
-        }
-        #[cfg(test)]
-        let fake = self.fake_python.clone();
-        if !self.python_available() {
-            self.reject_python_setup(panel, python_choice::WINDOWS_ONLY, w, c);
-            return;
-        }
-        let Some(selected) = self
-            .python_choice
-            .selected
-            .clone()
-            .filter(|_| !self.python_choice.busy)
-        else {
-            self.reject_python_setup(panel, python_choice::CHOOSE_BASE, w, c);
-            return;
-        };
         let draft = self.document.editable().expect("matching draft pin");
-        let Ok(needs) = runtime_v1::python_needs(draft.document(), &selected) else {
-            self.reject_python_setup(panel, python_run::BAD_STEP, w, c);
-            return;
+        let mode = panel.reach.python_mode();
+        let review = match python_run::Review::new(self, draft, key, mode.clone()) {
+            Ok(review) => review,
+            Err(reason) => return self.reject_python_setup(panel, reason, w, c),
         };
-        let detail = python_run::details(draft, &needs, self.locale);
         let ticket = Rc::new(());
         panel.pending_python = Some(ticket.clone());
         self.in_memory = Some(panel);
         c.notify();
-        let executor = c.background_executor().clone();
-        c.spawn_in(w, async move |this, cx| {
-            let pinned = executor
-                .spawn(async move {
-                    python_run::pin(
-                        selected,
-                        #[cfg(test)]
-                        fake,
-                    )
+        let held = ticket.clone();
+        review.ask(
+            self,
+            w,
+            c,
+            move |s, _, _| {
+                s.in_memory.as_ref().is_some_and(|panel| {
+                    panel.current(s)
+                        && panel.reach.python_mode() == mode
+                        && panel
+                            .pending_python
+                            .as_ref()
+                            .is_some_and(|t| Rc::ptr_eq(t, &held))
                 })
-                .await;
-            let prompt = this.update_in(cx, |s, w, c| {
-                let panel = s.in_memory.as_ref()?;
-                let matching = panel
-                    .pending_python
-                    .as_ref()
-                    .is_some_and(|held| Rc::ptr_eq(held, &ticket));
-                if !matching {
-                    return None;
-                }
-                if !panel.current(s) {
-                    s.close_in_memory(w, c);
-                    s.set_notice(python_run::CHANGED, true);
-                    return None;
-                }
-                let pinned = match pinned {
-                    Ok(pinned) => pinned,
-                    Err(failure) => {
-                        let reason = python_choice::selection_problem(failure);
-                        s.python_choice.problem = Some(reason);
-                        s.close_in_memory(w, c);
-                        s.set_notice(reason, true);
-                        return None;
-                    }
-                };
-                let Some(run) = python_run::Run::new(key.clone(), needs, pinned)
-                    .filter(|run| run.matches(&key, s.python_choice.selected.as_ref()))
-                else {
-                    s.close_in_memory(w, c);
-                    s.set_notice(python_run::CHANGED, true);
-                    return None;
-                };
-                let title = s
-                    .locale
-                    .label(Msg::Source("Allow Python to run?", "Cho phép chạy Python?"));
-                Some((
-                    run,
-                    crate::ui::dialog::confirm_run(s.locale, title, &detail, w, c),
-                ))
-            });
-            let Ok(Some((run, answer))) = prompt else {
-                return;
-            };
-            let allowed = answer.await;
-            let _ = this.update_in(cx, |s, w, c| {
+            },
+            move |s, answer, w, c| {
                 let Some(panel) = s.in_memory.as_mut() else {
                     return;
                 };
                 if !panel
                     .pending_python
                     .as_ref()
-                    .is_some_and(|held| Rc::ptr_eq(held, &ticket))
+                    .is_some_and(|t| Rc::ptr_eq(t, &ticket))
                 {
                     return;
                 }
                 panel.pending_python = None;
-                if !allowed {
-                    s.close_in_memory(w, c);
-                    return;
+                match answer {
+                    Ok(Some(run)) => s.start_confirmed_in_memory(Some(run), w, c),
+                    Ok(None) => s.close_in_memory(w, c),
+                    Err(reason) => {
+                        s.close_in_memory(w, c);
+                        s.set_notice(reason, true);
+                    }
                 }
-                if !s.in_memory.as_ref().is_some_and(|panel| panel.current(s)) {
-                    s.close_in_memory(w, c);
-                    s.set_notice(python_run::CHANGED, true);
-                    return;
-                }
-                s.start_confirmed_in_memory(Some(run), w, c);
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn apply_in_memory_observation(

@@ -363,8 +363,18 @@ fn python_studio_rejects_stale_workflow_and_interpreter(app: &mut TestAppContext
         s.run_as(Reach::UpTo(id("count")), None, w, cx);
     });
     draw(test);
-    assert!(test.debug_bounds("prompt-card").is_none());
+    assert!(test.debug_bounds("prompt-card").is_some());
+    test.update(|w, _| {
+        assert!(
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains("Run up to this step")
+        )
+    });
     assert!(host.started.lock().unwrap().is_empty());
+    test.simulate_keystrokes("tab enter");
+    result(test);
+    assert_eq!(host.started.lock().unwrap().len(), 1);
 }
 
 #[gpui::test]
