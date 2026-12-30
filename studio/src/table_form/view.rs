@@ -894,7 +894,7 @@ impl Studio {
         let compact_pair = matches!(choices.place, Open::Pair(_, PairPart::Column(_)))
             && form.join().is_some_and(|join| join.comparison.is_some());
         // The end of these words says which format it is, or that the column is
-        // lost, so they are never cut.
+        // lost, so they may take more lines.
         let whole = matches!(choices.place, Open::Pair(_, PairPart::Reading(_)))
             || matches!(choices.place, Open::Pair(key, PairPart::Column(side))
                 if form.join().is_some_and(|join| join.is_lost(key, side)));

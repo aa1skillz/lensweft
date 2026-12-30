@@ -778,7 +778,7 @@ fn many_unread_columns_are_summed_up(app: &mut TestAppContext) {
     let dir = folder();
     let (studio, cx) = blank(app);
     let texts = [
-        "id,a,b,c\n1,x,x,x\n2,y,1,1\n",
+        "id,a,b,c\n1,x,\"x\ny\",x\n2,y,1,1\n",
         "id,a,b,c\n1,z,z,z\n2,2,1,1\n",
     ];
     compare_texts(&studio, cx, dir.path(), texts);
@@ -791,7 +791,7 @@ fn many_unread_columns_are_summed_up(app: &mut TestAppContext) {
         told(cx),
         [
             "1 cell of a in Two cannot be read as number, 1234.5. Example: “z”.",
-            "1 cell of b in One cannot be read as number, 1234.5. Example: “x”.",
+            "1 cell of b in One cannot be read as number, 1234.5. Example: “x y”.",
             "2 cells of a in One cannot be read as number, 1234.5. Example: “x”.",
             "3 more columns have cells that cannot be read.",
             "Such a cell never equals a number or date. Change how the column is read, or correct the file.",

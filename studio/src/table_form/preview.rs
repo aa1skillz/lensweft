@@ -944,7 +944,7 @@ fn unread_notes(cells: &[UnreadCells], tables: [&str; 2], locale: Locale) -> Vec
             let column = run_results::readable(&one.column);
             let table = tables[one.side];
             let how = rules::reading_words(one.compare, locale);
-            let example = run_results::readable(&one.example);
+            let example = run_results::readable(&one.example).replace('\n', " ");
             match locale {
                 Locale::En => format!(
                     "{count} {} of {column} in {table} cannot be read {how}. Example: “{example}”.",
