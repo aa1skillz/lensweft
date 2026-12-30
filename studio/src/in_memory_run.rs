@@ -1585,6 +1585,10 @@ mod tests {
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
 
+    mod web_tests {
+        include!("web_run_test.rs");
+    }
+
     /// Run setup without starting, which the user's Run skips when the
     /// workflow asks for nothing. Tests set the hooks of a run in it.
     fn open_run_setup(studio: &Entity<Studio>, test: &mut VisualTestContext) {

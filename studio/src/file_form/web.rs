@@ -278,6 +278,28 @@ impl BindingForm {
 }
 
 impl Studio {
+    pub(super) fn web_connection_summary(&self, bindings: &Bindings) -> String {
+        let Some(Input::Text(id)) = bindings.inputs.get("connection") else {
+            return self.locale.label(ANONYMOUS).into();
+        };
+        self.saved_web_connections()
+            .ok()
+            .and_then(|saved| {
+                saved
+                    .into_iter()
+                    .find(|entry| entry.connection().id().as_str() == id)
+                    .map(|entry| entry.name().to_owned())
+            })
+            .unwrap_or_else(|| {
+                self.locale
+                    .label(Msg::Source(
+                        "Missing saved connection",
+                        "Thiếu kết nối đã lưu",
+                    ))
+                    .into()
+            })
+    }
+
     pub(super) fn web_connection_field(
         &self,
         index: usize,

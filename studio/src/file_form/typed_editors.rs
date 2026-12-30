@@ -71,6 +71,7 @@ impl LiteralKind {
             }),
             FieldType::Boolean if field.key == "headless" => Some(Self::Boolean),
             FieldType::Date => Some(Self::Date),
+            FieldType::Integer if super::web::field(field, "timeout") => Some(Self::Integer),
             FieldType::FilePath => Some(Self::FilePath),
             FieldType::Duration
                 if lensweft_editor::workflow::browser::fields(
@@ -92,6 +93,7 @@ impl LiteralKind {
             (Self::Text { .. }, Some(Input::Text(text)))
             | (Self::FilePath, Some(Input::FilePath(text))) => text.clone(),
             (Self::Boolean, Some(Input::Boolean(value))) => value.to_string(),
+            (Self::Integer, Some(Input::Integer(value))) => value.to_string(),
             (Self::Date, Some(Input::Date(date))) => date.to_string(),
             (Self::BrowserTimeout { .. }, Some(Input::Duration(duration))) => {
                 duration.as_wire().to_owned()

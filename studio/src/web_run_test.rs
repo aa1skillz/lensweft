@@ -1,0 +1,460 @@
+use super::*;
+use lensweft_connections::{
+    Connection, ConnectionId, Host as Server, MemoryStore, Method, SavedConnection, Secret,
+    SecretStore,
+};
+use lensweft_web::{Address, Answer, Limits, WebError, WireAnswer};
+use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
+
+const WEB_SERVER: &str = "orders.example.invalid";
+const WEB_OTHER_SERVER: &str = "stock.example.invalid";
+const WEB_ACCOUNT: &str = "Workshop service";
+const WEB_STATIC_PATH: &str = "/orders?month=December";
+const WEB_NEXT_PATH: &str = "/stock?item=paper";
+const WEB_OUTPUT: &str = r#"[{"item":"Paper","stock":24}]"#;
+static WEB_REQUESTS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+
+fn web_id(raw: &str) -> Id {
+    Id::new(raw).unwrap()
+}
+
+fn fake_connection() -> SavedConnection {
+    SavedConnection::new(
+        Connection::new(
+            ConnectionId::new("workshop").unwrap(),
+            Server::read(WEB_SERVER).unwrap(),
+            Method::Bearer,
+        )
+        .unwrap(),
+        WEB_ACCOUNT.into(),
+    )
+    .unwrap()
+}
+
+fn fake_sign_in() -> Zeroizing<String> {
+    Zeroizing::new(["fixture", "opaque", "value"].join("_"))
+}
+
+fn fake_get<'a>(
+    address: &Address,
+    auth: Option<(&'a Connection, &'a Secret)>,
+    _: Limits,
+    stopped: &dyn Fn() -> bool,
+) -> Result<WireAnswer<'a>, WebError> {
+    let target = address.target();
+    WEB_REQUESTS
+        .lock()
+        .unwrap()
+        .push((address.host().to_string(), target.clone(), auth.is_some()));
+    if target == "/hold" {
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        while !stopped() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        return Err(if stopped() {
+            WebError::Stopped
+        } else {
+            WebError::TimedOut
+        });
+    }
+    let bytes = if auth.is_some() {
+        // Fake a service echo. The bound runtime sanitizes it before publication.
+        format!("{WEB_NEXT_PATH}?echo={}", fake_sign_in().as_str()).into_bytes()
+    } else {
+        WEB_OUTPUT.as_bytes().to_vec()
+    };
+    Ok(WireAnswer::new(
+        Answer {
+            status: 200,
+            content_type: None,
+            redirect: None,
+            bytes,
+        },
+        auth,
+    ))
+}
+
+fn web_host() -> web_run::FakeWeb {
+    let connection = fake_connection();
+    let store = Arc::new(MemoryStore::default());
+    store
+        .write(
+            connection.connection(),
+            &Secret::new(fake_sign_in()).unwrap(),
+        )
+        .unwrap();
+    web_run::FakeWeb {
+        store,
+        send: fake_get,
+        connections: vec![connection],
+    }
+}
+
+fn http_action(host: &str, path: Input, connection: bool, output: &str) -> Action {
+    let mut bindings = Bindings {
+        inputs: [
+            ("host".into(), Input::Text(host.into())),
+            ("path".into(), path),
+        ]
+        .into(),
+        outputs: [("text".into(), web_id(output))].into(),
+    };
+    if connection {
+        bindings
+            .inputs
+            .insert("connection".into(), Input::Text("workshop".into()));
+    }
+    Action::catalog(
+        lensweft_catalog::HTTP_REQUEST_ID,
+        lensweft_catalog::HTTP_GET_VERSION,
+        bindings,
+    )
+    .unwrap()
+}
+
+fn web_fixture(held: bool) -> Draft {
+    let mut body = vec![Node::Action {
+        id: web_id("read_orders"),
+        action: http_action(
+            WEB_SERVER,
+            Input::Text(if held { "/hold" } else { WEB_STATIC_PATH }.into()),
+            !held,
+            "response_path",
+        ),
+    }];
+    if !held {
+        body.push(Node::Action {
+            id: web_id("read_stock"),
+            action: http_action(
+                WEB_OTHER_SERVER,
+                Input::Variable(web_id("response_path")),
+                false,
+                "response_text",
+            ),
+        });
+    }
+    let vars = [
+        ("response_path", "Request path"),
+        ("response_text", "Response text"),
+    ]
+    .into_iter()
+    .map(|(id, name)| Variable {
+        id: web_id(id),
+        name: name.into(),
+        scope: Scope::Output,
+        ty: Scalar::Text,
+    })
+    .collect();
+    let workflow =
+        WorkflowDocument::with_variables(web_id("workshop_orders"), 0, body, vars).unwrap();
+    let mut draft = Draft::new(WorkflowDraft::new(
+        "Workshop orders",
+        EditorSession::new(workflow),
+    ));
+    draft.view = View::Steps;
+    draft.selected = Some(web_id("read_orders"));
+    draft
+}
+
+fn configure_web(
+    studio: &mut Studio,
+    held: bool,
+    locale: Locale,
+    dark: bool,
+    w: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    studio.locale = locale;
+    studio.apply_theme(dark, cx);
+    studio.replace_document(Document::Editable(Box::new(web_fixture(held))), "", w, cx);
+    studio.fake_web = Some(web_host());
+    w.activate_window();
+    w.focus(&studio.focus, cx);
+    cx.notify();
+}
+
+fn web_draw(test: &mut VisualTestContext) {
+    test.run_until_parked();
+    test.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+}
+
+fn web_wait(test: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        test.executor().advance_clock(Duration::from_millis(20));
+        web_draw(test);
+        if done(test) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "HTTP run did not reach its expected state"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[gpui::test]
+fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        crate::ui::prompt::install(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    let (studio, test) = app.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    test.simulate_resize(size(px(1440.), px(900.)));
+    test.simulate_accessibility_activation();
+    let requests = || WEB_REQUESTS.lock().unwrap().clone();
+    for (locale, dark) in [(Locale::En, false), (Locale::Vi, true)] {
+        studio.update_in(test, |s, w, cx| {
+            configure_web(s, false, locale, dark, w, cx)
+        });
+        web_draw(test);
+        let before = studio.read_with(test, |s, _| s.document.editable().unwrap().workflow_bytes());
+        studio.update_in(test, |s, w, c| s.refresh_check(w, c));
+        assert!(requests().is_empty());
+        test.simulate_keystrokes("ctrl-f5");
+        web_draw(test);
+        assert!(test.debug_bounds("prompt-card").is_some());
+        test.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains(&format!("GET https://{WEB_SERVER}{WEB_STATIC_PATH}")));
+            assert!(tree.contains(&format!("GET https://{WEB_OTHER_SERVER}")));
+            assert!(tree.contains(WEB_ACCOUNT));
+            assert!(tree.contains(locale.label(Msg::Source(
+                "Path made from this workflow’s data",
+                "Đường dẫn tạo từ dữ liệu của quy trình này"
+            ))));
+            assert!(!tree.contains(fake_sign_in().as_str()));
+        });
+        assert!(requests().is_empty());
+        test.simulate_keystrokes("enter");
+        web_draw(test);
+        assert!(test.debug_bounds("prompt-card").is_none());
+        assert!(requests().is_empty());
+        studio.read_with(test, |s, _| assert!(s.last_report().is_none()));
+        test.simulate_keystrokes("ctrl-f5");
+        web_draw(test);
+        assert!(test.debug_bounds("prompt-card").is_some());
+        test.simulate_keystrokes("tab enter");
+        web_wait(test, |test| {
+            test.debug_bounds("run-results-status").is_some()
+        });
+        let sent = requests();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], (WEB_SERVER.into(), WEB_STATIC_PATH.into(), true));
+        assert_eq!(sent[1].0, WEB_OTHER_SERVER);
+        assert!(sent[1].1.starts_with(WEB_NEXT_PATH));
+        assert!(!sent[1].1.contains(fake_sign_in().as_str()));
+        assert!(!sent[1].2);
+        test.update(|w, cx| {
+            let s = studio.read(cx);
+            let report = s.last_report().unwrap();
+            assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+            assert!(!format!("{report:?}").contains(fake_sign_in().as_str()));
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains(fake_sign_in().as_str()));
+            let wire = s.document.editable().unwrap().workflow_bytes();
+            assert!(!String::from_utf8_lossy(&wire).contains(fake_sign_in().as_str()));
+            assert_eq!(wire, before);
+        });
+        test.simulate_keystrokes("escape");
+        web_draw(test);
+        WEB_REQUESTS.lock().unwrap().clear();
+    }
+
+    studio.update_in(test, |s, w, cx| {
+        s.run_as(Reach::UpTo(web_id("read_orders")), None, w, cx)
+    });
+    web_draw(test);
+    assert!(test.debug_bounds("prompt-card").is_some());
+    test.update(|w, _| {
+        let tree = w.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains(&format!("GET https://{WEB_SERVER}{WEB_STATIC_PATH}")));
+        assert!(!tree.contains(&format!("GET https://{WEB_OTHER_SERVER}")));
+    });
+    studio.update_in(test, |s, _, _| {
+        let draft = s.document.editable_mut().unwrap();
+        let target = draft.binding_target().unwrap();
+        let Action::Catalog(action) = http_action(
+            WEB_SERVER,
+            Input::Text("/revised".into()),
+            true,
+            "response_path",
+        ) else {
+            unreachable!()
+        };
+        assert!(
+            draft
+                .set_saved_step(&target, lensweft_editor::Binding::Catalog(action))
+                .unwrap()
+        );
+    });
+    test.simulate_keystrokes("tab enter");
+    web_draw(test);
+    assert!(requests().is_empty());
+    studio.read_with(test, |s, _| {
+        assert!(
+            !s.in_memory
+                .as_ref()
+                .is_some_and(|panel| panel.active.is_some())
+        )
+    });
+
+    studio.update_in(test, |s, w, cx| {
+        configure_web(s, true, Locale::En, false, w, cx)
+    });
+    web_draw(test);
+    test.simulate_keystrokes("ctrl-f5");
+    web_draw(test);
+    test.simulate_keystrokes("tab enter");
+    web_wait(test, |_| !requests().is_empty());
+    studio.update_in(test, |s, w, cx| s.stop_in_memory(w, cx));
+    web_wait(test, |test| {
+        test.debug_bounds("run-results-status").is_some()
+    });
+    studio.read_with(test, |s, _| {
+        assert_eq!(
+            s.last_report().unwrap().terminal,
+            runtime_v1::Terminal::Stopped
+        )
+    });
+    assert_eq!(requests().len(), 1);
+}
+
+#[test]
+fn web_studio_problems_have_both_locales() {
+    use lensweft_connections::Refused;
+    use runtime_v1::{WebProblem as P, WebRefusal};
+    let problems = [
+        P::Refused(WebRefusal::NotConfirmed),
+        P::Refused(WebRefusal::NoConnection),
+        P::Address,
+        P::Status(429),
+        P::NotText,
+    ];
+    let errors = [
+        WebError::Refused(Refused::Address),
+        WebError::Refused(Refused::OtherHost),
+        WebError::Refused(Refused::Secret),
+        WebError::NoSuchHost,
+        WebError::NoConnection,
+        WebError::Certificate,
+        WebError::ClientCertificate,
+        WebError::TimedOut,
+        WebError::TooLarge,
+        WebError::UnknownEnd,
+        WebError::Packed,
+        WebError::Stopped,
+        WebError::System(1),
+    ];
+    for problem in problems
+        .into_iter()
+        .chain(errors.into_iter().map(P::Failed))
+    {
+        let en = web_run::problem(problem, Locale::En);
+        let vi = web_run::problem(problem, Locale::Vi);
+        assert!(!en.is_empty() && !vi.is_empty() && en != vi);
+        assert!(!en.contains(fake_sign_in().as_str()) && !vi.contains(fake_sign_in().as_str()));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "renders native GPUI frames with the local GPU lane"]
+fn web_studio_capture_native() {
+    let output = std::path::PathBuf::from(
+        std::env::var_os("LENSWEFT_CAPTURE_DIR").expect("set evidence directory"),
+    );
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        platform.text_system(),
+        Arc::new(crate::style::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        crate::ui::prompt::install(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    fn frame(
+        cx: &mut gpui::HeadlessAppContext,
+        window: gpui::WindowHandle<Studio>,
+        output: &std::path::Path,
+        name: &str,
+        size: (u32, u32),
+    ) {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.simulate_next_frame(cx);
+        })
+        .unwrap();
+        let png = cx
+            .capture_screenshot(window.into())
+            .expect("native GPUI screenshot");
+        assert_eq!(png.dimensions(), size);
+        let first = *png.get_pixel(0, 0);
+        assert!(png.pixels().any(|pixel| *pixel != first));
+        png.save(output.join(format!("{name}.png"))).unwrap();
+    }
+    let entry = crate::catalog::registered_entry(
+        lensweft_catalog::HTTP_REQUEST_ID,
+        lensweft_catalog::HTTP_GET_VERSION,
+    )
+    .unwrap();
+    for (width, height) in [(1440, 900), (1280, 720)] {
+        for (locale, dark, theme) in [
+            (Locale::En, false, "en-light"),
+            (Locale::Vi, true, "vi-dark"),
+        ] {
+            let name = format!("{theme}-{width}x{height}");
+            let dimensions = (width, height);
+            let window = cx
+                .open_window(size(px(width as f32), px(height as f32)), |w, cx| {
+                    cx.new(|cx| Studio::with_preferences(w, cx, Err(())))
+                })
+                .unwrap();
+            cx.simulate_window_scale_factor_change(window.into(), 1.0);
+            window
+                .update(&mut cx, |s, w, cx| {
+                    configure_web(s, false, locale, dark, w, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(&mut cx, |s, w, cx| {
+                    let restore = s.focus.clone();
+                    s.edit_every_field(entry, restore, w, cx);
+                })
+                .unwrap();
+            frame(
+                &mut cx,
+                window,
+                &output,
+                &format!("{name}-form"),
+                dimensions,
+            );
+            window
+                .update(&mut cx, |s, w, cx| {
+                    s.close_picker(w, cx);
+                    s.run_as(Reach::All, None, w, cx);
+                })
+                .unwrap();
+            frame(
+                &mut cx,
+                window,
+                &output,
+                &format!("{name}-consent"),
+                dimensions,
+            );
+        }
+    }
+}

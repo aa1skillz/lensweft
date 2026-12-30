@@ -11358,6 +11358,9 @@ impl Studio {
                 ))
             });
             let (value, relationship) = prior.unwrap_or_else(|| {
+                if entry.http_get() && web::field(field, "connection") {
+                    return (self.web_connection_summary(bindings), None);
+                }
                 if let Some(option) = CsvReadOption::exact(field) {
                     let value = bindings.inputs.get(field.key);
                     if !matches!(value, Some(Input::Variable(_))) {
@@ -11423,6 +11426,10 @@ impl Studio {
                     value_label.into_any_element()
                 };
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                if entry.http_get() {
+                    this.edit_all_at(entry, i, w, c);
+                    return;
+                }
                 this.open_property_field(
                     entry,
                     FormMode::Single(field),
