@@ -2,6 +2,7 @@
 //! they stand now. The steps before it run once and stay in memory while the
 //! form is open, so a change of the form runs only this step again. Nothing in
 //! the workflow changes, and nothing here is saved or written to a log.
+use super::compare_preview::CompareRowsView;
 use super::*;
 use crate::ui::rows::RowsView;
 use gpui::AnyWindowHandle;
@@ -120,6 +121,7 @@ pub(super) struct Shown {
     pub(super) piles: Vec<Pile>,
     /// Every row that comes in, when there are no piles.
     pub(super) every: Option<RowsView>,
+    pub(super) compare: Option<CompareRowsView>,
     /// What else the user has to know.
     pub(super) notes: Vec<SharedString>,
 }
@@ -152,6 +154,7 @@ pub(super) struct Preview {
     pub(super) files: Option<Files>,
     pub(super) state: State,
     pub(super) shown: Option<Shown>,
+    pub(super) duplicate: Option<(usize, String)>,
     /// The pile that is open now.
     pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
@@ -239,6 +242,7 @@ enum Ending {
     NotReached,
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
+    Duplicate(bool, Vec<String>),
     Stopped,
 }
 
@@ -312,6 +316,11 @@ impl Job {
                     return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
                 }
                 Terminal::Rejected(failure) | Terminal::Failed(failure) => {
+                    if here
+                        && let Some((right, key)) = run.report.first_rows.duplicate_key(&self.step)
+                    {
+                        return Ending::Duplicate(right, key.to_vec());
+                    }
                     return Ending::Failed(failure, here);
                 }
             }
@@ -371,6 +380,7 @@ impl Preview {
             files: None,
             state: State::Waiting,
             shown: None,
+            duplicate: None,
             pile: "",
             piles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             asked_later: false,
@@ -444,6 +454,16 @@ impl Preview {
         pile.or(self.shown.as_ref()?.every.as_ref())
     }
 
+    fn compare_rows(&self) -> Option<&CompareRowsView> {
+        self.shown.as_ref()?.compare.as_ref()
+    }
+
+    fn row_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.rows()
+            .map(|rows| rows.focus_handle(cx))
+            .or_else(|| self.compare_rows().map(|rows| rows.focus_handle(cx)))
+    }
+
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let mut stops = Vec::new();
         let waits = self.stage(cx).is_some_and(|stage| stage >= Stage::Words);
@@ -451,7 +471,7 @@ impl Preview {
             stops.push(self.press.clone());
         }
         stops.extend(self.piles.iter().cloned());
-        stops.extend(self.rows().map(|rows| rows.focus_handle(cx)));
+        stops.extend(self.row_focus(cx));
         if let Some(files) = &self.files {
             if matches!(self.state, State::Files) {
                 stops.extend(files.controls().map(|(_, focus)| focus));
@@ -496,6 +516,10 @@ impl Kind {
                 let every = rows.table.every_row().ok_or_else(|| say(NO_ROWS))?;
                 Ok(vec![Config::Table(every)])
             }
+            Self::Join(join) if join.comparison.is_some() => self
+                .config(locale, cx)
+                .map(|config| vec![config])
+                .map_err(|problem| problem.words),
             Self::Join(join) if join.guesses() => join
                 .probe()
                 .map(|probe| vec![Config::Join(probe)])
@@ -541,7 +565,7 @@ impl Kind {
     /// Which table each column is from, where two tables come in.
     fn origins(&self) -> Option<join::Origins> {
         match self {
-            Self::Join(join) => Some(join.origins()),
+            Self::Join(join) if join.comparison.is_none() => Some(join.origins()),
             _ => None,
         }
     }
@@ -552,7 +576,8 @@ impl Kind {
             Self::Sort(sort) => sorted_rows(sort, set, made, locale, view),
             Self::Group(group) => grouped_rows(group, set, made, locale, view),
             Self::Shape(_) => shaped_rows(set, made, locale, view),
-            Self::Join(join) => join_rows(join, made, locale, view),
+            Self::Join(join) if join.comparison.is_none() => join_rows(join, made, locale, view),
+            Self::Join(_) => read_rows(made, locale, view),
             Self::Read(_)
             | Self::Compose(_)
             | Self::Formula(_)
@@ -608,6 +633,7 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         },
         piles,
         every: (!sorted).then(|| view(every, None)),
+        compare: None,
         notes: Vec::new(),
     }
 }
@@ -669,6 +695,7 @@ fn sorted_rows(
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes: notes.into_iter().map(SharedString::from).collect(),
     }
 }
@@ -728,6 +755,7 @@ fn grouped_rows(
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes,
     }
 }
@@ -769,6 +797,7 @@ fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Show
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes,
     }
 }
@@ -796,6 +825,7 @@ fn read_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         },
         piles: Vec::new(),
         every: Some(view(table, None)),
+        compare: None,
         notes: Vec::new(),
     }
 }
@@ -807,6 +837,53 @@ fn rows_in(count: usize, locale: Locale) -> String {
         (Locale::Vi, _) => format!("{} hàng đi vào", locale.quantity(count)),
     }
 }
+
+fn comparison_rows(
+    join: &Join,
+    made: Made,
+    locale: Locale,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) -> Shown {
+    let summary = made
+        .cells
+        .into_iter()
+        .find_map(|cells| cells.compare)
+        .unwrap_or_default();
+    let [left, right] = join
+        .sides
+        .each_ref()
+        .map(|side| run_results::readable(&side.name));
+    let count = |number| locale.quantity(number);
+    let (same, different, only_left, only_right) = (
+        count(summary.same),
+        count(summary.different),
+        count(summary.only_left),
+        count(summary.only_right),
+    );
+    let total = match locale {
+        Locale::En => format!(
+            "{same} same · {different} different · {only_left} only in {left} · {only_right} only in {right}"
+        ),
+        Locale::Vi => format!(
+            "{same} giống · {different} khác · {only_left} chỉ trong {left} · {only_right} chỉ trong {right}"
+        ),
+    };
+    let table = made.tables.into_iter().flatten().next();
+    Shown {
+        total,
+        piles: Vec::new(),
+        every: None,
+        compare: table
+            .map(|table| CompareRowsView::new(table, join, summary.changed, locale, window, cx)),
+        notes: Vec::new(),
+    }
+}
+
+const COMPARE_BLOCKED: Msg = Msg::Source(
+    "Check the match columns to see differences.",
+    "Kiểm tra cột ghép để xem chênh lệch.",
+);
 
 fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -868,6 +945,7 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         },
         piles,
         every: None,
+        compare: None,
         notes: notes.into_iter().map(SharedString::from).collect(),
     }
 }
@@ -926,6 +1004,7 @@ impl Studio {
             }
         }
         let preview = &mut form.preview;
+        preview.duplicate = None;
         // What is there belongs to the settings before.
         if matches!(preview.state, State::Shown | State::Stopped(_)) {
             preview.state = State::Working;
@@ -1284,16 +1363,35 @@ impl Studio {
         let none = |words: Msg| State::None(locale.label(words).into());
         let asked_later = preview.asked_later;
         // New rows take the place of those that have the keyboard.
-        let held = preview.rows().is_some_and(|rows| {
-            let focus = rows.focus_handle(cx);
-            focus.contains_focused(window, cx)
-        });
+        let held = preview
+            .row_focus(cx)
+            .is_some_and(|focus| focus.contains_focused(window, cx));
         (preview.state, preview.shown) = match ending {
             Ending::Stopped | Ending::Guessed(_) | Ending::Tried(_) => return,
             Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
                 (State::Stopped(TOO_LONG), None)
             }
             Ending::NotReached => (none(NOT_REACHED), None),
+            Ending::Duplicate(right, key) => {
+                let side = usize::from(right);
+                let key = key
+                    .iter()
+                    .map(|part| run_results::readable(part))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let Kind::Join(join) = &form.kind else { return };
+                let table = run_results::readable(&join.sides[side].name);
+                let words = match locale {
+                    Locale::En => format!(
+                        "{table} has more than one row with key “{key}”. Add another match column or fix the table."
+                    ),
+                    Locale::Vi => format!(
+                        "{table} có nhiều hàng với khóa “{key}”. Hãy thêm cột ghép hoặc sửa bảng."
+                    ),
+                };
+                preview.duplicate = Some((side, words));
+                (none(COMPARE_BLOCKED), None)
+            }
             Ending::Failed(failure, here) => {
                 let words = form.kind.failure_words(failure, here, locale);
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
@@ -1310,7 +1408,12 @@ impl Studio {
                     }
                 };
                 let rounds = made.rounds;
-                let mut shown = form.kind.shown(made, set, locale, &mut view);
+                let mut shown = match &form.kind {
+                    Kind::Join(join) if join.comparison.is_some() => {
+                        comparison_rows(join, made, locale, window, cx)
+                    }
+                    _ => form.kind.shown(made, set, locale, &mut view),
+                };
                 if asked_later {
                     shown.notes.push(locale.label(ASKED_LATER).into());
                 }
@@ -1322,8 +1425,8 @@ impl Studio {
         };
         preview.since = None;
         let held = held || preview.press.is_focused(window);
-        if held && let Some(rows) = preview.rows() {
-            window.focus(&rows.focus_handle(cx), cx);
+        if held && let Some(focus) = preview.row_focus(cx) {
+            window.focus(&focus, cx);
         }
         cx.notify();
     }

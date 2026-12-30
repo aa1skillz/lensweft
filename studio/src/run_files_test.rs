@@ -117,7 +117,10 @@ mod run_files_journey {
     fn give_read_file(cx: &mut VisualTestContext, file: &std::path::Path, row: &str) {
         click(cx, "saved-read-edit");
         click(cx, "read-browse");
-        assert!(cx.did_prompt_for_paths(), "Browse opens the native file chooser");
+        assert!(
+            cx.did_prompt_for_paths(),
+            "Browse opens the native file chooser"
+        );
         let file = file.to_owned();
         cx.simulate_path_prompt_response(move |options| {
             assert!(options.files && !options.directories && !options.multiple);
@@ -129,7 +132,8 @@ mod run_files_journey {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
-            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(300));
             settle(cx);
         }
         assert!(says(cx, row), "the rows of the file are shown");
@@ -248,7 +252,10 @@ mod run_files_journey {
 
     fn setup(cx: &mut VisualTestContext) {
         keys(cx, "ctrl-f5");
-        assert!(cx.debug_bounds("run-file-0").is_some(), "setup lists the file");
+        assert!(
+            cx.debug_bounds("run-file-0").is_some(),
+            "setup lists the file"
+        );
         questions::read_first(cx);
     }
 
@@ -339,7 +346,10 @@ mod run_files_journey {
             }
             read_last_result_row(cx, "rows-row-1");
             assert!(says(cx, "North"), "last group at {bounds:?}");
-            assert!(cx.debug_bounds("rows-row-2").is_none(), "Filter dropped a row");
+            assert!(
+                cx.debug_bounds("rows-row-2").is_none(),
+                "Filter dropped a row"
+            );
             studio.read_with(cx, |s, c| {
                 assert_eq!(s.open_rows_text(c), ["East,1", "North,2"]);
             });
@@ -405,7 +415,12 @@ mod run_files_journey {
         let path = folder.path().join("orders.csv");
         std::fs::write(&path, ROWS).unwrap();
         let log = |id: &str, from: &str| {
-            step(id, "system.log", json!({"message":{"kind":"variable","id":from}}), json!({}))
+            step(
+                id,
+                "system.log",
+                json!({"message":{"kind":"variable","id":from}}),
+                json!({}),
+            )
         };
         let cell = json!({"column":{"table_id":"orders","provider_id":"p","schema_id":"s",
             "schema_revision":"r","column_id":"column_p_0000000000000001:Item"},"item":"what"});
@@ -433,11 +448,14 @@ mod run_files_journey {
             let Node::ForEach { items, .. } = node else {
                 panic!("a loop");
             };
-            let caption = crate::studio::loop_form::caption(draft, items, node.loop_locals(), Locale::En);
+            let caption =
+                crate::studio::loop_form::caption(draft, items, node.loop_locals(), Locale::En);
             assert_eq!(caption, "row, what in orders");
         });
         let copy = folder.path().join("copy.lwflow");
-        studio.update(cx, |s, _| s.document.editable_mut().unwrap().save_as(&copy).unwrap());
+        studio.update(cx, |s, _| {
+            s.document.editable_mut().unwrap().save_as(&copy).unwrap()
+        });
         let saved: Wire = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
         for key in ["version", "items", "item", "cells"] {
             assert_eq!(saved["body"][1][key], wire["body"][1][key]);
@@ -476,10 +494,13 @@ mod run_files_journey {
         std::fs::write(folder.path().join("other.csv"), ROWS).unwrap();
         // The loop reads a table in its first round only.
         let compare = |id: &str, right: &str| {
-            step(id, "text.compare",
+            step(
+                id,
+                "text.compare",
                 json!({"left":typed("Text", "a"),"right":typed("Text", right),
                     "operator":typed("Text", "eq")}),
-                json!({"result":"done"}))
+                json!({"result":"done"}),
+            )
         };
         let body = json!([
             read_step("one", literal(&path), "first"),
@@ -522,9 +543,15 @@ mod run_files_journey {
         let runs = newest(cx, &studio);
         assert_eq!(runs.len(), 1);
         let run = &runs[0];
-        assert_eq!((run.end, &run.step, run.error), (End::Finished, &None, None));
+        assert_eq!(
+            (run.end, &run.step, run.error),
+            (End::Finished, &None, None)
+        );
         assert_eq!((run.rows_read, run.rows_made), (Some(rows), Some(rows)));
-        assert_eq!((&run.files.names[..], run.files.more), (&["orders.csv".into()][..], 0));
+        assert_eq!(
+            (&run.files.names[..], run.files.more),
+            (&["orders.csv".into()][..], 0)
+        );
 
         // The file is another one than the user chose.
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -535,7 +562,10 @@ mod run_files_journey {
         wait_for(cx, "run-results-status");
         let runs = newest(cx, &studio);
         assert_eq!(runs.len(), 2);
-        assert_eq!((runs[0].end, runs[0].error), (End::Failed, Some(Error::File)));
+        assert_eq!(
+            (runs[0].end, runs[0].error),
+            (End::Failed, Some(Error::File))
+        );
         assert_eq!(runs[0].step.as_ref().map(|step| step.number), Some(1));
         assert_eq!((runs[0].rows_read, runs[0].rows_made), (None, None));
 
@@ -545,7 +575,11 @@ mod run_files_journey {
             click(cx, "runtime-v1-run");
             click(cx, "run-file-confirm-0");
             studio.read_with(cx, |s, _| {
-                s.in_memory.as_ref().unwrap().hold_terminal_delivery.set(true);
+                s.in_memory
+                    .as_ref()
+                    .unwrap()
+                    .hold_terminal_delivery
+                    .set(true);
             });
             click(cx, "runtime-v1-submit");
         };
@@ -554,7 +588,10 @@ mod run_files_journey {
         studio.update_in(cx, |s, w, c| s.close_in_memory(w, c));
         settle(cx);
         let runs = newest(cx, &studio);
-        assert_eq!((runs.len(), runs[0].end, runs[0].error), (3, End::Stopped, None));
+        assert_eq!(
+            (runs.len(), runs[0].end, runs[0].error),
+            (3, End::Stopped, None)
+        );
 
         // One table for each file: the report knows the last one only.
         let OpenedWorkflow::Editable(next) = decode(&serde_json::to_vec(&looped).unwrap()).unwrap()
@@ -595,7 +632,11 @@ mod run_files_journey {
         cx.simulate_path_prompt_response(|_| Some(vec![folder.path().to_owned()]));
         settle(cx);
         studio.read_with(cx, |s, _| {
-            s.in_memory.as_ref().unwrap().hold_terminal_delivery.set(true);
+            s.in_memory
+                .as_ref()
+                .unwrap()
+                .hold_terminal_delivery
+                .set(true);
         });
         click(cx, "runtime-v1-submit");
         drop(studio);
@@ -693,9 +734,7 @@ mod run_files_journey {
     fn terminal(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> runtime_v1::Terminal {
         wait_for(cx, "run-results-status");
         settle(cx);
-        studio.read_with(cx, |s, _| {
-            s.last_report().unwrap().terminal
-        })
+        studio.read_with(cx, |s, _| s.last_report().unwrap().terminal)
     }
 
     /// Choosing the file of Read CSV once is enough: later steps offer its
@@ -710,8 +749,16 @@ mod run_files_journey {
         let wire = flow(
             json!([table("orders", "local"), table("payments", "local")]),
             json!([
-                read_step("read", literal(std::path::Path::new("/before.csv")), "orders"),
-                read_step("second", literal(std::path::Path::new("/before.csv")), "payments"),
+                read_step(
+                    "read",
+                    literal(std::path::Path::new("/before.csv")),
+                    "orders"
+                ),
+                read_step(
+                    "second",
+                    literal(std::path::Path::new("/before.csv")),
+                    "payments"
+                ),
             ]),
         );
         let (studio, cx) = mount(app, &wire, Locale::En, false);
@@ -773,10 +820,26 @@ mod run_files_journey {
         let original = directory.path().join("previous.csv");
         std::fs::write(&original, b"Name,Amount\nOld,1\n").unwrap();
         for (locale, keyboard, text, delimiter, encoding) in [
-            (Locale::En, false, "Name;Amount\r\nHue;1,50\r\n", ";", "utf-16"),
-            (Locale::Vi, true, "Name\tAmount\r\nHue\t1,50\r\n", "\t", "utf-8"),
+            (
+                Locale::En,
+                false,
+                "Name;Amount\r\nHue;1,50\r\n",
+                ";",
+                "utf-16",
+            ),
+            (
+                Locale::Vi,
+                true,
+                "Name\tAmount\r\nHue\t1,50\r\n",
+                "\t",
+                "utf-8",
+            ),
         ] {
-            let chosen = directory.path().join(if keyboard { "tab-export.txt" } else { "unicode-export.csv" });
+            let chosen = directory.path().join(if keyboard {
+                "tab-export.txt"
+            } else {
+                "unicode-export.csv"
+            });
             let bytes = if keyboard {
                 text.as_bytes().to_vec()
             } else {
@@ -787,12 +850,17 @@ mod run_files_journey {
                 bytes
             };
             std::fs::write(&chosen, bytes).unwrap();
-            let wire = flow(json!([table("rows", "output")]), json!([read_step("read", literal(&original), "rows")]));
+            let wire = flow(
+                json!([table("rows", "output")]),
+                json!([read_step("read", literal(&original), "rows")]),
+            );
             let (studio, cx) = mount(app, &wire, locale, keyboard);
-            let snapshot = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| {
-                let draft = s.document.editable().unwrap();
-                (draft.workflow_bytes(), draft.editor().undo_depth())
-            });
+            let snapshot = |cx: &mut VisualTestContext| {
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    (draft.workflow_bytes(), draft.editor().undo_depth())
+                })
+            };
             let before = snapshot(cx);
             keys(cx, "alt-3 home");
             if cx.debug_bounds("properties-scroll").is_none() {
@@ -802,7 +870,10 @@ mod run_files_journey {
             }
             assert!(says(cx, "previous.csv"));
             give_read_file(cx, &chosen, "1,50");
-            assert!(says(cx, "Amount") && says(cx, "Hue"), "the rows show split cells");
+            assert!(
+                says(cx, "Amount") && says(cx, "Hue"),
+                "the rows show split cells"
+            );
             assert_eq!(snapshot(cx), before, "only a look");
             resize(cx, (640., 430.));
             click(cx, "table-form-apply");
@@ -815,7 +886,10 @@ mod run_files_journey {
             if encoding == "utf-16" {
                 assert_eq!(inputs["encoding"], typed("Text", encoding));
             } else {
-                assert!(inputs.get("encoding").is_none(), "the implicit UTF-8 default is preserved");
+                assert!(
+                    inputs.get("encoding").is_none(),
+                    "the implicit UTF-8 default is preserved"
+                );
             }
             assert!(!String::from_utf8_lossy(&applied).contains("1,50"));
 
@@ -826,7 +900,10 @@ mod run_files_journey {
                 click(cx, "run-file-confirm-0");
             }
             let ready = locale.label(Msg::Source("Ready:", "Sẵn sàng:"));
-            assert!(says(cx, ready), "the run independently confirms the checked file");
+            assert!(
+                says(cx, ready),
+                "the run independently confirms the checked file"
+            );
             if keyboard {
                 keys(cx, "enter");
             } else {
@@ -835,7 +912,9 @@ mod run_files_journey {
             assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
             studio.read_with(cx, |s, _| {
                 let report = s.last_report().unwrap();
-                let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
+                let Value::Table(table) = &report.outputs[0].1 else {
+                    panic!("CSV table output")
+                };
                 assert_eq!(table.rows()[0].cells(), ["Hue", "1,50"]);
             });
             keys(cx, "escape ctrl-z");
@@ -848,19 +927,26 @@ mod run_files_journey {
             let (reopened, cx) = mount(app, &old, locale, keyboard);
             setup(cx);
             keys(cx, "enter");
-            assert!(says(cx, ready), "the reopened workflow confirms the original file");
+            assert!(
+                says(cx, ready),
+                "the reopened workflow confirms the original file"
+            );
             keys(cx, "enter");
             assert_eq!(terminal(&reopened, cx), runtime_v1::Terminal::Succeeded);
             reopened.read_with(cx, |s, _| {
                 let report = s.last_report().unwrap();
-                let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
+                let Value::Table(table) = &report.outputs[0].1 else {
+                    panic!("CSV table output")
+                };
                 assert_eq!(table.rows()[0].cells(), ["Old", "1"]);
             });
         }
     }
 
     #[gpui::test]
-    fn a_check_keeps_the_delimiter_of_the_step_and_adds_a_missing_encoding(app: &mut TestAppContext) {
+    fn a_check_keeps_the_delimiter_of_the_step_and_adds_a_missing_encoding(
+        app: &mut TestAppContext,
+    ) {
         let directory = folder();
         let old = directory.path().join("previous.csv");
         std::fs::write(&old, b"Name|Amount\nOld|1\n").unwrap();
@@ -886,7 +972,8 @@ mod run_files_journey {
             cx.simulate_path_prompt_response(|_| Some(vec![chosen.clone()]));
             wait_for(cx, "csv-check-preview");
             click(cx, "commit-insert");
-            let applied = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            let applied =
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
             let applied: Wire = serde_json::from_slice(&applied).unwrap();
             let inputs = &applied["body"][0]["inputs"];
             assert_eq!(inputs["path"], literal(&chosen));
@@ -896,9 +983,7 @@ mod run_files_journey {
     }
 
     #[gpui::test]
-    fn each_file_of_a_chosen_folder_is_read_and_a_failure_names_its_item(
-        app: &mut TestAppContext,
-    ) {
+    fn each_file_of_a_chosen_folder_is_read_and_a_failure_names_its_item(app: &mut TestAppContext) {
         let folder = folder();
         std::fs::write(folder.path().join("a.txt"), "first").unwrap();
         let second = folder.path().join("b.txt");
@@ -930,7 +1015,10 @@ mod run_files_journey {
                 let (studio, cx) = mount(app, &flow(variables, body), locale, dark);
                 resize(cx, bounds);
                 setup(cx);
-                assert!(cx.debug_bounds("run-file-1").is_some(), "list and read ask apart");
+                assert!(
+                    cx.debug_bounds("run-file-1").is_some(),
+                    "list and read ask apart"
+                );
                 assert!(cx.debug_bounds("run-file-confirm-1").is_none());
                 assert!(says(
                     cx,
@@ -969,9 +1057,7 @@ mod run_files_journey {
     }
 
     #[gpui::test]
-    fn a_check_for_a_missing_file_is_allowed_by_name_and_facts_are_shown(
-        app: &mut TestAppContext,
-    ) {
+    fn a_check_for_a_missing_file_is_allowed_by_name_and_facts_are_shown(app: &mut TestAppContext) {
         let folder = folder();
         let path = folder.path().join("orders.csv");
         std::fs::write(&path, ROWS).unwrap();
@@ -982,12 +1068,18 @@ mod run_files_journey {
                 variable("facts", "Record", "output"),
             ]);
             let body = json!([
-                step("check", "file.exists",
+                step(
+                    "check",
+                    "file.exists",
                     json!({"path":literal(&folder.path().join("none.csv"))}),
-                    json!({"exists":"found"})),
-                step("info", "file.info",
+                    json!({"exists":"found"})
+                ),
+                step(
+                    "info",
+                    "file.info",
                     json!({"path":{"kind":"variable","id":"source"}}),
-                    json!({"info":"facts"})),
+                    json!({"info":"facts"})
+                ),
             ]);
             let (studio, cx) = mount(app, &flow(variables, body), locale, dark);
             resize(cx, bounds);
@@ -996,7 +1088,10 @@ mod run_files_journey {
                 cx,
                 locale.label(Msg::Source("Allow this check", "Cho phép kiểm tra"))
             ));
-            assert!(cx.debug_bounds("run-file-browse-0").is_none(), "nothing to choose");
+            assert!(
+                cx.debug_bounds("run-file-browse-0").is_none(),
+                "nothing to choose"
+            );
             click(cx, "run-file-confirm-0");
             click(cx, "run-file-browse-1");
             cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
@@ -1058,6 +1153,7 @@ mod run_files_journey {
     include!("review8_edit_saved_test.rs");
     include!("file_sizes_test.rs");
     include!("unpaid_orders_test.rs");
+    include!("compare_tables_test.rs");
     include!("subflow_run_test.rs");
     include!("next_month_test.rs");
 }

@@ -826,8 +826,8 @@ struct Picker {
     grouping: Option<grouping_picker::GroupingPicker>,
     grouping_offer_focus: FocusHandle,
     grouping_offer_epoch: std::cell::RefCell<Option<Rc<grouping_picker::Offer>>>,
-    predicate_offer_focus: [FocusHandle; 6],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 6]>,
+    predicate_offer_focus: [FocusHandle; 7],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 7]>,
     columns_offer_focus: FocusHandle,
     columns_offer_epoch: std::cell::RefCell<Option<Rc<predicate_picker::ColumnsOffer>>>,
     preview_edit_search: FocusHandle,
@@ -2045,10 +2045,11 @@ impl Studio {
         else {
             return;
         };
-        let Some(entry) = picker.available(cx) else {
-            return;
-        };
-        self.choose_entry(entry, window, cx);
+        if let Some(entry) = picker.available(cx) {
+            self.choose_entry(entry, window, cx);
+        } else {
+            self.pick_searched_compare(window, cx);
+        }
     }
 
     /// Open what a row of the flow group needs before it stands in the workflow.

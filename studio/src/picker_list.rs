@@ -21,8 +21,11 @@ const AIR: f32 = 12.;
 impl Picker {
     pub(super) fn search_results(&self, cx: &App) -> Vec<&'static Entry> {
         let query = self.value(cx);
+        let mut entries = self.filter.results(query);
+        // This profile is shown with the two-table offers, with live scope.
+        entries.retain(|entry| !entry.compares_tables());
         library::listed(
-            self.filter.results(query),
+            entries,
             self.show_all,
             self.filter.group.is_none(),
             query,
@@ -183,11 +186,24 @@ pub(super) fn offer_row(
     title: &'static str,
     theme: Theme,
 ) -> Stateful<Div> {
+    offer_row_with_tile(row, id, title, None, theme)
+}
+
+pub(super) fn offer_row_with_tile(
+    row: Stateful<Div>,
+    id: &str,
+    title: &'static str,
+    entry: Option<&Entry>,
+    theme: Theme,
+) -> Stateful<Div> {
     row.w_full()
         .h(px(ROW))
         .px_1()
         .gap(px(8.))
-        .child(library::step_tile(id, theme))
+        .child(entry.map_or_else(
+            || library::step_tile(id, theme),
+            |entry| library::action_tile(entry, false, theme),
+        ))
         .child(div().flex_1().min_w_0().truncate().child(title))
 }
 

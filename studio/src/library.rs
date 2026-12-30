@@ -78,6 +78,9 @@ pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
+    if entry.compares_tables() {
+        return icons::compare_tables();
+    }
     if let Some(icon) = icons::glyph(entry.id) {
         return icon;
     }
@@ -894,11 +897,14 @@ impl Studio {
         self.open_picker(
             target,
             window.focused(cx),
-            entry.uses_binding_form() || entry.is_control(),
+            entry.uses_binding_form() || entry.is_control() || entry.compares_tables(),
             window,
             cx,
         );
-        if entry.uses_binding_form() {
+        if entry.compares_tables() {
+            self.begin_compare(window, cx);
+            self.retain_refused_library_action(entry, cx);
+        } else if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
             self.retain_refused_library_action(entry, cx);
         } else if entry.is_control() {

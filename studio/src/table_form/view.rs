@@ -85,6 +85,7 @@ impl Studio {
         // Give code the wider column even at the minimum side-by-side width.
         let settings_width = match form.kind {
             Kind::Script(_) => 352.,
+            Kind::Join(ref join) if join.comparison.is_some() => 388.,
             _ => WIDTH,
         };
         let (title, place) = self.table_form_heading(picker, form);
@@ -159,6 +160,16 @@ impl Studio {
             .border_color(rgb(theme.border))
             .child(
                 match (&form.kind, crate::catalog::registered_entry(read::ID, 1)) {
+                    (Kind::Join(join), _) if join.comparison.is_some() => {
+                        let entry = crate::catalog::registered_entry(
+                            "data.join",
+                            lensweft_catalog::COMPARE_VERSION,
+                        );
+                        entry.map_or_else(
+                            || library::step_tile(form.kind.action(), theme),
+                            |entry| library::action_tile(entry, false, theme),
+                        )
+                    }
                     (Kind::Read(_), Some(entry)) => library::action_tile(entry, false, theme),
                     _ => library::step_tile(form.kind.action(), theme),
                 },
@@ -418,6 +429,9 @@ impl Studio {
                     })
                     .child(
                         caption(total.clone().into())
+                            .when(shown.compare.is_some(), |line| {
+                                line.min_w_0().whitespace_normal()
+                            })
                             .id("table-form-total")
                             .debug_selector(|| "table-form-total".into())
                             .role(Role::Status)
@@ -431,17 +445,24 @@ impl Studio {
                     .role(Role::Note)
                     .aria_label(words)
             }))
-            .children(preview.rows().map(|rows| {
-                div()
-                    .debug_selector(|| "table-form-table".into())
-                    .flex_1()
-                    .min_h(px(0.))
-                    .rounded(px(metrics::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(rgb(theme.border))
-                    .overflow_hidden()
-                    .child(rows.view(name, cx))
-            }))
+            .children(
+                shown
+                    .compare
+                    .as_ref()
+                    .map(|rows| rows.view(name))
+                    .or_else(|| preview.rows().map(|rows| rows.view(name, cx)))
+                    .map(|rows| {
+                        div()
+                            .debug_selector(|| "table-form-table".into())
+                            .flex_1()
+                            .min_h(px(0.))
+                            .rounded(px(metrics::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(rgb(theme.border))
+                            .overflow_hidden()
+                            .child(rows)
+                    }),
+            )
     }
 
     /// The variables that can take this result, and the chosen one in any case.

@@ -32,15 +32,17 @@ enum Offered {
     Sort,
     Group,
     MapColumns,
+    Compare,
     Join,
     Validate,
 }
 
-const OFFERED: [Offered; 6] = [
+const OFFERED: [Offered; 7] = [
     Offered::Filter,
     Offered::Sort,
     Offered::Group,
     Offered::MapColumns,
+    Offered::Compare,
     Offered::Join,
     Offered::Validate,
 ];
@@ -78,6 +80,7 @@ impl Offered {
             Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
             Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
             Self::MapColumns => Msg::Source("Map columns", "Ánh xạ cột"),
+            Self::Compare => Msg::Source("Compare tables", "So sánh bảng"),
             Self::Join => Msg::Source("Join tables", "Nối bảng"),
             Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
         }
@@ -89,7 +92,7 @@ impl Offered {
             Self::Sort => "data.sort",
             Self::Group => "data.group",
             Self::MapColumns => "data.map_columns",
-            Self::Join => "data.join",
+            Self::Join | Self::Compare => "data.join",
             Self::Validate => "data.validate",
         }
     }
@@ -100,6 +103,7 @@ impl Offered {
             Self::Sort => "picker-sort-authorized",
             Self::Group => "picker-group-authorized",
             Self::MapColumns => "picker-map-columns-authorized",
+            Self::Compare => "picker-compare-authorized",
             Self::Join => "picker-join-authorized",
             Self::Validate => "picker-validate-authorized",
         }
@@ -123,6 +127,17 @@ impl Offered {
     /// Whether the search is for this step: its name, its ID or a word that the
     /// catalog knows it by.
     fn found_by(self, query: &str, locale: Locale) -> bool {
+        if self == Self::Compare {
+            let version = lensweft_catalog::COMPARE_VERSION;
+            return crate::catalog::registered_entry(self.id(), version).is_some_and(|entry| {
+                query.split_once('@').map_or_else(
+                    || entry.matches(&fold_search(query)),
+                    |(id, typed)| {
+                        typed.parse() == Ok(version) && id.eq_ignore_ascii_case(self.id())
+                    },
+                )
+            });
+        }
         if let Some((id, version)) = query.split_once('@') {
             // Versioned IDs are an exact lookup even for actions offered
             // outside the general Studio Catalog. Never fall back by title.
@@ -450,6 +465,11 @@ impl Studio {
             .filter(|a| a.pin.matches(self))?;
         // Present an offer only for a table with live authored columns. This
         // read does not issue proof and cannot use a same-caption sibling.
+        if step == Offered::Compare {
+            let tables = self.comparison_tables(picker);
+            let [_, (left, _)] = tables.first_chunk()?;
+            return self.table_offer(step, left.clone(), picker, cx);
+        }
         if step == Offered::Join {
             let tables = picker.join_tables(draft, attached, &self.document_session);
             let [left, _] = tables.first_chunk()?;
@@ -776,6 +796,44 @@ impl Studio {
         self.table_offer(Offered::Join, left, picker, cx)
     }
 
+    /// The two closest compatible tables, keeping workflow order in the form.
+    pub(super) fn begin_compare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_ref().filter(|picker| picker.searching()) else {
+            return;
+        };
+        let tables = self.comparison_tables(picker);
+        let Some([(right, _), (left, _)]) = tables.first_chunk() else {
+            if let Some(picker) = self.picker.as_mut() {
+                picker.error = Some(self.locale.label(Msg::Source(
+                    "Add two table steps with known columns before comparing them.",
+                    "Thêm hai bước bảng đã biết cột trước khi so sánh.",
+                )));
+                cx.notify();
+            }
+            return;
+        };
+        let Some(offer) = self.table_offer(Offered::Compare, left.clone(), picker, cx) else {
+            return;
+        };
+        self.open_compare_form(&offer, [left.clone(), right.clone()], tables, w, cx);
+    }
+
+    pub(super) fn comparison_tables(&self, picker: &Picker) -> Vec<(Id, String)> {
+        let Some((draft, attached)) = self.document.editable().zip(self.tabular_metadata.as_ref())
+        else {
+            return Vec::new();
+        };
+        self.readable_tables(picker)
+            .into_iter()
+            .filter(|(id, _)| {
+                attached
+                    .attachment
+                    .describe_schema(draft.document(), &self.document_session, id)
+                    .is_ok_and(|schema| Offered::Compare.has_readable_column(schema))
+            })
+            .collect()
+    }
+
     /// The table that was read first gives the rows, the closest one matches.
     fn begin_join(&mut self, offer: &Rc<Offer>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(((picker, draft), attached)) = self
@@ -841,6 +899,10 @@ impl Studio {
                                 "Add calculated columns, put texts together, rename or leave out columns. The workflow changes when you apply.",
                                 "Thêm cột tính, ghép chữ, đổi tên hoặc bỏ cột. Quy trình chỉ đổi khi bạn áp dụng.",
                             ),
+                            Offered::Compare => Msg::Source(
+                                "Find changed values and rows that appear in only one table.",
+                                "Tìm giá trị thay đổi và các hàng chỉ có trong một bảng.",
+                            ),
                             Offered::Join => Msg::Source(
                                 "Add the columns of a second table where the rows match. The workflow changes when you apply.",
                                 "Thêm cột của bảng thứ hai ở những hàng khớp. Quy trình chỉ đổi khi bạn áp dụng.",
@@ -855,7 +917,10 @@ impl Studio {
                             ),
                         }))
                         .map(|row| {
-                            picker_list::offer_row(row, step.id(), label, theme)
+                            let compare = (step == Offered::Compare).then(|| {
+                                crate::catalog::registered_entry(step.id(), lensweft_catalog::COMPARE_VERSION)
+                            }).flatten();
+                            picker_list::offer_row_with_tile(row, step.id(), label, compare, theme)
                         })
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.begin_native_predicate(&offer, w, c);
@@ -868,6 +933,23 @@ impl Studio {
             .collect();
         buttons.extend(self.predicate_columns_needed(picker, theme, cx));
         buttons
+    }
+
+    pub(super) fn pick_searched_compare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|picker| !picker.value(cx).trim().is_empty())
+        else {
+            return;
+        };
+        let Some(at) = OFFERED.iter().position(|step| *step == Offered::Compare) else {
+            return;
+        };
+        let offer = picker.predicate_offer_epoch.borrow()[at].clone();
+        if let Some(offer) = offer {
+            self.begin_native_predicate(&offer, w, cx);
+        }
     }
 
     fn begin_native_predicate(
@@ -901,6 +983,7 @@ impl Studio {
             Offered::Sort => self.open_sort_form(offer, None, w, cx),
             Offered::Group => self.open_group_form(offer, None, w, cx),
             Offered::MapColumns => self.open_shape_form(offer, None, w, cx),
+            Offered::Compare => self.begin_compare(w, cx),
             Offered::Join => self.begin_join(offer, w, cx),
             Offered::Validate => self.start_predicate_form(offer, w, cx),
         }
@@ -928,7 +1011,7 @@ impl Studio {
             Offered::Sort => return self.open_sort_form(&offer, Some(node), w, cx),
             Offered::Group => return self.open_group_form(&offer, Some(node), w, cx),
             Offered::MapColumns => return self.open_shape_form(&offer, Some(node), w, cx),
-            Offered::Join | Offered::Validate => {}
+            Offered::Compare | Offered::Join | Offered::Validate => {}
         }
         let (input, outputs) = ("schema", ["valid", "errors"]);
         let Some(lensweft_editor::Input::Json(literal)) = node.bindings().inputs.get(input) else {

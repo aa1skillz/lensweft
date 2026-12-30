@@ -389,7 +389,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 104]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 105]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -565,6 +565,10 @@ static ENTRIES: std::sync::LazyLock<[Entry; 104]> = std::sync::LazyLock::new(|| 
                 lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION,
                 Group::Data,
             )
+        },
+        Entry {
+            binding_form: false,
+            ..pure::version("data.join", lensweft_catalog::COMPARE_VERSION, Group::Data)
         },
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
@@ -2402,7 +2406,7 @@ impl Entry {
             && fields.all(|f| binding_label(f).is_some())
     }
 
-    fn matches(&self, query: &str) -> bool {
+    pub(crate) fn matches(&self, query: &str) -> bool {
         let path = fold_search(&format!(
             "{} {}",
             self.path,
@@ -2470,7 +2474,8 @@ impl Entry {
     }
 
     pub fn can_insert(&self) -> bool {
-        self.uses_binding_form()
+        self.compares_tables()
+            || self.uses_binding_form()
             || self.is_control()
             || ((self.id, self.version) == (LOG_ID, LOG_VERSION) && Self::log_fields(self.fields()))
     }
@@ -3036,6 +3041,7 @@ mod tests {
             "list.reverse",
             lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
             lensweft_catalog::SCRIPT_PYTHON_ID,
+            "data.join",
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
@@ -3072,6 +3078,7 @@ mod tests {
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 SET_VARIABLE_ID if entry.version == 3 => 3,
+                "data.join" => lensweft_catalog::COMPARE_VERSION,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID => {
@@ -3272,6 +3279,12 @@ mod tests {
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
+                "data.join" => &[
+                    Input("left"),
+                    Input("right"),
+                    Input("options"),
+                    Output("table"),
+                ],
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
@@ -3364,6 +3377,7 @@ mod tests {
                         | "date.boundary"
                         | "date.parse"
                         | DATE_FORMAT_ID
+                        | "data.join"
                         | "data.map_columns"
                         | "data.lookup"
                         | "data.parse_json"
