@@ -6,7 +6,9 @@ use lensweft_editor::Variable;
 use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
     if_rules::IfRules,
-    typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_typed_join},
+    typed_join::{
+        JoinCompare, RowsAlone, SeveralPartners, TypedJoin, is_compare, saved_typed_join,
+    },
     typed_table::{
         Calculation, CellCompare, ColumnList, ColumnValue, EmptyKeys, MatchingRows, NoRow, Operand,
         Operator, OtherColumns, RuleMatch, RuleOperator, RuleValue, Separator, SeveralRows,
@@ -475,14 +477,18 @@ impl Studio {
         let Action::Catalog(node) = action else {
             return None;
         };
-        let lines = match saved_typed_join(node) {
-            Some(join) => join_lines(&join, self.locale),
-            None => lines(
+        let lines = if is_compare(action.id(), action.version()) {
+            vec![table_form::in_words(node, |_| None, self.locale)?]
+        } else if let Some(join) = saved_typed_join(node) {
+            join_lines(&join, self.locale)
+        } else {
+            lines(
                 &saved_typed_table(node)?,
                 draft.document().variables(),
                 self.locale,
-            ),
+            )
         };
+
         let line = |text: String| div().whitespace_normal().child(text);
         let panel = div()
             .id("typed-table-summary")

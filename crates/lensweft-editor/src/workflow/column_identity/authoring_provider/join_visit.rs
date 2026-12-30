@@ -39,7 +39,9 @@ pub use insertion::{
     JoinApplyIssue, JoinInsertionApply, JoinInsertionStage, JoinSavedApply, JoinSavedStage,
     StagedJoinInsertion, StagedSavedJoin,
 };
-pub use typed::{StagedTypedJoin, TypedJoinApplyIssue, TypedJoinStage};
+pub use typed::{
+    CompareStage, StagedCompare, StagedTypedJoin, TypedJoinApplyIssue, TypedJoinStage,
+};
 
 /// Owns one explicit Join form visit but neither issuer nor reusable grant.
 pub struct JoinConsumerVisit {

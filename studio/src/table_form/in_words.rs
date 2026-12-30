@@ -1,5 +1,6 @@
 //! What a saved step does with its tables, in a few words for its card.
 use super::*;
+use lensweft_editor::workflow::typed_join::{CompareRows, saved_compare};
 use lensweft_editor::workflow::typed_table::{
     CellCompare, MatchingRows, RuleMatch, RuleValue, TypedCondition, TypedRule, TypedTableConfig,
     saved_typed_table,
@@ -105,6 +106,24 @@ pub(in crate::studio) fn in_words(
     variable: impl Fn(&Id) -> Option<String>,
     locale: Locale,
 ) -> Option<String> {
+    if let Some(compare) = saved_compare(node) {
+        let mode = match compare.rows {
+            CompareRows::Different => Msg::Source("Differences", "Chênh lệch"),
+            CompareRows::All => Msg::Source("All rows", "Mọi hàng"),
+        };
+        let keys: Vec<_> = compare
+            .pairs
+            .iter()
+            .filter_map(|pair| name(&pair.left))
+            .collect();
+        let mode = locale.label(mode);
+        let by = locale.label(Msg::Source("by", "theo"));
+        return Some(if keys.is_empty() {
+            mode.to_owned()
+        } else {
+            format!("{mode} {by} {}", joined(keys, locale))
+        });
+    }
     if let Some((join, _)) = join::saved_join(node) {
         let pairs = join.pairs.iter();
         let pairs =

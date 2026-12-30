@@ -22,7 +22,7 @@ use crate::workflow::{
     deduplicate_binding as dedup,
     group_join::{group, join},
     predicate, sort_binding,
-    typed_join::{is_typed_join, saved_typed_join, RowsAlone},
+    typed_join::{is_compare, is_typed_join, saved_compare, saved_typed_join, RowsAlone},
     typed_table::{
         is_typed_table, saved_typed_table, Calculation, ColumnValue, OtherColumns,
         TypedTableConfig, Work,
@@ -39,6 +39,7 @@ pub(in crate::workflow::column_identity) fn is_table_step(node: &CatalogAction) 
     // Lookup gives a text, so its result has no columns.
     (is_typed_table(node.id, node.version) && node.id != DATA_LOOKUP_ID)
         || is_typed_join(node.id, node.version)
+        || is_compare(node.id, node.version)
         || matches!(
             (node.id, node.version),
             (
@@ -400,7 +401,8 @@ impl<'a> Results<'a> {
                 // those that a Join adds when they are chosen.
                 let chosen = saved_typed_join(node).is_some_and(|join| join.columns.is_some());
                 let unsaid = if chosen { 1 } else { 2 };
-                let listed = matches!(saved_typed_table(node),
+                let listed = is_compare(node.id, node.version)
+                    || matches!(saved_typed_table(node),
                     Some(TypedTableConfig::Columns(list)) if list.others == OtherColumns::LeaveOut);
                 open |=
                     node.id != group::ID && !listed && known().take(unsaid).any(|known| known.open);
@@ -575,6 +577,28 @@ impl<'a> Results<'a> {
                     },
                 ));
                 Some(found)
+            }
+            join::ID if is_compare(node.id, node.version) => {
+                let compare = saved_compare(node)?;
+                let [left, right] = compare
+                    .references()
+                    .map(|cols| cols.into_iter().cloned().collect::<Vec<_>>());
+                let places = self.keys(variable(node, "left")?, &left)?;
+                self.keys(variable(node, "right")?, &right)?;
+                let source = columns("left")?;
+                let keys = places
+                    .iter()
+                    .take(compare.pairs.len())
+                    .map(|&i| source[i].spec.caption.as_str());
+                let mut names = HashSet::new();
+                let mut result = Vec::new();
+                for name in compare.result_names(keys) {
+                    if !names.insert(name) {
+                        return None;
+                    }
+                    result.push(own(name, text(name)));
+                }
+                Some(result)
             }
             join::ID if typed => {
                 let join = saved_typed_join(node)?;

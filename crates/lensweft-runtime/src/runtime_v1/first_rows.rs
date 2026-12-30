@@ -82,9 +82,24 @@ impl StepRows {
 /// In execution order. A table that no longer fits is left out, and later
 /// smaller ones can still follow: look for the step and its output.
 #[derive(Default)]
-pub struct FirstRows(Vec<StepRows>);
+pub struct FirstRows(Vec<StepRows>, Option<(Id, bool, Vec<String>)>);
 
 impl FirstRows {
+    /// A duplicate key for display only, with each cell shortened to 100
+    /// characters. True for the second table. Never included in events or logs.
+    pub fn duplicate_key(&self, node: &Id) -> Option<(bool, &[String])> {
+        let (step, right, cells) = self.1.as_ref()?;
+        (node == step).then_some((*right, cells))
+    }
+
+    pub(super) fn clear_duplicate(&mut self) {
+        self.1 = None;
+    }
+
+    pub(super) fn set_duplicate(&mut self, node: &Id, right: bool, key: Vec<String>) {
+        self.1 = Some((node.clone(), right, key));
+    }
+
     pub fn get(&self, node: &Id, output: &Id) -> Option<&StepRows> {
         let mut steps = self.0.iter();
         steps.find(|step| step.node == *node && step.output == *output)
@@ -113,6 +128,7 @@ impl FirstRows {
     }
 
     pub(super) fn truncate(&mut self, len: usize) {
+        self.clear_duplicate();
         self.0.truncate(len);
     }
 }

@@ -46,7 +46,7 @@ fn catalog_is_unique_sorted_and_versioned() {
                                     | DATA_LOOKUP_ID,
                                 Some(TYPED_TABLE_VERSION)
                             )
-                            | (DATA_JOIN_ID, Some(TYPED_JOIN_VERSION))
+                            | (DATA_JOIN_ID, Some(TYPED_JOIN_VERSION | COMPARE_VERSION))
                             | (TEXT_FORMAT_ID, Some(TEXT_FORMAT_PIECES_VERSION))
                             | (DATE_NOW_ID, Some(DATE_TODAY_VERSION))
                             | (EXCEL_READ_CELL_ID, Some(EXCEL_READ_CELL_TYPED_VERSION))

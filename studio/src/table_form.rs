@@ -14,8 +14,8 @@ use lensweft_editor::{
         column_identity::{
             ColumnRef,
             authoring_provider::{
-                StagedTypedJoin, StagedTypedTable, StagedWire, TypedJoinStage,
-                TypedTableApplyIssue, TypedTableStage, TypedTableTarget,
+                CompareStage, StagedCompare, StagedTypedJoin, StagedTypedTable, StagedWire,
+                TypedJoinStage, TypedTableApplyIssue, TypedTableStage, TypedTableTarget,
             },
         },
     },
@@ -23,6 +23,8 @@ use lensweft_editor::{
 use predicate_picker::Offer;
 use tabular_authoring::saved::{STALE, column_label, lost_label};
 
+#[path = "table_form/compare_preview.rs"]
+mod compare_preview;
 #[path = "table_form/compose.rs"]
 mod compose;
 #[path = "table_form/condition.rs"]
@@ -130,6 +132,8 @@ enum Spot {
     Item(usize),
     /// The columns to add.
     Columns,
+    CompareSource(usize),
+    CompareName(usize),
     Result(usize),
     /// The code beside the settings.
     Code,
@@ -209,6 +213,7 @@ pub(super) struct TableForm {
 enum Config {
     Table(lensweft_editor::workflow::typed_table::TypedTableConfig),
     Join(lensweft_editor::workflow::typed_join::TypedJoin),
+    Compare(lensweft_editor::workflow::typed_join::CompareTables),
     /// The inputs of the step.
     Read(Vec<(String, lensweft_editor::Input)>),
     Text(lensweft_editor::recipe::Pieces),
@@ -224,6 +229,7 @@ enum Config {
 enum Staged {
     Table(StagedTypedTable),
     Join(StagedTypedJoin),
+    Compare(StagedCompare),
     /// The step, and the table to declare with it.
     Read(Action, Option<Variable>),
 }
@@ -251,6 +257,7 @@ impl Kind {
             Self::Sort(_) => sort::NAME,
             Self::Group(_) => group::NAME,
             Self::Shape(_) => shape::NAME,
+            Self::Join(join) if join.comparison.is_some() => join::compare::NAME,
             Self::Join(_) => join::NAME,
             Self::Read(_) => read::NAME,
             Self::Compose(_) => compose::NAME,
@@ -267,6 +274,7 @@ impl Kind {
             Self::Sort(_) => &sort::GIVES,
             Self::Group(_) => &group::GIVES,
             Self::Shape(_) => &shape::GIVES,
+            Self::Join(join) if join.comparison.is_some() => &join::compare::GIVES,
             Self::Join(_) => &join::GIVES,
             Self::Read(_) => &read::GIVES,
             Self::Compose(_) => &compose::GIVES,
@@ -292,7 +300,7 @@ impl Kind {
             Self::Sort(sort) => sort.blocks(),
             Self::Group(group) => group.blocks(cx),
             Self::Shape(shape) => shape.blocks(cx),
-            Self::Join(join) => join.blocks(),
+            Self::Join(join) => join.blocks(cx),
             Self::Read(read) => read.blocks(cx),
             Self::Compose(compose) => compose.blocks(cx),
             Self::Formula(formula) => formula.blocks(cx),
@@ -312,7 +320,11 @@ impl Kind {
             Self::Formula(formula) => formula.is_composing(cx),
             Self::Script(script) => script.is_composing(cx),
             Self::If(condition) => condition.is_composing(cx),
-            Self::Sort(_) | Self::Join(_) | Self::Rows(_) => false,
+            Self::Join(join) => join
+                .comparison
+                .as_ref()
+                .is_some_and(|compare| compare.is_composing(cx)),
+            Self::Sort(_) | Self::Rows(_) => false,
         }
     }
 
@@ -323,7 +335,10 @@ impl Kind {
             Self::Sort(sort) => sort.config(locale).map(Config::Table),
             Self::Group(group) => group.config(locale, cx).map(Config::Table),
             Self::Shape(shape) => shape.config(locale, cx).map(Config::Table),
-            Self::Join(join) => join.config(locale).map(Config::Join),
+            Self::Join(join) => match &join.comparison {
+                Some(compare) => compare.draft(join, locale, cx).map(Config::Compare),
+                None => join.config(locale).map(Config::Join),
+            },
             Self::Read(read) => read.config(locale, cx).map(Config::Read),
             Self::Compose(compose) => compose.config(locale, cx).map(Config::Text),
             Self::Formula(formula) => formula.config(locale).map(Config::Formula),
@@ -785,6 +800,18 @@ impl Studio {
         };
         let locale = form.place.locale;
         let result = if self.table_form_current(window, cx) {
+            if form.preview.duplicate.is_some() {
+                if let Some(join) = form.join() {
+                    window.focus(&join.add_focus, cx);
+                    form.reveal_focus(window, cx);
+                }
+                return;
+            }
+            if let Some(stop) = form.join().and_then(Join::unaccepted_columns) {
+                window.focus(stop, cx);
+                form.reveal_focus(window, cx);
+                return;
+            }
             match form.kind {
                 Kind::Read(_) => self.edit_with_read_form(window, cx),
                 Kind::Compose(_) => self.edit_with_compose_form(window, cx),
@@ -814,6 +841,10 @@ impl Studio {
             Spot::Form => None,
             Spot::Item(at) => form.kind.wrong_part(at, cx),
             Spot::Columns => form.join().map(Join::columns_focus),
+            Spot::CompareSource(side) => form.join().and_then(|join| join.source_focus(side)),
+            Spot::CompareName(at) => form
+                .join_mut()
+                .and_then(|join| join.comparison.as_mut()?.name_focus(at, cx)),
             Spot::Result(at) => form.result[at].stops(cx).next(),
             Spot::Code => form.script().map(|script| script.editor_focus(cx)),
         };
@@ -925,10 +956,32 @@ impl Studio {
                     declare,
                     join: config,
                 };
+                let (visit, lease) = join
+                    .authority()
+                    .ok_or_else(|| Problem::form(STALE, locale))?;
                 known
-                    .stage_typed_join(workflow, session, &join.visit, &join.lease, request)
+                    .stage_typed_join(workflow, session, visit, lease, request)
                     .map(Staged::Join)
                     .map_err(|issue| join.refused(issue, locale))?
+            }
+            (Kind::Join(join), Config::Compare(config), [table]) => {
+                let compare = join
+                    .comparison
+                    .as_ref()
+                    .ok_or_else(|| Problem::form(STALE, locale))?;
+                let (visit, lease) = join
+                    .authority()
+                    .ok_or_else(|| Problem::form(STALE, locale))?;
+                let request = CompareStage {
+                    target: target.clone(),
+                    destination: table.clone(),
+                    declare,
+                    compare: config,
+                };
+                known
+                    .stage_compare(workflow, session, visit, lease, request)
+                    .map(Staged::Compare)
+                    .map_err(|issue| compare.refused(join, issue, locale))?
             }
             _ => return Err(Problem::form(STALE, locale)),
         };
@@ -947,9 +1000,18 @@ impl Studio {
                     .typed_table_wire(draft, session, &of.visit, &of.lease, staged)
                     .ok()
             }
-            (Kind::Join(join), Staged::Join(staged)) => known
-                .typed_join_wire(draft, session, &join.visit, &join.lease, staged)
-                .ok(),
+            (Kind::Join(join), Staged::Join(staged)) => {
+                let (visit, lease) = join.authority()?;
+                known
+                    .typed_join_wire(draft, session, visit, lease, staged)
+                    .ok()
+            }
+            (Kind::Join(join), Staged::Compare(staged)) => {
+                let (visit, lease) = join.authority()?;
+                known
+                    .compare_wire(draft, session, visit, lease, staged)
+                    .ok()
+            }
             _ => None,
         }
     }
@@ -986,9 +1048,17 @@ impl Studio {
                     .map_err(|issue| kind.refused(issue, locale))?;
             }
             (Kind::Join(join), Staged::Join(staged)) => {
+                let (visit, lease) = join.authority().ok_or_else(stale)?;
                 known
-                    .apply_typed_join(workflow, session, &join.visit, &join.lease, &target, staged)
+                    .apply_typed_join(workflow, session, visit, lease, &target, staged)
                     .map_err(|issue| join.refused(issue, locale))?;
+            }
+            (Kind::Join(join), Staged::Compare(staged)) => {
+                let compare = join.comparison.as_ref().ok_or_else(stale)?;
+                let (visit, lease) = join.authority().ok_or_else(stale)?;
+                known
+                    .apply_compare(workflow, session, visit, lease, &target, staged)
+                    .map_err(|issue| compare.refused(join, issue, locale))?;
             }
             _ => return Err(stale()),
         }
