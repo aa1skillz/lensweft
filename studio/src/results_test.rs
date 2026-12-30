@@ -190,7 +190,7 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
     studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 3));
     assert!(says(cx, "3 rows, 2 columns"));
     assert!(cx.debug_bounds("results-list").is_none());
-    assert!(says(cx, "2 other results"));
+    assert!(says(cx, "1 table · 1 output"));
     open_result_list(&studio, cx);
     cx.simulate_keystrokes("down");
     settle(cx);
@@ -202,6 +202,12 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
     assert!(says(cx, "the end"));
     cx.simulate_keystrokes("up up");
     settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_none());
+    assert!(says(cx, "1 table · 1 output"));
+    click(cx, "results-toggle-list");
+    assert!(cx.debug_bounds("results-list").is_some());
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
 }
 
@@ -430,7 +436,7 @@ fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mu
 }
 
 #[gpui::test]
-fn the_open_result_uses_the_rendered_content_width(app: &mut TestAppContext) {
+fn results_without_a_final_table_stack_at_the_rendered_content_width(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
     give(
         &studio,
@@ -440,7 +446,7 @@ fn the_open_result_uses_the_rendered_content_width(app: &mut TestAppContext) {
             ("second", Value::Text("second result".into())),
         ],
     );
-    open_result_list(&studio, cx);
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
     let before = studio.read_with(cx, |s, _| (s.workbench.prefs, s.workbench.persisted));
     let check = |cx: &mut VisualTestContext, content_width: i32| {
         let dock = cx.debug_bounds("right-panel-content").unwrap();
@@ -449,9 +455,15 @@ fn the_open_result_uses_the_rendered_content_width(app: &mut TestAppContext) {
         assert_eq!(dock.size.width, px(content_width as f32));
         assert_eq!(dock.intersect(&list), list);
         assert_eq!(dock.intersect(&viewer), viewer);
-        assert_eq!(list.left(), viewer.left());
-        assert_eq!(list.right(), viewer.right());
-        assert!(viewer.bottom() <= list.top());
+        if content_width < 420 {
+            assert_eq!(list.left(), viewer.left());
+            assert_eq!(list.right(), viewer.right());
+            assert!(list.bottom() <= viewer.top());
+        } else {
+            assert_eq!(list.top(), viewer.top());
+            assert_eq!(list.bottom(), viewer.bottom());
+            assert!(list.right() <= viewer.left());
+        }
     };
     for (column_width, content_width) in [(432, 394), (457, 419), (458, 420)] {
         let current = cx.debug_bounds("right-panel-column").unwrap().size.width;
@@ -940,7 +952,7 @@ fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
         .iter()
         .map(|name| (name.as_str(), Value::Text(name.clone())));
     give(&studio, cx, values.collect());
-    open_result_list(&studio, cx);
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
     let seen = |cx: &mut VisualTestContext, name: &str| {
         let row = format!("run-results-output-{name}").leak();
         let (row, list) = (cx.debug_bounds(row), cx.debug_bounds("results-list"));
@@ -948,12 +960,9 @@ fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
         list.top() <= row.top() && row.bottom() <= list.bottom()
     };
     assert!(seen(cx, names.last().unwrap()), "last output is revealed");
-    assert!(
-        !seen(cx, &names[names.len() - 2]),
-        "not all outputs fit in the list"
-    );
-    for name in &names[..names.len() - 1] {
-        cx.simulate_keystrokes("down");
+    assert!(!seen(cx, &names[0]), "not all outputs fit in the list");
+    for name in names.iter().rev().skip(1) {
+        cx.simulate_keystrokes("up");
         settle(cx);
         assert!(seen(cx, name), "{name}");
     }
@@ -996,6 +1005,65 @@ fn a_workflow_stop_hides_this_runs_rows_but_keeps_the_log_and_previous_table(
     settle(cx);
     click(cx, "result-previous-first");
     assert!(says(cx, "Previous run, 3 rows"));
+}
+
+#[gpui::test]
+fn a_failed_run_with_table_results_has_a_visible_keyboard_and_pointer_log(
+    app: &mut TestAppContext,
+) {
+    use lensweft_runtime::runtime_v1::Failure;
+    use serde_json::json;
+
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    let literal = |value: &str| json!({"kind":"literal","value":{"type":"Text","value":value}});
+    let log = json!({"kind":"action","id":"say","action":"system.log","version":1,
+        "inputs":{"message":literal("Read the invoice table")},"outputs":{}});
+    let raise = json!({"kind":"action","id":"raise","action":"queue.raise_business","version":1,
+        "inputs":{"code":literal("CHECK_INVOICE"),"message":literal("Check the invoice")},"outputs":{}});
+    let mut report = result_export::tests::read_report(b"Item\nTea\nInk\n", vec![log, raise]);
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::BusinessException)
+    );
+    assert_eq!(report.tables[0].rows, 2);
+    assert_eq!(report.log.entries.len(), 1);
+    studio.update_in(cx, |s, w, c| {
+        report.workflow_id = s.last_report().unwrap().workflow_id.clone();
+        s.replace_report(report, w, c);
+    });
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Problem));
+    assert!(says(cx, "Check the invoice"));
+    assert!(says(cx, "Previous run, 3 rows"));
+    assert!(cx.debug_bounds("run-step-rows-reader").is_some());
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
+    let shortcut = cx.debug_bounds("results-open-log").unwrap();
+    let pane = cx.debug_bounds("result-viewer").unwrap();
+    assert!(shortcut.top() >= pane.bottom() && shortcut.size.height > px(0.));
+    assert!(says(cx, "1 log entry"));
+
+    let focus = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.log.clone());
+    for _ in 0..12 {
+        if cx.update(|w, _| focus.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+    }
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Log));
+    assert!(says(cx, "Read the invoice table"));
+    let reader = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.reading.clone());
+    assert!(cx.update(|w, _| reader.is_focused(w)));
+
+    click(cx, "result-previous-first");
+    assert!(cx.debug_bounds("result-rows").is_some());
+    click(cx, "results-open-log");
+    assert_eq!(item(&studio, cx), Some(Item::Log));
+    assert!(says(cx, "Read the invoice table"));
 }
 
 #[gpui::test]
@@ -1078,8 +1146,8 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     settle(cx);
     assert_eq!(studio.read_with(cx, steps), 1);
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
-    open_result_list(&studio, cx);
-    cx.simulate_keystrokes("down");
+    assert!(cx.debug_bounds("results-toggle-list").is_none());
+    cx.simulate_keystrokes("up");
     settle(cx);
     assert_eq!(item(&studio, cx), Some(Item::Output(0)));
 

@@ -9,6 +9,8 @@ use run_rows::disc;
 
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
 
+const LIST: f32 = 248.;
+const LIST_NARROW: f32 = 168.;
 /// What an earlier run gave, while the next one is on.
 const DIMMED: f32 = 0.55;
 pub(in crate::studio) const ITEM: f32 = 44.;
@@ -242,6 +244,52 @@ impl Results {
                 ),
             ),
         }
+    }
+
+    fn folded_item_words(&self, locale: Locale) -> String {
+        let mut counts: Vec<([&str; 3], usize)> = Vec::new();
+        for &(item, _) in &self.items {
+            if Some(item) == self.item {
+                continue;
+            }
+            let (words, total) = match item {
+                Item::Problem => (["problem", "problems", "vấn đề"], 1),
+                Item::Caught => (
+                    ["caught error", "caught errors", "lỗi đã bắt"],
+                    self.report.caught.len(),
+                ),
+                Item::Output(at) if matches!(self.report.outputs[at].1, Value::Table(_)) => {
+                    (["table", "tables", "bảng"], 1)
+                }
+                Item::Output(_) => (["output", "outputs", "đầu ra"], 1),
+                Item::Rows(_) => (
+                    ["step preview", "step previews", "bản xem trước của bước"],
+                    1,
+                ),
+                Item::Log => (
+                    ["log entry", "log entries", "mục nhật ký"],
+                    self.report.log.entries.len(),
+                ),
+                Item::Answers => (
+                    ["answer", "answers", "giá trị đã nhập"],
+                    self.sent_inputs.len(),
+                ),
+                Item::Previous(_) => (
+                    ["previous result", "previous results", "kết quả lần trước"],
+                    1,
+                ),
+            };
+            if let Some((_, count)) = counts.iter_mut().find(|(kind, _)| *kind == words) {
+                *count += total;
+            } else {
+                counts.push((words, total));
+            }
+        }
+        counts
+            .into_iter()
+            .map(|(words, total)| count(locale, total, words))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
@@ -535,22 +583,33 @@ impl Studio {
     ) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let content_width = width - 2. * (GRID_INSET + GRID_BORDER);
-        let fits = results
-            .rows
-            .as_ref()
-            .is_some_and(|rows| rows.result_width(cx) <= content_width);
+        let foldable = results.has_final_table && results.items.len() > 1;
+        let list_open = results.shows_item_list(self.lower_is_full());
+        let side_width = if width >= WIDE_STEPS {
+            LIST
+        } else {
+            LIST_NARROW
+        };
+        let beside = width - side_width;
+        let grid_fits = |room: f32| {
+            results
+                .rows
+                .as_ref()
+                .is_none_or(|rows| rows.result_width(cx) <= room - 2. * (GRID_INSET + GRID_BORDER))
+        };
+        let stacked = foldable || (list_open && (width < 420. || !grid_fits(beside)));
+        let room = if list_open && !stacked { beside } else { width };
         let short_grid = results.open_table().and_then(|at| {
             let Value::Table(table) = &results.report.outputs[at].1 else {
                 return None;
             };
             let count = table.rows().len();
             // Include the header and room for the grid's note about visible spaces.
-            (self.last_height >= 720 && count <= 5 && fits)
+            (self.last_height >= 720 && count <= 5 && grid_fits(room))
                 .then(|| px((count + 1) as f32 * metrics::ROW_COMPACT + 24.))
         });
         let viewer = match results.item {
-            Some(item) => self.result_viewer(results, item, width, short_grid, theme, cx),
+            Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -568,61 +627,99 @@ impl Studio {
                     ),
                 }),
         };
+        let list = list_open.then(|| {
+            let list_width = if stacked { width } else { side_width };
+            if (results.scroll[0].bounds().size.width - px(list_width)).abs() > px(1.) {
+                results.show_item();
+            }
+            self.results_list(results, list_width, stacked, theme, cx)
+        });
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(foldable || stacked, |body| body.flex_col());
+        let viewer = viewer
+            .when(short_grid.is_none(), |viewer| viewer.flex_1())
+            .min_w_0()
+            .min_h_0()
+            .when(stacked || !list_open, |viewer| viewer.w_full());
+        let body = if foldable {
+            let parts = Parts::new(theme, Density::Compact);
+            let label = if list_open {
+                say("All run results", "Mọi kết quả lượt chạy").to_owned()
+            } else {
+                results.folded_item_words(locale)
+            };
+            let toggle = parts
+                .disclosure("results-toggle-list", label, list_open)
+                .debug_selector(|| "results-toggle-list".into())
+                .track_focus(&results.focus.items)
+                .whitespace_normal();
+            let toggle = in_memory_run::pressed(toggle, cx, |s, w, c| {
+                if let Some(results) = &mut s.results {
+                    results.show_items = !results.show_items;
+                    w.focus(&results.focus.items, c);
+                    results.show_item();
+                    c.notify();
+                }
+            });
+            body.child(viewer)
+                .child(parts.divider())
+                .child(div().px_2().py_1().flex_none().child(toggle))
+                .children(list)
+        } else {
+            body.children(list).child(viewer)
+        };
+        let log = &results.report.log.entries;
+        if results.report.terminal == Terminal::Succeeded && !results.stopped
+            || log.is_empty()
+            || results.items.len() == 1
+        {
+            return body;
+        }
+        let label = count(
+            locale,
+            log.len(),
+            ["log entry", "log entries", "mục nhật ký"],
+        );
+        let button = Parts::new(theme, Density::Compact)
+            .button(
+                "results-open-log",
+                Button::Secondary,
+                label,
+                Some(Icon::Log),
+            )
+            .debug_selector(|| "results-open-log".into())
+            .track_focus(&results.focus.log);
+        let button = in_memory_run::pressed(button, cx, |s, w, c| {
+            s.choose_result_item(Item::Log, w, c);
+            if let Some(results) = &s.results {
+                w.focus(&results.focus.reading, c);
+            }
+        });
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(
-                viewer
-                    .when(short_grid.is_none(), |viewer| viewer.flex_1())
-                    .min_w_0()
-                    .min_h_0()
-                    .w_full(),
-            )
-            .when(results.other_items() > 0, |body| {
-                let parts = Parts::new(theme, Density::Compact);
-                let expanded = results.show_items;
-                let label = if expanded {
-                    say("All run results", "Mọi kết quả lượt chạy").to_owned()
-                } else {
-                    count(
-                        locale,
-                        results.other_items(),
-                        ["other result", "other results", "kết quả khác"],
-                    )
-                };
-                let toggle = parts
-                    .disclosure("results-toggle-list", label, expanded)
-                    .debug_selector(|| "results-toggle-list".into())
-                    .track_focus(&results.focus.items);
-                let toggle = in_memory_run::pressed(toggle, cx, |s, w, c| {
-                    if let Some(results) = &mut s.results {
-                        results.show_items = !results.show_items;
-                        w.focus(&results.focus.items, c);
-                        results.show_item();
-                        c.notify();
-                    }
-                });
-                body.child(parts.divider())
-                    .child(div().px_2().py_1().flex_none().child(toggle))
-                    .when(expanded, |body| {
-                        body.child(self.results_list(results, width, theme, cx))
-                    })
-            })
+            .child(body)
+            .child(div().flex().flex_none().px_2().py_1().child(button))
     }
 
     fn results_list(
         &self,
         results: &Results,
         width: f32,
+        stacked: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let compact =
-            width < COMPACT_RESULTS_WIDTH || self.last_height < crate::workbench::m::SHORT_H;
+        let compact = stacked
+            && (width < COMPACT_RESULTS_WIDTH || self.last_height < crate::workbench::m::SHORT_H);
         let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
         let step = |(item, _): &(Item, FocusHandle)| matches!(item, Item::Rows(_));
         let first_step = results.items.iter().position(step);
@@ -791,9 +888,19 @@ impl Studio {
             .flex()
             .flex_col()
             .flex_none()
-            .w_full()
-            .min_h_0()
-            .max_h(relative(0.32))
+            .map(|list| {
+                if results.has_final_table {
+                    list.w_full().min_h_0().max_h(relative(0.32))
+                } else if stacked {
+                    list.w_full().min_h_0().border_b_1().when_else(
+                        compact,
+                        |list| list.max_h(px(COMPACT_ITEM + 2. * metrics::SPACE_4 + 1.)),
+                        |list| list.max_h(relative(0.42)),
+                    )
+                } else {
+                    list.w(px(width)).h_full().border_r_1()
+                }
+            })
             .overflow_y_scroll()
             .track_scroll(&results.scroll[0])
             .bg(rgb(theme.panel))
@@ -918,7 +1025,7 @@ impl Studio {
         let locale = self.locale;
         // Without a list, the name of the only result stands here.
         let selector = match item {
-            Item::Output(at) if !results.show_items => {
+            Item::Output(at) if !results.shows_item_list(self.lower_is_full()) => {
                 format!(
                     "run-results-output-{}",
                     results.report.outputs[at].0.as_str()
