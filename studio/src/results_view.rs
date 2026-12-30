@@ -501,6 +501,20 @@ impl Studio {
                     .child(words),
             );
         };
+        let page = page.when(results.unsaved, |page| {
+            let words = locale.label(python_run::UNSAVED);
+            page.child(
+                div()
+                    .id("results-unsaved")
+                    .role(Role::Status)
+                    .aria_label(words)
+                    .flex_none()
+                    .px_3()
+                    .whitespace_normal()
+                    .text_color(rgb(theme.warning))
+                    .child(words),
+            )
+        });
         let body = match results.page {
             Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),

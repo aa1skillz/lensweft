@@ -21,13 +21,18 @@ use std::{
 /// window. A report dropped on its way to the UI still settles that same row.
 pub(super) struct PythonRecord {
     receipt: Receipt,
+    saved: std::sync::mpsc::Receiver<bool>,
+    pub(super) unsaved: bool,
     run: Option<Run>,
     clock: Instant,
 }
 
 impl PythonRecord {
-    pub(super) fn before_dispatch(&self) {
-        self.receipt.await_record();
+    pub(super) fn before_dispatch(&mut self) {
+        self.unsaved = !self
+            .saved
+            .recv_timeout(crate::run_log::LAST_WAIT)
+            .unwrap_or(false);
     }
 
     pub(super) fn reported(&mut self, report: &RunReport, uncertain: bool) {
@@ -252,8 +257,11 @@ impl Entry {
             rows_read: None,
             rows_made: None,
         };
+        let (receipt, saved) = log.begin_python(run.clone());
         Some(PythonRecord {
-            receipt: log.begin_python(run.clone()),
+            receipt,
+            saved,
+            unsaved: false,
             run: Some(run),
             clock: self.clock,
         })
@@ -275,7 +283,7 @@ impl Entry {
         uncertain: bool,
         locale: Locale,
     ) {
-        let (end, error) = outcome(report, stopped && self.receipt.is_none(), uncertain);
+        let (end, error) = outcome(report, stopped, uncertain);
         // Where the run was, when it did not come to its end.
         let running = || {
             let last = report.events.last();

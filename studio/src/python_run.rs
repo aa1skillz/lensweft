@@ -365,6 +365,11 @@ fn step_in<'a>(nodes: &'a [Node], target: &Id, number: &mut usize) -> Option<&'a
     None
 }
 
+pub(super) const UNSAVED: Msg = Msg::Source(
+    "Studio could not save this run in the run list.",
+    "Studio không thể lưu lượt chạy này vào danh sách lượt chạy.",
+);
+
 pub(super) const UNCERTAIN: Msg = Msg::Source(
     "Studio could not verify the Python run’s outcome. Check any files, network requests or programs it may have affected before deciding whether to run again.",
     "Studio không thể xác minh kết quả chạy Python. Hãy kiểm tra tệp, yêu cầu mạng hoặc chương trình có thể đã bị tác động trước khi quyết định chạy lại.",
