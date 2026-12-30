@@ -18,7 +18,7 @@ mod set_scalar;
 mod set_text;
 mod stepwise;
 mod structured;
-pub use first_rows::{FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
+pub use first_rows::{CompareColumnProblem, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
 pub use formula::evaluate_formula;
 pub use preview::StepPreview;
 pub use regex_sample::{
@@ -418,6 +418,23 @@ pub struct CompareSummary {
     pub only_left: usize,
     pub only_right: usize,
     pub changed: Vec<u16>,
+    /// One for each compared column with cells that could not be read, in the
+    /// order of the pairs, the first table before the second.
+    pub unread: Vec<UnreadCells>,
+}
+
+/// Compared cells that are not such a number or date. Only cells of rows with
+/// a partner are compared, and an empty cell is not counted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnreadCells {
+    /// Which of the two tables: 0 or 1.
+    pub side: usize,
+    pub column: String,
+    pub compare: CellCompare,
+    pub count: u64,
+    /// The first of them, shortened to 100 characters. For display only, never
+    /// included in events or logs.
+    pub example: String,
 }
 
 /// What a step tells about its work besides its results.
@@ -1231,6 +1248,8 @@ struct Trace<'a> {
     failed_step: Option<Id>,
     refused_file: Option<String>,
     refused_column: Option<String>,
+    /// The exact input table and reason when Compare could not use a column.
+    refused_column_table: Option<(Id, CompareColumnProblem)>,
     refused_variable: Option<Id>,
     script_problem: Option<ScriptProblem>,
     caught: &'a mut Vec<Caught>,
@@ -1281,6 +1300,7 @@ impl Trace<'_> {
         self.cells.clone_from(&before.cells);
         self.tables.truncate(before.tables);
         self.first_rows.truncate(before.first_rows);
+        self.refused_column_table = None;
         self.expired_writers.clone_from(&before.expired_writers);
         let last = self.events.iter().rev();
         let step = last.clone().find(|event| event.phase == Phase::Started);
@@ -1466,7 +1486,11 @@ fn execute(
                         trace.first_rows.set_duplicate(id, right, key);
                     }
                     if *error == Failure::MissingColumn {
-                        trace.refused_column = operation.missing_column(values).map(str::to_owned);
+                        let missing = operation.missing_column(values);
+                        trace.refused_column = missing.map(|(column, _)| column.to_owned());
+                        trace.refused_column_table = missing.and_then(|(_, table)| {
+                            table.map(|(id, problem)| (id.clone(), problem))
+                        });
                     }
                     if *error == Failure::UnfitCell {
                         let unfit = |key: &&KeyCells| key.unfit > 0;
@@ -2543,6 +2567,7 @@ fn run_inner(
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_column_table: None,
             refused_variable: None,
             script_problem: None,
             caught: &mut report.caught,
@@ -2587,6 +2612,12 @@ fn run_inner(
             }
             Ok((Flow::Jump(_), _)) => return Err(Failure::InvalidWorkflow),
             Err(err) => {
+                let table = trace.refused_column_table.as_ref();
+                if let Some((table, problem)) = table.filter(|_| err == Failure::MissingColumn) {
+                    trace
+                        .first_rows
+                        .set_compare_column_problem(document, table, *problem);
+                }
                 report.refused_file = trace.refused_file;
                 report.refused_column = trace.refused_column;
                 report.refused_variable = trace.refused_variable;
@@ -2785,6 +2816,7 @@ mod tests {
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_column_table: None,
             refused_variable: None,
             script_problem: None,
             caught: &mut Vec::new(),

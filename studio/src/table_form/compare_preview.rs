@@ -10,6 +10,7 @@ use lensweft_runtime::csv::DataTable;
 use std::sync::Arc;
 
 const HEADER_HEIGHT: f32 = 44.;
+const HEADER_PADDING: f32 = 4.;
 const PINNED_KEY_WIDTH: f32 = 132.;
 const MIN_ANSWER_WIDTH: f32 = 96.;
 const MAX_PINNED_ANSWER_WIDTH: f32 = 136.;
@@ -120,9 +121,9 @@ impl TableDelegate for CompareGrid {
         let field = Column::new(format!("compare-column-{column}"), name)
             .width(px(width))
             .paddings(Edges {
-                top: px(4.),
+                top: px(HEADER_PADDING),
                 right: px(CELL_PADDING),
-                bottom: px(4.),
+                bottom: px(HEADER_PADDING),
                 left: px(CELL_PADDING),
             });
         if column < self.pinned_keys {
@@ -144,11 +145,12 @@ impl TableDelegate for CompareGrid {
         let label = source
             .as_ref()
             .map_or_else(|| title.clone(), |source| format!("{title} ({source})"));
-        div()
-            .id(("compare-preview-heading", column))
+        let lines = div()
             .w_full()
-            .min_w_0()
-            .tooltip(commands::tip(self.theme, &label))
+            .h_full()
+            .flex()
+            .flex_col()
+            .justify_center()
             .child(div().truncate().child(title.clone()))
             .children(source.as_ref().map(|source| {
                 div()
@@ -157,7 +159,18 @@ impl TableDelegate for CompareGrid {
                     .text_size(px(metrics::CAPTION))
                     .text_color(cx.theme().muted_foreground)
                     .child(source.clone())
-            }))
+            }));
+        #[cfg(test)]
+        let lines = lines.debug_selector(move || format!("compare-preview-heading-{column}"));
+        div()
+            .id(("compare-preview-heading", column))
+            .w_full()
+            .min_w_0()
+            .tooltip(commands::tip(self.theme, &label))
+            .child(clipped_content(
+                px(HEADER_HEIGHT - 2. * HEADER_PADDING),
+                move |_, _| Some(lines.into_any_element()),
+            ))
     }
 
     fn render_td(
@@ -171,10 +184,12 @@ impl TableDelegate for CompareGrid {
         let warning = cx.theme().warning;
         let id = format!("compare-preview-cell-{row}-{column}");
         let raw = self.raw(row, column);
-        let decorate = |cell: Div| {
+        let empty = raw.is_empty();
+        let theme = self.theme;
+        let decorate = move |cell: Div| {
             cell.when(changed, |cell| {
-                cell.bg(rgb(self.theme.warning).opacity(0.13))
-                    .text_color(rgb(self.theme.ink))
+                cell.bg(rgb(theme.warning).opacity(0.13))
+                    .text_color(rgb(theme.ink))
                     .rounded(px(metrics::SPACE_4))
                     .font_weight(FontWeight::SEMIBOLD)
             })
@@ -189,42 +204,54 @@ impl TableDelegate for CompareGrid {
                 .text_size(px(CELL_TEXT_SIZE))
         };
         let shown = shorten(raw);
+        let number = self.numbers[column];
         let full = decorate(base().gap(px(CELL_GAP)))
             .when(changed, |cell| {
                 cell.px(px(CHANGED_PADDING))
                     .child(div().flex_none().child("≠"))
             })
-            .child(cell_text(&shown, self.numbers[column], warning));
-        let edge = (!raw.is_empty()).then(|| {
-            let edge = decorate(base().justify_center()).child("…");
-            #[cfg(test)]
-            let edge = {
-                let id = id.clone();
-                edge.debug_selector(move || format!("{id}-edge"))
-            };
-            edge.into_any_element()
-        });
+            .child(cell_text(&shown, number, warning));
+        let reflows = !number || column + 1 == self.headers.len();
+        let ellipsis = self.ellipsis;
+        let minimum = if empty { px(0.) } else { ellipsis }
+            + px(space_marks_width(raw) + if changed { self.change_mark } else { 0. });
+        let mark_width = px(self.change_mark - CELL_GAP - 2. * CHANGED_PADDING);
+        #[cfg(test)]
+        let edge_id = id.clone();
         div()
             .id(id.clone())
             .debug_selector(move || id)
             .w_full()
             .min_w_0()
-            .when(!raw.is_empty(), |cell| {
+            .when(!empty, |cell| {
                 let table = Arc::clone(&self.table);
-                let theme = self.theme;
                 cell.hoverable_tooltip(move |window, cx| {
                     let text = run_results::readable(&table.rows()[row].cells()[column]);
                     rail::status_tip(theme, &text)(window, cx)
                 })
             })
-            .child(clipped_value(
-                full.into_any_element(),
-                edge,
+            .child(clipped_content(
                 window.line_height().max(px(15.)),
-                self.ellipsis
-                    + px(space_marks_width(raw) + if changed { self.change_mark } else { 0. }),
-                self.ellipsis,
-                column + 1 == self.headers.len(),
+                move |width, natural| {
+                    // Reflow text to the slice. For numbers keep the whole
+                    // amount or a visible ellipsis when the column scrolls away.
+                    if width >= minimum && (reflows || width + px(CELL_PADDING) >= natural) {
+                        return Some(full.into_any_element());
+                    }
+                    let edge = decorate(base().justify_center());
+                    let edge = if !empty && width >= ellipsis {
+                        edge.child("…")
+                    } else if changed && width >= mark_width {
+                        edge.child("≠")
+                    } else if changed {
+                        edge.border_l_2().border_color(warning)
+                    } else {
+                        return None;
+                    };
+                    #[cfg(test)]
+                    let edge = edge.debug_selector(move || format!("{edge_id}-edge"));
+                    Some(edge.into_any_element())
+                },
             ))
     }
 
@@ -254,32 +281,19 @@ fn shorten(raw: &str) -> std::borrow::Cow<'_, str> {
     format!("{}…{}", &raw[..start + cut], &raw[start + value.len()..]).into()
 }
 
-// The table clips scrollable columns after their text has been laid out.
-// A clipped slice gets a marker of its own so it cannot display half a value.
-fn clipped_value(
-    full: AnyElement,
-    edge: Option<AnyElement>,
+// Lay out text inside the current scroll mask so the renderer can mark
+// truncation before the scroller clips the cell.
+fn clipped_content(
     height: Pixels,
-    min_value_width: Pixels,
-    ellipsis: Pixels,
-    status: bool,
+    render: impl FnOnce(Pixels, Pixels) -> Option<AnyElement> + 'static,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
-            let clip = window.content_mask().bounds;
-            let visible = bounds.intersect(&clip);
-            // Fit status text and cells that only lose padding inside the
-            // visible width. A smaller slice of a value gets the edge marker.
-            let nearly_full = visible.size.width + px(CELL_PADDING) >= bounds.size.width;
-            let mut cell = if (nearly_full || status)
-                && (visible.size.width >= min_value_width || edge.is_none())
-            {
-                full
-            } else if visible.size.width >= ellipsis {
-                edge?
-            } else {
+            let visible = bounds.intersect(&window.content_mask().bounds);
+            if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
                 return None;
-            };
+            }
+            let mut cell = render(visible.size.width, bounds.size.width)?;
             cell.prepaint_as_root(
                 point(visible.left(), bounds.top()),
                 size(

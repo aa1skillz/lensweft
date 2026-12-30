@@ -4,7 +4,7 @@ pub mod host;
 pub mod ordering;
 mod parser;
 mod preview;
-pub use preview::{check_selected, CsvPreview, EncodingReason};
+pub use preview::{check_held, check_selected, CsvPreview, EncodingReason};
 pub mod transform;
 
 use super::{execute_csv, Bound, ReadError, ReadRequest, MAX_BYTES};

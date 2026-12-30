@@ -64,6 +64,10 @@ const REFUSED: Msg = Msg::Source(
     "The action could not be added with these rules and destinations. No change was saved.",
     "Không thể thêm thao tác với các quy tắc và đích này. Không lưu thay đổi.",
 );
+const COMPARE_NEEDS_TABLES: Msg = Msg::Source(
+    "Add two tables first. Use Read CSV or Read Excel file.",
+    "Thêm hai bảng trước. Dùng Đọc CSV hoặc Đọc tệp Excel.",
+);
 pub(super) const OUTPUT_COLUMNS_ROUTE: Msg = Msg::Source(
     "Manage data → Output tables → Define columns",
     "Quản lý dữ liệu → Bảng đầu ra → Định nghĩa cột",
@@ -804,9 +808,9 @@ impl Studio {
         let tables = self.comparison_tables(picker);
         let Some([(right, _), (left, _)]) = tables.first_chunk() else {
             if let Some(picker) = self.picker.as_mut() {
-                picker.error = Some(self.locale.label(Msg::Source(
-                    "Add two table steps with known columns before comparing them.",
-                    "Thêm hai bước bảng đã biết cột trước khi so sánh.",
+                picker.error = Some(picker.filter.locale.label(Msg::Source(
+                    "Compare tables needs two tables with known columns. Check the files or define their columns in Data.",
+                    "Cần hai bảng đã biết cột để so sánh. Hãy kiểm tra tệp hoặc khai báo cột trong Dữ liệu.",
                 )));
                 cx.notify();
             }
@@ -832,6 +836,99 @@ impl Studio {
                     .is_ok_and(|schema| Offered::Compare.has_readable_column(schema))
             })
             .collect()
+    }
+
+    fn compare_unavailable_advice(&self, picker: &Picker) -> String {
+        let locale = picker.filter.locale;
+        if let Some(draft) = self.document.editable()
+            && let Ok(prior) = draft.editor().prior_tables(&picker.target.slot)
+        {
+            let issue = prior
+                .iter()
+                .find_map(|table| self.file_columns_issue(draft, table, locale));
+            if let Some(issue) = issue {
+                let fix = locale.label(Msg::Source(
+                    "Fix the columns before comparing.",
+                    "Sửa các cột trước khi so sánh.",
+                ));
+                return format!("{fix} {issue}");
+            }
+            if prior.len() >= 2 {
+                let available = self.comparison_tables(picker);
+                let table = prior
+                    .iter()
+                    .find(|&&table| available.iter().all(|(id, _)| id != table));
+                if let Some(table) = table.and_then(|id| source_caption(draft, id)) {
+                    let table = run_results::excerpt(&table, false);
+                    return match locale {
+                        Locale::En => format!(
+                            "The columns in “{table}” are still unknown. Choose its file again or define its columns in Data."
+                        ),
+                        Locale::Vi => format!(
+                            "Chưa biết các cột trong bảng “{table}”. Hãy chọn lại tệp hoặc khai báo cột trong Dữ liệu."
+                        ),
+                    };
+                }
+                return locale.label(Msg::Source(
+                    "Compare tables needs two tables with known columns. Choose their files again or define their columns in Data.",
+                    "Cần hai bảng đã biết cột để so sánh. Hãy chọn lại tệp hoặc khai báo cột trong Dữ liệu.",
+                )).into();
+            }
+        }
+        locale.label(COMPARE_NEEDS_TABLES).into()
+    }
+
+    /// A search result that explains what to fix, with no offer or activation.
+    fn unavailable_compare_row(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &App,
+    ) -> Option<Stateful<Div>> {
+        let step = Offered::Compare;
+        let locale = picker.filter.locale;
+        let query = picker.value(cx).trim();
+        if query.is_empty()
+            || picker.saved_table.is_some()
+            || !self.predicate_search_available(picker, cx)
+            || !step.found_by(query, locale)
+        {
+            return None;
+        }
+        let title = locale.label(step.title());
+        let status = locale.label(Msg::Source("Not ready", "Chưa dùng được"));
+        let advice = self.compare_unavailable_advice(picker);
+        let entry = crate::catalog::registered_entry(step.id(), lensweft_catalog::COMPARE_VERSION);
+        let heading = picker_list::offer_row_with_tile(
+            div().id("picker-compare-title").flex().items_center(),
+            step.id(),
+            title,
+            entry,
+            theme,
+        );
+        Some(
+            div()
+                .id("picker-compare-unavailable")
+                .debug_selector(|| "picker-compare-unavailable".into())
+                .role(Role::Note)
+                .aria_label(format!("{title} · {status}. {advice}"))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .rounded(px(metrics::CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .child(heading.child(div().px_2().text_color(rgb(theme.muted)).child(status)))
+                .child(
+                    div()
+                        .px_2()
+                        .pb_2()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .whitespace_normal()
+                        .child(advice),
+                ),
+        )
     }
 
     /// The table that was read first gives the rows, the closest one matches.
@@ -876,7 +973,12 @@ impl Studio {
                     {
                         cache[index] = current;
                     }
-                    cache[index].clone()?
+                    cache[index].clone()
+                };
+                let Some(offer) = offer else {
+                    return (step == Offered::Compare)
+                        .then(|| self.unavailable_compare_row(picker, theme, cx))
+                        .flatten();
                 };
                 let key = offer.clone();
                 let selector = step.selector();

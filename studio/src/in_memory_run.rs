@@ -703,7 +703,13 @@ impl Studio {
         // admits the operation, its bindings, limits and both syntactic arms.
         let document = part.as_ref().unwrap_or(draft.document());
         let references = referenced(document.body());
-        let files = files::Files::of(draft, document, self.locale, c);
+        let (files, restore) = files::Files::with_choices(
+            draft,
+            document,
+            self.locale,
+            c,
+            Some(&self.read_file_choices),
+        );
         let referenced: Vec<_> = draft
             .document()
             .variables()
@@ -815,6 +821,7 @@ impl Studio {
             active: None,
         });
         w.focus(&focused, c);
+        self.restore_run_files(restore, w, c);
         c.notify();
     }
 

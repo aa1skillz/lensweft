@@ -1185,9 +1185,16 @@ fn notice(entry: &Entry, locale: Locale) -> &'static str {
 
 // Display a stable disambiguator only when the name alone cannot identify a variable.
 pub(super) fn variable_label(variable: &Variable, names: &HashMap<&str, usize>) -> String {
+    let duplicate = names
+        .get(variable.name.as_str())
+        .is_some_and(|&count| count > 1);
+    variable_label_with_duplicate(variable, duplicate)
+}
+
+pub(super) fn variable_label_with_duplicate(variable: &Variable, duplicate: bool) -> String {
     if variable.name.trim().is_empty() {
         variable.id.as_str().to_owned()
-    } else if names[variable.name.as_str()] > 1 {
+    } else if duplicate {
         format!("{} · {}", variable.name, variable.id.as_str())
     } else {
         variable.name.clone()
