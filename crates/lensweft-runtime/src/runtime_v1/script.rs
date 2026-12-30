@@ -1,7 +1,7 @@
 //! `script.javascript` and Python version 2: code that the person wrote into the step.
 //!
-//! The runtime starts no process. The host gives a runner, and a script gets the
-//! values that its step names and nothing else. See `lensweft_script`.
+//! The host supplies the runner. Both languages receive only named workflow
+//! inputs. Python also has the user’s system permissions.
 use super::{
     table::{fits, held_bytes, list_bytes},
     Budget, Failure, StepNotes, Value,

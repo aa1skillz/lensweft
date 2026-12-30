@@ -17,7 +17,7 @@ mod python;
 pub use python::PinnedPython;
 pub use python::{
     python_needs, run_with_python, ConfirmedPython, PythonDispatch, PythonFailure, PythonHost,
-    PythonInterpreter, PythonNeed, PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
+    PythonInterpreter, PythonLimits, PythonNeed, PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
 };
 mod regex_sample;
 mod script;

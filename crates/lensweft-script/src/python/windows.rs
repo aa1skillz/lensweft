@@ -55,7 +55,7 @@ fn job() -> io::Result<OwnedHandle> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY;
-    limits.JobMemoryLimit = 512 * 1024 * 1024;
+    limits.JobMemoryLimit = super::MAX_JOB_BYTES;
     // SAFETY: unnamed private job, live buffer of the requested type and size.
     unsafe {
         let raw = CreateJobObjectW(null(), null());
@@ -446,9 +446,6 @@ fn suspended(
             startup.StartupInfo.hStdError = logs;
         }
         let mut info = PROCESS_INFORMATION::default();
-        if !window.open() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
         // Keep the app's working directory out of loader and file lookups.
         let split = exe
             .iter()
@@ -456,6 +453,9 @@ fn suspended(
             .ok_or(io::ErrorKind::InvalidInput)?;
         let mut directory = exe[..=split].to_vec();
         directory.push(0);
+        if !window.open() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         check(CreateProcessW(
             exe.as_ptr(),
             cmd.as_mut_ptr(),

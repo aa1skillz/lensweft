@@ -6,20 +6,30 @@ use lensweft_editor::{
     script::{script_step_for, ScriptSetting, PYTHON_STEP},
     Action,
 };
-use lensweft_script::{Problem, Report, Script};
+use lensweft_script::{self as script, Data, Kind, Problem, Report, Script};
 use std::{cell::Cell, path::PathBuf};
 
 /// Show with every request for consent, including a test run.
 pub const PYTHON_NOTICE_EN: &str = "Python runs with your permissions. It can read or change files, use the network and start other programs. Stop cannot undo what it has done. Run only code and environments you trust.";
 pub const PYTHON_NOTICE_VI: &str = "Python chạy với quyền của bạn. Python có thể đọc hoặc sửa tệp, dùng mạng và mở chương trình khác. Dừng không thể hoàn tác những gì Python đã làm. Chỉ chạy mã và môi trường bạn tin cậy.";
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq)]
 pub struct PythonInterpreter {
     pub path: PathBuf,
     /// Major, minor and patch of the selected CPython.
     pub version: [u8; 3],
     /// Volume and file identifier from the host's open handle.
     pub file_id: [u8; 24],
+}
+
+// Path equality normalizes separators and dot components. A confirmation
+// covers the exact spelling displayed by the host.
+impl PartialEq for PythonInterpreter {
+    fn eq(&self, other: &Self) -> bool {
+        self.path.as_os_str() == other.path.as_os_str()
+            && self.version == other.version
+            && self.file_id == other.file_id
+    }
 }
 
 impl PythonInterpreter {
@@ -31,6 +41,26 @@ impl PythonInterpreter {
     }
 }
 
+/// Fixed runner limits. The step's own time limit is in ScriptSetting::seconds.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct PythonLimits {
+    pub job_bytes: usize,
+    pub data_bytes: usize,
+    pub code_bytes: usize,
+    pub log_lines: usize,
+    pub log_chars: usize,
+}
+
+impl PythonLimits {
+    const RUNNER: Self = Self {
+        job_bytes: script::python::MAX_JOB_BYTES,
+        data_bytes: script::MAX_DATA_BYTES,
+        code_bytes: script::MAX_CODE_BYTES,
+        log_lines: script::MAX_LOGS,
+        log_chars: script::MAX_LOG_CHARS,
+    };
+}
+
 /// Local disclosure only. Contains source. Do not persist or log this list.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PythonNeed {
@@ -38,6 +68,7 @@ pub struct PythonNeed {
     pub node: Id,
     pub interpreter: PythonInterpreter,
     pub setting: ScriptSetting,
+    pub limits: PythonLimits,
 }
 
 impl PythonNeed {
@@ -89,6 +120,7 @@ impl Needs<'_> {
                         node: id.clone(),
                         calls: self.calls.clone(),
                         interpreter: self.interpreter.clone(),
+                        limits: PythonLimits::RUNNER,
                         setting: script_step_for(PYTHON_STEP, step.bindings())
                             .ok_or(Failure::InvalidBinding)?,
                     });
@@ -230,6 +262,7 @@ impl Session<'_> {
         let need = self.consent.needs.iter().find(|n| {
             n.calls == calls
                 && n.node == *node
+                && n.limits == PythonLimits::RUNNER
                 && n.setting == *setting
                 && n.interpreter == *self.python.interpreter()
         });
@@ -254,7 +287,7 @@ impl Session<'_> {
                     || report
                         .outcome
                         .as_ref()
-                        .is_ok_and(|values| values.len() != setting.results.len()) =>
+                        .is_ok_and(|values| !complete(script, values)) =>
             {
                 self.fail(PythonFailure::Uncertain)
             }
@@ -270,6 +303,28 @@ impl Session<'_> {
             PythonFailure::Uncertain => Failure::Script,
         })
     }
+}
+
+// An incomplete or mistyped success from a host is a broken reply, even
+// when the step is inside a Try. Check before any conversion or publication.
+fn complete(script: &Script, values: &[Data]) -> bool {
+    script.results.len() == values.len()
+        && script
+            .results
+            .iter()
+            .zip(values)
+            .all(|((_, expected), value)| {
+                matches!(
+                    (expected, value),
+                    (Kind::Text, Data::Text(_))
+                        | (Kind::Whole, Data::Whole(_))
+                        | (Kind::YesNo, Data::YesNo(_))
+                        | (Kind::Date, Data::Date(_))
+                        | (Kind::List, Data::List(_))
+                        | (Kind::Table, Data::Table(_))
+                        | (Kind::Json, Data::Json(_))
+                )
+            })
 }
 
 /// Windows selection held across the consent dialog and the run. The host

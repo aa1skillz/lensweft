@@ -168,7 +168,7 @@ fn only_the_confirmed_entry_point_can_dispatch() {
 fn mismatched_or_incomplete_consent_is_refused_before_step_one() {
     let wire = source(python());
     let fake = Fake::default();
-    for field in 0..14 {
+    for field in 0..16 {
         let mut list = needs(&wire);
         let mut key = run_key(&wire);
         match field {
@@ -185,6 +185,8 @@ fn mismatched_or_incomplete_consent_is_refused_before_step_one() {
             10 => list[0].interpreter.version[2] += 1,
             11 => list[0].interpreter.file_id[23] ^= 1,
             12 => list.clear(),
+            13 => list[0].limits.job_bytes += 1,
+            14 => list[0].interpreter.path.set_file_name("./python.exe"),
             _ => list.push(list[0].clone()),
         }
         let consent = ConfirmedPython::after_consent(key, list);
@@ -201,8 +203,10 @@ fn mismatched_or_incomplete_consent_is_refused_before_step_one() {
 fn recheck_at_dispatch_even_after_preflight_passed() {
     let wire = source(python());
     for field in 0..3 {
-        let mut fake = Fake::default();
-        fake.changed = interpreter();
+        let mut fake = Fake {
+            changed: interpreter(),
+            ..Fake::default()
+        };
         match field {
             0 => fake.changed.path.set_file_name("other.exe"),
             1 => fake.changed.version[2] += 1,
@@ -227,12 +231,13 @@ fn tried(attempts: u32) -> Vec<u8> {
 
 #[test]
 fn uncertain_is_terminal_even_in_try_and_retry_is_never_admitted() {
-    for case in 0..4 {
+    for case in 0..5 {
         let fake = Fake {
             answer: match case {
                 0 => |_| Err(PythonFailure::Uncertain),
                 1 => |_| Ok(report(Err(Problem::Broken))),
                 2 => |_| Ok(report(Ok(vec![]))),
+                3 => |_| Ok(report(Ok(vec![Data::YesNo(false)]))),
                 _ => |_| Ok(report(Ok(vec![Data::Text("extra".into()); 2]))),
             },
             ..Fake::default()
@@ -260,8 +265,7 @@ fn no_data_and_two_distinct_calls_of_one_step() {
         json!({"code":"pass","inputs":[],"results":[],"seconds":1}),
     );
     nothing["outputs"] = json!({});
-    let mut doc: Json =
-        serde_json::from_slice(&wire(&[("source", "Text", "input")], vec![])).unwrap();
+    let mut doc: Json = serde_json::from_slice(&wire(&[], vec![])).unwrap();
     doc["subflows"] = json!([{"id":"sub","name":"sub","variables":[],"layout":{"positions":{}},"body":[nothing]}]);
     let call = |name: &str| json!({"id":name,"kind":"call","version":1,"subflow":"sub","inputs":{},"outputs":{}});
     doc["body"] = json!([call("first"), call("second")]);
@@ -279,14 +283,26 @@ fn no_data_and_two_distinct_calls_of_one_step() {
         },
         ..Fake::default()
     };
-    list.pop();
-    let consent = ConfirmedPython::after_consent(run_key(&wire), list);
-    let done = request(&wire, |r| {
-        run_with_python(r, Host::default(), consent, &fake, &|_| {})
-    });
+    let run_empty = |list| {
+        let consent = ConfirmedPython::after_consent(run_key(&wire), list);
+        request(&wire, |r| {
+            run_with_python(
+                Request {
+                    inputs: &HashMap::new(),
+                    ..r
+                },
+                Host::default(),
+                consent,
+                &fake,
+                &|_| {},
+            )
+        })
+    };
+    let done = run_empty(vec![list.remove(0)]);
     assert_eq!(done.failure, Some(PythonFailure::Refused));
+    assert_eq!(done.report.rejected_node, Some(id("py")));
     assert_eq!(fake.calls.get(), 0);
-    let done = confirmed(&wire, &fake);
+    let done = run_empty(needs(&wire));
     assert_eq!(done.report.terminal, Terminal::Succeeded);
     assert_eq!(fake.calls.get(), 2);
 }
@@ -416,4 +432,23 @@ fn linux_protocol_fixture_runs_the_selected_code_and_returns_a_typed_value() {
     });
     assert_eq!(done.report.terminal, Terminal::Succeeded);
     assert!(matches!(&done.report.outputs[..],[(_,Value::Text(s))] if s=="HELLO"));
+}
+
+#[test]
+fn dispatch_refusals_are_never_caught() {
+    for refused in [false, true] {
+        let fake = Fake {
+            answer: if refused {
+                |_| Err(PythonFailure::Refused)
+            } else {
+                |_| Ok(report(Err(Problem::CannotStart)))
+            },
+            ..Fake::default()
+        };
+        let done = confirmed(&tried(1), &fake);
+        assert_eq!(done.failure, Some(PythonFailure::Refused));
+        assert_eq!(done.report.terminal, Terminal::Failed(Failure::NoScripts));
+        assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
+        assert_eq!(fake.calls.get(), 1);
+    }
 }

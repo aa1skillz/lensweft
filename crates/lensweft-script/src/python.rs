@@ -5,6 +5,9 @@
 use crate::{Problem, Report, Script};
 use std::path::PathBuf;
 
+/// Total committed memory for the Windows Job including all children.
+pub const MAX_JOB_BYTES: usize = 512 * 1024 * 1024;
+
 /// The host could not verify termination. Reconcile independently.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Uncertain;
