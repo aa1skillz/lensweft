@@ -72,6 +72,7 @@ use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 pub use stepwise::{Halt, Held, Stepper};
 use structured::{MemoryStructured, StructuredOutput};
+pub use table::suggest;
 pub use table::{
     column_summary, view_order, ColumnSummary, Columns, ViewOrder, ViewOrderError, SUMMARY_BARS,
     SUMMARY_EXAMPLES,
