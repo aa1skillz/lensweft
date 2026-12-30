@@ -922,6 +922,24 @@ fn a_lost_column_keeps_its_name_in_view(app: &mut TestAppContext) {
             .iter()
             .any(|one| one == "amount_minor, not in this table = amount_minor")
     );
+    let first = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().document().body()[0]
+            .id()
+            .clone()
+    });
+    let at = studio.read_with(cx, |s, _| {
+        let at = s.canvas_controls.borrow()[&format!("node-{}", first.as_str())]
+            .bounds
+            .get()
+            .center();
+        assert!(s.scroll.bounds().contains(&at));
+        at
+    });
+    assert!(!cx.debug_bounds("table-form").unwrap().contains(&at));
+    cx.simulate_click(at, gpui::Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    assert!(cx.debug_bounds("read-path").is_some());
 }
 
 // The tests below fail at 059f0738. Each one is a finding of the review.

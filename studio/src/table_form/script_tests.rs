@@ -640,3 +640,17 @@ fn form_switch_javascript_closes_after_restoring_output(app: &mut TestAppContext
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
 }
+
+#[gpui::test]
+fn form_switch_javascript_closes_after_restoring_new_defaults(app: &mut TestAppContext) {
+    let (studio, cx) = switch_from_script(app);
+    let original = form(&studio, cx, |f, c| f.script().unwrap().code().text(c));
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    code(&studio, cx, "return { result: 'changed' };");
+    code(&studio, cx, &original);
+    press_step_for_switch(&studio, cx, "trim");
+    assert!(cx.debug_bounds("table-form").is_none());
+    let after = studio.read_with(cx, |s, _| snapshot(s));
+    assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
+    assert_eq!(after.3, Some(id("trim")));
+}

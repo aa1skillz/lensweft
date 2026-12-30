@@ -1019,3 +1019,37 @@ fn form_switch_read_blank_blocked_and_properties(app: &mut TestAppContext) {
         studio.show_panel(Panel::Properties, w) && studio.properties_trigger.is_focused(w)
     }));
 }
+
+#[gpui::test]
+fn form_switch_read_ignores_inferred_separator(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("orders.csv");
+    std::fs::write(&file, "Order;Amount\nA-1;1500\n").unwrap();
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Steps, (1440., 900.));
+    exit(cx);
+    studio.update_in(cx, |s, w, c| {
+        let mut wire: Value =
+            serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap();
+        wire["body"][0]["inputs"]["path"] =
+            json!({"kind":"literal","value":{"type":"FilePath","value":file}});
+        s.replace_document(
+            fresh_document(&serde_json::to_vec(&wire).unwrap()),
+            "Orders",
+            w,
+            c,
+        );
+        let draft = s.document.editable_mut().unwrap();
+        draft.view = View::Steps;
+        draft.selected = Some(Id::new("read-one").unwrap());
+        s.edit_step(w, c);
+    });
+    cx.executor().allow_parking();
+    wait(cx);
+    assert!(form(&studio, cx, |f, c| {
+        f.kind.config(f.place.locale, c).ok().is_some_and(|config| {
+            matches!(config, Config::Read(inputs) if inputs.iter().any(|(_, input)| input == &Input::Text("semicolon".to_owned())))
+        })
+    }));
+    press_step_for_switch(&studio, cx, "read-two");
+    assert_read_switch_step(&studio, cx, "read-two");
+}
