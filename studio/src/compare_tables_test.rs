@@ -191,10 +191,10 @@ fn changed_cell_width(cx: &mut VisualTestContext, value: &str) -> Pixels {
             };
             window
                 .text_system()
-                .shape_line(text.to_owned().into(), px(metrics::BODY), &[run], None)
+                .shape_line(text.to_owned().into(), px(metrics::CAPTION), &[run], None)
                 .width
         };
-        measure(value) + measure("≠") + px(12.)
+        measure(value) + measure("≠") + px(9.)
     })
 }
 
@@ -219,12 +219,21 @@ fn compare_tables_shows_every_digit_of_changed_amounts(app: &mut TestAppContext)
     for bounds in [(1440., 900.), (1366., 768.), (1920., 1080.), (1280., 720.)] {
         resize(cx, bounds);
         let grid = cx.debug_bounds("table-form-table").unwrap();
-        for (selector, amount) in [
-            ("compare-preview-cell-0-1", "2634810"),
-            ("compare-preview-cell-0-2", "2634811"),
+        for (selector, edge, amount) in [
+            (
+                "compare-preview-cell-0-1",
+                "compare-preview-cell-0-1-edge",
+                "2634810",
+            ),
+            (
+                "compare-preview-cell-0-2",
+                "compare-preview-cell-0-2-edge",
+                "2634811",
+            ),
         ] {
             let cell = cx.debug_bounds(selector).unwrap();
             assert_eq!(grid.intersect(&cell), cell, "{amount} at {bounds:?}");
+            assert!(cx.debug_bounds(edge).is_none(), "{amount} at {bounds:?}");
             assert!(
                 cell.size.width >= changed_cell_width(cx, amount),
                 "{amount} at {bounds:?}: {cell:?}"
@@ -292,7 +301,7 @@ fn compare_tables_shows_the_first_shop_pair_at_compact_widths(app: &mut TestAppC
             let cell = cx.debug_bounds(selector).unwrap();
             assert!(cell.left() >= key.right(), "{bounds:?}");
             assert_eq!(grid.intersect(&cell), cell, "{selector} at {bounds:?}");
-            assert!(cx.debug_bounds(edge).is_none());
+            assert!(cx.debug_bounds(edge).is_none(), "{shop} at {bounds:?}");
             assert!(
                 cell.size.width >= changed_cell_width(cx, shop),
                 "{shop} at {bounds:?}"

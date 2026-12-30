@@ -1,7 +1,7 @@
 //! The same table surface as other previews, with one mark on each changed cell.
 use super::*;
 use crate::ui::rows::{cell_text, cell_words, number_columns};
-use gpui::{AvailableSpace, Font, TextRun};
+use gpui::{AvailableSpace, Edges, Font, TextRun};
 use gpui_component::{
     ActiveTheme, Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
@@ -13,10 +13,12 @@ const HEADER_HEIGHT: f32 = 44.;
 const PINNED_KEY_WIDTH: f32 = 132.;
 const MIN_ANSWER_WIDTH: f32 = 96.;
 const MAX_PINNED_ANSWER_WIDTH: f32 = 136.;
-const MAX_VALUE_WIDTH: f32 = 194.;
+const MAX_VALUE_WIDTH: f32 = 188.;
 const MAX_HEADING_WIDTH: f32 = 112.;
-const CELL_GAP: f32 = 4.;
-const CHANGED_PADDING: f32 = 4.;
+const CELL_TEXT_SIZE: f32 = metrics::CAPTION;
+const CELL_PADDING: f32 = 6.;
+const CELL_GAP: f32 = 3.;
+const CHANGED_PADDING: f32 = 3.;
 
 // Match the shared cell renderer's 6 px marks and 1 px gaps.
 fn space_marks_width(raw: &str) -> f32 {
@@ -115,7 +117,14 @@ impl TableDelegate for CompareGrid {
         } else {
             self.widths[column]
         };
-        let field = Column::new(format!("compare-column-{column}"), name).width(px(width));
+        let field = Column::new(format!("compare-column-{column}"), name)
+            .width(px(width))
+            .paddings(Edges {
+                top: px(4.),
+                right: px(CELL_PADDING),
+                bottom: px(4.),
+                left: px(CELL_PADDING),
+            });
         if column < self.pinned_keys {
             field.fixed_left()
         } else if self.pinned_answer && column + 1 == self.headers.len() {
@@ -170,7 +179,15 @@ impl TableDelegate for CompareGrid {
                     .font_weight(FontWeight::SEMIBOLD)
             })
         };
-        let base = || div().w_full().h_full().min_w_0().flex().items_center();
+        let base = || {
+            div()
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .text_size(px(CELL_TEXT_SIZE))
+        };
         let shown = shorten(raw);
         let full = decorate(base().gap(px(CELL_GAP)))
             .when(changed, |cell| {
@@ -390,8 +407,7 @@ impl CompareRowsView {
             })
             .collect();
         let numbers = number_columns(headers.len(), table.rows().iter().map(|row| row.cells()));
-        let padding = gpui_component::Size::Size(px(metrics::ROW_COMPACT)).table_cell_padding();
-        let padding = f32::from(padding.left + padding.right) + 2.;
+        let padding = 2. * CELL_PADDING + 2.;
         let measure = |text: &str, size, weight| {
             let line: String = text
                 .chars()
@@ -401,10 +417,10 @@ impl CompareRowsView {
             text_width(window, &line, size, weight)
         };
         let change_mark =
-            measure("≠", metrics::BODY, FontWeight::SEMIBOLD) + CELL_GAP + 2. * CHANGED_PADDING;
+            measure("≠", CELL_TEXT_SIZE, FontWeight::SEMIBOLD) + CELL_GAP + 2. * CHANGED_PADDING;
         let ellipsis = [FontWeight::NORMAL, FontWeight::SEMIBOLD]
             .into_iter()
-            .map(|weight| measure("…", metrics::BODY, weight))
+            .map(|weight| measure("…", CELL_TEXT_SIZE, weight))
             .fold(0., f32::max);
         let widths: Vec<_> = headers
             .iter()
@@ -429,7 +445,7 @@ impl CompareRowsView {
                         let raw = &data.cells()[at];
                         let text = measure(
                             raw.trim(),
-                            metrics::BODY,
+                            CELL_TEXT_SIZE,
                             if changed {
                                 FontWeight::SEMIBOLD
                             } else {
