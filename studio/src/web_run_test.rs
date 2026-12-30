@@ -370,11 +370,13 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
         WEB_REQUESTS.lock().unwrap().clear();
     }
 
+    // A press on Stop may arrive just after a run ends.
+    test.executor().advance_clock(Duration::from_secs(1));
     studio.update_in(test, |s, w, cx| {
         s.run_as(Reach::UpTo(web_id("read_orders")), None, w, cx)
     });
-    web_draw(test);
-    assert!(test.debug_bounds("prompt-card").is_some());
+    web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
+    assert!(requests().is_empty());
     test.update(|w, _| {
         let tree = w.debug_a11y_tree_json().unwrap();
         assert!(tree.contains(&format!("GET https://{WEB_SERVER}{WEB_STATIC_PATH}")));
@@ -407,6 +409,28 @@ fn web_studio_consent_cancel_stale_partial_and_stop(app: &mut TestAppContext) {
                 .is_some_and(|panel| panel.active.is_some())
         )
     });
+
+    studio.update_in(test, |s, w, cx| {
+        configure_web(s, false, Locale::En, false, w, cx);
+        s.run_as(Reach::UpTo(web_id("read_orders")), None, w, cx);
+    });
+    web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
+    assert!(requests().is_empty());
+    test.simulate_keystrokes("tab enter");
+    web_wait(test, |test| {
+        test.debug_bounds("run-results-status").is_some()
+    });
+    assert_eq!(
+        requests(),
+        [(WEB_SERVER.into(), WEB_STATIC_PATH.into(), true)]
+    );
+    studio.read_with(test, |s, _| {
+        assert_eq!(
+            s.last_report().unwrap().terminal,
+            runtime_v1::Terminal::Succeeded
+        )
+    });
+    WEB_REQUESTS.lock().unwrap().clear();
 
     studio.update_in(test, |s, w, cx| {
         configure_web(s, true, Locale::En, false, w, cx)

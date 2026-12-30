@@ -445,9 +445,6 @@ mod saved_request_input;
 mod web;
 
 fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
-    if entry.http_get() {
-        return matches!(mode, FormMode::Insert | FormMode::All).then(|| entry.fields().collect());
-    }
     if let Some(field) = log_message_field(entry) {
         return matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
             .then_some(vec![field]);
