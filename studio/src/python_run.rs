@@ -214,15 +214,7 @@ impl Outcome {
             Self::Failure(failure) => python_choice::selection_problem(failure),
             Self::ScriptError => match problem? {
                 Problem::InexactNumber(name) => {
-                    let name = run_results::readable(name);
-                    return Some(match locale {
-                        Locale::En => format!(
-                            "The number in \"{name}\" exceeds the exact integer range Studio can send to Python. Use text for it."
-                        ),
-                        Locale::Vi => format!(
-                            "Số trong \"{name}\" vượt phạm vi số nguyên Studio có thể gửi chính xác sang Python. Hãy dùng văn bản cho số này."
-                        ),
-                    });
+                    return Some(crate::script::python_integer(name, locale));
                 }
                 Problem::TimeLimit => Msg::Source(
                     "Python reached its time limit before starting.",

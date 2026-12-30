@@ -976,6 +976,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn python_settlement_is_specific_to_one_record_and_cannot_undo_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        let mut initial = at(now(), "same");
+        initial.end = End::Failed;
+        initial.error = Some(Error::PythonUncertain);
+        let first = log.begin_python(initial.clone());
+        let second = log.begin_python(initial.clone());
+        settle(&log);
+        let mut done = initial.clone();
+        done.end = End::Finished;
+        done.error = None;
+        second.settle(done.clone());
+        settle(&log);
+        let runs = open(dir.path()).snapshot().runs;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].pending, Some(first.id));
+        assert_eq!(runs[1], done);
+        log.clear();
+        settle(&log);
+        first.settle(done);
+        settle(&log);
+        assert!(log.snapshot().runs.is_empty());
+        log.set_recording(false);
+        settle(&log);
+        let off = log.begin_python(initial.clone());
+        settle(&log);
+        log.set_recording(true);
+        settle(&log);
+        off.settle(initial);
+        settle(&log);
+        assert!(log.snapshot().runs.is_empty());
+    }
+
     fn settle(log: &RunLog) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !log.flush(Duration::from_secs(60)) {

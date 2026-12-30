@@ -679,3 +679,32 @@ fn returned_column_never_enters_the_error() {
         })
     );
 }
+
+#[test]
+fn python_integer_range_survives_catch_without_dispatch() {
+    let mut node = python();
+    node["inputs"]["script"]["value"]["value"]["inputs"][0]["type"] = json!("Integer");
+    let bytes = wire(
+        &[("source", "Integer", "input"), ("result", "Text", "output")],
+        vec![inside_try(node)],
+    );
+    let fake = Fake::default();
+    let consent = ConfirmedPython::after_consent(run_key(&bytes), needs(&bytes));
+    let done = request(&bytes, |r| {
+        run_with_python(
+            Request {
+                inputs: &HashMap::from([(id("source"), Value::Integer(i64::MAX))]),
+                ..r
+            },
+            Host::default(),
+            consent,
+            &fake,
+            &|_| {},
+        )
+    });
+    assert_eq!(fake.calls.get(), 0);
+    assert_eq!(
+        done.report.caught[0].script_problem,
+        Some(Problem::PythonInexactNumber("value".into()))
+    );
+}
