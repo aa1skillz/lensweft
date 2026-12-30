@@ -672,7 +672,7 @@ fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<
         return None;
     };
     let side = if second { "right" } else { "left" };
-    let Input::Variable(table) = node.bindings().inputs.get(side)? else {
+    let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
         return None;
     };
     let key: Vec<_> = key.iter().map(|part| run_results::readable(part)).collect();
