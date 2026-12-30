@@ -26,6 +26,19 @@ pub(super) fn factory_fields(
 }
 
 pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if entry.http_get() {
+        return match mode {
+            FormMode::Insert | FormMode::All => factory_fields(
+                ActionIdentity {
+                    id: entry.id,
+                    version: entry.version,
+                },
+                None,
+            ),
+            // The server and connection must be validated and saved together.
+            FormMode::Single(_) => None,
+        };
+    }
     if let Some((_, field)) = crate::saved_date_parse::saved_date_parse_input_field(entry) {
         return matches!(mode, FormMode::Single(requested) if std::ptr::eq(field, requested))
             .then_some(vec![field]);
@@ -466,7 +479,8 @@ mod tests {
                     continue;
                 }
                 for mode in [FormMode::Insert, FormMode::All] {
-                    let actual = form_fields(entry, mode).unwrap();
+                    let actual = form_fields(entry, mode)
+                        .unwrap_or_else(|| panic!("{} has no form", entry.id));
                     assert_eq!(actual.len(), expected.len(), "{}", entry.id);
                     assert!(
                         actual
@@ -476,9 +490,14 @@ mod tests {
                     );
                 }
                 for &field in &expected {
-                    let actual = form_fields(entry, FormMode::Single(field)).unwrap();
-                    assert_eq!(actual.len(), 1);
-                    assert!(std::ptr::eq(actual[0], field));
+                    let actual = form_fields(entry, FormMode::Single(field));
+                    if entry.http_get() {
+                        assert!(actual.is_none());
+                    } else {
+                        let actual = actual.unwrap();
+                        assert_eq!(actual.len(), 1);
+                        assert!(std::ptr::eq(actual[0], field));
+                    }
                 }
             } else {
                 for mode in [FormMode::Insert, FormMode::All] {
@@ -585,6 +604,10 @@ mod tests {
             ("list.contains", 1),
             ("list.slice", 1),
             ("list.reverse", 1),
+            (
+                lensweft_catalog::HTTP_REQUEST_ID,
+                lensweft_catalog::HTTP_GET_VERSION,
+            ),
             ("data.map_columns", 1),
             ("data.lookup", 1),
             ("data.parse_json", 1),

@@ -17,8 +17,9 @@ pub use lensweft_script::python::{VIRTUAL_ENV_EN, VIRTUAL_ENV_VI};
 #[cfg(windows)]
 pub use python::PinnedPython;
 pub use python::{
-    python_needs, run_with_python, ConfirmedPython, PythonDispatch, PythonFailure, PythonHost,
-    PythonInterpreter, PythonLimits, PythonNeed, PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
+    python_examples, python_needs, run_python, run_with_python, ConfirmedPython, PythonDispatch,
+    PythonFailure, PythonHost, PythonInterpreter, PythonLimits, PythonMode, PythonNeed, PythonPart,
+    PythonRun, PYTHON_NOTICE_EN, PYTHON_NOTICE_VI,
 };
 mod regex_sample;
 mod script;
@@ -77,8 +78,8 @@ pub use table::{
     SUMMARY_EXAMPLES,
 };
 pub use web::{
-    web_needs, ConfirmedWeb, WebClaim, WebGet, WebHost, WebNeed, WebProblem, WebRead, WebRefusal,
-    DEFAULT_WEB_SECONDS, MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
+    address as web_address, web_needs, ConfirmedWeb, WebClaim, WebGet, WebHost, WebNeed,
+    WebProblem, WebRead, WebRefusal, DEFAULT_WEB_SECONDS, MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
 };
 
 const MAX_NODES: usize = 256;
@@ -1055,7 +1056,13 @@ impl<'a> Planner<'a, '_> {
                         if outputs.iter().any(|(id, _)| *id == source) {
                             self.pass(Err(Failure::InvalidBinding), Some(source))?;
                         }
-                        self.source(source, kind, known)?;
+                        // A trial contains only one Python action. Its typed examples
+                        // come from the setting, never from the surrounding workflow.
+                        if !(needs_python(action.id(), action.version())
+                            && self.budget.python.is_some_and(python::Session::trial))
+                        {
+                            self.source(source, kind, known)?;
+                        }
                     }
                     known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
                     plan.push(Step::Action { id, operation });
@@ -2370,8 +2377,8 @@ fn completed(events: &[Event], id: &Id) -> bool {
         .any(|event| event.node == *id && event.phase == Phase::Completed)
 }
 
-/// Every If and loop around the last step of a document that was cut after it.
-fn around(cut: &WorkflowDocument, until: &Id) -> Vec<Id> {
+/// Controls around the stop of a document already cut for a partial run.
+pub fn partial_ancestors(cut: &WorkflowDocument, until: &Id) -> Vec<Id> {
     let mut found = Vec::new();
     let mut last = cut.body().last();
     while let Some(node) = last.filter(|node| node.id() != until) {
@@ -2547,11 +2554,14 @@ fn run_session(
         };
         let draft = decode_pinned(&request, &budget)?;
         let whole = draft.editor().document();
-        let cut = until
-            .map(|until| whole.up_to(until).ok_or(Failure::StaleRevision))
-            .transpose()?;
+        let cut = match python {
+            Some(session) => session.projection(whole)?,
+            None => until
+                .map(|until| whole.up_to(until).ok_or(Failure::StaleRevision))
+                .transpose()?,
+        };
         let document = cut.as_ref().unwrap_or(whole);
-        let around = until.map_or_else(Vec::new, |until| around(document, until));
+        let around = until.map_or_else(Vec::new, |until| partial_ancestors(document, until));
         if let Extent::UpTo(_, loops) | Extent::Preview { around: loops, .. } = extent {
             loops.clone_from(&around);
         }

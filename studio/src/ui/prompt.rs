@@ -9,7 +9,10 @@ use gpui::{
     SharedString, Window, div, point, prelude::*, px, rgb, rgba,
 };
 
+use std::time::{Duration, Instant};
+
 const WIDTH: f32 = 440.;
+const PRESENTATION_TIME: Duration = Duration::from_millis(400);
 
 pub(crate) fn install(cx: &mut App) {
     cx.set_prompt_builder(build);
@@ -40,6 +43,7 @@ fn build(
         answers,
         detail_scroll: ScrollHandle::new(),
         focus: cx.focus_handle(),
+        presentation: Presentation::Unpainted,
     };
     let first = prompt.first().focus.clone();
     let view = cx.new(|_| prompt);
@@ -55,12 +59,19 @@ struct Answer {
     focus: FocusHandle,
 }
 
+enum Presentation {
+    Unpainted,
+    WaitingForFrames,
+    Painted(Instant),
+}
+
 struct Prompt {
     question: SharedString,
     detail: Option<SharedString>,
     answers: Vec<Answer>,
     detail_scroll: ScrollHandle,
     focus: FocusHandle,
+    presentation: Presentation,
 }
 
 impl Prompt {
@@ -84,6 +95,12 @@ impl Prompt {
         }
     }
 
+    fn can_answer(&self, cancels: bool, cx: &App) -> bool {
+        cancels
+            || matches!(self.presentation, Presentation::Painted(since)
+                if cx.background_executor().now().duration_since(since) >= PRESENTATION_TIME)
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let step = match event.keystroke.key.as_str() {
             // The key that asked may still be down.
@@ -93,6 +110,7 @@ impl Prompt {
                 let mut answers = self.answers.iter();
                 if let Some(answer) = answers.find(|answer| answer.focus.is_focused(window))
                     && !event.is_held
+                    && self.can_answer(answer.cancels, cx)
                 {
                     cx.emit(PromptResponse(answer.index));
                 }
@@ -151,14 +169,25 @@ impl Focusable for Prompt {
 }
 
 impl Render for Prompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.presentation, Presentation::Unpainted) {
+            self.presentation = Presentation::WaitingForFrames;
+            // Start when the card is drawn, and let two frame callbacks pass.
+            let since = cx.background_executor().now();
+            cx.on_next_frame(window, move |_, w, c| {
+                c.on_next_frame(w, move |prompt, _, _| {
+                    prompt.presentation = Presentation::Painted(since);
+                });
+            });
+        }
         let theme = super::shown_theme(cx).unwrap_or(Theme::LIGHT);
         let parts = Parts::new(theme, Density::Compact);
         let (left, right) = self.shown();
         let last = right.last().map(|answer| answer.index);
         let button = |answer: &Answer| {
             let index = answer.index;
-            let kind = if Some(index) == last && !answer.cancels {
+            let cancels = answer.cancels;
+            let kind = if Some(index) == last && !cancels {
                 Button::Primary
             } else {
                 Button::Secondary
@@ -169,9 +198,11 @@ impl Render for Prompt {
                 .min_w(px(84.))
                 .track_focus(&answer.focus)
                 .child(answer.label.clone())
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |prompt, _, _, cx| {
                     cx.stop_propagation();
-                    cx.emit(PromptResponse(index));
+                    if prompt.can_answer(cancels, cx) {
+                        cx.emit(PromptResponse(index));
+                    }
                 }))
         };
         div()
@@ -249,3 +280,14 @@ impl Render for Prompt {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "prompt_test.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn arm_for_test(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|w, c| {
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+    }
+    cx.executor().advance_clock(PRESENTATION_TIME);
+}

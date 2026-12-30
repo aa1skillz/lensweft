@@ -3729,6 +3729,7 @@ version = "0.1.0"
 name = "lensweft-connections"
 version = "0.1.0"
 dependencies = [
+ "uuid",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -3823,6 +3824,7 @@ dependencies = [
  "icu_normalizer",
  "jiff 0.2.46",
  "lensweft-catalog",
+ "lensweft-connections",
  "lensweft-editor",
  "lensweft-flow-layout",
  "lensweft-journal",
@@ -3831,12 +3833,15 @@ dependencies = [
  "lensweft-runtime",
  "lensweft-script",
  "lensweft-wait",
+ "lensweft-web",
  "rustix",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "unicode-segmentation",
+ "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
 ]
 

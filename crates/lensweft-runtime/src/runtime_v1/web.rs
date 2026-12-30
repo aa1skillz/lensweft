@@ -63,6 +63,8 @@ pub enum WebRefusal {
     NotConfirmed,
     /// This computer has no connection with this ID, or no secret for it.
     NoConnection,
+    /// The credential reviewed for this run was replaced, removed or has no version.
+    ConnectionChanged,
     /// Too many requests are still ending.
     TooManyRequestsEnding,
 }
@@ -249,7 +251,7 @@ impl From<WebProblem> for Failure {
 /// The path on this server, and on no other. Letters that an address does not
 /// have are written as `%C3%A9`, as a browser does. A `#` is one of them: in data
 /// it is a sign like any other. `%`, `?` and `&` stay what they are.
-fn address(server: &Server, path: &str) -> Option<Address> {
+pub fn address(server: &Server, path: &str) -> Option<Address> {
     // Data can be a long text, and writing it only to refuse it would take long.
     let fits = path.starts_with('/') && path.len() <= MAX_ADDRESS_BYTES;
     if !fits || path.chars().any(char::is_control) {

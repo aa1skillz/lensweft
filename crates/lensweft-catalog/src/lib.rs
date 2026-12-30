@@ -375,11 +375,13 @@ static HTTP_GET_FIELDS: [Field; 5] = [
 ];
 static HTTP_GET: LazyLock<Entry> = LazyLock::new(|| Entry {
     title: Titles {
-        en: "Read from a web service",
-        vi: "Đọc từ dịch vụ web",
+        en: "Send HTTP request",
+        vi: "Gửi yêu cầu HTTP",
     },
     aliases: &[
         "http.request",
+        "Send HTTP request",
+        "Gửi yêu cầu HTTP",
         "Read from a web service",
         "Đọc từ dịch vụ web",
         "HTTP GET",

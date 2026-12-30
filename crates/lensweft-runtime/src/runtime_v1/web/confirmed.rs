@@ -1,6 +1,6 @@
 //! The host's immutable selection for one confirmed run.
 use super::*;
-use lensweft_connections::{Connection, Secret, SecretStore};
+use lensweft_connections::{Connection, Secret, SecretStore, StoreError};
 
 use std::{
     sync::{
@@ -54,6 +54,7 @@ fn read_secret(
     stopped: &dyn Fn() -> bool,
 ) -> Result<Secret, WebProblem> {
     remaining(end, stopped)?;
+    let pinned = connection.versioned();
     let reader = Reader::take(&READERS)?;
     let (give, take) = sync_channel(1);
     std::thread::Builder::new()
@@ -69,7 +70,12 @@ fn read_secret(
         match take.recv_timeout(left.min(Duration::from_millis(10))) {
             Ok(result) => {
                 remaining(end, stopped)?;
-                return result.map_err(|_| UNAVAILABLE);
+                return result.map_err(|error| match error {
+                    StoreError::OtherConnection | StoreError::Missing if pinned => {
+                        WebProblem::Refused(WebRefusal::ConnectionChanged)
+                    }
+                    _ => UNAVAILABLE,
+                });
             }
             Err(RecvTimeoutError::Disconnected) => return Err(UNAVAILABLE),
             Err(RecvTimeoutError::Timeout) => {}
@@ -174,6 +180,7 @@ impl WebHost for ConfirmedWeb<'_> {
             WebProblem::Failed(WebError::TooManyRequestsEnding) => {
                 WebRefusal::TooManyRequestsEnding
             }
+            WebProblem::Refused(reason) => reason,
             _ => WebRefusal::NoConnection,
         })
     }
