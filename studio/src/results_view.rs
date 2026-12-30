@@ -519,8 +519,22 @@ impl Studio {
     ) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let content_width = width - 2. * (GRID_INSET + GRID_BORDER);
+        let fits = results
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.result_width(cx) <= content_width);
+        let short_grid = results.open_table().and_then(|at| {
+            let Value::Table(table) = &results.report.outputs[at].1 else {
+                return None;
+            };
+            let count = table.rows().len();
+            // Include the header and room for the grid's note about visible spaces.
+            (self.last_height >= 720 && count <= 5 && fits)
+                .then(|| px((count + 1) as f32 * metrics::ROW_COMPACT + 24.))
+        });
         let viewer = match results.item {
-            Some(item) => self.result_viewer(results, item, width, theme, cx),
+            Some(item) => self.result_viewer(results, item, width, short_grid, theme, cx),
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -544,7 +558,13 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(viewer.flex_1().min_w_0().min_h_0().w_full())
+            .child(
+                viewer
+                    .when(short_grid.is_none(), |viewer| viewer.flex_1())
+                    .min_w_0()
+                    .min_h_0()
+                    .w_full(),
+            )
             .when(results.other_items() > 0, |body| {
                 let parts = Parts::new(theme, Density::Compact);
                 let expanded = results.show_items;
@@ -554,7 +574,7 @@ impl Studio {
                     count(
                         locale,
                         results.other_items(),
-                        ["more result", "more results", "kết quả khác"],
+                        ["other result", "other results", "kết quả khác"],
                     )
                 };
                 let toggle = parts
@@ -773,6 +793,7 @@ impl Studio {
         results: &Results,
         item: Item,
         room: f32,
+        short_grid: Option<Pixels>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -791,7 +812,7 @@ impl Studio {
         let caption = if results
             .rows
             .as_ref()
-            .is_some_and(|rows| !rows.fits_width(room - 2. * (GRID_INSET + GRID_BORDER), cx))
+            .is_some_and(|rows| rows.result_width(cx) > room - 2. * (GRID_INSET + GRID_BORDER))
         {
             let hint = locale.label(Msg::Source(
                 "Scroll for more columns",
@@ -807,13 +828,18 @@ impl Studio {
             Item::Output(_) | Item::Previous(_) | Item::Rows(_) => match &results.rows {
                 Some(rows) => div()
                     .debug_selector(|| "result-rows".into())
-                    .flex_1()
+                    .map(|grid| match short_grid {
+                        Some(height) => grid.h(height),
+                        None => grid.flex_1(),
+                    })
+                    .max_w(px(rows.result_width(cx) + 2. * GRID_BORDER))
                     .min_h_0()
                     .min_w_0()
                     .mx(px(GRID_INSET))
                     .mb_3()
                     .border(px(GRID_BORDER))
                     .border_color(rgb(theme.border))
+                    .bg(rgb(theme.workspace))
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .overflow_hidden()
                     .child(rows.result_view(&name, cx))

@@ -190,7 +190,7 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
     studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 3));
     assert!(says(cx, "3 rows, 2 columns"));
     assert!(cx.debug_bounds("results-list").is_none());
-    assert!(says(cx, "2 more results"));
+    assert!(says(cx, "2 other results"));
     open_result_list(&studio, cx);
     cx.simulate_keystrokes("down");
     settle(cx);
