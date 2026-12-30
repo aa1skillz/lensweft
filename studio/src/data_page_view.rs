@@ -7,6 +7,13 @@ use gpui::{Modifiers, relative};
 
 const LIST: f32 = 248.;
 const COMPACT_LIST: f32 = 240.;
+/// A row of the list has its name and its caption beside each other, and the
+/// search has the buttons beside it.
+const BROAD_LIST: f32 = 400.;
+/// How much of the page the list may take from the chosen one below it.
+const LIST_SHARE: f32 = 0.5;
+/// The name of the chosen one has all that can be done with it beside it.
+const BROAD_TITLE: f32 = 460.;
 /// Use compact heading and picker sizing in narrow New value forms.
 const COMPACT_NAME_FORM: f32 = 360.;
 const SIDE: f32 = 300.;
@@ -169,6 +176,8 @@ impl Studio {
         let locale = self.locale;
         let narrow = page.narrow;
         let wide = width >= WIDE;
+        // Too little for two columns with a table in one of them.
+        let over = !narrow && width < super::BESIDE as f32;
         let root = || {
             div()
                 .id("data-page")
@@ -204,12 +213,11 @@ impl Studio {
         // Retain the stable selection for clearing the search, but only
         // render details for a row that is still in the filtered list.
         let all = found(draft, &page.find, cx);
-        let shown = all
-            .iter()
-            .copied()
+        let shown = { all.iter() }
+            .map(|(_, variable)| *variable)
             .find(|variable| Some(&variable.id) == page.chosen.as_ref());
         let detail = page.detail;
-        let list_width = if narrow {
+        let list_width = if narrow || over {
             width
         } else if wide {
             LIST + metrics::SPACE_16
@@ -223,19 +231,15 @@ impl Studio {
                 .flex_col()
                 .flex_none()
                 .min_h_0()
-                .h_full()
                 .track_focus(&page.list_focus)
-                .map(|list| {
-                    if narrow {
-                        list.w_full()
-                    } else {
-                        list.w(px(list_width))
-                    }
+                .map(|list| match (narrow, over) {
+                    (true, _) => list.w_full().h_full(),
+                    (_, true) if shown.is_none() => list.w_full().h_full(),
+                    (_, true) => list.w_full().max_h(relative(LIST_SHARE)).border_b_1(),
+                    _ => list.w(px(list_width)).h_full().border_r_1(),
                 })
                 .when(!narrow, |list| {
-                    list.bg(rgb(theme.panel))
-                        .border_r_1()
-                        .border_color(rgb(theme.border))
+                    list.bg(rgb(theme.panel)).border_color(rgb(theme.border))
                 })
                 .child(self.data_head(page, list_width, theme, cx))
                 .child(self.data_list(page, draft, all, list_width, theme, cx))
@@ -249,10 +253,15 @@ impl Studio {
             } else {
                 (None, around)
             };
+            let room = match (narrow || over, side) {
+                (true, _) => width,
+                (_, false) => width - list_width,
+                (_, true) => width - list_width - SIDE,
+            };
             let main = pane(1, "data-main")
                 .track_focus(&page.detail_focus)
                 .flex_1()
-                .child(self.data_title(page, variable, narrow, theme, cx))
+                .child(self.data_title(page, variable, room, theme, cx))
                 .children(self.saved_value_view(page, variable, theme, cx))
                 .children(before)
                 .child(self.data_body(page, variable, theme, cx))
@@ -276,7 +285,12 @@ impl Studio {
                 .child(main)
                 .children(beside)
         });
-        Some(root().children(list).children(one))
+        Some(
+            root()
+                .when(over, Styled::flex_col)
+                .children(list)
+                .children(one),
+        )
     }
 
     fn data_head(&self, page: &Page, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
@@ -299,12 +313,17 @@ impl Studio {
             .track_focus(&page.new);
         let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
         let compact = width < COMPACT_LIST;
+        let broad = width >= BROAD_LIST;
         let manage = parts
             .button(
                 "data-manage",
-                if compact { Button::Icon } else { Button::Quiet },
+                if compact || broad {
+                    Button::Icon
+                } else {
+                    Button::Quiet
+                },
                 say(locale, "Manage data…", "Quản lý dữ liệu…"),
-                (compact || width >= 300.).then_some(Icon::Settings),
+                (compact || broad || width >= 300.).then_some(Icon::Settings),
             )
             .debug_selector(|| "data-manage".into())
             .flex_none()
@@ -312,18 +331,23 @@ impl Studio {
             .text_color(rgb(theme.muted));
         div()
             .flex()
-            .flex_col()
+            .map(|head| match broad {
+                true => head.items_center(),
+                false => head.flex_col(),
+            })
             .flex_none()
             .gap_2()
             .px_3()
             .pt_3()
             .pb_2()
-            .border_b_1()
-            .border_color(rgb(theme.border))
+            .when(!broad, |head| {
+                head.border_b_1().border_color(rgb(theme.border))
+            })
             .child(
                 div()
                     .relative()
                     .min_w_0()
+                    .when(broad, Styled::flex_1)
                     .debug_selector(|| "data-find".into())
                     .child(page.find.clone())
                     .child(
@@ -343,6 +367,7 @@ impl Studio {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .flex_none()
                     .gap_1()
                     .child(new)
                     .when(page.naming.is_none(), |actions| {
@@ -359,14 +384,18 @@ impl Studio {
         &self,
         page: &Page,
         draft: &Draft,
-        all: Vec<&Variable>,
+        all: Vec<super::Row<'_>>,
         width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let compact = width < COMPACT_LIST;
-        let order: Rc<[Id]> = all.iter().map(|variable| variable.id.clone()).collect();
+        let broad = width >= BROAD_LIST;
+        let open = page.shows_unused(cx);
+        let order: Rc<[Id]> = { all.iter() }
+            .filter(|(part, _)| open || *part != Part::Unused)
+            .map(|(_, variable)| variable.id.clone())
+            .collect();
         let mut list = div()
             .id("data-list")
             .debug_selector(|| "data-list".into())
@@ -382,14 +411,14 @@ impl Studio {
                 "Tables and data items in the workflow",
                 "Bảng và mục dữ liệu của quy trình",
             ))
-            .flex_1()
+            // As high as what is in it, where another part follows below.
+            .flex_initial()
             .px_2()
             .pb_3();
         let mut at = 0;
         for group in Part::ORDER {
-            let count = all[at..]
-                .iter()
-                .take_while(|variable| part(draft.document(), variable) == group)
+            let count = { all[at..].iter() }
+                .take_while(|(part, _)| *part == group)
                 .count();
             let port = group.port();
             if count == 0 && port.is_none() {
@@ -398,57 +427,60 @@ impl Studio {
             let words = match group {
                 Part::Tables => say(locale, "Tables", "Bảng"),
                 Part::Asked => say(locale, "Inputs", "Đầu vào"),
-                Part::Config => say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn"),
-                Part::Variables => say(locale, "Data", "Dữ liệu"),
+                Part::Config => say(locale, "Saved values", "Giá trị lưu sẵn"),
+                Part::Variables => say(locale, "Other values", "Giá trị khác"),
                 Part::Outputs => say(locale, "Outputs", "Đầu ra"),
+                Part::Unused => say(locale, "Not used", "Không dùng đến"),
             };
-            let label = heading(words, theme)
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(port.is_some() && !compact, |label| {
-                    label
-                        .text_size(px(metrics::BODY))
-                        .text_color(rgb(theme.ink))
-                })
-                .child(Parts::new(theme, Density::Compact).caption(locale.quantity(count)));
+            let quantity = Parts::new(theme, Density::Compact).caption(locale.quantity(count));
+            // A search shows what it found, so there is nothing to close.
+            let closes = group == Part::Unused && page.find.read(cx).value().trim().is_empty();
+            let label = if closes {
+                self.unused_button(page, words, count, open, theme, cx)
+            } else {
+                heading(words, theme)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(quantity)
+            };
+            // The names are what one reads. A heading only parts them, and what
+            // it can add is one small button at its end.
             let header = div()
-                .id(words)
                 .flex()
                 .flex_none()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .min_h(px(metrics::ROW_COMPACT))
                 .child(label)
-                .when_some(port, |section, port| {
-                    section.when(page.naming.is_none(), |section| {
-                        section.child(self.add_port_button(page, port, compact, theme, cx))
-                    })
-                });
+                .children(
+                    port.filter(|_| page.naming.is_none())
+                        .map(|port| self.add_port_button(page, port, theme, cx)),
+                );
             let section = div()
                 .flex()
                 .flex_none()
                 .flex_col()
                 .px_2()
+                .pt_1()
                 .child(header)
                 .when_some(port, |section, port| {
                     let id = match port {
                         ports::Port::Input => "data-inputs-section",
                         ports::Port::Output => "data-outputs-section",
                     };
-                    section
-                        .debug_selector(move || id.into())
-                        .when(!compact, |section| {
-                            section.pt_2().pb_1().child(
-                                Parts::new(theme, Density::Compact).note(port.purpose(locale)),
-                            )
-                        })
+                    section.debug_selector(move || id.into())
                 });
             list = list.child(section);
-            for (offset, &variable) in all[at..at + count].iter().enumerate() {
-                list = list.child(self.data_item(page, variable, at + offset, &order, theme, cx));
+            let rows = if group == Part::Unused && !open {
+                0
+            } else {
+                count
+            };
+            for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
+                let row = (at + offset, broad);
+                list = list.child(self.data_item(page, variable, row, &order, theme, cx));
             }
             at += count;
         }
@@ -478,6 +510,53 @@ impl Studio {
             );
         }
         list
+    }
+
+    /// Opens the group of what no step works with, and closes it.
+    fn unused_button(
+        &self,
+        page: &Page,
+        words: &'static str,
+        count: usize,
+        open: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let icon = if open {
+            Icon::Expanded
+        } else {
+            Icon::Collapsed
+        };
+        let count = self.locale.quantity(count);
+        let tip = say(
+            self.locale,
+            "No step fills or uses these",
+            "Chưa có bước nào điền hay dùng những mục này",
+        );
+        let button = button_base(theme, "data-unused")
+            .debug_selector(|| "data-unused".into())
+            .aria_label(format!("{words}, {count}"))
+            .aria_description(tip)
+            .aria_expanded(open)
+            .tooltip(rail::status_tip(theme, tip))
+            .track_focus(&page.unused_head)
+            .hover(move |row| row.bg(rgb(theme.hover)))
+            .h(px(metrics::ROW_COMPACT))
+            .text_size(px(metrics::CAPTION))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(theme.muted))
+            .px_1()
+            .ml(px(-4.))
+            .gap_1()
+            .child(icon.glyph(theme.muted).size(px(12.)))
+            .child(words)
+            .child(Parts::new(theme, Density::Compact).caption(count).ml_1());
+        in_memory_run::pressed(button, cx, move |s, _, c| {
+            if let Some(page) = &mut s.data.0 {
+                page.unused = !open;
+                c.notify();
+            }
+        })
     }
 
     /// How many rows the last run gave this table, or what kind of value it is.
@@ -524,7 +603,7 @@ impl Studio {
         &self,
         page: &Page,
         variable: &Variable,
-        at: usize,
+        (at, broad): (usize, bool),
         order: &Rc<[Id]>,
         theme: Theme,
         cx: &Context<Self>,
@@ -577,8 +656,10 @@ impl Studio {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .when(broad, |words| words.flex().items_center().gap_3())
                     .child(
                         div()
+                            .when(broad, |name| name.flex_1().min_w_0())
                             .whitespace_normal()
                             .when(on, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(variable.name.clone()),
@@ -586,6 +667,7 @@ impl Studio {
                     .child(
                         div()
                             .truncate()
+                            .when(broad, |shown| shown.flex_none().max_w(relative(0.5)))
                             .text_size(px(metrics::CAPTION))
                             .line_height(px(metrics::CAPTION_LINE))
                             .text_color(rgb(theme.muted))
@@ -624,11 +706,12 @@ impl Studio {
         &self,
         page: &Page,
         variable: &Variable,
-        narrow: bool,
+        room: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
         let locale = self.locale;
+        let narrow = page.narrow;
         let parts = Parts::new(theme, Density::Compact);
         let (icon, family) = type_tile(variable.ty);
         let words = if page
@@ -681,11 +764,40 @@ impl Studio {
                 s.start_data_name(Some(id.clone()), w, c);
             })
         });
+        let mut tabs = table.then(|| {
+            parts
+                .segments("data-tabs", say(locale, "Show", "Hiện"))
+                .flex_none()
+                .child(tab(true, "data-rows", say(locale, "Rows", "Hàng")))
+                .child(tab(false, "data-columns", say(locale, "Columns", "Cột")))
+        });
+        let broad = room >= BROAD_TITLE;
+        let beside = tabs.take_if(|_| broad);
+        // What can be done with the chosen one, at the end of its name.
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .children(beside.map(|tabs| tabs.mr_1()))
+            .children(rename)
+            .children((!editing).then(|| self.selection_pin(theme, cx)).flatten());
+        // To delete it says so in words, and not beside the name.
+        let delete = self.delete_port_button(page, variable, theme, cx);
+        let below = (tabs.is_some() || delete.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(tabs)
+                .children(delete)
+        });
         div()
             .flex()
             .flex_none()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .px_4()
             .py(px(10.))
             .children(back)
@@ -726,27 +838,10 @@ impl Studio {
                                     .text_color(rgb(theme.muted))
                                     .child(words),
                             ),
-                    ),
+                    )
+                    .child(tools),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(rename)
-                    .children((!editing).then(|| self.selection_pin(theme, cx)).flatten())
-                    .children(self.delete_port_button(page, variable, theme, cx))
-                    .when(table, |head| {
-                        head.child(
-                            parts
-                                .segments("data-tabs", say(locale, "Show", "Hiện"))
-                                .flex_none()
-                                .child(tab(true, "data-rows", say(locale, "Rows", "Hàng")))
-                                .child(tab(false, "data-columns", say(locale, "Columns", "Cột"))),
-                        )
-                    }),
-            )
+            .children(below)
     }
 
     /// "Orders · 1,284 rows → Keep overdue" before the name of a table that one step
@@ -758,16 +853,19 @@ impl Studio {
         let [step] = all.get(&variable.id)?.writers[..] else {
             return None;
         };
-        let mut tables = draft.document().variables().iter().filter(|one| {
+        let tables = draft.document().variables().iter().filter(|one| {
             one.ty == Scalar::DataTable
                 && one.id != variable.id
                 && (all.get(&one.id))
                     .is_some_and(|uses| uses.readers.iter().any(|node| node.id() == step.id()))
         });
-        let from = tables.next().filter(|_| variable.ty == Scalar::DataTable)?;
-        let link = |id: &'static str, says: String, words: String| {
-            button_base(theme, id)
-                .debug_selector(move || id.into())
+        let tables: Vec<_> = tables.collect();
+        if tables.is_empty() || variable.ty != Scalar::DataTable {
+            return None;
+        }
+        let link = |id: SharedString, says: String, words: String| {
+            button_base(theme, id.clone())
+                .debug_selector(move || id.to_string())
                 .aria_label(says)
                 .px_2()
                 .max_w(px(200.))
@@ -777,23 +875,37 @@ impl Studio {
                 .bg(rgb(theme.panel))
                 .hover(move |link| link.bg(rgb(theme.selection)))
                 .text_size(px(metrics::CAPTION))
-                .child(div().min_w_0().truncate().child(words))
-        };
-        let table = match self.data_rows(&from.id) {
-            Some(rows) => format!("{} · {}", from.name, results::row_words(rows, locale)),
-            None => from.name.clone(),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .child(words),
+                )
         };
         let title = draft.localized_title(step, locale).to_owned();
-        let (from, step) = (from.id.clone(), step.id().clone());
+        let step = step.id().clone();
         let arrow = || Icon::Right.glyph(theme.muted).flex_none();
         let show = |words: &str| format!("{}: {words}", say(locale, "Show", "Hiện"));
-        let table = in_memory_run::pressed(
-            link("data-comes-table", show(&table), table),
-            cx,
-            move |s, w, c| s.choose_data(&from, w, c),
-        );
+        // A step that puts two tables together or compares them has both here.
+        let sources = tables.iter().enumerate().map(|(at, table)| {
+            let rows = self.data_rows(&table.id);
+            let words = match rows.filter(|_| tables.len() == 1) {
+                Some(rows) => format!("{} · {}", table.name, results::row_words(rows, locale)),
+                None => table.name.clone(),
+            };
+            let id = match at {
+                0 => "data-comes-table".into(),
+                at => format!("data-comes-table-{at}").into(),
+            };
+            let from = table.id.clone();
+            in_memory_run::pressed(link(id, show(&words), words), cx, move |s, w, c| {
+                s.choose_data(&from, w, c);
+            })
+        });
+        let sources: Vec<_> = sources.collect();
         let step = in_memory_run::pressed(
-            link("data-comes-step", show(&title), title),
+            link("data-comes-step".into(), show(&title), title),
             cx,
             move |s, w, c| s.show_run_step(&step, w, c),
         );
@@ -802,8 +914,9 @@ impl Studio {
                 .flex()
                 .flex_none()
                 .items_center()
+                .flex_wrap()
                 .gap_1()
-                .child(table)
+                .children(sources)
                 .child(arrow())
                 .child(step),
         )
@@ -827,7 +940,10 @@ impl Studio {
         }
         let kind = type_words(variable.ty, locale);
         let draft = self.document.editable();
-        let words = match draft.map(|draft| super::part(draft.document(), variable)) {
+        let words = match draft.map(|draft| {
+            let uses = uses(draft.document());
+            super::part(draft.document(), &uses, variable)
+        }) {
             Some(Part::Config) => {
                 let saved = say(locale, "saved default", "giá trị mặc định lưu sẵn");
                 format!("{kind}, {saved}")
@@ -1032,10 +1148,20 @@ impl Studio {
                 .text_color(rgb(theme.muted))
         });
         if as_rows {
+            // A short table is as high as its rows, and no empty frame below.
+            let count = { self.data_rows_kept(&variable.id) }.map(|(kept, _)| kept);
+            let count = count.or_else(|| self.data_rows(&variable.id));
+            let high = count.filter(|count| *count <= 40).map(|count| {
+                let head = if few.is_some() { 2 } else { 1 };
+                px((count + head) as f32 * metrics::ROW_COMPACT + 36.)
+            });
             return div()
                 .flex()
                 .flex_col()
-                .flex_1()
+                .map(|body| match high {
+                    Some(high) => body.flex_initial().h(high),
+                    None => body.flex_1(),
+                })
                 .min_h(px(metrics::ROW_COMPACT * 5.))
                 .px_3()
                 .pb_3()
@@ -1200,8 +1326,8 @@ impl Studio {
             let facts = page.look.facts.get(at)?.as_ref()?;
             Some(self.data_chosen_column(page, &page.look.names[at], facts, theme, cx))
         });
-        let uses = uses(draft.document());
-        let uses = uses.get(&variable.id);
+        let all = uses(draft.document());
+        let uses = all.get(&variable.id);
         let mut around = div()
             .flex()
             .flex_col()
@@ -1228,7 +1354,7 @@ impl Studio {
             around = around.child(heading(words, theme).pt_3());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
-                let none = match (id, part(draft.document(), variable)) {
+                let none = match (id, part(draft.document(), &all, variable)) {
                     ("data-from", Part::Config) => {
                         say(locale, "The value saved here.", "Giá trị lưu ở đây.")
                     }

@@ -38,9 +38,6 @@ const NONE: f32 = 72.;
 /// What stays in front of a difference that is far inside a long text.
 const BEFORE: usize = 8;
 
-/// Behind the letters that differ, in the light theme.
-const AMBER: u32 = 0xfbe3ad;
-
 const EMPTY: Msg = Msg::Source("empty", "trống");
 
 fn count_words(locale: Locale, count: usize, words: Msg) -> String {
@@ -435,7 +432,7 @@ fn marked(line: Line, warning: Hsla) -> StyledText {
     // Dark on light it needs a ground of its own: a thin brown looks like dirt.
     let light = warning.l < 0.5;
     let ground = if light {
-        rgb(AMBER).into()
+        rgb(crate::style::DIFFERENCE).into()
     } else {
         warning.opacity(0.26)
     };

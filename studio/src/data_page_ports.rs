@@ -256,7 +256,6 @@ impl Studio {
         &self,
         page: &Page,
         port: Port,
-        compact: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -266,18 +265,13 @@ impl Studio {
         };
         let label = port.title(self.locale);
         let button = Parts::new(theme, Density::Compact)
-            .button(
-                id,
-                if compact {
-                    Button::Quiet
-                } else {
-                    Button::Secondary
-                },
-                label,
-                Some(Icon::Plus),
-            )
+            .button(id, Button::Icon, label, Some(Icon::Plus))
             .aria_label(label)
             .aria_description(port.purpose(self.locale))
+            .tooltip(rail::status_tip(
+                theme,
+                &format!("{label}. {}", port.purpose(self.locale)),
+            ))
             .flex_none()
             .debug_selector(move || id.into())
             .track_focus(&page.add_ports[port.index()]);

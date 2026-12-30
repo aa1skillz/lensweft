@@ -477,6 +477,50 @@ fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("difference-row-0").is_some());
 }
 
+/// The table that the steps end in leads the list, and the dock gives the rows
+/// its whole width, below the list.
+#[gpui::test]
+fn compare_tables_result_leads_the_data_above_its_rows(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let names = studio.read_with(cx, |s, _| {
+        let variables = s.document.editable().unwrap().document().variables();
+        let of = |name: &str| variables.iter().find(|one| one.name == name).unwrap();
+        ["Differences", "Unpaid", "Ledger"].map(|name| of(name).id.as_str().to_owned())
+    });
+    click(cx, "lower-data");
+    let rows = names.map(|id| {
+        let name: &'static str = Box::leak(format!("data-item-{id}").into_boxed_str());
+        cx.debug_bounds(name).unwrap()
+    });
+    assert!(rows[0].bottom() <= rows[1].top() && rows[1].bottom() <= rows[2].top());
+    let page = cx.debug_bounds("data-page").unwrap();
+    let (list, main) = (
+        cx.debug_bounds("data-list").unwrap(),
+        cx.debug_bounds("data-main").unwrap(),
+    );
+    assert!(list.bottom() <= main.top());
+    assert!(main.size.width > page.size.width - px(4.), "{main:?} in {page:?}");
+    // The name has its buttons beside it, at the end of the line.
+    let title = cx.debug_bounds("data-title").unwrap();
+    let rename = cx.debug_bounds("data-rename").unwrap();
+    assert!(rename.top() < title.bottom() && rename.left() > page.center().x);
+    // Both tables that it compared, and the step.
+    for link in ["data-comes-table", "data-comes-table-1", "data-comes-step"] {
+        let link = cx.debug_bounds(link).unwrap();
+        assert!(link.right() <= page.right());
+    }
+    // A low window has room for one of them at a time.
+    resize(cx, (1440., 600.));
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-main").is_none());
+}
+
 /// Eight rows without a partner are no eight differences. The form, the line on
 /// the canvas and the result all say it, and the result leads back to the step.
 #[gpui::test]

@@ -110,6 +110,9 @@ pub struct Theme {
     pub wing: u32,
 }
 
+/// Behind the letters that differ, in the light theme.
+pub const DIFFERENCE: u32 = 0xfbe3ad;
+
 impl Theme {
     pub const DARK: Self = Self {
         ground: 0x0f1112,

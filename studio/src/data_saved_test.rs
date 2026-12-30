@@ -206,7 +206,7 @@ fn the_value_is_seen_in_the_list_and_never_read_out(app: &mut TestAppContext) {
     click(cx, "data-item-footer");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     assert!(saved(&studio, cx, "note").is_some());
-    assert!(says(cx, "Config: saved values"));
+    assert!(says(cx, "Saved values"));
     assert!(says(cx, "saved in the workflow"));
     assert!(!says(cx, "plan.csv"));
     // What makes no value of its own has no field for one.

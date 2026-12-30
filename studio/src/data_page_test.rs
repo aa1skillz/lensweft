@@ -183,11 +183,9 @@ fn manage_data_reveals_the_new_declaration_after_a_filter(app: &mut TestAppConte
         let all = listed(draft);
         let at = all
             .iter()
-            .position(|variable| variable.id == added.id)
+            .position(|(_, variable)| variable.id == added.id)
             .unwrap();
-        let row = list
-            .bounds_for_item(data_list_row(draft, &all, at))
-            .unwrap();
+        let row = list.bounds_for_item(data_list_row(&all, at)).unwrap();
         assert!(row.bottom() + list.offset().y <= list.bounds().bottom());
     });
     keys(cx, "ctrl-z");
@@ -298,7 +296,7 @@ fn saved_value_marks_pending_edits_until_applied(app: &mut TestAppContext) {
     });
     keys(cx, "enter");
     assert!(!says(cx, "Unsaved changes."));
-    assert!(says(cx, "Config: saved values"));
+    assert!(says(cx, "Saved values"));
     studio.read_with(cx, |s, _| {
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1)
     });
@@ -476,6 +474,8 @@ fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
     run(&studio, cx, vec![("orders", wide(COLUMNS + 20))]);
     click(cx, "lower-data");
     settle(cx);
+    // A window this low has room for the list or the rows.
+    click(cx, "data-item-orders");
     assert!(says(cx, "1 row, 120 columns, from the last run"));
     click(cx, "data-columns");
     assert!(says(
@@ -496,6 +496,8 @@ fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
     let stop = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().look.stop.control();
     let before = studio.read_with(cx, stop);
     assert!(before.check().is_ok());
+    studio.update_in(cx, |s, w, c| s.show_detail(false, w, c));
+    settle(cx);
     click(cx, "data-item-footer");
     assert!(before.check().is_err());
 }
@@ -586,6 +588,61 @@ fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
         cx,
         "30 rows, 35 columns, from the last run, the last round of its loop only, before your last change"
     ));
+}
+
+/// What no step works with steps back into a closed group at the end. A search
+/// finds it there, and a new value is never hidden.
+#[gpui::test]
+fn what_no_step_uses_waits_in_a_closed_group(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "spare", "name": "Spare", "revision": 0,
+        "variables": [
+            {"id":"spare","name":"Spare","type":"Text","scope":"local"},
+            {"id":"kept","name":"Kept","type":"Text","scope":"local"},
+            {"id":"empty","name":"Empty","type":"DataTable","scope":"local"}
+        ],
+        "resources": [], "subflows": [], "layout": {"positions": {}},
+        "body": [{"kind":"action","id":"trim","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" done "}}},
+            "outputs":{"text":"kept"}}]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("an editable workflow")
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("kept"));
+    assert!(cx.debug_bounds("data-item-spare").is_none());
+    assert!(says(cx, "Not used, 2"));
+    // The arrow keys go where one can see.
+    keys(cx, "down");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("kept"));
+    click(cx, "data-unused");
+    assert!(cx.debug_bounds("data-item-spare").is_some());
+    click(cx, "data-item-spare");
+    // Closed again, the chosen one stays open below the list.
+    click(cx, "data-unused");
+    assert!(cx.debug_bounds("data-item-spare").is_none());
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("spare"));
+    assert!(says(cx, "No step uses it."));
+    click(cx, "data-find");
+    cx.simulate_input("emp");
+    settle(cx);
+    assert!(cx.debug_bounds("data-item-empty").is_some());
+    assert!(cx.debug_bounds("data-unused").is_none());
+    keys(cx, "ctrl-a backspace");
+    assert!(cx.debug_bounds("data-item-empty").is_none());
+    studio.update_in(cx, |s, w, c| s.open_data_of(&id("empty"), w, c));
+    settle(cx);
+    assert!(cx.debug_bounds("data-item-empty").is_some());
+    let focus = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().items.clone());
+    let (_, focus) = focus.iter().find(|(item, _)| *item == id("empty")).unwrap();
+    cx.update(|w, _| assert!(focus.is_focused(w)));
 }
 
 #[gpui::test]

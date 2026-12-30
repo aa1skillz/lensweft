@@ -38,6 +38,10 @@ const COLUMNS: usize = 100;
 
 /// Below this dock width the list and detail take turns.
 const NARROW: i32 = 520;
+/// From here on the list stands beside the chosen one, and below it lies over it.
+const BESIDE: i32 = 760;
+/// A lower window has no room for both, one over the other.
+const LOW: i32 = 640;
 
 /// The steps that fill a variable and the ones that use it, in their order and
 /// from both ways of every If.
@@ -303,6 +307,9 @@ struct Page {
     /// A narrow window has room for the list or for the chosen one.
     narrow: bool,
     detail: bool,
+    /// The group of what no step works with is open.
+    unused: bool,
+    unused_head: FocusHandle,
     new: FocusHandle,
     manage: FocusHandle,
     add_ports: [FocusHandle; 2],
@@ -333,6 +340,7 @@ struct Bookmark {
     find: Entity<TextInput>,
     cells: bool,
     detail: bool,
+    unused: bool,
     port_form: Option<ports::AddPort>,
     naming: Option<name::Naming>,
 }
@@ -346,15 +354,18 @@ enum Part {
     Config,
     Variables,
     Outputs,
+    /// No step fills it or works with it.
+    Unused,
 }
 
 impl Part {
-    const ORDER: [Self; 5] = [
+    const ORDER: [Self; 6] = [
         Self::Tables,
         Self::Asked,
         Self::Config,
         Self::Variables,
         Self::Outputs,
+        Self::Unused,
     ];
 
     fn port(self) -> Option<ports::Port> {
@@ -366,44 +377,82 @@ impl Part {
     }
 }
 
-fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
+fn part(document: &WorkflowDocument, uses: &HashMap<&Id, Uses<'_>>, variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
         (Scope::Input, _) if document.saved_value(&variable.id).is_some() => Part::Config,
         (Scope::Input, _) => Part::Asked,
         (Scope::Output, _) => Part::Outputs,
+        _ if !uses.contains_key(&variable.id) => Part::Unused,
         (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
 }
 
-fn data_list_row(draft: &Draft, rows: &[&Variable], index: usize) -> usize {
-    let selected = part(draft.document(), rows[index]);
+/// The place of a row among the headings.
+fn data_list_row(rows: &[Row<'_>], index: usize) -> usize {
+    let selected = rows[index].0;
     let headings = Part::ORDER
         .into_iter()
         .take_while(|group| *group <= selected)
         .filter(|group| {
-            group.port().is_some()
-                || rows[..=index]
-                    .iter()
-                    .any(|variable| part(draft.document(), variable) == *group)
+            group.port().is_some() || rows[..=index].iter().any(|(part, _)| part == group)
         })
         .count();
     index + headings
 }
 
-/// The variables in the order of the list.
-fn listed(draft: &Draft) -> Vec<&Variable> {
-    let mut all: Vec<_> = draft.document().variables().iter().collect();
-    all.sort_by_key(|variable| part(draft.document(), variable));
+type Row<'a> = (Part, &'a Variable);
+
+/// The variables in the order of the list. The table that the steps end in
+/// leads: it is what most people come for.
+fn listed(draft: &Draft) -> Vec<Row<'_>> {
+    let document = draft.document();
+    let uses = uses(document);
+    let variables = document.variables();
+    let is_table = |id: &Id| {
+        variables
+            .iter()
+            .any(|one| one.id == *id && one.ty == Scalar::DataTable)
+    };
+    // The steps that make a table out of another one.
+    let makers: HashSet<&Id> = { uses.iter() }
+        .filter(|(id, _)| is_table(id))
+        .flat_map(|(_, uses)| uses.writers.iter().map(|node| node.id()))
+        .collect();
+    let goes_on = |variable: &Variable| {
+        uses.get(&variable.id).is_none_or(|uses| {
+            uses.writers.is_empty() || uses.readers.iter().any(|node| makers.contains(node.id()))
+        })
+    };
+    let mut all: Vec<_> = { variables.iter() }
+        .map(|variable| (part(document, &uses, variable), variable))
+        .collect();
+    all.sort_by_key(|(part, variable)| (*part, *part == Part::Tables && goes_on(variable)));
     all
 }
 
 /// The ones whose name has what is typed in the search field.
-fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<&'a Variable> {
+fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<Row<'a>> {
     let asked = find.read(cx).value().trim().to_lowercase();
     let mut all = listed(draft);
-    all.retain(|variable| asked.is_empty() || variable.name.to_lowercase().contains(&asked));
+    all.retain(|(_, one)| asked.is_empty() || one.name.to_lowercase().contains(&asked));
     all
+}
+
+impl Page {
+    /// A search looks into the closed group too.
+    fn shows_unused(&self, cx: &App) -> bool {
+        self.unused || !self.find.read(cx).value().trim().is_empty()
+    }
+
+    /// The rows that stand in the list now.
+    fn rows_in_sight<'a>(&self, draft: &'a Draft, cx: &App) -> Vec<Row<'a>> {
+        let mut rows = found(draft, &self.find, cx);
+        if !self.shows_unused(cx) {
+            rows.retain(|(part, _)| *part != Part::Unused);
+        }
+        rows
+    }
 }
 
 fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
@@ -489,6 +538,7 @@ impl Studio {
             find: page.find,
             cells: page.cells,
             detail: page.detail,
+            unused: page.unused,
             port_form: page.port_form,
             naming: page
                 .naming
@@ -549,6 +599,8 @@ impl Studio {
             column: None,
             narrow,
             detail: bookmark.as_ref().is_some_and(|b| b.detail),
+            unused: bookmark.as_ref().is_some_and(|b| b.unused),
+            unused_head: stop(),
             new: stop(),
             manage: stop(),
             add_ports: [stop(), stop()],
@@ -675,7 +727,7 @@ impl Studio {
             return;
         };
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
-        let items = listed(draft).into_iter().map(|variable| {
+        let items = listed(draft).into_iter().map(|(_, variable)| {
             let focus = old.remove(&variable.id);
             let focus = focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
             (variable.id.clone(), focus)
@@ -694,8 +746,12 @@ impl Studio {
                 .results
                 .as_ref()
                 .and_then(|results| results.last_table())
-                .filter(|id| visible.iter().any(|variable| &variable.id == id))
-                .or_else(|| visible.first().map(|variable| variable.id.clone()));
+                .filter(|id| visible.iter().any(|(_, variable)| &variable.id == id))
+                .or_else(|| visible.first().map(|(_, variable)| variable.id.clone()));
+            // Nothing else is there to look at.
+            page.unused |= visible
+                .first()
+                .is_some_and(|(part, _)| *part == Part::Unused);
         }
         self.open_data_item(window, cx);
     }
@@ -749,16 +805,14 @@ impl Studio {
             return;
         }
         let draft = self.document.editable();
-        let there = draft.map(|draft| found(draft, &page.find, cx));
+        let there = draft.map(|draft| page.rows_in_sight(draft, cx));
         let there = there.unwrap_or_default();
-        let chosen = there
-            .iter()
-            .find(|one| Some(&one.id) == page.chosen.as_ref());
+        let chosen = { there.iter() }.find(|(_, one)| Some(&one.id) == page.chosen.as_ref());
         if page.narrow && page.detail && chosen.is_some() {
             window.focus(&page.back, cx);
             return;
         }
-        match chosen.or(there.first()).map(|one| one.id.clone()) {
+        match chosen.or(there.first()).map(|(_, one)| one.id.clone()) {
             Some(id) => self.focus_data_item(&id, window, cx),
             None if !page.find.read(cx).value().trim().is_empty() => {
                 window.focus(&page.find.focus_handle(cx), cx);
@@ -774,20 +828,19 @@ impl Studio {
         if let Some((_, focus)) = page.items.iter().find(|(item, _)| item == id) {
             window.focus(focus, cx);
         }
-        let there = found(draft, &page.find, cx);
-        if let Some(at) = there.iter().position(|one| one.id == *id) {
-            page.scroll[0].scroll_to_item(data_list_row(draft, &there, at));
+        let there = page.rows_in_sight(draft, cx);
+        if let Some(at) = there.iter().position(|(_, one)| one.id == *id) {
+            page.scroll[0].scroll_to_item(data_list_row(&there, at));
         }
     }
 
     fn data_is_narrow(&self, window: &Window) -> bool {
         let (width, height) = adaptive::viewport(window);
-        self.workbench
-            .with_right_sheet()
+        let dock = { self.workbench.with_right_sheet() }
             .solve_r4(width, height)
             .panel(crate::workbench::Side::Right)
-            .size
-            < NARROW
+            .size;
+        dock < NARROW || (dock < BESIDE && height < LOW)
     }
 
     /// The step gives this one, or works with it.
@@ -822,6 +875,11 @@ impl Studio {
     }
 
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        // What was asked for is never behind a closed heading.
+        if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            page.unused |= { listed(draft).into_iter() }
+                .any(|(part, one)| part == Part::Unused && one.id == *id);
+        }
         self.focus_data_item(id, window, cx);
         self.sheet.follow[lower_panel::Tab::Data as usize] = false;
         if let Some(page) = &mut self.data.0 {
@@ -887,7 +945,7 @@ impl Studio {
             && !page.find.read(cx).value().is_empty()
             && !found(draft, &page.find, cx)
                 .iter()
-                .any(|row| row.id == *chosen)
+                .any(|(_, row)| row.id == *chosen)
         {
             let cleared = search(self.theme(), self.locale, "", cx);
             if let Some(page) = &mut self.data.0 {
