@@ -154,7 +154,7 @@ pub(super) struct Preview {
     pub(super) files: Option<Files>,
     pub(super) state: State,
     pub(super) shown: Option<Shown>,
-    pub(super) duplicate: Option<(usize, String)>,
+    pub(super) duplicate: Option<String>,
     /// The pile that is open now.
     pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
@@ -931,11 +931,6 @@ fn compare_key_notes(cells: &[StepCells], tables: [&str; 2], locale: Locale) -> 
         .collect()
 }
 
-const COMPARE_BLOCKED: Msg = Msg::Source(
-    "Check the match columns to see differences.",
-    "Kiểm tra cột ghép để xem chênh lệch.",
-);
-
 fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
     let [left, right] = join
@@ -1433,16 +1428,16 @@ impl Studio {
                     .join(", ");
                 let Kind::Join(join) = &form.kind else { return };
                 let table = run_results::readable(&join.sides[side].name);
-                let words = match locale {
-                    Locale::En => format!(
-                        "{table} has more than one row with key “{key}”. Add another match column or make the key unique in this table."
-                    ),
-                    Locale::Vi => format!(
-                        "{table} có nhiều hàng với khóa “{key}”. Hãy thêm cột ghép hoặc sửa để khóa là duy nhất trong bảng này."
-                    ),
+                let reason = match locale {
+                    Locale::En => format!("{table} has more than one row with key “{key}”."),
+                    Locale::Vi => format!("{table} có nhiều hàng với khóa “{key}”."),
                 };
-                preview.duplicate = Some((side, words));
-                (none(COMPARE_BLOCKED), None)
+                let next = locale.label(Msg::Source(
+                    "Add another match column or make the key unique in this table.",
+                    "Hãy thêm cột ghép hoặc sửa để khóa là duy nhất trong bảng này.",
+                ));
+                preview.duplicate = Some(format!("{reason} {next}"));
+                (State::None(reason.into()), None)
             }
             Ending::Failed(failure, here) => {
                 let words = form.kind.failure_words(failure, here, locale);

@@ -138,7 +138,6 @@ fn run_comparison(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<Ve
 #[gpui::test]
 fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
@@ -192,7 +191,6 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
 #[gpui::test]
 fn compare_tables_names_duplicate_key_and_table(app: &mut TestAppContext) {
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(
@@ -206,7 +204,9 @@ fn compare_tables_names_duplicate_key_and_table(app: &mut TestAppContext) {
     );
     wait_for_comparison(cx, "Ledger has more than one row with key “0002”");
     assert!(says(cx, "Add another match column or make the key unique"));
-    assert!(cx.debug_bounds("compare-source-second-error").is_some());
+    let pair = cx.debug_bounds("pair-0").unwrap();
+    let error = cx.debug_bounds("compare-duplicate-key").unwrap();
+    assert!(error.top() >= pair.bottom());
     let before = bytes(&studio, cx);
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before);
@@ -216,7 +216,6 @@ fn compare_tables_names_duplicate_key_and_table(app: &mut TestAppContext) {
 #[gpui::test]
 fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestAppContext) {
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     let files = wide_comparison_files();
@@ -231,21 +230,23 @@ fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestA
         "1 same · 1 different · 1 only in Unpaid · 1 only in Ledger",
     );
     let first = "compare-preview-cell-0-0";
-    let last = "compare-preview-cell-0-25";
+    let last_value = "compare-preview-cell-0-24";
+    let difference = "compare-preview-cell-0-25";
     let visible = |cx: &mut VisualTestContext, selector| {
         let grid = cx.debug_bounds("table-form-table").unwrap();
         cx.debug_bounds(selector)
             .is_some_and(|cell| cell.size.width > px(0.) && grid.intersect(&cell) == cell)
     };
-    assert!(visible(cx, first) && !visible(cx, last));
+    assert!(visible(cx, first) && visible(cx, difference) && !visible(cx, last_value));
     click(cx, first);
-    keys(cx, "right end");
+    // The two end columns stay in view while the keyboard reveals the value pairs.
+    keys(cx, "right end left");
     assert!(
-        visible(cx, last),
-        "the keyboard reaches the Difference column"
+        visible(cx, first) && visible(cx, difference) && visible(cx, last_value),
+        "the keyboard reaches the last value beside the pinned answer"
     );
-    keys(cx, "home");
-    assert!(visible(cx, first) && !visible(cx, last));
+    keys(cx, "home right");
+    assert!(visible(cx, first) && visible(cx, difference) && !visible(cx, last_value));
     click(cx, "table-form-apply");
 
     let rows = run_comparison(&studio, cx);
@@ -273,7 +274,6 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
 
     let directory = folder();
     let empty = flow(json!([]), json!([]));
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &empty, Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
@@ -388,7 +388,6 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
 #[gpui::test]
 fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(
@@ -410,7 +409,6 @@ fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
 #[gpui::test]
 fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppContext) {
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
@@ -448,7 +446,6 @@ fn compare_tables_keeps_labels_distinct_from_status_and_each_other(app: &mut Tes
     use table_form::{Open, PairPart};
 
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(
@@ -487,7 +484,6 @@ fn compare_tables_keeps_labels_distinct_from_status_and_each_other(app: &mut Tes
 #[gpui::test]
 fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContext) {
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     let column = "Total outstanding amount in minor units on the date this invoice was reconciled";
@@ -523,7 +519,6 @@ fn compare_tables_matches_different_columns_and_number_formats(app: &mut TestApp
     use table_form::{Open, PairPart};
 
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(
@@ -564,7 +559,6 @@ fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppCont
     use table_form::{Open, PairPart};
 
     let directory = folder();
-    app.update(gpui_component::init);
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
     compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);

@@ -147,7 +147,7 @@ pub(super) struct Join {
     pub(super) chooses: bool,
     pub(super) added: Vec<Added>,
     source_focus: [FocusHandle; 2],
-    add_focus: FocusHandle,
+    pub(super) add_focus: FocusHandle,
     alone_focus: [FocusHandle; 2],
     several_focus: [FocusHandle; 3],
     columns_focus: [FocusHandle; 2],
@@ -1360,7 +1360,7 @@ impl Studio {
             problem.is_some(),
             theme,
         )
-        .when(comparing, |card| card.px_0().py_1().border_0())
+        .when(comparing, |card| card.p_0().border_0())
         .child(
             line()
                 .child(column(0))

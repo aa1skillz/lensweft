@@ -624,6 +624,10 @@ impl Studio {
             .gap(px(metrics::SPACE_14))
             .px_4()
             .py_4()
+            .when(
+                form.join().is_some_and(|join| join.comparison.is_some()),
+                |side| side.gap(px(metrics::SPACE_10)),
+            )
             .when(matches!(form.kind, Kind::Script(_)), |side| {
                 side.gap_2().py_3()
             })

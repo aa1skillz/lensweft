@@ -800,9 +800,9 @@ impl Studio {
         };
         let locale = form.place.locale;
         let result = if self.table_form_current(window, cx) {
-            if let Some((side, _)) = &form.preview.duplicate {
-                if let Some(focus) = form.join().and_then(|join| join.source_focus(*side)) {
-                    window.focus(&focus, cx);
+            if form.preview.duplicate.is_some() {
+                if let Some(join) = form.join() {
+                    window.focus(&join.add_focus, cx);
                     form.reveal_focus(window, cx);
                 }
                 return;

@@ -9,6 +9,8 @@ use lensweft_runtime::csv::DataTable;
 use std::sync::Arc;
 
 const HEADER_HEIGHT: f32 = 44.;
+const PINNED_ANSWER_WIDTH: f32 = 144.;
+const SCROLLABLE_WIDTH: f32 = 100.;
 
 pub(super) struct CompareGrid {
     table: Arc<DataTable>,
@@ -19,6 +21,7 @@ pub(super) struct CompareGrid {
     locale: Locale,
     widths: Vec<f32>,
     last_width: f32,
+    pinned_keys: usize,
     theme: Theme,
 }
 
@@ -62,7 +65,14 @@ impl TableDelegate for CompareGrid {
         } else {
             self.widths[column]
         };
-        Column::new(format!("compare-column-{column}"), name).width(px(width))
+        let field = Column::new(format!("compare-column-{column}"), name).width(px(width));
+        if column < self.pinned_keys {
+            field.fixed_left()
+        } else if self.pinned_keys > 0 && column + 1 == self.headers.len() {
+            field.fixed_right()
+        } else {
+            field
+        }
     }
 
     fn render_th(
@@ -100,13 +110,18 @@ impl TableDelegate for CompareGrid {
     ) -> impl IntoElement {
         let changed = self.changed(row, column);
         let warning = cx.theme().warning;
+        let id = format!("compare-preview-cell-{row}-{column}");
         div()
-            .debug_selector(move || format!("compare-preview-cell-{row}-{column}"))
+            .id(id.clone())
+            .debug_selector(move || id)
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
             .gap_1()
+            .when(column + 1 == self.headers.len(), |cell| {
+                cell.tooltip(commands::tip(self.theme, self.raw(row, column)))
+            })
             .when(changed, |cell| {
                 cell.bg(rgb(self.theme.warning).opacity(0.13))
                     .text_color(rgb(self.theme.ink))
@@ -161,9 +176,29 @@ impl RenderOnce for CompareSurface {
             let Some((&last, leading)) = grid.widths.split_last() else {
                 return;
             };
-            let desired = last.max(f32::from(self.width) - leading.iter().sum::<f32>());
-            if grid.last_width != desired {
-                grid.last_width = desired;
+            let width = f32::from(self.width);
+            let natural_width = leading.iter().sum::<f32>();
+            let mut remaining = width - PINNED_ANSWER_WIDTH - SCROLLABLE_WIDTH;
+            let pinned = if natural_width + last > width && leading.len() > grid.keys {
+                leading
+                    .iter()
+                    .take(grid.keys)
+                    .take_while(|&&key| {
+                        remaining -= key;
+                        remaining >= 0.
+                    })
+                    .count()
+            } else {
+                0
+            };
+            let last_width = if pinned > 0 {
+                PINNED_ANSWER_WIDTH
+            } else {
+                last.max(width - natural_width)
+            };
+            if grid.last_width != last_width || grid.pinned_keys != pinned {
+                grid.last_width = last_width;
+                grid.pinned_keys = pinned;
                 table.refresh(cx);
             }
         });
@@ -240,6 +275,7 @@ impl CompareRowsView {
             locale,
             widths,
             last_width,
+            pinned_keys: 0,
             theme,
         };
         Self {

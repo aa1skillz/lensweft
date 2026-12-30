@@ -294,13 +294,8 @@ impl CompareForm {
             .problem
             .as_ref()
             .filter(|problem| problem.at == Spot::CompareSource(side));
-        let words = form
-            .preview
-            .duplicate
-            .as_ref()
-            .filter(|(at, _)| *at == side)
-            .map(|(_, words)| words.as_str())
-            .or_else(|| error.map(|problem| problem.words))
+        let words = error
+            .map(|problem| problem.words)
             .or_else(|| self.unavailable[side].map(|words| form.place.locale.label(words)))?;
         Some(problem_line(
             ["compare-source-first-error", "compare-source-second-error"][side],
@@ -988,14 +983,28 @@ impl Studio {
             )
             .into_any_element()
         };
-        blocks.push(more(
-            false,
-            "compare-add-key",
-            say("Add match column", "Thêm cột ghép"),
-            (join.pairs.len() >= MAX_JOIN_PAIRS)
-                .then(|| say("Use up to 8 match pairs.", "Dùng tối đa 8 cặp ghép.")),
-            &join.add_focus,
-        ));
+        blocks.push(
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap_2()
+                .children(
+                    form.preview
+                        .duplicate
+                        .as_ref()
+                        .map(|words| problem_line("compare-duplicate-key", words.clone(), theme)),
+                )
+                .child(more(
+                    false,
+                    "compare-add-key",
+                    say("Add match column", "Thêm cột ghép"),
+                    (join.pairs.len() >= MAX_JOIN_PAIRS)
+                        .then(|| say("Use up to 8 match pairs.", "Dùng tối đa 8 cặp ghép.")),
+                    &join.add_focus,
+                ))
+                .into_any_element(),
+        );
         blocks.push(
             parts
                 .section("compare-values-heading", say("Compare", "So sánh"))
