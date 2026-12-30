@@ -110,7 +110,7 @@ struct ValuePair {
     names: [Name; 3],
 }
 
-pub(super) struct CompareForm {
+pub(in crate::studio::table_form) struct CompareForm {
     values: Vec<ValuePair>,
     rows: CompareRows,
     names: [Name; 4],
