@@ -244,11 +244,14 @@ fn compare_tables_compares_first_and_last_values_in_a_wide_table(app: &mut TestA
         cx.debug_bounds(selector)
             .is_some_and(|cell| cell.left() >= key.right() && cell.right() <= status.left())
     };
-    assert!(visible(cx, first) && visible(cx, difference) && !visible(cx, last_value));
-    assert!(
-        value_visible(cx, first_value),
-        "the first amount fits between the pinned columns"
-    );
+    for (width, height) in [(1440., 900.), (1280., 720.)] {
+        resize(cx, (width, height));
+        assert!(visible(cx, first) && visible(cx, difference) && !visible(cx, last_value));
+        assert!(
+            value_visible(cx, first_value),
+            "the first amount fits between the pinned columns at {width} × {height}"
+        );
+    }
     click(cx, first);
     // The two end columns stay in view while the keyboard reveals the value pairs.
     keys(cx, "right end left");
