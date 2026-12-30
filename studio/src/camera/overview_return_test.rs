@@ -72,6 +72,121 @@ fn open_overview(test: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn opening_bottom_overview_keeps_a_previously_visible_step_in_view(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = mount(cx, Locale::En, "alt-1");
+    test.simulate_resize(size(px(520.), px(720.)));
+    let selected = Id::new("return-overview-18").unwrap();
+    let card = format!("node-{}", selected.as_str());
+
+    for (camera, keyboard) in [(Camera::Actual, false), (Camera::Manual(0.85), true)] {
+        studio.update_in(test, |s, _w, c| {
+            s.camera = camera;
+            s.document.editable_mut().unwrap().selected = Some(selected.clone());
+            c.notify();
+        });
+        draw(test);
+        // Place the card inside the future strip, above it, and below the
+        // closed viewport before activating the Overview button.
+        for (gap, covered) in [(12., true), (160., false), (-180., false)] {
+            studio.update_in(test, |s, w, c| {
+                let shell = s.measure_shell(w, c.text_scale_factor());
+                let (width, height) = shell.graph_viewport();
+                assert!(shell.controls_stand());
+                assert!(width <= BESIDE_COLUMN_MAX && height > BOTTOM_STRIP_HEIGHT);
+                let viewport = s.flow_bounds().unwrap();
+                let bounds = s.canvas_controls.borrow()[&card].bounds.get();
+                let offset = s.scroll.offset();
+                s.scroll_to(
+                    point(
+                        offset.x + viewport.center().x - bounds.center().x,
+                        offset.y + viewport.bottom() - bounds.bottom() - px(gap),
+                    ),
+                    w,
+                );
+            });
+            draw(test);
+            let (before, viewport, bounds) = studio.read_with(test, |s, _| {
+                (
+                    s.camera_pose(),
+                    s.flow_bounds().unwrap(),
+                    s.canvas_controls.borrow()[&card].bounds.get(),
+                )
+            });
+            assert_eq!(viewport.contains(&bounds.center()), gap > 0.);
+            assert!((viewport.bottom() - bounds.bottom() - px(gap)).abs() <= px(0.5));
+            if covered {
+                assert!(bounds.top() > viewport.bottom() - px(BOTTOM_STRIP_HEIGHT));
+            }
+            if keyboard {
+                test.update(|w, c| {
+                    let toggle = studio
+                        .read(c)
+                        .navigation
+                        .overview
+                        .toggle
+                        .get()
+                        .unwrap()
+                        .clone();
+                    w.focus(&toggle, c);
+                });
+                draw(test);
+                test.simulate_keystrokes("enter");
+                test.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            } else {
+                open_overview(test);
+            }
+            for _ in 0..3 {
+                draw(test);
+            }
+            assert!(
+                test.debug_bounds("flowchart-overview-bottom-strip")
+                    .is_some()
+            );
+            let opened = studio.read_with(test, |s, _| {
+                let aperture = s.flow_bounds().unwrap();
+                let current = s.canvas_controls.borrow()[&card].bounds.get();
+                assert_eq!(aperture.size.height, viewport.size.height - px(BOTTOM_STRIP_HEIGHT));
+                if covered {
+                    assert!(
+                        current.bottom() <= aperture.bottom() + px(0.5)
+                            && current.top() >= aperture.top(),
+                        "opening Overview covered the selected step: {current:?} outside {aperture:?}"
+                    );
+                    let expected = before.offset.y + aperture.bottom() - bounds.bottom();
+                    assert!((s.scroll.offset().y - expected).abs() <= px(0.5));
+                } else {
+                    assert_eq!(s.scroll.offset().y, before.offset.y);
+                }
+                assert_eq!(s.scroll.offset().x, before.offset.x);
+                assert!(s.camera == camera);
+                assert_eq!(s.document.editable().unwrap().selected.as_ref(), Some(&selected));
+                s.camera_pose()
+            });
+            if keyboard {
+                test.simulate_keystrokes("escape");
+            } else {
+                let toggle = test.debug_bounds("flowchart-overview-toggle").unwrap();
+                test.simulate_click(toggle.center(), Default::default());
+            }
+            draw(test);
+            draw(test);
+            assert!(
+                test.debug_bounds("flowchart-overview-bottom-strip")
+                    .is_none()
+            );
+            assert!(studio.read_with(test, |s, _| s.camera_pose()) == opened);
+        }
+    }
+}
+
+#[gpui::test]
 fn overview_back_restores_exact_original_position_and_card_in_both_orientations(
     cx: &mut TestAppContext,
 ) {

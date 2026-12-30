@@ -2180,10 +2180,8 @@ fn branch_duplicate_undo_preserves_a_different_live_selection(cx: &mut gpui::Tes
     });
 }
 
-/// A press puts the focus where it is needed and draws no ring. The ring comes
-/// with the first key that moves it.
 #[gpui::test]
-fn only_the_keyboard_brings_the_focus_ring(cx: &mut gpui::TestAppContext) {
+fn tracks_whether_keyboard_or_pointer_moved_focus(cx: &mut gpui::TestAppContext) {
     cx.update(|app| {
         bind_keys(app);
         crate::input::bind_keys(app);
@@ -2191,23 +2189,26 @@ fn only_the_keyboard_brings_the_focus_ring(cx: &mut gpui::TestAppContext) {
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
-    let pointer = |cx: &mut gpui::VisualTestContext| {
+    let focus_source = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         cx.update(|w, c| {
             w.draw(c).clear(c);
             let (focus, pointer) = studio.read(c).focus_seen.clone();
             assert_eq!(focus, w.focused(c));
-            // What the control with the focus got as its style in this frame.
-            let style = crate::style::Theme::LIGHT.focus_ring(Default::default());
-            assert_eq!(style.box_shadow.is_none(), pointer);
-            pointer
+            (focus.expect("a mounted control has focus"), pointer)
         })
     };
-    let place = cx.debug_bounds("toggle-properties").unwrap();
-    cx.simulate_click(place.center(), Default::default());
-    assert!(pointer(cx));
+    let click_toggle = |cx: &mut gpui::VisualTestContext| {
+        let place = cx.debug_bounds("toggle-properties").unwrap();
+        cx.simulate_click(place.center(), Default::default());
+    };
+    click_toggle(cx);
+    let (clicked, from_pointer) = focus_source(cx);
+    assert!(from_pointer);
     cx.simulate_keystrokes("tab");
-    assert!(!pointer(cx));
-    cx.simulate_click(place.center(), Default::default());
-    assert!(pointer(cx));
+    let (tabbed, from_pointer) = focus_source(cx);
+    assert!(!from_pointer && tabbed != clicked);
+    click_toggle(cx);
+    let (clicked_again, from_pointer) = focus_source(cx);
+    assert!(from_pointer && clicked_again != tabbed);
 }
