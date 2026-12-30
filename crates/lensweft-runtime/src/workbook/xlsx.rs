@@ -397,7 +397,7 @@ fn column(letters: &str) -> Result<u32, ReadError> {
 #[derive(Clone, Copy, PartialEq)]
 enum Letters {
     All,
-    /// No CDATA, which calamine leaves out here.
+    /// Cell value text without CDATA.
     Value,
     /// A number: nothing but its own characters.
     Plain,
