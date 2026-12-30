@@ -17,6 +17,10 @@ Check `rustup show active-toolchain` in each directory. Invoking Cargo from the 
 
 ## Core workspace (root)
 
+On Windows, set `LENSWEFT_TEST_PYTHON` to the absolute path of `python.exe` from a trusted local x64 CPython 3.12+ base installation. If you use a virtual environment, choose the original interpreter used to create it. The executable must be at most 4 MiB and import `Py_Main` from an adjacent Python DLL.
+
+Selection and launch refuse `pyvenv.cfg` beside the executable or one directory above, Store aliases, redirecting launchers and `._pth` files that enable site startup. The synthetic process tests start the interpreter and its children under a Windows Job Object. They require no interactive desktop or Office.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings

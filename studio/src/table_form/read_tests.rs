@@ -926,6 +926,29 @@ fn form_switch_read_clean_flowchart_and_steps_keep_history(app: &mut TestAppCont
 }
 
 #[gpui::test]
+fn form_switch_read_protects_an_explicit_default_separator(app: &mut TestAppContext) {
+    let (studio, cx) = read_switch_fixture(app, Locale::En, View::Steps, (1440., 900.));
+    assert!(
+        chosen_wire(&studio, cx)["body"][0]["inputs"]
+            .get("delimiter")
+            .is_none()
+    );
+    choose(&studio, cx, Open::Option(0), 1);
+    choose(&studio, cx, Open::Option(0), 0);
+    press_step_for_switch(&studio, cx, "read-two");
+    assert!(
+        prompt_for_switch(cx),
+        "the explicitly chosen comma still changes the saved step"
+    );
+    click(cx, APPLY);
+    assert_read_switch_step(&studio, cx, "read-two");
+    assert_eq!(
+        chosen_wire(&studio, cx)["body"][0]["inputs"]["delimiter"]["value"]["value"],
+        ","
+    );
+}
+
+#[gpui::test]
 fn form_switch_read_keep_escape_then_discard(app: &mut TestAppContext) {
     let (studio, cx) = read_switch_fixture(app, Locale::Vi, View::Steps, (1280., 720.));
     let before = studio.read_with(cx, |s, _| snapshot(s));

@@ -87,7 +87,7 @@ use row_loop::Rows;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
 use script::Script;
-pub(super) use script::holds_script;
+pub(super) use script::{holds_script, kind_words as script_kind_words};
 use shape::Shape;
 use sort::Sort;
 use view::REMOVE;

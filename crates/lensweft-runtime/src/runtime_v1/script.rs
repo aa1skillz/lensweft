@@ -1,14 +1,14 @@
-//! `script.javascript` version 2: code that the person wrote into the step.
+//! `script.javascript` and Python version 2: code that the person wrote into the step.
 //!
-//! The runtime starts no process. The host gives a runner, and a script gets the
-//! values that its step names and nothing else. See `lensweft_script`.
+//! The host supplies the runner. Both languages receive only named workflow
+//! inputs. Python also has the user’s system permissions.
 use super::{
     table::{fits, held_bytes, list_bytes},
     Budget, Failure, StepNotes, Value,
 };
 use crate::csv::{DataTable, Row};
 use lensweft_editor::{
-    script::{script_step, Returned, ScriptSetting},
+    script::{script_step_for, Returned, ScriptSetting, PYTHON_STEP},
     workflow::{column_identity::MAX_SAVED_NAME_BYTES, JsonValue},
     CatalogAction, Date, Id, Scalar,
 };
@@ -24,22 +24,22 @@ impl StepNotes {
 
 pub(super) struct ScriptStep<'a> {
     setting: ScriptSetting,
+    python: bool,
     /// One for each result, in the same order.
     destinations: Vec<&'a Id>,
 }
 
 impl<'a> ScriptStep<'a> {
-    pub(super) fn admit(node: &'a CatalogAction, can_run: bool) -> Result<Self, Failure> {
+    pub(super) fn admit(node: &'a CatalogAction, profile: (&str, u32)) -> Result<Self, Failure> {
         let bindings = node.bindings();
-        let setting = script_step(bindings).ok_or(Failure::InvalidBinding)?;
-        if !can_run {
-            return Err(Failure::NoScripts);
-        }
+        let python = profile == PYTHON_STEP;
+        let setting = script_step_for(profile, bindings).ok_or(Failure::InvalidBinding)?;
         let results = setting.results.iter();
         let destinations = results.filter_map(|result| bindings.outputs.get(&result.name));
         Ok(Self {
             destinations: destinations.collect(),
             setting,
+            python,
         })
     }
 
@@ -57,12 +57,12 @@ impl<'a> ScriptStep<'a> {
     /// for the longest time that a run may take.
     pub(super) fn evaluate(
         &self,
+        node: &Id,
         host: &HashMap<Id, Value>,
         values: &HashMap<Id, Value>,
         budget: &mut Budget<'_>,
         notes: &mut StepNotes,
     ) -> Result<(Vec<Value>, usize), Failure> {
-        let runner = budget.script.ok_or(Failure::NoScripts)?;
         let time = Duration::from_secs(self.setting.seconds.into());
         let inputs = self.inputs(host, values)?;
         let inputs = inputs.map_err(|problem| notes.refuse(problem))?;
@@ -79,13 +79,35 @@ impl<'a> ScriptStep<'a> {
         budget.check()?;
         let mut report = None;
         let waited = budget.waiting(time, |budget| {
-            report = Some(runner.run(&script, || budget.poll().is_err()));
+            let stopped = || budget.poll().is_err();
+            report = Some(if self.python {
+                budget.python.ok_or(Failure::NoScripts)?.execute(
+                    &budget.calls,
+                    node,
+                    &self.setting,
+                    &script,
+                    budget,
+                )?
+            } else {
+                budget
+                    .script
+                    .ok_or(Failure::NoScripts)?
+                    .run(&script, stopped)
+            });
             Ok(())
         });
         // What it wrote is kept when the run was stopped, too.
-        let report = report.ok_or(Failure::Script)?;
+        let Some(report) = report else {
+            // Preserve an uncertain end even when Stop arrived during cleanup.
+            budget.last = true;
+            return Err(waited.err().unwrap_or(Failure::Script));
+        };
         notes.logs = report.logs;
         notes.logs_cut = report.logs_cut;
+        if self.python && report.outcome == Err(Problem::CannotStart) {
+            budget.last = true;
+            return Err(Failure::NoScripts);
+        }
         waited?;
         let given = report.outcome;
         let given = given.map_err(|problem| notes.refuse(problem))?;
@@ -124,6 +146,9 @@ impl<'a> ScriptStep<'a> {
             match data(name, value) {
                 Ok(Some(data)) => inputs.push((name.clone(), data)),
                 Ok(None) => return Err(Failure::InvalidBinding),
+                Err(Problem::InexactNumber(name)) if self.python => {
+                    return Ok(Err(Problem::PythonInexactNumber(name)));
+                }
                 Err(problem) => return Ok(Err(problem)),
             }
         }
@@ -250,10 +275,11 @@ fn arranged(result: &Returned, table: Table) -> Result<DataTable, Problem> {
         (result.columns.clone(), Vec::new())
     } else {
         let wanted = &result.columns;
-        if let Some(column) = columns.iter().find(|name| !wanted.contains(name)) {
+        // Both languages can derive a column name from private input.
+        if columns.iter().any(|name| !wanted.contains(name)) {
             return Err(Problem::UnknownColumn {
                 result: result.name.clone(),
-                column: column.clone(),
+                column: "<undeclared>".into(),
             });
         }
         let place = |name: &String| {

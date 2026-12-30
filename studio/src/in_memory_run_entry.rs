@@ -2,7 +2,7 @@
 //! names, times and counts only: no value, no path and no text of an error.
 use super::{Draft, Locale, files::Files};
 use crate::{
-    run_log::{End, Error, Files as FileNames, Keeper, Run, Step},
+    run_log::{End, Error, Files as FileNames, Keeper, Receipt, Run, Step},
     studio::Document,
 };
 use lensweft_editor::{Action, Id, Input, Node, Scalar};
@@ -17,10 +17,57 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-/// A run that is replaced or closed before its report came was stopped by that.
+/// The provisional row survives both a lost worker and a lost
+/// window. A report dropped on its way to the UI still settles that same row.
+pub(super) struct ProvisionalRecord {
+    receipt: Receipt,
+    saved: std::sync::mpsc::Receiver<bool>,
+    pub(super) unsaved: bool,
+    run: Option<Run>,
+    clock: Instant,
+}
+
+impl ProvisionalRecord {
+    pub(super) fn before_dispatch(&mut self) {
+        self.unsaved = !self
+            .saved
+            .recv_timeout(crate::run_log::LAST_WAIT)
+            .unwrap_or(false);
+    }
+
+    pub(super) fn reported(&mut self, report: &RunReport, uncertain: bool) {
+        let run = self.run.as_mut().expect("one worker report");
+        (run.end, run.error) = outcome(report, false, uncertain);
+        run.duration = self.clock.elapsed();
+        if run.end == End::WorkflowStopped {
+            run.stop_id = report.events.last().map(|event| event.node.clone());
+        }
+    }
+}
+
+impl Drop for ProvisionalRecord {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            self.receipt.settle(run);
+        }
+    }
+}
+
+fn outcome(report: &RunReport, stopped: bool, uncertain: bool) -> (End, Option<Error>) {
+    match end(report.terminal) {
+        _ if uncertain => (End::Failed, Some(Error::PythonUncertain)),
+        (End::Finished, _) if stopped => (End::Stopped, None),
+        (End::Finished, _) if report.caught.iter().any(|caught| caught.gave_up > 0) => {
+            (End::FinishedAfterErrors, None)
+        }
+        ended => ended,
+    }
+}
+
 pub(super) struct Entry {
     /// None before the run begins and as soon as it is in the list.
     log: Option<Rc<Keeper>>,
+    receipt: Option<Receipt>,
     workflow: String,
     files: FileNames,
     started: SystemTime,
@@ -173,6 +220,7 @@ impl Entry {
         let title = document.title();
         Self {
             log: None,
+            receipt: None,
             workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
             files: FileNames::of(files.names(), files.any_folder()),
             started: SystemTime::now(),
@@ -194,6 +242,36 @@ impl Entry {
         self
     }
 
+    pub(super) fn begin_uncertain(&mut self, error: Error) -> Option<ProvisionalRecord> {
+        let log = self.log.take()?;
+        let run = Run {
+            pending: None,
+            workflow: self.workflow.clone(),
+            started: self.started,
+            duration: Default::default(),
+            end: End::Failed,
+            error: Some(error),
+            files: self.files.clone(),
+            step: None,
+            stop_id: None,
+            rows_read: None,
+            rows_made: None,
+        };
+        let (receipt, saved) = log.begin_provisional(run.clone());
+        Some(ProvisionalRecord {
+            receipt,
+            saved,
+            unsaved: false,
+            run: Some(run),
+            clock: self.clock,
+        })
+    }
+
+    pub(super) fn accept(&mut self, mut record: ProvisionalRecord) {
+        record.run = None;
+        self.receipt = Some(record.receipt.clone());
+    }
+
     /// `stopped`: the user asked to stop. A run that came to its end all the
     /// same is a stopped one, as in Results.
     pub(super) fn finish(
@@ -202,15 +280,10 @@ impl Entry {
         report: &RunReport,
         stop_id: Option<Id>,
         stopped: bool,
+        uncertain: bool,
         locale: Locale,
     ) {
-        let (end, error) = match end(report.terminal) {
-            (End::Finished, _) if stopped => (End::Stopped, None),
-            (End::Finished, _) if report.caught.iter().any(|caught| caught.gave_up > 0) => {
-                (End::FinishedAfterErrors, None)
-            }
-            ended => ended,
-        };
+        let (end, error) = outcome(report, stopped, uncertain);
         // Where the run was, when it did not come to its end.
         let running = || {
             let last = report.events.last();
@@ -244,8 +317,8 @@ impl Entry {
         stop_id: Option<Id>,
         (rows_read, rows_made): (Option<u64>, Option<u64>),
     ) {
-        let Some(log) = self.log.take() else { return };
-        log.record(Run {
+        let run = Run {
+            pending: None,
             workflow: std::mem::take(&mut self.workflow),
             started: self.started,
             duration: self.clock.elapsed(),
@@ -256,12 +329,19 @@ impl Entry {
             files: std::mem::take(&mut self.files),
             rows_read,
             rows_made,
-        });
+        };
+        if let Some(receipt) = self.receipt.take() {
+            receipt.settle(run);
+        } else if let Some(log) = self.log.take() {
+            log.record(run);
+        }
     }
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        self.record(End::Stopped, None, None, None, (None, None));
+        if self.log.is_some() {
+            self.record(End::Stopped, None, None, None, (None, None));
+        }
     }
 }

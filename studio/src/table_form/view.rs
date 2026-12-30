@@ -1000,11 +1000,6 @@ impl Studio {
     ) -> Dropdown {
         let theme = self.theme();
         let place = choices.place;
-        let read_option = match (&form.kind, place) {
-            (Kind::Read(_), Open::Option(at)) => Some(at),
-            _ => None,
-        };
-        let chosen = choices.chosen;
         let items = choices
             .items
             .iter()
@@ -1046,9 +1041,6 @@ impl Studio {
                             window.focus(&field, cx);
                         }
                         pick(form, at, window, cx);
-                        if let (Some(option), Some(before)) = (read_option, chosen) {
-                            form.leaving.choose_read_option(option, before, at);
-                        }
                     });
                 });
             });

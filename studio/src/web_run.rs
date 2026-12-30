@@ -9,6 +9,21 @@ pub(super) const WINDOWS_ONLY: Msg = Msg::Source(
     "Yêu cầu HTTP chỉ chạy trong Studio trên Windows.",
 );
 
+pub(super) const CHANGED: Msg = Msg::Source(
+    "The workflow changed. Start again to review a new run.",
+    "Quy trình đã thay đổi. Hãy chạy lại để xem lượt chạy mới.",
+);
+
+pub(super) const STOP_NOTICE: Msg = Msg::Source(
+    "Stop ends the wait. A request that has begun may still reach the server.",
+    "Dừng sẽ kết thúc chờ. Yêu cầu đã bắt đầu vẫn có thể đến máy chủ.",
+);
+
+pub(super) const UNCERTAIN: Msg = Msg::Source(
+    "The run ended without a report. A request that began may still have reached its server.",
+    "Lượt chạy kết thúc mà không có báo cáo. Yêu cầu đã bắt đầu có thể đã đến máy chủ.",
+);
+
 pub(super) const REQUEST: Msg = Msg::Source("Send HTTP request", "Gửi yêu cầu HTTP");
 
 pub(super) struct WebRun {
@@ -203,6 +218,11 @@ pub(super) fn problem(problem: WebProblem, locale: Locale) -> String {
         WebProblem::Refused(WebRefusal::NoConnection) => (
             "Choose a saved connection for this server or replace its sign-in value.",
             "Hãy chọn kết nối đã lưu cho máy chủ này hoặc thay thông tin đăng nhập.",
+        ),
+        WebProblem::Refused(WebRefusal::TooManyRequestsEnding)
+        | WebProblem::Failed(WebError::TooManyRequestsEnding) => (
+            "Too many requests are still ending. Wait a moment, then start a new run.",
+            "Quá nhiều yêu cầu vẫn đang kết thúc. Hãy chờ một lát rồi chạy lại.",
         ),
         WebProblem::Address | WebProblem::Failed(WebError::Refused(Refused::Address)) => (
             "Use an HTTPS server and a path that starts with /.",

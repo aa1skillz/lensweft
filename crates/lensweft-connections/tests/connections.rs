@@ -310,3 +310,31 @@ fn a_long_echo_scan_can_be_stopped_without_returning_partial_text() {
     });
     assert_eq!(result, Err("stop"));
 }
+
+#[test]
+fn credential_echoes_can_mix_json_and_url_escapes() {
+    let api = connection("api.example.com", Method::Bearer);
+    for (key, echo) in [
+        (
+            "ab/cd+ef==",
+            r#"{"url":"https:\/\/api.example.com\/?key=ab\/cd%2Bef%3D%3D"}"#,
+        ),
+        (
+            "p&q r",
+            r#"{"url":"https:\/\/api.example.com\/?key=p\u0026q%20r"}"#,
+        ),
+    ] {
+        assert_eq!(
+            api.hide(&secret(key), echo.as_bytes().to_vec()),
+            br#"{"url":"https:\/\/api.example.com\/?key=***"}"#,
+        );
+    }
+}
+
+#[test]
+fn basic_echoes_include_unpadded_and_url_safe_payloads() {
+    let api = connection("api.example.com", Method::Basic { user: "a".into() });
+    let key = secret("🿿a");
+    let echoes = b"YTrwn7+/YQ YTrwn7-_YQ== YTrwn7-_YQ";
+    assert_eq!(api.hide(&key, echoes.to_vec()), b"*** *** ***");
+}

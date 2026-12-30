@@ -29,9 +29,9 @@ use lensweft_script::{Kind as Made, Problem as Fault};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use view::{Choices, Named, Pick, item_card, problem_line};
 
-const PYTHON_STATUS: Msg = Msg::Source(
-    "You can save Python code here, but Studio cannot run it. External Python is not sandboxed and can access files and the network with your permissions.",
-    "Bạn có thể lưu mã Python ở đây. Studio chưa chạy được Python. Python bên ngoài không có sandbox và có thể truy cập tệp và mạng với quyền của bạn.",
+pub(super) const PYTHON_STATUS: Msg = Msg::Source(
+    "Python runs from the workflow’s Run command.",
+    "Để chạy Python, hãy dùng lệnh Chạy của quy trình.",
 );
 /// The name in the code of the first result of a new step.
 const FIRST_RESULT: &str = "result";
@@ -150,6 +150,7 @@ pub(super) struct Script {
     next: usize,
     /// One more input, one more result, the time, Try, the fix.
     focus: [FocusHandle; 5],
+    interpreter_focus: Option<FocusHandle>,
     /// The user pressed Try, and there is no answer yet.
     pub(super) asked: bool,
     /// The settings that the columns of the results belong to.
@@ -176,7 +177,7 @@ pub(in crate::studio) fn holds_script(action: &Action) -> bool {
         if script_step_for((action.id(), action.version()), node.bindings()).is_some())
 }
 
-fn kind_words(ty: Scalar, locale: Locale) -> &'static str {
+pub(in crate::studio) fn kind_words(ty: Scalar, locale: Locale) -> &'static str {
     let kind = TYPES.iter().find(|(known, _)| *known == ty);
     kind.map_or("", |(_, kind)| crate::script::kind(*kind, locale))
 }
@@ -309,6 +310,8 @@ impl Script {
             seconds: saved.map_or(DEFAULT_SECONDS, |saved| saved.seconds),
             next: 0,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            interpreter_focus: (language == Language::Python)
+                .then(|| cx.focus_handle().tab_stop(true)),
             asked: false,
             known: None,
             running: None,
@@ -397,6 +400,11 @@ impl Script {
         }
         blocks.push(vec![more_out.clone()]);
         blocks.push(vec![time.clone()]);
+        blocks.extend(
+            self.interpreter_focus
+                .iter()
+                .map(|focus| vec![focus.clone()]),
+        );
         blocks
     }
 
@@ -1209,6 +1217,12 @@ impl Studio {
                 .child(div().w(px(148.)).child(time))
                 .into_any_element(),
         );
+        if let Some(focus) = &script.interpreter_focus {
+            blocks.push(
+                self.python_interpreter_field(Some(focus), parts.theme, cx)
+                    .into_any_element(),
+            );
+        }
         blocks
     }
 
@@ -1500,7 +1514,13 @@ impl Studio {
                 ),
             )
         } else {
-            ("Python", locale.label(PYTHON_STATUS))
+            (
+                "Python",
+                say(
+                    "Python runs with your permissions.",
+                    "Python chạy với quyền của bạn.",
+                ),
+            )
         };
         let edge = match wrong {
             Some(_) => theme.danger,
@@ -1881,7 +1901,7 @@ impl Studio {
                 )
             })
             .when(step_kind == PYTHON_STEP, |panel| {
-                panel.child(parts.note(locale.label(PYTHON_STATUS)))
+                panel.child(self.python_interpreter_field(None, theme, cx))
             })
             .child(self.edit_step_button("saved-script-edit", open, theme, cx));
         Some(panel.into_any_element())

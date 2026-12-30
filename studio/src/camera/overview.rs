@@ -7,6 +7,10 @@ use gpui::{
 
 const MIN_WIDTH: f32 = 224.;
 const BOTTOM_MAX_CANVAS: f32 = 460.;
+/// Beside a column the map stands further in, and up to this width it would
+/// lie over "Add a step" in the middle: 58 of the button and a gap of 8 on one
+/// side, 200 of the map on the other.
+const BESIDE_COLUMN_MAX: f32 = 532.;
 const BOTTOM_STRIP_HEIGHT: f32 = 128.;
 const BOTTOM_MAP_WIDTH: f32 = 155.;
 const BOTTOM_MAP_HEIGHT: f32 = 116.;
@@ -29,8 +33,14 @@ enum OverviewPlacement {
     Floating,
 }
 impl OverviewPlacement {
-    fn for_width(width: f32) -> Self {
-        if width <= BOTTOM_MAX_CANVAS {
+    /// `width` is what the workflow has, beside a column of controls or not.
+    fn for_width(width: f32, stands: bool) -> Self {
+        let narrow = if stands {
+            BESIDE_COLUMN_MAX
+        } else {
+            BOTTOM_MAX_CANVAS
+        };
+        if width <= narrow {
             Self::Bottom
         } else {
             Self::Floating
@@ -281,7 +291,8 @@ fn overview_element(
 
 #[derive(Clone, Copy)]
 struct OverviewGeometry {
-    /// The width of the column of controls that the map stands beside.
+    /// The width of the column of controls that the map stands beside, for the
+    /// strip with the room around it.
     beside: Option<f32>,
     bar_height: Pixels,
     map_width: f32,
@@ -352,7 +363,10 @@ fn inset_with_selection(
                 .px_2()
                 // The buttons keep their place under the map.
                 .pb(bar_height)
-                .w_full()
+                .map(|strip| match beside {
+                    Some(column) => strip.mr(px(column)).border_r_1(),
+                    None => strip.w_full(),
+                })
                 .h(px(BOTTOM_STRIP_HEIGHT) + bar_height)
                 .border_t_1()
                 .border_color(rgb(theme.border))
@@ -469,9 +483,9 @@ impl Studio {
 
     pub(in crate::studio) fn overview_bottom_height(&self, shell: &Shell) -> f32 {
         let (width, height) = shell.graph_viewport();
-        if shell.controls_stand()
-            || width < MIN_WIDTH
-            || width > BOTTOM_MAX_CANVAS
+        if width < MIN_WIDTH
+            || OverviewPlacement::for_width(width, shell.controls_stand())
+                != OverviewPlacement::Bottom
             || height < BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
             || self
                 .document
@@ -509,10 +523,12 @@ impl Studio {
 
     pub(in crate::studio) fn overview_bottom_strip(
         &self,
-        buttons: f32,
+        shell: &Shell,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
+        // A row of buttons lies in the strip, a column stands beside it.
+        let (beside, buttons) = shell.control_edges();
         let visit = self.navigation.overview.current.borrow().clone()?;
         let label = self
             .locale
@@ -521,7 +537,7 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
-                beside: None,
+                beside: (beside > 0.).then_some(beside),
                 bar_height: px(buttons),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
@@ -1133,6 +1149,38 @@ impl Studio {
         cx.notify();
     }
 
+    fn reveal_step_after_docking_overview(&self, visit: &Rc<Visit>, window: &mut Window, cx: &App) {
+        let Some(caller) = visit.caller.as_ref() else {
+            return;
+        };
+        let mut aperture = caller.viewport;
+        aperture.size.height -= px(BOTTOM_STRIP_HEIGHT);
+        if self.flow_bounds() != Some(aperture)
+            || self.camera_pose() != caller.pose
+            || self.navigation.extent.get() != caller.extent
+            || !visit.focus.is_focused(window)
+            || !self
+                .navigation
+                .overview
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, visit))
+        {
+            return;
+        }
+        // The caller was visible before the strip was mounted. Only move
+        // up by the newly covered portion, using the measured scroll limit.
+        if let Some(bounds) = self.current_fit_selection_bounds(&caller.source, window, cx)
+            && !bounds.is_empty()
+        {
+            let dy = (bounds.bottom() - aperture.bottom()).min(bounds.top() - aperture.top());
+            if dy > px(0.) {
+                self.scroll_to(self.scroll.offset() - point(px(0.), dy), window);
+            }
+        }
+    }
+
     pub(super) fn overview_hud(
         &self,
         flow: bool,
@@ -1142,12 +1190,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
         let slot = &self.navigation.overview;
-        // Beside a column of controls the map always has its corner.
-        let placement = if stands {
-            OverviewPlacement::Floating
-        } else {
-            OverviewPlacement::for_width(width)
-        };
+        let placement = OverviewPlacement::for_width(width, stands);
         slot.room.set(
             width >= MIN_WIDTH
                 && height
@@ -1231,7 +1274,7 @@ impl Studio {
                     let focus = cx.focus_handle().tab_stop(true);
                     let caller = this.capture_overview_caller(window, cx);
                     let selection = caller.as_ref().map(|caller| caller.selection.clone());
-                    slot.current.replace(Some(Rc::new(Visit {
+                    let visit = Rc::new(Visit {
                         placement,
                         draft,
                         camera_visit: RefCell::new(camera_visit.clone()),
@@ -1244,8 +1287,17 @@ impl Studio {
                         selection: RefCell::new(selection),
                         caller,
                         revealed_focus: RefCell::new(None),
-                    })));
+                    });
+                    slot.current.replace(Some(visit.clone()));
                     window.focus(&focus, cx);
+                    if placement == OverviewPlacement::Bottom
+                        && !matches!(this.camera, Camera::Fit)
+                        && visit.caller.is_some()
+                    {
+                        after_designer_layout(window, cx, move |s, w, c| {
+                            s.reveal_step_after_docking_overview(&visit, w, c);
+                        });
+                    }
                 }
                 if placement == OverviewPlacement::Bottom {
                     cx.on_next_frame(window, |_, _, c| c.notify());

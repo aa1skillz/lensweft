@@ -37,7 +37,7 @@ const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const CLOSE_RETRY: Duration = Duration::from_millis(25);
 /// How long a closing window waits for its last runs.
-const LAST_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const LAST_WAIT: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 30_000 });
 
 /// How a run ended. The caller maps the exact runtime outcome to one of these.
@@ -96,10 +96,12 @@ pub(crate) enum Error {
     Time,
     /// The run ended without saying how.
     Lost,
+    PythonUncertain,
+    WebUncertain,
 }
 
 impl Error {
-    const ALL: [(Self, &str); 9] = [
+    const ALL: [(Self, &str); 11] = [
         (Self::Step, "step"),
         (Self::File, "file"),
         (Self::FileTooLarge, "file_too_large"),
@@ -109,6 +111,8 @@ impl Error {
         (Self::Limit, "limit"),
         (Self::Time, "time"),
         (Self::Lost, "lost"),
+        (Self::PythonUncertain, "python_uncertain"),
+        (Self::WebUncertain, "web_uncertain"),
     ];
 
     fn key(self) -> &'static str {
@@ -151,6 +155,8 @@ pub(crate) struct Step {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
+    /// Random correlation ID only while a Python report is outstanding.
+    pub(crate) pending: Option<u64>,
     pub(crate) workflow: String,
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
@@ -205,7 +211,8 @@ pub(crate) struct Unsaved {
 
 /// Requests of the user carry the time at which they were made.
 enum Command {
-    Record(Run),
+    Record(Run, u64, Option<mpsc::Sender<bool>>),
+    Settle(u64, Run),
     Recording(bool, u64),
     Clear(u64),
     Refresh,
@@ -221,7 +228,35 @@ pub(crate) struct RunLog {
     shared: Arc<Mutex<Snapshot>>,
 }
 
+/// A worker may outlive its window. It can only replace its own provisional row.
+#[derive(Clone)]
+pub(crate) struct Receipt {
+    id: u64,
+    commands: mpsc::Sender<Command>,
+}
+
+impl Receipt {
+    pub(crate) fn settle(&self, run: Run) {
+        let _ = self.commands.send(Command::Settle(self.id, run));
+    }
+}
+
 impl RunLog {
+    pub(crate) fn begin_provisional(&self, mut run: Run) -> (Receipt, mpsc::Receiver<bool>) {
+        use std::hash::{BuildHasher, RandomState};
+        let id = RandomState::new().hash_one(run.started);
+        run.pending = Some(id);
+        let (done, saved) = mpsc::channel();
+        self.send(Command::Record(run, millis(SystemTime::now()), Some(done)));
+        (
+            Receipt {
+                id,
+                commands: self.commands.clone(),
+            },
+            saved,
+        )
+    }
+
     /// `dir` is the folder that already holds the preferences of this user.
     /// Returns at once: the file is read on the list's own thread.
     pub(crate) fn open(dir: PathBuf) -> Self {
@@ -253,7 +288,7 @@ impl RunLog {
 
     /// Hands one ended run over. Never waits, never fails.
     pub(crate) fn record(&self, run: Run) {
-        self.send(Command::Record(run));
+        self.send(Command::Record(run, millis(SystemTime::now()), None));
     }
 
     /// Off keeps the entries there are. They still go after 90 days.
@@ -417,6 +452,7 @@ impl Run {
     /// The form in which the file gives it back: tidy names, whole milliseconds.
     fn stored(self) -> Self {
         Self {
+            pending: self.pending,
             workflow: tidy(&self.workflow),
             started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
@@ -456,7 +492,10 @@ impl Run {
             "rows_read": self.rows_read,
             "rows_made": self.rows_made,
         });
-        // Older readers recognize an extra field as a newer file.
+        // Keep the original provisional field name so earlier rows still load.
+        if let Some(id) = self.pending {
+            value["pending_python"] = json!(id);
+        }
         if self.end == End::WorkflowStopped {
             value["stop_id"] = json!(self.stop_id.as_ref().map(Id::as_str));
         }
@@ -465,7 +504,18 @@ impl Run {
 
     fn decode(value: &Value) -> Result<Self, Problem> {
         let authored = value["end"] == End::WorkflowStopped.key();
-        fields(value, if authored { 12 } else { 11 })?;
+        let pending = value.get("pending_python").map(number).transpose()?;
+        if pending.is_some()
+            && (value["end"] != End::Failed.key()
+                || (value["error"] != Error::PythonUncertain.key()
+                    && value["error"] != Error::WebUncertain.key()))
+        {
+            return Err(Problem::Damaged);
+        }
+        fields(
+            value,
+            11 + usize::from(authored) + usize::from(pending.is_some()),
+        )?;
         // Every field is there, also one without a value.
         let given = |key: &str| match value.get(key) {
             None => Err(Problem::Damaged),
@@ -486,6 +536,7 @@ impl Run {
             _ => return Err(Problem::Damaged),
         };
         Ok(Self {
+            pending,
             workflow: text(&value["workflow"])?.into(),
             started: UNIX_EPOCH
                 .checked_add(Duration::from_millis(number(&value["started"])?))
@@ -615,12 +666,17 @@ impl Log {
 struct Pending {
     clear: Option<u64>,
     recording: Option<(bool, u64)>,
-    runs: Vec<Run>,
+    // The queue time decides which side of a recording switch the run belongs to.
+    runs: Vec<(u64, Run)>,
+    settlements: Vec<(u64, Run)>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.clear.is_none() && self.recording.is_none() && self.runs.is_empty()
+        self.clear.is_none()
+            && self.recording.is_none()
+            && self.runs.is_empty()
+            && self.settlements.is_empty()
     }
 
     fn is_off(&self) -> bool {
@@ -643,8 +699,23 @@ impl Pending {
         }
         if log.recording {
             let cleared = past(log.cleared);
-            let runs = self.runs.iter().filter(|run| run.ended() >= cleared);
-            log.runs.extend(runs.cloned());
+            let switched = past(log.switched);
+            log.runs.extend(
+                self.runs
+                    .iter()
+                    .filter(|(queued, run)| *queued >= switched && run.ended() >= cleared)
+                    .map(|(_, run)| run.clone()),
+            );
+        }
+        // Never recreate a row removed by Clear, retention, or recording being off.
+        for (id, run) in &self.settlements {
+            if let Some(old) = log.runs.iter_mut().find(|old| {
+                old.pending == Some(*id)
+                    && old.started == run.started
+                    && old.workflow == run.workflow
+            }) {
+                *old = run.clone();
+            }
         }
         log.bound(now);
     }
@@ -672,13 +743,29 @@ impl Writer {
             } else {
                 inbox.recv().map_err(|_| Disconnected)
             };
+            let mut acknowledge = None;
             match next {
-                Ok(Command::Record(run)) => {
-                    if !self.pending.is_off() {
-                        self.pending.runs.push(run.stored());
+                Ok(Command::Record(run, queued, done)) => {
+                    let on = self
+                        .pending
+                        .recording
+                        .map(|(on, _)| on)
+                        .or_else(|| self.saved.as_ref().map(|log| log.recording));
+                    if on == Some(false) {
+                        if let Some(done) = done {
+                            let _ = done.send(true); // No write requested.
+                        }
+                    } else {
+                        acknowledge = done;
+                        self.pending.runs.push((queued, run.stored()));
                         let extra = self.pending.runs.len().saturating_sub(MAX_RUNS);
                         self.pending.runs.drain(..extra);
                     }
+                }
+                Ok(Command::Settle(id, run)) => {
+                    self.pending.settlements.push((id, run.stored()));
+                    let extra = self.pending.settlements.len().saturating_sub(MAX_RUNS);
+                    self.pending.settlements.drain(..extra);
                 }
                 Ok(Command::Recording(on, at)) => {
                     self.handled += 1;
@@ -707,6 +794,9 @@ impl Writer {
                 }
             }
             problem = self.sync();
+            if let Some(done) = acknowledge {
+                let _ = done.send(problem.is_none());
+            }
         }
     }
 
@@ -889,6 +979,7 @@ mod tests {
 
     fn at(started: u64, workflow: &str) -> Run {
         Run {
+            pending: None,
             workflow: workflow.into(),
             started: UNIX_EPOCH + Duration::from_millis(started),
             // Real entries arrive after their end, never before it.
@@ -904,6 +995,41 @@ mod tests {
             rows_read: None,
             rows_made: None,
         }
+    }
+
+    #[test]
+    fn python_settlement_is_specific_to_one_record_and_cannot_undo_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        let mut initial = at(now(), "same");
+        initial.end = End::Failed;
+        initial.error = Some(Error::PythonUncertain);
+        let (first, _) = log.begin_provisional(initial.clone());
+        let (second, _) = log.begin_provisional(initial.clone());
+        settle(&log);
+        let mut done = initial.clone();
+        done.end = End::Finished;
+        done.error = None;
+        second.settle(done.clone());
+        settle(&log);
+        let runs = open(dir.path()).snapshot().runs;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].pending, Some(first.id));
+        assert_eq!(runs[1], done);
+        log.clear();
+        settle(&log);
+        first.settle(done);
+        settle(&log);
+        assert!(log.snapshot().runs.is_empty());
+        log.set_recording(false);
+        settle(&log);
+        let (off, _) = log.begin_provisional(initial.clone());
+        settle(&log);
+        log.set_recording(true);
+        settle(&log);
+        off.settle(initial);
+        settle(&log);
+        assert!(log.snapshot().runs.is_empty());
     }
 
     fn settle(log: &RunLog) {
@@ -1158,6 +1284,33 @@ mod tests {
     }
 
     #[test]
+    fn turning_recording_back_on_never_recovers_runs_queued_while_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        log.set_recording(false);
+        settle(&log);
+        let held = lock(dir.path()).unwrap();
+        let (receipt, saved) = log.begin_provisional(at(now(), "off"));
+        log.record(at(now(), "also off"));
+        log.set_recording(true);
+        assert!(saved.recv_timeout(LAST_WAIT).unwrap());
+        assert!(!log.flush(Duration::from_secs(5)));
+        drop(held);
+        receipt.settle(at(now(), "off"));
+        settle(&log);
+        assert!(names(&open(dir.path())).is_empty());
+
+        let held = lock(dir.path()).unwrap();
+        log.record(at(now(), "queued"));
+        log.set_recording(false);
+        log.set_recording(true);
+        assert!(!log.flush(Duration::from_secs(5)));
+        drop(held);
+        settle(&log);
+        assert!(names(&open(dir.path())).is_empty());
+    }
+
+    #[test]
     fn a_busy_file_keeps_the_entry_here_and_saves_it_later() {
         let dir = tempfile::tempdir().unwrap();
         let log = open(dir.path());
@@ -1273,7 +1426,10 @@ mod tests {
     fn clear_reaches_entries_another_window_could_not_save_yet() {
         let cleared = now() - 1000;
         let waiting = Pending {
-            runs: vec![at(cleared - 500, "older"), at(cleared + 500, "newer")],
+            runs: vec![
+                (now(), at(cleared - 500, "older")),
+                (now(), at(cleared + 500, "newer")),
+            ],
             ..Pending::default()
         };
         let mut log = Log {

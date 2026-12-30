@@ -16,6 +16,9 @@ pub(in crate::studio) enum RunSupport {
 
 /// Studio offers confirmed HTTP GET only with the Windows transport.
 pub(in crate::studio) fn runs_action(id: &str, version: u32) -> bool {
+    if runtime_v1::needs_python(id, version) {
+        return cfg!(windows);
+    }
     runtime_v1::is_supported(id, version)
         && !runtime_v1::needs_person(id, version)
         && (!runtime_v1::needs_web(id, version) || cfg!(windows))
@@ -26,12 +29,13 @@ impl RunSupport {
         if runs { Self::Runs } else { Self::EditOnly }
     }
 
-    fn for_action(id: &str, version: u32) -> Self {
-        if runtime_v1::needs_web(id, version) && !cfg!(windows) {
-            Self::WindowsOnly
-        } else {
-            Self::when(runs_action(id, version))
+    fn action(id: &str, version: u32) -> Self {
+        if !cfg!(windows)
+            && (runtime_v1::needs_python(id, version) || runtime_v1::needs_web(id, version))
+        {
+            return Self::WindowsOnly;
         }
+        Self::when(runs_action(id, version))
     }
 
     pub(in crate::studio) fn of(entry: &Entry) -> Self {
@@ -40,7 +44,7 @@ impl RunSupport {
             let is_try = entry.id == crate::catalog::TRY_ID;
             return Self::when(is_try || runtime_v1::is_supported_control(entry.id));
         }
-        Self::for_action(entry.id, entry.version)
+        Self::action(entry.id, entry.version)
     }
 
     pub(in crate::studio) fn of_node(document: &WorkflowDocument, node: &Node) -> Self {
@@ -50,7 +54,7 @@ impl RunSupport {
             return Self::ValueRefused;
         }
         Self::when(match node {
-            Node::Action { action, .. } => return Self::for_action(action.id(), action.version()),
+            Node::Action { action, .. } => return Self::action(action.id(), action.version()),
             Node::Control { kind, .. } => runtime_v1::is_supported_control(kind.catalog_id()),
             Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
             Node::ForEach { .. } => runtime_v1::is_supported_control(crate::catalog::LOOP_ID),
@@ -66,11 +70,15 @@ impl RunSupport {
     pub(in crate::studio) const fn sentence(self) -> Msg {
         match self {
             Self::Runs => Msg::Source("Runs in this version", "Chạy được ở phiên bản này"),
-            Self::WindowsOnly => super::super::web_run::WINDOWS_ONLY,
+            Self::WindowsOnly => Msg::Source(
+                "This step runs only in Windows Studio.",
+                "Bước này chỉ chạy trong Studio trên Windows.",
+            ),
             Self::EditOnly => Msg::Source(
                 "This version can edit this step but not run it yet",
                 "Phiên bản này sửa được bước này nhưng chưa chạy được",
             ),
+            Self::WindowsOnly => super::super::python_choice::WINDOWS_ONLY,
             Self::ValueRefused => Msg::Source(
                 "This version cannot run this step with the values it has now",
                 "Phiên bản này không chạy được bước này với các giá trị hiện tại",

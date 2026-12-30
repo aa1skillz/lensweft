@@ -354,6 +354,20 @@ fn a_failure_has_a_name_and_a_try_can_go_on_after_it() {
 }
 
 #[test]
+fn too_many_requests_still_ending_stops_try() {
+    let wire = wire(
+        &VARIABLES,
+        vec![tried(get("get", text("/a"), json!({}), "got"), 2)],
+    );
+    let problem = WebError::TooManyRequestsEnding.into();
+    let web = Web::new(&[Err(problem), Ok((200, "unexpected retry"))]);
+    let report = web.run(&wire, None, 20_000);
+    assert_eq!(report.terminal, Terminal::Failed(Failure::Web(problem)));
+    assert!(report.caught.is_empty());
+    assert_eq!(web.sent().len(), 1);
+}
+
+#[test]
 fn the_wait_for_an_answer_is_no_working_time_and_stop_ends_it() {
     let slow = Web {
         takes: Duration::from_millis(400),
@@ -802,6 +816,58 @@ mod invoices {
         check(&key, &needs, WebRefusal::NotConfirmed);
         needs[0].path = Some("/api/index.php/invoices".into());
         check(&run_key(&wire), &needs, WebRefusal::NotConfirmed);
+    }
+
+    #[test]
+    fn mixed_credential_echoes_are_hidden_through_the_runtime() {
+        for (path, key) in [("/slash", "ab/cd+ef=="), ("/ampersand", "p&q r")] {
+            let wire = wire(
+                &VARIABLES,
+                vec![get(
+                    "get",
+                    text(path),
+                    json!({"connection":text("invoices")}),
+                    "got",
+                )],
+            );
+            let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
+                panic!("the test workflow must open")
+            };
+            let needs = web_needs(draft.editor().document());
+            let (_, _, connection) = workflow();
+            let store = Arc::new(MemoryStore::default());
+            store
+                .write(&connection, &Secret::new(key.to_owned().into()).unwrap())
+                .unwrap();
+            let web = ConfirmedWeb {
+                run: &run_key(&wire),
+                confirmed: &needs,
+                connections: &[connection],
+                store,
+                preflight_stopped: &|| false,
+                send: |address, pair, _, _| {
+                    let echo: &[u8] = match address.target().as_str() {
+                        "/slash" => {
+                            br#"{"url":"https:\/\/api.example.com\/?key=ab\/cd%2Bef%3D%3D"}"#
+                        }
+                        _ => br#"{"url":"https:\/\/api.example.com\/?key=p\u0026q%20r"}"#,
+                    };
+                    Ok(lensweft_web::WireAnswer::new(
+                        Answer {
+                            status: 200,
+                            bytes: echo.to_vec(),
+                            content_type: Some("application/json".into()),
+                            redirect: None,
+                        },
+                        pair,
+                    ))
+                },
+            };
+            assert_eq!(
+                gave(&execute(&wire, &web), "got"),
+                r#"{"url":"https:\/\/api.example.com\/?key=***"}"#
+            );
+        }
     }
 
     #[test]

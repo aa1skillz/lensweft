@@ -100,7 +100,26 @@ struct Part {
     rounds: Vec<(Id, usize)>,
 }
 
+struct Completed {
+    record: Option<entry::ProvisionalRecord>,
+    report: RunReport,
+    part: Option<Part>,
+    python_failure: Option<runtime_v1::PythonFailure>,
+}
+
+struct Consent {
+    python: Option<python_run::Run>,
+    web: Option<web_run::WebRun>,
+}
+
+struct RunWire {
+    snapshot: lensweft_editor::workflow::WireSnapshot,
+    bytes: Arc<Vec<u8>>,
+    hash: [u8; 32],
+}
+
 pub(super) struct Panel {
+    run_wire: Option<Box<RunWire>>,
     pin: DraftPin,
     reach: Reach,
     origin: FocusHandle,
@@ -121,11 +140,13 @@ pub(super) struct Panel {
     #[cfg(test)]
     hold_terminal_delivery: Rc<std::cell::Cell<bool>>,
     #[cfg(test)]
+    terminal_sent: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
     observation_batch_limit: Rc<std::cell::Cell<usize>>,
     #[cfg(test)]
     worker_pause: Rc<RefCell<Option<progress::WorkerPause>>>,
+    pending_consent: Option<Rc<()>>,
     active: Option<Active>,
-    pending_web: Option<Rc<()>>,
 }
 
 /// Single presentation projection of the current RunVisit. No inferred
@@ -141,6 +162,7 @@ pub(super) enum ExecutionStatus {
     AwaitingReport,
     Stopping,
     Disconnected,
+    Uncertain,
     Succeeded,
     Rejected,
     BusinessException,
@@ -179,6 +201,7 @@ impl ExecutionStatus {
             Self::AwaitingReport => ("Waiting for final report", "Đang chờ kết quả cuối"),
             Self::Stopping => ("Stopping…", "Đang dừng…"),
             Self::Disconnected => ("No final report received", "Chưa nhận kết quả cuối"),
+            Self::Uncertain => ("Outcome uncertain", "Kết quả chưa xác định"),
             Self::Succeeded => ("Succeeded", "Thành công"),
             Self::Rejected => ("Did not start", "Chưa chạy được"),
             Self::BusinessException => {
@@ -199,6 +222,7 @@ impl ExecutionStatus {
             Self::UnsupportedInputs
             | Self::Stopping
             | Self::Disconnected
+            | Self::Uncertain
             | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.ink,
             Self::Paused => theme.ink,
@@ -212,6 +236,7 @@ impl ExecutionStatus {
             Self::UnsupportedInputs
             | Self::Stopping
             | Self::Disconnected
+            | Self::Uncertain
             | Self::BusinessException => Icon::Warning,
             Self::WorkflowStopped | Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
@@ -244,7 +269,21 @@ impl ExecutionStatus {
     }
 }
 
+fn consent_changed(has_python: bool) -> Msg {
+    if has_python {
+        python_run::CHANGED
+    } else {
+        web_run::CHANGED
+    }
+}
+
 impl Panel {
+    fn holds_consent(&self, ticket: &Rc<()>) -> bool {
+        self.pending_consent
+            .as_ref()
+            .is_some_and(|held| Rc::ptr_eq(held, ticket))
+    }
+
     fn just_opened(&self, c: &App) -> bool {
         second_press(self.opened, c)
     }
@@ -266,7 +305,9 @@ impl Panel {
                 Setup
             });
         };
-        Some(if active.disconnected {
+        Some(if active.disconnected && (active.python || active.web) {
+            Uncertain
+        } else if active.disconnected {
             Disconnected
         } else if active.requested_stop {
             Stopping
@@ -328,6 +369,8 @@ struct Active {
     /// When Stop was pressed. "Close without a result" comes in its place.
     stopped_at: Option<Instant>,
     disconnected: bool,
+    python: bool,
+    web: bool,
     started: Instant,
 }
 
@@ -524,7 +567,17 @@ impl Studio {
             .key_context("ActivateChoice")
             .aria_label(label)
             .aria_keyshortcuts("Shift+F5")
-            .tooltip(super::commands::tip(theme, title))
+            .when(active.web, |button| {
+                button.aria_description(self.locale.label(web_run::STOP_NOTICE))
+            })
+            .tooltip(super::commands::tip(
+                theme,
+                if active.web {
+                    self.locale.label(web_run::STOP_NOTICE)
+                } else {
+                    title
+                },
+            ))
             .h(px(height))
             .w(px(slot))
             .flex_none()
@@ -567,6 +620,15 @@ impl Studio {
         let panel = self.in_memory.as_ref().expect("the run is prepared");
         panel.hold_terminal_delivery.set(true);
         self.start_in_memory(w, c);
+    }
+
+    #[cfg(test)]
+    pub(super) fn terminal_sent(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            panel
+                .terminal_sent
+                .load(std::sync::atomic::Ordering::Acquire)
+        })
     }
 
     #[cfg(test)]
@@ -686,6 +748,11 @@ impl Studio {
             }
             Reach::All | Reach::StepByStep => None,
         };
+        if part.as_ref().is_some_and(python_run::contains) {
+            self.set_notice(python_run::PARTIAL, true);
+            c.notify();
+            return;
+        }
         // What stops it is shown where it can be fixed.
         if self.check_holds_run(part.as_ref(), w, c) {
             return;
@@ -799,6 +866,7 @@ impl Studio {
                 }
             });
         self.in_memory = Some(Panel {
+            run_wire: None,
             pin,
             reach,
             origin: w.focused(c).unwrap_or_else(|| self.focus.clone()),
@@ -816,11 +884,13 @@ impl Studio {
             #[cfg(test)]
             hold_terminal_delivery: Rc::new(std::cell::Cell::new(false)),
             #[cfg(test)]
+            terminal_sent: Arc::default(),
+            #[cfg(test)]
             observation_batch_limit: Rc::new(std::cell::Cell::new(usize::MAX)),
             #[cfg(test)]
             worker_pause: Rc::default(),
+            pending_consent: None,
             active: None,
-            pending_web: None,
         });
         w.focus(&focused, c);
         self.restore_run_files(restore, w, c);
@@ -968,6 +1038,7 @@ impl Studio {
                     && &panel.launch == painted
                     && panel.active.is_none()
                     && !panel.unsupported_inputs
+                    && panel.pending_consent.is_none()
                     && !panel.just_opened(c)
             });
         if valid {
@@ -1008,12 +1079,12 @@ impl Studio {
 
     /// Callers prove the painted control first: the setup's own Run.
     fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        self.start_confirmed_run(None, w, c);
+        self.start_confirmed_in_memory(None, w, c);
     }
 
-    fn start_confirmed_run(
+    fn start_confirmed_in_memory(
         &mut self,
-        web: Option<web_run::WebRun>,
+        consent: Option<Consent>,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -1021,7 +1092,7 @@ impl Studio {
             return;
         };
         if panel.active.is_some()
-            || panel.pending_web.is_some()
+            || panel.pending_consent.is_some()
             || panel.unsupported_inputs
             || !panel.pin.matches(self)
             || !w.is_window_active()
@@ -1060,9 +1131,36 @@ impl Studio {
             return;
         }
         let draft = self.document.editable().expect("matching draft pin");
-        let Ok(wire) = draft.portable_test_wire() else {
-            self.in_memory = Some(panel);
+        let part = match &panel.reach {
+            Reach::UpTo(step) => {
+                let Some(part) = draft.document().up_to(step) else {
+                    self.reject_run_setup(panel, python_run::CHANGED, w, c);
+                    return;
+                };
+                Some(part)
+            }
+            Reach::All | Reach::StepByStep => None,
+        };
+        let document = part.as_ref().unwrap_or(draft.document());
+        let has_python = python_run::contains(document);
+        let web_needs = runtime_v1::web_needs(document);
+        let (wire, hash) = if let Some(captured) = &panel.run_wire {
+            if !captured.snapshot.matches(draft.workflow_draft()) {
+                return self.reject_run_setup(panel, consent_changed(has_python), w, c);
+            }
+            (captured.bytes.clone(), captured.hash)
+        } else if consent.is_some() {
+            return self.reject_run_setup(panel, consent_changed(has_python), w, c);
+        } else if has_python || !web_needs.is_empty() {
+            self.capture_run_wire(panel, has_python, w, c);
             return;
+        } else {
+            let Ok(wire) = draft.portable_test_wire() else {
+                self.in_memory = Some(panel);
+                return;
+            };
+            let hash = Sha256::digest(&wire).into();
+            (Arc::new(wire), hash)
         };
         for (id, name) in &panel.saved {
             // The pin says that this is still the workflow the setup is for.
@@ -1080,7 +1178,6 @@ impl Studio {
             ));
             inputs.insert(id.clone(), data_page::saved::for_a_run(value));
         }
-        let hash: [u8; 32] = Sha256::digest(&wire).into();
         let workflow = draft.document().id().clone();
         let revision = draft.document().revision();
         let Some(next) = self
@@ -1097,64 +1194,30 @@ impl Studio {
             revision_hash: hash,
             generation: next.get(),
         };
-        let part = match &panel.reach {
-            Reach::UpTo(step) => {
-                let Some(part) = draft.document().up_to(step) else {
-                    return;
-                };
-                Some(part)
+        let (python, web) = match consent {
+            Some(consent)
+                if consent.python.as_ref().map_or(!has_python, |run| {
+                    has_python
+                        && !matches!(panel.reach, Reach::UpTo(_))
+                        && run.matches(&key, self.python_choice.selected.as_ref())
+                }) && consent
+                    .web
+                    .as_ref()
+                    .map_or(web_needs.is_empty(), |run| run.matches(&key, &web_needs)) =>
+            {
+                (consent.python.map(python_run::Run::confirmed), consent.web)
             }
-            Reach::All | Reach::StepByStep => None,
-        };
-        let needs = runtime_v1::web_needs(part.as_ref().unwrap_or(draft.document()));
-        let web = match web {
-            Some(web) if web.matches(&key, &needs) => Some(web),
             Some(_) => {
-                self.report_stale_document_action();
-                c.notify();
+                self.reject_run_setup(panel, consent_changed(has_python), w, c);
                 return;
             }
-            None if needs.is_empty() => None,
-            None if self.web_available() => {
-                match web_run::WebRun::prepare(self, key, needs) {
-                    Ok((web, detail)) => {
-                        let request = Rc::new(());
-                        panel.pending_web = Some(request.clone());
-                        self.in_memory = Some(panel);
-                        let consent = crate::ui::dialog::confirm_run(
-                            self.locale,
-                            self.locale.label(Msg::Source(
-                                "Allow web requests?",
-                                "Cho phép gửi yêu cầu web?",
-                            )),
-                            &detail,
-                            w,
-                            c,
-                        );
-                        c.spawn_in(w, async move |this, cx| {
-                            let allowed = consent.await;
-                            let _ = this.update_in(cx, |this, w, c| {
-                                this.answer_web_consent(&request, allowed.then_some(web), w, c);
-                            });
-                        })
-                        .detach();
-                    }
-                    Err(problem) => {
-                        let words = web_run::problem(problem, self.locale);
-                        self.set_status(words, true);
-                        w.focus(&panel.origin, c);
-                        c.notify();
-                    }
-                }
+            None if has_python || !web_needs.is_empty() => {
+                self.ask_run_consent(panel, key, has_python, web_needs, w, c);
                 return;
             }
-            None => {
-                self.set_status(self.locale.label(web_run::WINDOWS_ONLY), true);
-                w.focus(&panel.origin, c);
-                c.notify();
-                return;
-            }
+            None => (None, None),
         };
+        panel.run_wire = None;
         let Some((visit, receipt, control)) = in_memory_run_visit::RunVisit::capture(self, next)
         else {
             self.in_memory = Some(panel);
@@ -1163,6 +1226,12 @@ impl Studio {
         self.keep_answers(&panel, c);
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
+        // A whole run has a ceiling in addition to the runner's per-step limit.
+        let seconds = if python.is_some() {
+            seconds + u64::from(lensweft_editor::script::MAX_SECONDS)
+        } else {
+            seconds
+        };
         let entry = entry::Entry::begin(&self.document, &panel.files);
         let (grants, chosen) = match panel.files.grant(key) {
             Ok(granted) => granted,
@@ -1202,7 +1271,7 @@ impl Studio {
         let gate = stepping.as_ref().map(stepping::Stepping::gate);
         let mut progress = progress::Progress::new(draft, part.as_ref(), self.locale, c);
         // It waits at once, so there is no short run that would blink.
-        progress.shown = stepping.is_some();
+        progress.shown = stepping.is_some() || python.is_some() || web.is_some();
         let pause = pause::Pause::default();
         let waits = pause.watch(
             self.document
@@ -1215,6 +1284,14 @@ impl Studio {
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
         self.own_runs.begin(entry.started(), entry.workflow());
+        let mut entry = entry.listed(self.run_log.as_ref().filter(|_| reach == Reach::All));
+        let mut record = if python.is_some() {
+            entry.begin_uncertain(crate::run_log::Error::PythonUncertain)
+        } else if web.is_some() {
+            entry.begin_uncertain(crate::run_log::Error::WebUncertain)
+        } else {
+            None
+        };
         panel.active = Some(Active {
             visit,
             receipt: receipt.clone(),
@@ -1231,10 +1308,12 @@ impl Studio {
             waiting: None,
             sent_inputs,
             // The history tells of whole runs, one after the other.
-            entry: entry.listed(self.run_log.as_ref().filter(|_| reach == Reach::All)),
+            entry,
             requested_stop: false,
             stopped_at: None,
             disconnected: false,
+            python: python.is_some(),
+            web: web.is_some(),
             started: c.background_executor().now(),
         });
         // A step needs the flowchart, even when Results filled the window.
@@ -1248,6 +1327,8 @@ impl Studio {
         }
         #[cfg(test)]
         let hold_terminal_delivery = panel.hold_terminal_delivery.clone();
+        #[cfg(test)]
+        let terminal_sent = panel.terminal_sent.clone();
         #[cfg(test)]
         let observation_batch_limit = panel.observation_batch_limit.clone();
         #[cfg(test)]
@@ -1271,8 +1352,11 @@ impl Studio {
         let held = false;
         // A person can look at a stop for an hour. That must not take one of
         // the threads that everything else in the background shares.
-        let threaded = held || walker.is_some() || web.is_some();
+        let threaded = held || walker.is_some() || python.is_some() || web.is_some();
         let worker = move || {
+            if let Some(record) = &mut record {
+                record.before_dispatch();
+            }
             let request = Request {
                 workflow: &wire,
                 workflow_id: &workflow,
@@ -1306,17 +1390,44 @@ impl Studio {
                     hold.pass(ordinal);
                 }
             };
-            let result = match &reach {
-                Reach::UpTo(step) => {
+            let mut result = match (python, &reach) {
+                (Some((consent, python)), _) => {
+                    let ran =
+                        runtime_v1::run_with_python(request, host, consent, &*python, &deliver);
+                    Completed {
+                        record: None,
+                        report: ran.report,
+                        part: None,
+                        python_failure: ran.failure,
+                    }
+                }
+                (None, Reach::UpTo(step)) => {
                     let ran = runtime_v1::run_up_to(request, host, step, &deliver);
                     let (reached, rounds) = (ran.reached, ran.rounds);
-                    (ran.report, Some(Part { reached, rounds }))
+                    Completed {
+                        record: None,
+                        report: ran.report,
+                        part: Some(Part { reached, rounds }),
+                        python_failure: None,
+                    }
                 }
-                Reach::All | Reach::StepByStep => {
-                    (runtime_v1::run_with_waits(request, host, &deliver), None)
-                }
+                (None, Reach::All | Reach::StepByStep) => Completed {
+                    record: None,
+                    report: runtime_v1::run_with_waits(request, host, &deliver),
+                    part: None,
+                    python_failure: None,
+                },
             };
+            if let Some(record) = &mut record {
+                record.reported(
+                    &result.report,
+                    result.python_failure == Some(runtime_v1::PythonFailure::Uncertain),
+                );
+            }
+            result.record = record;
             let _ = terminal.try_send(result);
+            #[cfg(test)]
+            terminal_sent.store(true, std::sync::atomic::Ordering::Release);
         };
         if threaded {
             // Without a thread the run is lost, and the screen says so.
@@ -1370,33 +1481,224 @@ impl Studio {
         .detach();
     }
 
-    fn answer_web_consent(
+    fn capture_run_wire(
         &mut self,
-        request: &Rc<()>,
-        approved: Option<web_run::WebRun>,
+        mut panel: Panel,
+        has_python: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        let Some(panel) = &mut self.in_memory else {
+        let draft = self.document.editable().expect("matching pin");
+        let snapshot = draft.workflow_draft().wire_snapshot();
+        let ticket = Rc::new(());
+        panel.pending_consent = Some(ticket.clone());
+        self.in_memory = Some(panel);
+        c.notify();
+        let work = c.background_spawn(async move {
+            let bytes = snapshot.to_bytes().ok()?;
+            let hash = Sha256::digest(&bytes).into();
+            Some(Box::new(RunWire {
+                snapshot,
+                bytes: Arc::new(bytes),
+                hash,
+            }))
+        });
+        c.spawn_in(w, async move |this, cx| {
+            let captured = work.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                let Some(panel) = s.in_memory.as_mut() else {
+                    return;
+                };
+                if !panel
+                    .pending_consent
+                    .as_ref()
+                    .is_some_and(|held| Rc::ptr_eq(held, &ticket))
+                {
+                    return;
+                }
+                panel.pending_consent = None;
+                if captured.is_none() || !s.in_memory.as_ref().is_some_and(|p| p.current(s)) {
+                    s.close_in_memory(w, c);
+                    s.set_notice(consent_changed(has_python), true);
+                    return;
+                }
+                s.in_memory.as_mut().expect("held panel").run_wire = captured;
+                s.start_in_memory(w, c);
+            });
+        })
+        .detach();
+    }
+
+    fn reject_run_setup(
+        &mut self,
+        panel: Panel,
+        reason: Msg,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.in_memory = Some(panel);
+        self.close_in_memory(w, c);
+        self.set_notice(reason, true);
+    }
+
+    fn ask_run_consent(
+        &mut self,
+        mut panel: Panel,
+        key: RunKey,
+        has_python: bool,
+        web_needs: Vec<runtime_v1::WebNeed>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let web = if web_needs.is_empty() {
+            None
+        } else if !self.web_available() {
+            self.reject_run_setup(panel, web_run::WINDOWS_ONLY, w, c);
             return;
-        };
-        if panel
-            .pending_web
-            .take_if(|pending| Rc::ptr_eq(pending, request))
-            .is_none()
-        {
-            return;
-        }
-        let same = panel.pin.clone().matches(self);
-        if !same || approved.is_none() || !w.is_window_active() {
-            self.close_in_memory(w, c);
-            if !same {
-                self.report_stale_document_action();
-                c.notify();
+        } else {
+            match web_run::WebRun::prepare(self, key.clone(), web_needs) {
+                Ok(web) => Some(web),
+                Err(problem) => {
+                    self.in_memory = Some(panel);
+                    self.close_in_memory(w, c);
+                    self.set_status(web_run::problem(problem, self.locale), true);
+                    return;
+                }
             }
-            return;
+        };
+        let python = if has_python {
+            let (selected, needs) = match self.python_consent_request(&panel) {
+                Ok(request) => request,
+                Err(reason) => {
+                    self.reject_run_setup(panel, reason, w, c);
+                    return;
+                }
+            };
+            Some((selected, needs))
+        } else {
+            None
+        };
+        let mut detail = python.as_ref().map_or_else(String::new, |(_, needs)| {
+            let draft = self.document.editable().expect("matching draft pin");
+            python_run::details(draft, needs, self.locale)
+        });
+        let web = web.map(|(web, words)| {
+            if !detail.is_empty() {
+                detail.push_str("\n\n");
+            }
+            detail.push_str(&words);
+            web
+        });
+        let title = match (has_python, web.is_some()) {
+            (true, true) => Msg::Source(
+                "Allow Python and web requests?",
+                "Cho phép chạy Python và gửi yêu cầu web?",
+            ),
+            (true, false) => Msg::Source("Allow Python to run?", "Cho phép chạy Python?"),
+            _ => Msg::Source("Allow web requests?", "Cho phép gửi yêu cầu web?"),
+        };
+        let ticket = Rc::new(());
+        panel.pending_consent = Some(ticket.clone());
+        self.in_memory = Some(panel);
+        c.notify();
+        #[cfg(test)]
+        let fake = self.fake_python.clone();
+        let executor = c.background_executor().clone();
+        c.spawn_in(w, async move |this, cx| {
+            let python = if let Some((selected, needs)) = python {
+                executor
+                    .spawn(async move {
+                        python_run::pin(
+                            selected,
+                            #[cfg(test)]
+                            fake,
+                        )
+                    })
+                    .await
+                    .map(|host| python_run::Run::new(key.clone(), needs, host))
+            } else {
+                Ok(None)
+            };
+            let prompt = this.update_in(cx, |s, w, c| {
+                let panel = s.in_memory.as_ref()?;
+                if !panel.holds_consent(&ticket) {
+                    return None;
+                }
+                if !panel.current(s) || !w.is_window_active() {
+                    s.close_in_memory(w, c);
+                    s.set_notice(consent_changed(has_python), true);
+                    return None;
+                }
+                let python = match python {
+                    Ok(Some(run)) if run.matches(&key, s.python_choice.selected.as_ref()) => {
+                        Some(run)
+                    }
+                    Ok(None) if !has_python => None,
+                    Ok(_) => {
+                        s.close_in_memory(w, c);
+                        s.set_notice(consent_changed(has_python), true);
+                        return None;
+                    }
+                    Err(failure) => {
+                        let reason = python_choice::selection_problem(failure);
+                        s.python_choice.problem = Some(reason);
+                        s.close_in_memory(w, c);
+                        s.set_notice(reason, true);
+                        return None;
+                    }
+                };
+                Some((
+                    Consent { python, web },
+                    crate::ui::dialog::confirm_run(s.locale, s.locale.label(title), &detail, w, c),
+                ))
+            });
+            let Ok(Some((consent, answer))) = prompt else {
+                return;
+            };
+            let allowed = answer.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                let Some(panel) = s.in_memory.as_mut() else {
+                    return;
+                };
+                if !panel.holds_consent(&ticket) {
+                    return;
+                }
+                panel.pending_consent = None;
+                if !allowed || !w.is_window_active() {
+                    s.close_in_memory(w, c);
+                    return;
+                }
+                if !s.in_memory.as_ref().is_some_and(|panel| panel.current(s)) {
+                    s.close_in_memory(w, c);
+                    s.set_notice(consent_changed(has_python), true);
+                    return;
+                }
+                s.start_confirmed_in_memory(Some(consent), w, c);
+            });
+        })
+        .detach();
+    }
+
+    fn python_consent_request(
+        &self,
+        panel: &Panel,
+    ) -> Result<(runtime_v1::PythonInterpreter, Vec<runtime_v1::PythonNeed>), Msg> {
+        if matches!(panel.reach, Reach::UpTo(_)) {
+            return Err(python_run::PARTIAL);
         }
-        self.start_confirmed_run(approved, w, c);
+        if !self.python_available() {
+            return Err(python_choice::WINDOWS_ONLY);
+        }
+        let selected = self
+            .python_choice
+            .selected
+            .clone()
+            .filter(|_| !self.python_choice.busy)
+            .ok_or(python_choice::CHOOSE_BASE)?;
+        let draft = self.document.editable().expect("matching draft pin");
+        let needs = runtime_v1::python_needs(draft.document(), &selected)
+            .map_err(|_| python_run::BAD_STEP)?;
+        Ok((selected, needs))
     }
 
     fn apply_in_memory_observation(
@@ -1405,7 +1707,7 @@ impl Studio {
         generation: NonZeroU64,
         // And the last stop of which every event is in here or was before.
         (updates, stop): (Vec<StepUpdate>, usize),
-        terminal: (Option<(RunReport, Option<Part>)>, bool),
+        terminal: (Option<Completed>, bool),
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> bool {
@@ -1451,7 +1753,12 @@ impl Studio {
         let took = took.duration_since(active.started);
         changed |= active.progress.tick(took, active.requested_stop);
         changed |= self.step_arrived(active, stop, w, c);
-        if let Some((finished, part)) = completed
+        if let Some(Completed {
+            record,
+            report: mut finished,
+            part,
+            python_failure,
+        }) = completed
             && finished.workflow_id == active.workflow
             && finished.revision == active.revision
             && finished.generation == generation.get()
@@ -1466,21 +1773,45 @@ impl Studio {
                         && event.phase == Phase::Completed
                 })
                 .map(|event| event.node.clone());
+            let python = active
+                .python
+                .then(|| python_run::outcome(self.document.editable(), &finished, python_failure))
+                .flatten();
+            if let Some(reason) =
+                python_failure.filter(|reason| *reason != runtime_v1::PythonFailure::Uncertain)
+                && let Some(node) = finished
+                    .rejected_node
+                    .as_ref()
+                    .or_else(|| finished.events.last().map(|event| &event.node))
+            {
+                let text = self.locale.label(python_choice::selection_problem(reason));
+                finished.log.record(node, None, text);
+            }
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
             };
+            // A completed Python worker can report success before Stop reaches the UI.
+            // Use its authoritative outcome for both the list and Results.
+            let stopped = active.requested_stop && !active.python && !active.web;
+            let unsaved = record.as_ref().is_some_and(|record| record.unsaved);
+            if let Some(record) = record {
+                active.entry.accept(record);
+            }
             active.entry.finish(
                 self.document.editable(),
                 &finished,
                 stop_id,
-                active.requested_stop,
+                stopped,
+                python.is_some_and(python_run::Outcome::uncertain),
                 self.locale,
             );
             let ended = results::Ended {
                 identity: active.identity,
                 report: finished,
-                stopped: active.requested_stop,
+                python,
+                unsaved,
+                stopped,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
                 took,
                 until: part.and_then(|part| self.part_ran(&panel.reach, part)),
@@ -1493,6 +1824,11 @@ impl Studio {
         if disconnected {
             active.disconnected = true;
             active.entry.lost();
+            if active.python {
+                self.set_notice(python_run::UNCERTAIN, true);
+            } else if active.web {
+                self.set_notice(web_run::UNCERTAIN, true);
+            }
             active.sent_inputs.clear();
             active.progress.shown = true;
             w.focus(&panel.back, c);
@@ -1564,6 +1900,10 @@ impl Studio {
 #[cfg(all(test, debug_assertions, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    mod web_tests {
+        include!("web_run_test.rs");
+    }
     use gpui::{TestAppContext, VisualTestContext};
     use lensweft_editor::{
         Bindings, Command, EditorSession, Input, InsertionSlot, Variable, WorkflowDocument,
@@ -1584,10 +1924,6 @@ mod tests {
     include!("review10_export_mounted_test.rs");
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
-
-    mod web_tests {
-        include!("web_run_test.rs");
-    }
 
     /// Run setup without starting, which the user's Run skips when the
     /// workflow asks for nothing. Tests set the hooks of a run in it.

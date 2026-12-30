@@ -76,6 +76,9 @@ mod paste_places;
 #[path = "place_menu.rs"]
 mod place_menu;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "python_run_test.rs"]
+mod python_run_test;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "status_clarity_test.rs"]
 mod status_clarity_test;
 #[path = "step_box.rs"]
@@ -204,6 +207,10 @@ mod portable_split_test;
 pub(crate) mod preferences;
 #[path = "properties_scope.rs"]
 mod properties_scope;
+#[path = "python_choice.rs"]
+mod python_choice;
+#[path = "python_run.rs"]
+mod python_run;
 #[path = "rail.rs"]
 mod rail;
 #[path = "reorder.rs"]
@@ -212,6 +219,12 @@ mod reorder;
 mod result_export;
 #[path = "results.rs"]
 mod results;
+#[allow(
+    dead_code,
+    reason = "Comparison facts are consumed by the Results view in the next increment"
+)]
+#[path = "results_compare.rs"]
+mod results_compare;
 #[path = "results_sheet.rs"]
 mod results_sheet;
 #[path = "right_side.rs"]
@@ -448,6 +461,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
+        // GPUI resolves bindings before raw key listeners can see is_held.
+        KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("space", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("enter", Submit, Some("PickerCommit")),
@@ -631,6 +646,9 @@ pub struct Studio {
     runtime_run_trigger: FocusHandle,
     run_menu_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
+    python_choice: python_choice::Choice,
+    #[cfg(test)]
+    fake_python: Option<python_run::LocalHost>,
     #[cfg(test)]
     fake_web: Option<web_run::FakeWeb>,
     /// Native Read CSV choices attached to steps in this open workflow.
@@ -1083,6 +1101,9 @@ impl Studio {
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             run_menu_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
+            python_choice: python_choice::Choice::new(cx),
+            #[cfg(test)]
+            fake_python: None,
             #[cfg(test)]
             fake_web: None,
             results: None,
@@ -5114,7 +5135,8 @@ impl Studio {
         // The controls stand in the lower right corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
-        let (right, under) = if draft.view == View::Flowchart && strip == 0. {
+        let row_in_strip = strip > 0. && !shell.controls_stand();
+        let (right, under) = if draft.view == View::Flowchart && !row_in_strip {
             shell.control_edges()
         } else {
             (0., 0.)
@@ -5281,9 +5303,9 @@ impl Studio {
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
-                let bar = shell.canvas_bar();
+                let (_, bar) = shell.control_edges();
                 designer.child(
-                    self.overview_bottom_strip(bar, theme, cx)
+                    self.overview_bottom_strip(shell, theme, cx)
                         .unwrap_or_else(|| {
                             div()
                                 .id("overview-strip-reserved")
@@ -5966,6 +5988,17 @@ impl Studio {
             return view;
         }
         use palette::Command as Cmd;
+        let mut key_context = gpui::KeyContext::default();
+        key_context.add(if self.settings.is_some() {
+            "Appearance"
+        } else if self.results_have_keys(window, cx) {
+            "Results"
+        } else {
+            "Studio"
+        });
+        if self.sheet.table_escape_down {
+            key_context.add("TableEscape");
+        }
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
@@ -5995,7 +6028,18 @@ impl Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
-            .capture_key_down(cx.listener(|this, event, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.sheet.table_escape_down
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                {
+                    if !event.is_held {
+                        window.dispatch_action(Box::new(Dismiss), cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.results_have_keys(window, cx) {
                     // The keys of the flowchart do nothing outside it.
                 } else if this.binding_lens.is_none() {
@@ -6012,7 +6056,11 @@ impl Studio {
                     cx.stop_propagation();
                 }
             }))
-            .capture_key_up(cx.listener(|this, event, window, cx| {
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
+                if this.sheet.table_escape_down && event.keystroke.key == "escape" {
+                    this.sheet.table_escape_down = false;
+                    cx.notify();
+                }
                 if this.binding_lens.is_none() {
                     // A held Space moves the canvas and has to end first.
                     this.space_up(event, window, cx);
@@ -6037,13 +6085,7 @@ impl Studio {
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
-            .key_context(if self.settings.is_some() {
-                "Appearance"
-            } else if self.results_have_keys(window, cx) {
-                "Results"
-            } else {
-                "Studio"
-            })
+            .key_context(key_context)
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )

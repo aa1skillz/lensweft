@@ -17,10 +17,22 @@ const UNAVAILABLE: WebProblem = WebProblem::Refused(WebRefusal::NoConnection);
 // A synchronous system read cannot be cancelled. Bound abandoned readers
 // across runs. They own no transport, and a late Secret is wiped on drop.
 static READERS: AtomicUsize = AtomicUsize::new(0);
-struct Reader;
-impl Drop for Reader {
+struct Reader<'a>(&'a AtomicUsize);
+
+impl<'a> Reader<'a> {
+    fn take(readers: &'a AtomicUsize) -> Result<Self, WebProblem> {
+        readers
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 8).then_some(n + 1)
+            })
+            .map_err(|_| WebError::TooManyRequestsEnding)?;
+        Ok(Self(readers))
+    }
+}
+
+impl Drop for Reader<'_> {
     fn drop(&mut self) {
-        READERS.fetch_sub(1, Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -42,12 +54,7 @@ fn read_secret(
     stopped: &dyn Fn() -> bool,
 ) -> Result<Secret, WebProblem> {
     remaining(end, stopped)?;
-    READERS
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < 8).then_some(n + 1)
-        })
-        .map_err(|_| UNAVAILABLE)?;
-    let reader = Reader;
+    let reader = Reader::take(&READERS)?;
     let (give, take) = sync_channel(1);
     std::thread::Builder::new()
         .name("credential read".into())
@@ -81,6 +88,9 @@ pub type WebGet = for<'a> fn(
 /// Construct only after showing the selected needs and connections to the user.
 /// Keep the same snapshot through preflight and execution. Never construct for
 /// preview. A missing connection must not turn into an anonymous request.
+/// Stop ends the wait: a request that has begun may still reach the server, for
+/// up to 300 seconds. The form must say so. Do not use this host for requests
+/// that write before the transport can cancel them.
 pub struct ConfirmedWeb<'a> {
     pub run: &'a RunKey,
     pub confirmed: &'a [WebNeed],
@@ -160,7 +170,12 @@ impl WebHost for ConfirmedWeb<'_> {
             (claim.stopped)() || (self.preflight_stopped)()
         })
         .map(drop)
-        .map_err(|_| WebRefusal::NoConnection)
+        .map_err(|problem| match problem {
+            WebProblem::Failed(WebError::TooManyRequestsEnding) => {
+                WebRefusal::TooManyRequestsEnding
+            }
+            _ => WebRefusal::NoConnection,
+        })
     }
 
     fn get(
@@ -206,5 +221,22 @@ impl WebHost for ConfirmedWeb<'_> {
             return Err(WebError::TooLarge.into());
         }
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_workers_hold_slots_until_they_exit() {
+        let readers = AtomicUsize::new(0);
+        let mut workers: Vec<_> = (0..8).map(|_| Reader::take(&readers).unwrap()).collect();
+        assert!(matches!(
+            Reader::take(&readers),
+            Err(WebProblem::Failed(WebError::TooManyRequestsEnding))
+        ));
+        workers.pop();
+        assert!(Reader::take(&readers).is_ok());
     }
 }
