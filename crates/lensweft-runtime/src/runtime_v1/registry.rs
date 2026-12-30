@@ -170,6 +170,12 @@ pub fn needs_script(id: &str, version: u32) -> bool {
     matches!(resolve(id, version), Some(Script))
 }
 
+/// A separate, consent-only host. Keep it out of the Studio support
+/// registry until the form and explicit per-run confirmation are wired.
+pub fn needs_python(id: &str, version: u32) -> bool {
+    (id, version) == lensweft_editor::script::PYTHON_STEP
+}
+
 /// Whether some saved values of this profile are refused by name.
 pub(super) fn has_limited_options(id: &str, version: u32) -> bool {
     matches!(

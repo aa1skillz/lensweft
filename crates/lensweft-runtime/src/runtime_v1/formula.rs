@@ -85,6 +85,7 @@ pub fn evaluate_formula(
         person: None,
         web: None,
         script: None,
+        python: None,
         stepper: None,
         calls: Vec::new(),
     };

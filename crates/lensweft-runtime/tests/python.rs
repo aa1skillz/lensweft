@@ -1,0 +1,419 @@
+//! Consent belongs to a particular host run and never to the saved step.
+#[allow(dead_code, reason = "shared fixtures")]
+#[path = "support/tables.rs"]
+mod tables;
+
+use lensweft_editor::workflow::{decode, OpenedWorkflow};
+use lensweft_runtime::runtime_v1::*;
+use lensweft_script::{Data, Kind, Problem, Report};
+use lensweft_wait::{Deadline, StopSignal};
+use serde_json::{json, Value as Json};
+use std::{cell::Cell, collections::HashMap, time::Duration};
+use tables::*;
+
+fn python() -> Json {
+    let setting = json!({"code":"output['out'] = input['value'].upper()", "seconds":5,
+        "inputs":[{"name":"value","id":"source","type":"Text"}],
+        "results":[{"name":"out","type":"Text"}]});
+    let mut step = step(
+        "py",
+        "script.python",
+        json!({"script":literal("JSON", setting)}),
+        json!({"out":"result"}),
+    );
+    step["version"] = json!(2);
+    step
+}
+
+fn source(step: Json) -> Vec<u8> {
+    wire(
+        &[("source", "Text", "input"), ("result", "Text", "output")],
+        vec![step],
+    )
+}
+
+fn interpreter() -> PythonInterpreter {
+    PythonInterpreter {
+        path: std::env::current_exe()
+            .unwrap()
+            .with_file_name("python.exe"),
+        version: [3, 12, 3],
+        file_id: [1; 24],
+    }
+}
+
+fn needs(wire: &[u8]) -> Vec<PythonNeed> {
+    let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
+        panic!("editable")
+    };
+    python_needs(draft.editor().document(), &interpreter()).unwrap()
+}
+
+fn request<T>(wire: &[u8], run: impl FnOnce(Request<'_>) -> T) -> T {
+    let key = run_key(wire);
+    run(Request {
+        workflow: wire,
+        workflow_id: &key.workflow_id,
+        revision: key.revision,
+        revision_hash: key.revision_hash,
+        generation: key.generation,
+        inputs: &HashMap::from([(id("source"), Value::Text("hello".into()))]),
+        control: &StopSignal::default().control(),
+        deadline: Deadline::after(Duration::from_secs(10)).unwrap(),
+    })
+}
+
+struct Fake {
+    selected: PythonInterpreter,
+    changed: PythonInterpreter,
+    swap: Cell<bool>,
+    calls: Cell<usize>,
+    answer: fn(PythonDispatch<'_>) -> Result<Report, PythonFailure>,
+}
+fn report(outcome: Result<Vec<Data>, Problem>) -> Report {
+    Report {
+        outcome,
+        logs: vec!["local".into()],
+        logs_cut: false,
+    }
+}
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            selected: interpreter(),
+            changed: PythonInterpreter {
+                file_id: [2; 24],
+                ..interpreter()
+            },
+            swap: Cell::new(false),
+            calls: Cell::new(0),
+            answer: |read| {
+                assert_eq!(read.run.generation, 3);
+                assert_eq!(read.node.as_str(), "py");
+                assert_eq!(read.script.time, Duration::from_secs(5));
+                assert_eq!(
+                    read.script.inputs,
+                    [("value".into(), Data::Text("hello".into()))]
+                );
+                assert_eq!(read.script.results, [("out".into(), Kind::Text)]);
+                Ok(report(Ok(vec![Data::Text("HELLO".into())])))
+            },
+        }
+    }
+}
+impl PythonHost for Fake {
+    fn interpreter(&self) -> &PythonInterpreter {
+        if self.swap.get() {
+            &self.changed
+        } else {
+            &self.selected
+        }
+    }
+    fn execute(
+        &self,
+        read: PythonDispatch<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Report, PythonFailure> {
+        assert!(!stopped());
+        self.calls.set(self.calls.get() + 1);
+        (self.answer)(read)
+    }
+}
+
+fn confirmed(wire: &[u8], python: &dyn PythonHost) -> PythonRun {
+    let consent = ConfirmedPython::after_consent(run_key(wire), needs(wire));
+    request(wire, |r| {
+        run_with_python(r, Host::default(), consent, python, &|_| {})
+    })
+}
+
+#[test]
+fn only_the_confirmed_entry_point_can_dispatch() {
+    let wire = source(python());
+    let list = needs(&wire);
+    assert!(list[0].sends_data() && list[0].calls.is_empty());
+    assert!(needs_python("script.python", 2) && !needs_python("script.python", 1));
+    assert!(!needs_script("script.python", 2) && !is_supported("script.python", 2));
+    let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+        panic!("editable")
+    };
+    assert!(!check(draft.editor().document(), &[], true).is_empty());
+    let js = ScriptRunner::this_program().unwrap();
+    let host = Host {
+        script: Some(&js),
+        ..Host::default()
+    };
+    for report in [
+        request(&wire, run),
+        request(&wire, |r| run_with_waits(r, host, &|_| {})),
+        request(&wire, |r| {
+            preview_step(r, host, &id("py"), 0, &mut StepPreview::default(), &|_| {}).report
+        }),
+    ] {
+        assert!(matches!(report.terminal, Terminal::Rejected(_)));
+        assert!(report.events.is_empty());
+    }
+    let fake = Fake::default();
+    let done = confirmed(&wire, &fake);
+    assert_eq!(done.failure, None);
+    assert_eq!(done.report.terminal, Terminal::Succeeded);
+    assert_eq!(fake.calls.get(), 1);
+    assert!(
+        matches!(&done.report.outputs[..],[(name,Value::Text(s))] if name == &id("result") && s=="HELLO")
+    );
+    assert_eq!(done.report.log.entries.len(), 1);
+}
+
+#[test]
+fn mismatched_or_incomplete_consent_is_refused_before_step_one() {
+    let wire = source(python());
+    let fake = Fake::default();
+    for field in 0..14 {
+        let mut list = needs(&wire);
+        let mut key = run_key(&wire);
+        match field {
+            0 => key.generation += 1,
+            1 => key.revision_hash[0] ^= 1,
+            2 => key.workflow_id = id("another"),
+            3 => key.revision += 1,
+            4 => list[0].node = id("another"),
+            5 => list[0].calls.push(id("call")),
+            6 => list[0].setting.code.push(' '),
+            7 => list[0].setting.seconds += 1,
+            8 => list[0].setting.inputs.clear(),
+            9 => list[0].interpreter.path.set_file_name("other.exe"),
+            10 => list[0].interpreter.version[2] += 1,
+            11 => list[0].interpreter.file_id[23] ^= 1,
+            12 => list.clear(),
+            _ => list.push(list[0].clone()),
+        }
+        let consent = ConfirmedPython::after_consent(key, list);
+        let done = request(&wire, |r| {
+            run_with_python(r, Host::default(), consent, &fake, &|_| {})
+        });
+        assert_eq!(done.failure, Some(PythonFailure::Refused), "{field}");
+        assert!(done.report.events.is_empty());
+        assert_eq!(fake.calls.get(), 0);
+    }
+}
+
+#[test]
+fn recheck_at_dispatch_even_after_preflight_passed() {
+    let wire = source(python());
+    for field in 0..3 {
+        let mut fake = Fake::default();
+        fake.changed = interpreter();
+        match field {
+            0 => fake.changed.path.set_file_name("other.exe"),
+            1 => fake.changed.version[2] += 1,
+            _ => fake.changed.file_id[23] ^= 1,
+        }
+        let consent = ConfirmedPython::after_consent(run_key(&wire), needs(&wire));
+        let done = request(&wire, |r| {
+            run_with_python(r, Host::default(), consent, &fake, &|_| fake.swap.set(true))
+        });
+        assert_eq!(done.failure, Some(PythonFailure::Refused));
+        assert_eq!(done.report.terminal, Terminal::Failed(Failure::NoScripts));
+        assert_eq!(fake.calls.get(), 0);
+    }
+}
+
+fn tried(attempts: u32) -> Vec<u8> {
+    source(
+        json!({"id":"attempt","kind":"try","version":1,"attempts":attempts,
+        "wait_seconds":0,"body":[python()],"catch":[]}),
+    )
+}
+
+#[test]
+fn uncertain_is_terminal_even_in_try_and_retry_is_never_admitted() {
+    for case in 0..4 {
+        let fake = Fake {
+            answer: match case {
+                0 => |_| Err(PythonFailure::Uncertain),
+                1 => |_| Ok(report(Err(Problem::Broken))),
+                2 => |_| Ok(report(Ok(vec![]))),
+                _ => |_| Ok(report(Ok(vec![Data::Text("extra".into()); 2]))),
+            },
+            ..Fake::default()
+        };
+        let done = confirmed(&tried(1), &fake);
+        assert_eq!(done.failure, Some(PythonFailure::Uncertain));
+        assert_eq!(done.report.terminal, Terminal::Failed(Failure::Script));
+        assert!(done.report.outputs.is_empty() && done.report.caught.is_empty());
+        assert_eq!(fake.calls.get(), 1);
+    }
+    let fake = Fake::default();
+    let done = confirmed(&tried(2), &fake);
+    assert_eq!(
+        done.report.terminal,
+        Terminal::Rejected(Failure::NotRepeatable)
+    );
+    assert_eq!(fake.calls.get(), 0);
+}
+
+#[test]
+fn no_data_and_two_distinct_calls_of_one_step() {
+    let mut nothing = python();
+    nothing["inputs"]["script"] = literal(
+        "JSON",
+        json!({"code":"pass","inputs":[],"results":[],"seconds":1}),
+    );
+    nothing["outputs"] = json!({});
+    let mut doc: Json =
+        serde_json::from_slice(&wire(&[("source", "Text", "input")], vec![])).unwrap();
+    doc["subflows"] = json!([{"id":"sub","name":"sub","variables":[],"layout":{"positions":{}},"body":[nothing]}]);
+    let call = |name: &str| json!({"id":name,"kind":"call","version":1,"subflow":"sub","inputs":{},"outputs":{}});
+    doc["body"] = json!([call("first"), call("second")]);
+    let wire = serde_json::to_vec(&doc).unwrap();
+    let mut list = needs(&wire);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|n| !n.sends_data()));
+    assert_eq!(list[0].calls, [id("first")]);
+    assert_eq!(list[1].calls, [id("second")]);
+    let fake = Fake {
+        answer: |read| {
+            assert!(read.script.inputs.is_empty() && read.script.results.is_empty());
+            assert!(matches!(read.calls, [one] if ["first","second"].contains(&one.as_str())));
+            Ok(report(Ok(vec![])))
+        },
+        ..Fake::default()
+    };
+    list.pop();
+    let consent = ConfirmedPython::after_consent(run_key(&wire), list);
+    let done = request(&wire, |r| {
+        run_with_python(r, Host::default(), consent, &fake, &|_| {})
+    });
+    assert_eq!(done.failure, Some(PythonFailure::Refused));
+    assert_eq!(fake.calls.get(), 0);
+    let done = confirmed(&wire, &fake);
+    assert_eq!(done.report.terminal, Terminal::Succeeded);
+    assert_eq!(fake.calls.get(), 2);
+}
+
+#[test]
+fn invalid_interpreter_or_wrong_type_gives_no_output() {
+    let wire = source(python());
+    let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+        panic!("editable")
+    };
+    for bad in [
+        PythonInterpreter {
+            path: "python.exe".into(),
+            ..interpreter()
+        },
+        PythonInterpreter {
+            version: [3, 10, 0],
+            ..interpreter()
+        },
+        PythonInterpreter {
+            file_id: [0; 24],
+            ..interpreter()
+        },
+    ] {
+        assert!(python_needs(draft.editor().document(), &bad).is_err());
+    }
+    let fake = Fake {
+        answer: |_| Ok(report(Ok(vec![Data::YesNo(true)]))),
+        ..Fake::default()
+    };
+    let done = confirmed(&wire, &fake);
+    assert!(matches!(done.report.terminal, Terminal::Failed(_)));
+    assert!(done.report.outputs.is_empty());
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn release(path: &std::path::Path) -> [u8; 3] {
+    // Test fixture only. Production never starts a probe on selection.
+    let output = std::process::Command::new(path)
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            "import sys; print(list(sys.version_info[:3]))",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn selected_windows_image_runs_the_confirmed_workflow_under_the_job() {
+    let path = std::fs::canonicalize(
+        std::env::var_os("LENSWEFT_TEST_PYTHON").expect("trusted interpreter"),
+    )
+    .unwrap();
+    let path = std::path::PathBuf::from(path.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let version = release(&path);
+    let host = PinnedPython::select(path, version, &|| false).unwrap();
+    let wire = source(python());
+    let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+        panic!("editable")
+    };
+    let list = python_needs(draft.editor().document(), host.interpreter()).unwrap();
+    let consent = ConfirmedPython::after_consent(run_key(&wire), list);
+    let done = request(&wire, |r| {
+        run_with_python(r, Host::default(), consent, &host, &|_| {})
+    });
+    assert_eq!(done.failure, None);
+    assert_eq!(done.report.terminal, Terminal::Succeeded);
+    assert!(matches!(&done.report.outputs[..],[(_,Value::Text(s))] if s=="HELLO"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_protocol_fixture_runs_the_selected_code_and_returns_a_typed_value() {
+    use std::process::{Command, Stdio};
+    let path = std::path::Path::new("/usr/bin/python3");
+    let version = release(path);
+    let fake = Fake {
+        selected: PythonInterpreter {
+            path: path.into(),
+            version,
+            ..interpreter()
+        },
+        answer: |read| {
+            // Only this fixed synthetic case uses a process outside a Windows Job.
+            let mut child = Command::new("/usr/bin/python3")
+                .env_clear()
+                .args([
+                    "-I",
+                    "-S",
+                    "-X",
+                    "utf8",
+                    "-u",
+                    "-c",
+                    include_str!("../../lensweft-script/src/python_worker.py"),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let version = read.interpreter.version;
+            serde_json::to_writer(child.stdin.take().unwrap(), &(version, read.script)).unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let reply: Result<Vec<(String, Data)>, Problem> =
+                serde_json::from_slice(&output.stdout).unwrap();
+            let results = reply.unwrap();
+            assert_eq!(results[0].0, "out");
+            Ok(report(Ok(results
+                .into_iter()
+                .map(|(_, data)| data)
+                .collect())))
+        },
+        ..Fake::default()
+    };
+    assert!(version >= [3, 11, 0]);
+    let wire = source(python());
+    let mut plan = needs(&wire);
+    plan[0].interpreter = fake.selected.clone();
+    let consent = ConfirmedPython::after_consent(run_key(&wire), plan);
+    let done = request(&wire, |r| {
+        run_with_python(r, Host::default(), consent, &fake, &|_| {})
+    });
+    assert_eq!(done.report.terminal, Terminal::Succeeded);
+    assert!(matches!(&done.report.outputs[..],[(_,Value::Text(s))] if s=="HELLO"));
+}

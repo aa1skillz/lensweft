@@ -264,6 +264,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             person: None,
             web: None,
             script: None,
+            python: None,
             stepper: None,
             calls: Vec::new(),
         };
