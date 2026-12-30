@@ -97,7 +97,27 @@ impl Studio {
         let results = self.results.as_ref()?;
         let table = results.table_view.as_ref()?;
         let locale = self.locale;
-        let dimensions = table.view.read(cx).dimensions();
+        // Compare tables keeps its two ways to read the result here too, on
+        // the same grid: the kind of row and the place are not lost.
+        let compared = results.differences();
+        let pairs = compared.filter(|_| !self.plain_comparison);
+        let dimensions = match pairs {
+            Some(pairs) => pairs.caption(locale, cx),
+            None => table.view.read(cx).dimensions().to_string(),
+        };
+        let compares = compared.is_some();
+        let shows_pairs = pairs.is_some();
+        let bar = compared.map(|_| {
+            self.differences_bar(compared, theme, cx)
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(theme.border))
+        });
+        let body = match pairs {
+            Some(pairs) => pairs.view(&table.title, theme, cx),
+            None => table.view.clone().into_any_element(),
+        };
         let part = ui::parts::Parts::new(theme, ui::parts::Density::Compact);
         let close = table_view::toolbar_button(
             part,
@@ -108,8 +128,7 @@ impl Studio {
             theme,
         )
         .track_focus(&table.close);
-        let view = table.view.clone();
-        let focus_view = view.clone();
+        let focus_view = table.view.clone();
         let save = results
             .open_table()
             .map(|_| self.result_csv_button(results, theme, cx));
@@ -132,7 +151,8 @@ impl Studio {
                 .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                     let key = &event.keystroke;
                     if key.modifiers == gpui::Modifiers::default() && key.key == "escape" {
-                        let closed_find = focus_view.update(cx, |view, cx| view.close_find(w, cx));
+                        let closed_find = !shows_pairs
+                            && focus_view.update(cx, |view, cx| view.close_find(w, cx));
                         if !closed_find {
                             s.close_results_table(w, cx);
                         }
@@ -142,7 +162,22 @@ impl Studio {
                         && !key.modifiers.platform
                         && key.key == "f"
                     {
-                        focus_view.update(cx, |view, cx| view.open_find(w, cx));
+                        // The differences have no search of their own.
+                        if !shows_pairs {
+                            focus_view.update(cx, |view, cx| view.open_find(w, cx));
+                        }
+                    } else if key.key == "tab"
+                        && !key.modifiers.control
+                        && !key.modifiers.alt
+                        && !key.modifiers.platform
+                        && compares
+                    {
+                        // Only this screen is drawn, so its own order is a loop.
+                        if key.modifiers.shift {
+                            w.focus_prev(cx);
+                        } else {
+                            w.focus_next(cx);
+                        }
                     } else if key.key == "tab"
                         && !key.modifiers.control
                         && !key.modifiers.alt
@@ -246,7 +281,15 @@ impl Studio {
                                 .text_color(rgb(if error { theme.danger } else { theme.muted }))
                                 .child(words)
                         }))
-                        .child(div().flex_1().min_h_0().child(view)),
+                        .children(bar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                // Room for the ring of the grid's focus.
+                                .when(shows_pairs, |body| body.p(px(3.)))
+                                .child(body),
+                        ),
                 )
                 .into_any_element(),
         )

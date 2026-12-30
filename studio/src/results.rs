@@ -592,6 +592,21 @@ impl Results {
         {
             return focus.clone();
         }
+        match &self.rows {
+            Some(_) => self.grid_focus(plain, cx),
+            None if self.item.is_some() => self.focus.reading.clone(),
+            None => sheet.tabs[1].clone(),
+        }
+    }
+
+    fn is_grid(&self, focus: &FocusHandle, cx: &App) -> bool {
+        [false, true]
+            .map(|plain| self.grid_focus(plain, cx))
+            .contains(focus)
+    }
+
+    /// The table as it is read now: the differences, or its plain rows.
+    fn grid_focus(&self, plain: bool, cx: &App) -> FocusHandle {
         let differences = self
             .differences()
             .filter(|shown| !plain && !shown.is_empty(cx));
@@ -600,8 +615,7 @@ impl Results {
         }
         match &self.rows {
             Some(rows) => rows.focus_handle(cx),
-            None if self.item.is_some() => self.focus.reading.clone(),
-            None => sheet.tabs[1].clone(),
+            None => self.focus.reading.clone(),
         }
     }
 
@@ -676,12 +690,16 @@ impl Results {
         self.differences.as_ref()
     }
 
-    fn open_rows(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
+    fn open_differences(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
         self.differences = self.open_table().and_then(|at| {
             let report = Arc::clone(&self.report);
             let compare = self.comparison()?;
             results_differences::Differences::new(report, at, compare, locale, window, cx)
         });
+    }
+
+    fn open_rows(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
+        self.open_differences(locale, window, cx);
         let of = |cells, window: &mut Window, cx: &mut App| {
             Some(RowsView::of(cells, None, locale, window, cx))
         };
@@ -905,7 +923,12 @@ impl Studio {
             .unwrap_or_else(|| results.focus.full_table.clone());
         let view =
             cx.new(|cx| table_view::TableView::new(Arc::new(source), 0, locale, theme, window, cx));
-        window.focus(&view.read(cx).focus_handle(), cx);
+        let first = match results.differences().filter(|_| !self.plain_comparison) {
+            Some(shown) if shown.is_empty(cx) => results.focus.close_table.clone(),
+            Some(shown) => shown.focus_handle(cx),
+            None => view.read(cx).focus_handle(),
+        };
+        window.focus(&first, cx);
         results.table_view = Some(FullTable {
             view,
             title,
@@ -922,7 +945,14 @@ impl Studio {
             .as_mut()
             .and_then(|results| results.table_view.take())
         {
-            w.focus(&table.return_focus, cx);
+            // The other way to read the result can be on now.
+            let focus = match self.results.as_ref() {
+                Some(results) if results.is_grid(&table.return_focus, cx) => {
+                    results.grid_focus(self.plain_comparison, cx)
+                }
+                _ => table.return_focus,
+            };
+            w.focus(&focus, cx);
             cx.notify();
         }
     }
@@ -997,6 +1027,7 @@ impl Studio {
                 if let Some(rows) = &mut results.rows {
                     rows.set_locale(locale, cx);
                 }
+                results.open_differences(locale, window, cx);
                 if let Some(item) = results.item {
                     let (title, detail) = results.reader_words(item, locale);
                     if let Some(table) = &mut results.table_view {

@@ -21,7 +21,7 @@ use lensweft_runtime::{
     csv::DataTable,
     runtime_v1::{RunReport, Value},
 };
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Two lines of text, and as much for the head: the name over what it holds.
@@ -606,6 +606,8 @@ impl TableDelegate for Grid {
 /// The differences of one result, with the kind of row that was chosen.
 pub(super) struct Differences {
     table: Entity<TableState<Grid>>,
+    /// How wide it was drawn last.
+    drawn: Rc<Cell<Pixels>>,
 }
 
 /// The Kit takes its selection keys from the state while it draws.
@@ -652,7 +654,10 @@ impl Differences {
                 .sortable(false)
                 .loop_selection(false)
         });
-        Some(Self { table })
+        Some(Self {
+            table,
+            drawn: Rc::default(),
+        })
     }
 
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -709,6 +714,22 @@ impl Differences {
         });
     }
 
+    /// The Kit chooses the heads to draw by the width of the frame before. After a
+    /// change, as into the full view, one more frame brings the rest of them.
+    fn follow_width(&self) -> impl IntoElement + use<> {
+        let drawn = Rc::clone(&self.drawn);
+        gpui::canvas(
+            move |bounds, window, _| {
+                if drawn.replace(bounds.size.width) != bounds.size.width {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     pub(super) fn view(&self, name: &str, theme: Theme, cx: &App) -> AnyElement {
         let grid = self.table.read(cx).delegate();
         if grid.facts.rows.is_empty() {
@@ -759,7 +780,8 @@ impl Differences {
             .key_context(KIT_SURFACE)
             .size_full()
             .text_size(px(metrics::BODY))
-            .child(table);
+            .child(table)
+            .child(self.follow_width());
         KeyedGrid {
             table: self.table.clone(),
             view,

@@ -477,6 +477,83 @@ fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("difference-row-0").is_some());
 }
 
+/// The full view is wider than the pane, and all columns in it get their heads.
+#[gpui::test]
+fn compare_tables_full_view_draws_the_head_of_every_column(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let files = wide_comparison_files();
+    let files = files.each_ref().map(String::as_str);
+    compare_fresh(&studio, cx, directory.path(), files);
+    let counts = "1 same · 1 different · 1 only in Unpaid · 1 only in Ledger";
+    wait_for_comparison(cx, counts);
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    keys(cx, "ctrl-enter");
+    let heads = (0..26).filter_map(|at| {
+        let name: &'static str = Box::leak(format!("difference-head-{at}").into_boxed_str());
+        cx.debug_bounds(name)
+    });
+    let right = heads.map(|head| f32::from(head.right())).fold(0., f32::max);
+    assert!(right > 1400., "the heads end at {right}");
+}
+
+/// The full view shows the same differences, and holds the keyboard.
+#[gpui::test]
+fn compare_tables_full_view_keeps_the_differences_and_the_keyboard(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    click(cx, "difference-kind-1");
+    let grid = studio.read_with(cx, |s, c| {
+        s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
+    });
+    cx.update(|w, c| w.focus(&grid, c));
+    keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("result-full-table").is_some());
+    assert!(cx.debug_bounds("runtime-v1-run").is_none());
+    // The kind that was chosen stays chosen, and the grid has the keyboard.
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+    assert!(cx.debug_bounds("difference-row-1").is_none());
+    assert!(says(cx, "Unpaid and Ledger, matched by"));
+    cx.update(|w, _| assert!(grid.is_focused(w)));
+    // Tab goes round this screen, both ways, and passes the way out.
+    let close = studio.read_with(cx, |s, _| {
+        let table = s.results.as_ref().unwrap().table_view.as_ref();
+        table.unwrap().close.clone()
+    });
+    for key in ["tab", "shift-tab"] {
+        let mut seen = 0;
+        let mut closes = false;
+        loop {
+            keys(cx, key);
+            seen += 1;
+            cx.update(|w, c| assert!(w.focused(c).is_some_and(|f| f.is_rendered(w))));
+            closes |= cx.update(|w, _| close.is_focused(w));
+            if cx.update(|w, _| grid.is_focused(w)) {
+                break;
+            }
+            assert!(seen < 20, "{key} does not come back");
+        }
+        assert!(closes && seen >= 6, "{key}: {seen}");
+    }
+    // The search belongs to the plain table.
+    keys(cx, "ctrl-f");
+    cx.update(|w, _| assert!(grid.is_focused(w)));
+    click(cx, "result-view-table");
+    assert!(cx.debug_bounds("difference-row-0").is_none());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("result-full-table").is_none());
+    assert!(cx.debug_bounds("result-row-cell-0-1").is_some());
+    // What was open before is gone, so the keyboard goes to what is there.
+    cx.update(|w, c| assert!(w.focused(c).is_some_and(|f| f.is_rendered(w))));
+}
+
 #[gpui::test]
 fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     let directory = folder();
