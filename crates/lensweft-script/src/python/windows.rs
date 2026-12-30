@@ -299,7 +299,7 @@ impl Process {
         // no backslashes, so each internal quote needs one escape.
         debug_assert!(!WORKER.contains('\\'));
         cmd.extend(
-            format!("\" -I -X utf8 -u -c \"{}\"", WORKER.replace('"', "\\\"")).encode_utf16(),
+            format!("\" -I -S -X utf8 -u -c \"{}\"", WORKER.replace('"', "\\\"")).encode_utf16(),
         );
         cmd.push(0);
         let root = std::env::var_os("SystemRoot").ok_or(StartFailure::Refused)?;
@@ -449,6 +449,13 @@ fn suspended(
         if !window.open() {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        // Keep the app's working directory out of loader and file lookups.
+        let split = exe
+            .iter()
+            .rposition(|c| matches!(*c, 47 | 92))
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mut directory = exe[..=split].to_vec();
+        directory.push(0);
         check(CreateProcessW(
             exe.as_ptr(),
             cmd.as_mut_ptr(),
@@ -460,7 +467,7 @@ fn suspended(
                 | CREATE_NO_WINDOW
                 | CREATE_UNICODE_ENVIRONMENT,
             env.as_ptr().cast(),
-            null(),
+            directory.as_ptr(),
             &startup.StartupInfo,
             &mut info,
         ))?;

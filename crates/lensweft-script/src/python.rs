@@ -261,20 +261,26 @@ mod host {
         let values = answer.map_err(|p| {
             let declared = |n: &str| script.results.iter().any(|(name, _)| name == n);
             match &p {
-                Problem::Syntax { message, line } | Problem::Threw { message, line }
-                    if !message.is_empty()
-                        && message.chars().count() <= 100
-                        && message.chars().all(|c| c.is_alphanumeric() || c == '_')
-                        && *line != Some(0) =>
+                Problem::Syntax { message, line }
+                    if message == "SyntaxError" && *line != Some(0) =>
+                {
+                    p
+                }
+                Problem::Threw { message, line }
+                    if matches!(
+                        message.as_str(),
+                        "Exception"
+                            | "ValueError"
+                            | "TypeError"
+                            | "KeyError"
+                            | "IndexError"
+                            | "NameError"
+                            | "ZeroDivisionError"
+                    ) && *line != Some(0) =>
                 {
                     p
                 }
                 Problem::WrongKind(n) | Problem::MissingResult(n) if declared(n) => p,
-                Problem::UnknownResult { name, kind: None }
-                    if !declared(name) && name.chars().count() <= 100 =>
-                {
-                    p
-                }
                 Problem::NoResults
                 | Problem::MemoryLimit
                 | Problem::HalfCharacter
@@ -664,6 +670,9 @@ mod host {
             if stop() {
                 return Err(Problem::Stopped);
             }
+            if result.is_ok() && Instant::now() >= deadline {
+                return Err(Problem::TimeLimit);
+            }
             result
         });
         Ok(report)
@@ -685,7 +694,7 @@ mod host {
             use std::process::{Command, Stdio};
             let mut p = Command::new(path)
                 .env_clear()
-                .args(["-I", "-X", "utf8", "-u", "-c", WORKER])
+                .args(["-I", "-S", "-X", "utf8", "-u", "-c", WORKER])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -789,6 +798,24 @@ mod tests {
     }
 
     #[test]
+    fn startup_and_error_fields_do_not_import_or_echo_user_data() {
+        let report = run(&script("import sys\nassert sys.flags.isolated and sys.flags.no_site\nassert 'site' not in sys.modules"));
+        assert_eq!(report.outcome, Ok(vec![]));
+        let report = run(&script("raise type('PrivateValue', (Exception,), {})()"));
+        assert_eq!(
+            report.outcome,
+            Err(Problem::Threw {
+                message: "Exception".into(),
+                line: Some(1)
+            })
+        );
+        assert_eq!(
+            run(&script("output['PrivateValue'] = 1")).outcome,
+            Err(Problem::NoResults)
+        );
+    }
+
+    #[test]
     fn rejected_before_launch() {
         let mut s = script(&"x".repeat(MAX_CODE_BYTES + 1));
         assert_eq!(run(&s).outcome, Err(Problem::TooMuchCode));
@@ -824,10 +851,7 @@ mod tests {
             );
         }
         let mut s = script("output={'other':1}");
-        assert!(matches!(
-            run(&s).outcome,
-            Err(Problem::UnknownResult { .. })
-        ));
+        assert!(matches!(run(&s).outcome, Err(Problem::NoResults)));
         s.results.push(("other".into(), Kind::Whole));
         s.results.push(("missing".into(), Kind::Text));
         assert_eq!(

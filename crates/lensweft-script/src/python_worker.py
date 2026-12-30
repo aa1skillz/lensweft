@@ -67,7 +67,10 @@ def execute(request):
             if frame.tb_frame.f_code.co_filename == "step.py":
                 line = frame.tb_lineno
             frame = frame.tb_next
-        return {"Err": {"Threw": {"message": type(error).__name__[:100], "line": line}}}
+        # Custom exception names and computed result keys may contain input data.
+        known = (ValueError, TypeError, KeyError, IndexError, NameError, ZeroDivisionError)
+        name = next((t.__name__ for t in known if type(error) is t), "Exception")
+        return {"Err": {"Threw": {"message": name, "line": line}}}
     values = scope.get("output")
     if type(values) is not dict:
         return {"Err": "NoResults"}
@@ -76,7 +79,7 @@ def execute(request):
         if type(key) is not str:
             return {"Err": "NoResults"}
         if key not in declared:
-            return {"Err": {"UnknownResult": {"name": key[:100], "kind": None}}}
+            return {"Err": "NoResults"}
     results = []
     for name, kind in request["results"]:
         if name not in values:
