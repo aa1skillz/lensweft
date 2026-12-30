@@ -69,13 +69,19 @@ pub(super) fn author(
             },
         )
         .map_err(|_| INSERT_FAILED)?;
+        staged
+            .edit_steps(Command::AddVariable {
+                workflow: staged.document().id().clone(),
+                revision: staged.document().revision(),
+                variable: local.clone(),
+            })
+            .map_err(|_| INSERT_FAILED)?;
         let gap = staged.root().target(i).slot;
         staged
-            .edit_steps(Command::InsertActionWithLocal {
+            .edit_steps(Command::InsertAction {
                 slot: gap,
                 node_id: node.clone(),
                 action,
-                variable: local.clone(),
             })
             .map_err(|_| INSERT_FAILED)?;
         nodes.push(node);
