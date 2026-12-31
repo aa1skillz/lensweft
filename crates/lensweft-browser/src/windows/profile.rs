@@ -105,7 +105,34 @@ fn recover(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+// Serialize only directory scans and the final marker/root removal across
+// owners. A scan pins directories against deletion, so dropping the lease
+// before taking this lock would race a new owner's recovery.
+pub(super) fn directory_lock(root: &Path) -> std::io::Result<File> {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        match File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(0)
+            .open(root.join("lensweft-b1.lock"))
+        {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                    && Instant::now() < end =>
+            {
+                thread::sleep(Duration::from_millis(10))
+            }
+            result => return result,
+        }
+    }
+}
+
 pub(super) fn create(root: &Path) -> std::io::Result<Profile> {
+    let _guard = directory_lock(root)?;
     recover(root)?;
     let dir = tempfile::Builder::new()
         .prefix(PREFIX)

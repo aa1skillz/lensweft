@@ -25,6 +25,8 @@ use windows_sys::Win32::{
 mod audit;
 mod profile;
 mod trust;
+pub mod watchdog;
+use watchdog::{phase, Phase};
 
 #[derive(Clone, Copy)]
 pub enum Vendor {
@@ -165,11 +167,13 @@ fn launch(
     origin: &Origin,
     cancelled: &AtomicBool,
 ) -> Result<(File, File)> {
+    phase(Phase::Trust);
     let _pins = trust::pin(&vendor, exe)?;
     trust::no_override(&vendor)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Stopped);
     }
+    phase(Phase::Launch);
     let (input, writer) = pipe()?;
     let (reader, output) = pipe()?;
     let job = supervisor.upgrade().ok_or(Error::Stopped)?;
@@ -233,6 +237,7 @@ fn launch(
         }
     }
     drop(job);
+    phase(Phase::Profile);
     let mut created = FILETIME::default();
     // SAFETY: process is still owned and all four time outputs are writable.
     let pid = unsafe {
@@ -322,6 +327,7 @@ fn supervise(
         + Send
         + 'static,
 ) -> Result<(Stop, File, File)> {
+    phase(Phase::Recovery);
     let deadline = Instant::now() + timeout;
     let (ready, prepared) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -355,16 +361,22 @@ fn supervise(
     thread::spawn(move || {
         let _ = rx.recv_timeout(Duration::from_secs(90));
         cancelled.store(true, Ordering::Release);
+        phase(Phase::Cleanup);
         let result = cleanup(&job, &dir.path().join("data"));
         drop(job);
-        drop(lease);
-        let closed = if result.is_ok() {
-            dir.close().map_err(|_| Error::Cleanup)
-        } else {
-            let _ = dir.keep();
-            Err(Error::Cleanup)
+        let closed = match result.and_then(|_| {
+            profile::directory_lock(&std::env::temp_dir()).map_err(|_| Error::Cleanup)
+        }) {
+            Ok(_guard) => {
+                drop(lease);
+                dir.close().map_err(|_| Error::Cleanup)
+            }
+            Err(error) => {
+                let _ = dir.keep();
+                Err(error)
+            }
         };
-        let _ = done.set(result.and(closed));
+        let _ = done.set(closed);
     });
     match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok((r, w))) => Ok((stop, r, w)),

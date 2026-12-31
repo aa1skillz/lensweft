@@ -14,14 +14,20 @@ public static class WrongCertificate {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=wrong.test", key,
             HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5),
+        using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5),
             DateTimeOffset.UtcNow.AddHours(1));
+        // Schannel needs a named key. Reimport the in-memory PFX without
+        // PersistKeySet and dispose the temporary key on exit.
+        using var cert = X509CertificateLoader.LoadPkcs12(
+            ephemeral.Export(X509ContentType.Pfx), null);
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         File.WriteAllText("port.tmp", ((IPEndPoint)listener.LocalEndpoint).Port.ToString());
         File.Move("port.tmp", "port");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(65));
         while (!timeout.IsCancellationRequested) {
+            if (File.Exists("stop")) return;
+            if (!listener.Pending()) { Thread.Sleep(10); continue; }
             using var client = listener.AcceptTcpClientAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
             using var stream = new SslStream(client.GetStream());
             var options = new SslServerAuthenticationOptions {

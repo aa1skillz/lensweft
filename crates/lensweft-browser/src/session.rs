@@ -1,5 +1,8 @@
 #[cfg(windows)]
-use super::windows::{Stop, Vendor};
+use super::windows::{
+    watchdog::{parent, phase, Phase},
+    Stop, Vendor,
+};
 use super::*;
 use serde_json::json;
 #[cfg(windows)]
@@ -151,7 +154,14 @@ impl Session {
                 let revoke = watch.get().is_some_and(|(session, primary)| {
                     msg.as_ref().is_ok_and(|m| lost(m, session, primary))
                 });
-                if input.try_send(msg).is_err() || failed || revoke {
+                let delivery = input.try_send(msg);
+                let full = matches!(delivery, Err(mpsc::TrySendError::Full(_)));
+                if delivery.is_err() || failed || revoke {
+                    if !kill.cancelled.load(Ordering::Acquire) {
+                        eprintln!(
+                            "pipe revoked full={full} read_failed={failed} primary_lost={revoke}"
+                        );
+                    }
                     let _ = kill.stop();
                     break;
                 }
@@ -164,6 +174,7 @@ impl Session {
                 }
             }
         });
+        phase(Phase::Attach);
         let s = Self::configure(tx, rx, origin, stop.cancelled.clone(), stop)?;
         let _ = identity.set((s.session.clone(), s.primary.clone()));
         Ok(s)
@@ -288,6 +299,14 @@ impl Session {
         Ok(self.id)
     }
 
+    fn expired(&self) -> Error {
+        self.cancelled.store(true, Ordering::Release);
+        #[cfg(windows)]
+        if self.stop.stop().is_err() {
+            return Error::Cleanup;
+        }
+        Error::Timeout
+    }
     fn receive(&mut self, end: Instant) -> Result<Value> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
@@ -295,7 +314,7 @@ impl Session {
             }
             let left = end
                 .checked_duration_since(Instant::now())
-                .ok_or(Error::Timeout)?;
+                .ok_or_else(|| self.expired())?;
             let msg = match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
                 Ok(Ok(v)) => v,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -439,11 +458,13 @@ impl Session {
 
     fn call(&mut self, method: &str, params: Value, end: Instant) -> Result<Value> {
         if Instant::now() >= end {
-            return Err(Error::Timeout);
+            return Err(self.expired());
         }
         if self.cancelled.load(Ordering::Acquire) {
             return Err(Error::Stopped);
         }
+        #[cfg(windows)]
+        phase(Phase::Reply);
         let id = self.send(method, params)?;
         loop {
             let mut msg = self.receive(end)?;
@@ -458,6 +479,8 @@ impl Session {
     }
 
     pub fn go(&mut self, page: usize, ready: Ready) -> Result<()> {
+        #[cfg(windows)]
+        phase(Phase::Navigate);
         self.navigate(page, self.origin.page(page)?, ready)
     }
 
@@ -485,7 +508,7 @@ impl Session {
             return Err(Error::Navigation("certificate"));
         }
         if nav.get("errorText").is_some() {
-            return Err(Error::Navigation("navigate error"));
+            return Err(navigation_error(&nav));
         }
         if nav["frameId"] != self.main {
             return Err(Error::Navigation("navigate frame"));
@@ -582,6 +605,8 @@ impl Session {
         text(&self.resolve(&target, Instant::now() + Duration::from_secs(5), -1)?)
     }
     pub fn read_table(&mut self, target: Target) -> Result<Table> {
+        #[cfg(windows)]
+        phase(Phase::Read);
         table(&self.resolve(&target, Instant::now() + Duration::from_secs(5), -1)?)
     }
     #[cfg(windows)]
@@ -617,6 +642,7 @@ impl Session {
     }
     #[cfg(windows)]
     pub fn close(self) -> Result<()> {
+        phase(Phase::Stop);
         self.stop.stop()
     }
 }
@@ -823,10 +849,7 @@ fn replay(late: bool) {
         s.wait(Target::Css("#late"), Duration::from_millis(50)),
         Err(Error::Timeout)
     );
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        cancelled.store(true, Ordering::Release);
-    });
+    assert!(cancelled.load(Ordering::Acquire));
     assert_eq!(
         s.wait(Target::Css("#late"), Duration::from_secs(2)),
         Err(Error::Stopped)
@@ -867,6 +890,9 @@ fn extra_startup_target_revokes_session_before_discovery() {
 #[cfg(windows)]
 #[test]
 fn existing_second_tab_closes_the_browser_job() {
+    if parent("session::existing_second_tab_closes_the_browser_job") {
+        return;
+    }
     if Vendor::Edge.installed().is_none() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
@@ -1108,7 +1134,7 @@ impl Session {
                     return Err(Error::Navigation("certificate"));
                 }
                 if nav.get("errorText").is_some() {
-                    return Err(Error::Navigation("control failed"));
+                    return Err(navigation_error(&nav));
                 }
                 identifier(&nav["loaderId"])?;
             } else if nav["errorText"] != "net::ERR_PROXY_CONNECTION_FAILED" {
@@ -1226,4 +1252,21 @@ impl Session {
         }
         Err(Error::Navigation("proxy"))
     }
+}
+
+fn navigation_error(nav: &Value) -> Error {
+    Error::Navigation(match nav["errorText"].as_str() {
+        Some("net::ERR_CONNECTION_RESET") => "reset",
+        Some("net::ERR_CONNECTION_CLOSED") => "closed",
+        Some("net::ERR_CONNECTION_REFUSED") => "connection refused",
+        Some("net::ERR_ABORTED") => "aborted",
+        Some("net::ERR_FAILED") => "failed",
+        Some("net::ERR_SSL_PROTOCOL_ERROR") => "tls protocol",
+        Some("net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH") => "tls version",
+        Some("net::ERR_NAME_NOT_RESOLVED") => "dns",
+        Some("net::ERR_PROXY_CONNECTION_FAILED") => "proxy",
+        Some("net::ERR_EMPTY_RESPONSE") => "empty",
+        Some("net::ERR_BLOCKED_BY_CLIENT") => "blocked",
+        _ => "navigate error",
+    })
 }

@@ -130,6 +130,9 @@ impl Stop {
                 .iter()
                 .map(|&id| {
                     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id as u32);
+                    if handle.is_null() && GetLastError() == ERROR_INVALID_PARAMETER {
+                        return Err(Error::Missing);
+                    }
                     if handle.is_null() {
                         return Err(Error::Launch);
                     }
@@ -144,12 +147,31 @@ impl Stop {
     }
 
     pub fn audit(&self) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.snapshot() {
+                Err(Error::Missing) if Instant::now() < end => {
+                    thread::sleep(Duration::from_millis(25))
+                }
+                result => return result,
+            }
+        }
+    }
+    fn snapshot(&self) -> Result<()> {
         let mut browsers = 0;
         for process in self.members()? {
-            browsers += usize::from(profile_args(
-                &command(&process)?,
-                &self.profile.join("data"),
-            )?);
+            let args = command(&process).map_err(|e| {
+                let mut code = 0;
+                // SAFETY: query the owned handle for exit during the snapshot.
+                if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0
+                    && code != STILL_ACTIVE as u32
+                {
+                    Error::Missing
+                } else {
+                    e
+                }
+            })?;
+            browsers += usize::from(profile_args(&args, &self.profile.join("data"))?);
         }
         if browsers != 1 {
             return Err(Error::Launch);

@@ -1,3 +1,4 @@
+use super::windows::watchdog::{parent, phase, Phase};
 use super::{
     session::{Ready, Session, Target::*},
     windows::Vendor,
@@ -16,11 +17,11 @@ use std::{
 
 pub struct Site {
     origin: Origin,
-    denied: TcpListener,
+    denied: Arc<TcpListener>,
     hits: Arc<AtomicUsize>,
     cookies: Arc<AtomicBool>,
     signals: Arc<AtomicUsize>,
-    monitor: Option<thread::JoinHandle<()>>,
+    monitor: std::sync::mpsc::Receiver<()>,
     unexpected: Arc<AtomicUsize>,
     quit: Arc<AtomicBool>,
 }
@@ -28,9 +29,6 @@ pub struct Site {
 impl Drop for Site {
     fn drop(&mut self) {
         self.quit.store(true, Ordering::Release);
-        if let Some(monitor) = self.monitor.take() {
-            monitor.join().unwrap();
-        }
     }
 }
 
@@ -50,16 +48,19 @@ impl Site {
             l
         };
         let listener = bind();
-        let denied = bind();
+        let denied = Arc::new(bind());
         let origin = Origin::fixture(listener.local_addr().unwrap());
         let probe = denied.local_addr().unwrap();
         let quit = Arc::new(AtomicBool::new(false));
         let unexpected = Arc::new(AtomicUsize::new(0));
         let hits = Arc::new(AtomicUsize::new(0));
         let observed = hits.clone();
-        let trap = denied.try_clone().unwrap();
+        // On Windows a duplicated listener blocked in accept even though the
+        // original was nonblocking. Share the socket, not a duplicated handle.
+        let trap = denied.clone();
         let finish = quit.clone();
-        let monitor = thread::spawn(move || {
+        let (done, monitor) = std::sync::mpsc::channel();
+        thread::spawn(move || {
             while !finish.load(Ordering::Acquire) {
                 match trap.accept() {
                     Ok(_) => {
@@ -71,6 +72,7 @@ impl Site {
                     Err(_) => panic!("trap listener failed"),
                 }
             }
+            let _ = done.send(());
         });
         let cookies = Arc::new(AtomicBool::new(false));
         let signals = Arc::new(AtomicUsize::new(0));
@@ -78,7 +80,7 @@ impl Site {
             signals: signals.clone(),
             cookies: cookies.clone(),
             hits,
-            monitor: Some(monitor),
+            monitor,
             origin,
             denied,
             unexpected: unexpected.clone(),
@@ -91,6 +93,9 @@ impl Site {
                     thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                // Winsock accept inherits FIONBIO. A connection can be ready
+                // before its HTTP bytes. Use the bounded blocking reads below.
+                stream.set_nonblocking(false).unwrap();
                 let bound = Some(Duration::from_secs(2));
                 stream.set_read_timeout(bound).unwrap();
                 stream.set_write_timeout(bound).unwrap();
@@ -190,9 +195,12 @@ impl Site {
     pub fn probe(&self) -> std::net::SocketAddr {
         self.denied.local_addr().unwrap()
     }
-    fn verify(mut self) {
+    fn verify(self) {
         self.quit.store(true, Ordering::Release);
-        self.monitor.take().unwrap().join().unwrap();
+        phase(Phase::Trap);
+        self.monitor
+            .recv_timeout(Duration::from_secs(2))
+            .expect("trap deadline");
         assert_eq!(self.hits.load(Ordering::SeqCst), 0);
         assert_eq!(self.unexpected.load(Ordering::Relaxed), 0);
         assert!(matches!(self.denied.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
@@ -201,6 +209,9 @@ impl Site {
 
 #[test]
 fn edge_pipe_orders_and_independent_stop() {
+    if parent("fixture::edge_pipe_orders_and_independent_stop") {
+        return;
+    }
     if Vendor::Edge.installed().is_none() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
@@ -259,10 +270,6 @@ fn exercise(vendor: Vendor, headless: bool) {
     .unwrap();
     s.go(1, Ready::Interactive).unwrap();
     assert!(s.read_table(Css("#changed")).unwrap().rows[0][0] == "ĐH-201");
-    assert_eq!(
-        s.wait(Css("#orders"), Duration::from_millis(150)),
-        Err(Error::Timeout)
-    );
     if headless {
         let stop = s.stop.clone();
         let t = Instant::now();
@@ -278,6 +285,11 @@ fn exercise(vendor: Vendor, headless: bool) {
         rx.recv_timeout(Duration::from_secs(7)).unwrap().unwrap();
         assert!(t.elapsed() < Duration::from_secs(8));
     } else {
+        assert_eq!(
+            s.wait(Css("#orders"), Duration::from_millis(150)),
+            Err(Error::Timeout)
+        );
+        assert_eq!(s.go(0, Ready::Complete), Err(Error::Stopped));
         s.close().unwrap();
     }
     assert!(!profile.try_exists().unwrap());
@@ -286,6 +298,9 @@ fn exercise(vendor: Vendor, headless: bool) {
 
 #[test]
 fn extra_window_paused_before_loopback_request() {
+    if parent("fixture::extra_window_paused_before_loopback_request") {
+        return;
+    }
     if Vendor::Edge.installed().is_none() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
@@ -371,6 +386,9 @@ impl Attack {
 
 #[test]
 fn trap_counts_even_a_connection_without_http() {
+    if parent("fixture::trap_counts_even_a_connection_without_http") {
+        return;
+    }
     let site = Site::new();
     let stream =
         std::net::TcpStream::connect_timeout(&site.probe(), Duration::from_secs(1)).unwrap();
@@ -384,6 +402,9 @@ fn trap_counts_even_a_connection_without_http() {
 
 #[test]
 fn edge_refuses_page_escapes() {
+    if parent("fixture::edge_refuses_page_escapes") {
+        return;
+    }
     for (attack, expected) in [
         (Attack::Redirect, "redirect"),
         (Attack::Frame, "frame attached"),
@@ -409,6 +430,9 @@ fn edge_refuses_page_escapes() {
 
 #[test]
 fn edge_proxy_without_fetch() {
+    if parent("fixture::edge_proxy_without_fetch") {
+        return;
+    }
     let site = Site::serve(Attack::Plain);
     let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
     session.proxy_probe(&site).unwrap();
@@ -418,19 +442,35 @@ fn edge_proxy_without_fetch() {
 
 #[test]
 fn concurrent_edge_sessions_and_recovery() {
-    let barrier = Arc::new(std::sync::Barrier::new(2));
+    if parent("fixture::concurrent_edge_sessions_and_recovery") {
+        return;
+    }
     let starts = [Site::new(), Site::new()].map(|site| {
-        let barrier = barrier.clone();
+        let (start, go) = std::sync::mpsc::channel();
+        let (done, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            barrier.wait();
-            let session = Session::open(Vendor::Edge, true, &site).unwrap();
-            (session, site)
-        })
+            if go.recv_timeout(Duration::from_secs(5)).is_ok() {
+                let session = Session::open(Vendor::Edge, true, &site);
+                let _ = done.send((session, site));
+            }
+        });
+        (start, rx)
     });
-    let [(mut a, first), (mut b, second)] = starts.map(|handle| handle.join().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(50);
+    let receivers = starts.map(|(start, rx)| {
+        start.send(()).unwrap();
+        rx
+    });
+    let [(mut a, first), (mut b, second)] = receivers.map(|rx| {
+        let (session, site) = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        (session.unwrap(), site)
+    });
     assert!(a.stop.profile != b.stop.profile);
     a.go(0, Ready::Complete).unwrap();
     b.go(0, Ready::Complete).unwrap();
+    phase(Phase::Audit);
     a.stop.audit().unwrap();
     b.stop.audit().unwrap();
     let old = a.stop.profile.clone();
@@ -493,6 +533,9 @@ fn scan_profile(path: &std::path::Path) {
 
 #[test]
 fn hard_owner_exit_leaves_no_cookie_marker() {
+    if parent("fixture::hard_owner_exit_leaves_no_cookie_marker") {
+        return;
+    }
     use std::{fs, process::Command};
     const MODE: &str = "LENSWEFT_SYNTHETIC_COOKIE_CHILD";
     if let Ok(mode) = std::env::var(MODE) {
@@ -540,13 +583,21 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
         assert!(child.try_wait().unwrap().is_none());
         if Instant::now() >= end {
             child.kill().unwrap();
-            child.wait().unwrap();
+
             panic!("cookie probe timeout");
         }
         thread::sleep(Duration::from_millis(50));
     }
     child.kill().unwrap();
-    assert!(!child.wait().unwrap().success());
+    let reap = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(Instant::now() < reap, "owner termination deadline");
+        thread::sleep(Duration::from_millis(10));
+    }
     let name = fs::read_to_string(root.join("ready")).unwrap();
     assert!(
         name.starts_with("lensweft-b1-")
@@ -555,6 +606,7 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
     let path = root.join(name);
     assert!(path.join("data/Default").is_dir());
     thread::sleep(Duration::from_secs(1));
+    phase(Phase::Cookie);
     scan_profile(&path);
     let mut next = spawn("recover");
     let end = Instant::now() + Duration::from_secs(75);
@@ -565,7 +617,7 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
         }
         if Instant::now() >= end {
             next.kill().unwrap();
-            next.wait().unwrap();
+
             panic!("restart timeout");
         }
         thread::sleep(Duration::from_millis(50));
@@ -575,8 +627,12 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
 
 #[test]
 fn pinned_sni_and_wrong_certificate() {
+    if parent("fixture::pinned_sni_and_wrong_certificate") {
+        return;
+    }
     use std::{fs, process::Command};
     let root = tempfile::tempdir().unwrap();
+    phase(Phase::Tls);
     let mut server = Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
         .args([
             "-NoProfile",
@@ -600,17 +656,26 @@ fn pinned_sni_and_wrong_certificate() {
         let mut site = Site::new();
         site.origin = Origin::tls_fixture(port);
         let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
-        assert_eq!(
-            session.go(0, Ready::Complete),
-            Err(Error::Navigation("certificate"))
+        let result = session.go(0, Ready::Complete);
+        eprintln!(
+            "TLS probe result {result:?}, saw hello={}",
+            root.path().join("sni").is_file()
         );
+        assert_eq!(result, Err(Error::Navigation("certificate")));
         session.close().unwrap();
         assert!(fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
         assert!(!root.path().join("application-data").try_exists().unwrap());
         site.verify();
     }));
-    let _ = server.kill();
-    server.wait().unwrap();
+    std::fs::write(root.path().join("stop"), []).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while server.try_wait().unwrap().is_none() {
+        if Instant::now() >= end {
+            let _ = server.kill();
+            panic!("TLS fixture shutdown deadline");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
@@ -618,6 +683,9 @@ fn pinned_sni_and_wrong_certificate() {
 
 #[test]
 fn scripts_have_four_server_observed_controls() {
+    if parent("fixture::scripts_have_four_server_observed_controls") {
+        return;
+    }
     for enabled in [true, false] {
         let site = Site::serve(Attack::Scripts);
         let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
@@ -638,6 +706,9 @@ fn scripts_have_four_server_observed_controls() {
 
 #[test]
 fn post_form_and_307_stop_at_proxy() {
+    if parent("fixture::post_form_and_307_stop_at_proxy") {
+        return;
+    }
     for attack in [Attack::Form, Attack::Post] {
         let site = Site::serve(attack);
         let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
@@ -662,6 +733,9 @@ fn post_form_and_307_stop_at_proxy() {
 
 #[test]
 fn socket_and_worker_stop_the_job() {
+    if parent("fixture::socket_and_worker_stop_the_job") {
+        return;
+    }
     for attack in [Attack::Socket, Attack::Worker] {
         let site = Site::serve(attack);
         let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
@@ -697,6 +771,9 @@ fn socket_and_worker_stop_the_job() {
 
 #[test]
 fn speculative_links_and_non_network_navigation() {
+    if parent("fixture::speculative_links_and_non_network_navigation") {
+        return;
+    }
     let site = Site::serve(Attack::Hints);
     let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
     session.go(0, Ready::Complete).unwrap();
@@ -724,6 +801,40 @@ fn speculative_links_and_non_network_navigation() {
 // Read only through the Windows system SQLite library. A missing database
 // is fine. A database we cannot inspect is not evidence of absence.
 fn no_cookie_rows(path: &std::path::Path) -> bool {
+    // A hard kill can leave a hot journal. Recover a disposable copy,
+    // preserving all original bytes for the separate marker scan.
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm"] {
+        let source = path.with_file_name(name);
+        if source.try_exists().unwrap() {
+            std::fs::copy(source, dir.path().join(name)).unwrap();
+        }
+    }
+    let path = dir.path().join("Cookies");
+    // A crash before schema commit can leave a valid, empty SQLite
+    // database or just Chromium's metadata table. Require positive schema
+    // evidence. Any other table requires a successful cookie-row query.
+    match sqlite_step(
+        &path,
+        c"SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT IN ('meta','sqlite_sequence') LIMIT 1",
+    ) {
+        Some(DONE) => {
+            eprintln!("cookie snapshot has no data tables");
+            true
+        }
+        Some(ROW) => {
+            sqlite_step(
+                &path,
+                c"SELECT 1 FROM cookies WHERE host_key IN ('localhost','.localhost') LIMIT 1",
+            ) == Some(DONE)
+        }
+        _ => false,
+    }
+}
+
+const ROW: i32 = 100;
+const DONE: i32 = 101;
+fn sqlite_step(path: &std::path::Path, sql: &std::ffi::CStr) -> Option<i32> {
     use std::{
         ffi::{c_char, c_void, CString},
         ptr::{null, null_mut},
@@ -747,21 +858,58 @@ fn no_cookie_rows(path: &std::path::Path) -> bool {
         fn sqlite3_finalize(statement: *mut c_void) -> i32;
         fn sqlite3_close(db: *mut c_void) -> i32;
     }
-    const READ_ONLY: i32 = 1;
-    const DONE: i32 = 101;
+    const READ_WRITE: i32 = 2;
+
     let path = CString::new(path.to_str().unwrap()).unwrap();
-    let sql = c"SELECT 1 FROM cookies WHERE host_key IN ('localhost','.localhost') LIMIT 1";
+
     let mut db = null_mut();
     let mut stmt = null_mut();
     // SAFETY: both strings are terminated and live, SQLite owns the opaque
     // handles until finalize/close. Never step an unsuccessful prepare.
     unsafe {
-        let empty = sqlite3_open_v2(path.as_ptr(), &mut db, READ_ONLY, null()) == 0
-            && sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut stmt, null_mut()) == 0
-            && !stmt.is_null()
-            && sqlite3_step(stmt) == DONE;
+        let open = sqlite3_open_v2(path.as_ptr(), &mut db, READ_WRITE, null());
+        let prepare = if open == 0 {
+            sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut stmt, null_mut())
+        } else {
+            -1
+        };
+        let step = if prepare == 0 && !stmt.is_null() {
+            sqlite3_step(stmt)
+        } else {
+            -1
+        };
+        eprintln!("cookie snapshot open={open} prepare={prepare} step={step}");
+
         let finalized = stmt.is_null() || sqlite3_finalize(stmt) == 0;
         let closed = db.is_null() || sqlite3_close(db) == 0;
-        empty && finalized && closed
+        (finalized && closed && step >= 0).then_some(step)
     }
+}
+
+#[test]
+fn cookie_snapshot_distinguishes_uninitialized_present_and_corrupt() {
+    if parent("fixture::cookie_snapshot_distinguishes_uninitialized_present_and_corrupt") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Cookies");
+    std::fs::write(&path, []).unwrap();
+    assert!(no_cookie_rows(&path));
+    assert_eq!(
+        sqlite_step(&path, c"CREATE TABLE meta(key TEXT)"),
+        Some(DONE)
+    );
+    assert!(no_cookie_rows(&path));
+    assert_eq!(
+        sqlite_step(&path, c"CREATE TABLE cookies(host_key TEXT)"),
+        Some(DONE)
+    );
+    assert!(no_cookie_rows(&path));
+    assert_eq!(
+        sqlite_step(&path, c"INSERT INTO cookies VALUES ('localhost')"),
+        Some(DONE)
+    );
+    assert!(!no_cookie_rows(&path));
+    std::fs::write(&path, [42; 512]).unwrap();
+    assert!(!no_cookie_rows(&path));
 }
