@@ -1,11 +1,45 @@
-# BR-B2a · synthetic Edge harness
+# BR-B2b · synthetic Edge form harness
 
 **Draft, test only. Do not use live.** No production entry point, workflow,
-credentials or remote test. Only a fixture bound to IPv4 loopback can open a
+live credentials or remote test. Only a fixture bound to IPv4 loopback can open a
 Session. The future HTTPS input grammar requires a canonical lowercase ASCII
 DNS name, explicit nonzero decimal port and separately confirmed unicast IPv4
 pin. It accepts no path, wildcard, user info, IP spelling or IDN. The pin
 avoids a DNS lookup and does not change the browser's TLS server name.
+
+## Form protocol and evidence boundary
+
+The test-only caller supplies exact CSS or role/name targets, a synchronous
+intent callback and a fixed fresh GET with a target (optionally exact text).
+The callback is the caller's durable-write boundary. The fixture uses a stub
+and tests refusal. It does not implement a durable store. Only the confirmed
+main document may receive input. Scripts remain disabled. DOM focus and
+Input events select text, choose a plain option by value and activate the
+named submitter. Live snapshot values check non-secret edits. Sign-in
+requires a POST and exactly one of the caller's positive and negative
+markers. The owned password and outbound packets are erased on drop.
+Browser memory, inbound protocol buffers and the synthetic server are
+outside that erasure guarantee.
+
+The fixture accepts root-relative actions with exact path and query. For GET
+the serialized query must equal the declared query. Overrides, external
+form owners and multi-select are unsupported. A changed form after editing
+or a second POST to the same route is refused. Fetch admits one matching
+main-frame request, intercepts the response, and binds up to five same-origin
+GET redirects to the previous request ID and a 301, 302 or 303. A 307 or
+308 cannot resend the body. Cache is disabled. A loaded answer alone never
+means Done. A fresh GET must pass the caller's check. Before continuation a
+refusal is NotDone. After possible delivery an unverified result is Unknown
+and closes the session. No automatic retry.
+
+Portable replay checks single use, method, frame, query, redirect status
+and identity, missing targets, live value extraction, loss during configure
+and cleanup precedence. Windows order tests use an outer 90-second Job and
+scan worker output for page, note and password markers. The trusted HTTPS
+test is ignored outside its explicit hosted Windows step. That step creates
+a short-lived CA and leaf, imports the public root into machine trust,
+runs the same flow through an SNI-checking loopback TLS listener, and removes
+the trust and keys in a finally block. No browser trust override.
 
 ## Before the first browser thread runs
 
@@ -31,7 +65,7 @@ avoids a DNS lookup and does not change the browser's TLS server name.
 
 ## Protocol, profile and trust
 
-Only one pending top-level GET for a fixed route may continue. Fetch fails
+Outside an armed press, only one pending top-level GET for a fixed route may continue. Fetch fails
 other requests before recording up to 64 refusals. The next refusal returns
 Limit after queuing the failure. Diagnostics retain only a fixed kind and
 same/other origin class. Losing the primary target, renderer or inspector
@@ -96,7 +130,7 @@ certificate error without changing machine trust.
   cleanup, sibling navigation and a new working profile. Inject conflicting
   flags separately. Snapshots cannot see exited processes, profile selection
   without flags or all file opens.
-## Hosted Windows producer evidence
+## BR-B2a hosted Windows producer evidence
 
 The [earlier run](https://github.com/aa1skillz/lensweft/actions/runs/52957863343)
 hung. A [bounded diagnostic](https://github.com/aa1skillz/lensweft/actions/runs/52959622530)
