@@ -519,10 +519,13 @@ impl Session {
             "Runtime.evaluate",
             json!({"expression":expression,"userGesture":true}),
         )?;
-        // Require the actual paused-target event, not just Page.windowOpen.
-        self.session.clear();
+        // Require the actual paused-target event, not just Page.windowOpen,
+        // which the page can report first. A real step stops at either one.
         loop {
-            self.receive(end)?;
+            match self.receive(end) {
+                Ok(_) | Err(Error::Navigation("window open")) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     #[cfg(windows)]
