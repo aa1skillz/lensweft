@@ -32,6 +32,7 @@ pub(super) struct Plan {
     save_form: SaveForm,
     rules: Vec<(String, Vec<(String, QueryValue)>)>,
     order: String,
+    order_text: String,
     selectors: Selectors,
     signed_in: String,
     refused: String,
@@ -45,6 +46,7 @@ struct Selectors {
     signed_in: String,
     refused: String,
     list: String,
+    open_order: String,
     open_note: String,
     order: String,
     note: String,
@@ -184,6 +186,7 @@ impl Plan {
             .map_err(|_| BAD_PLAN)?;
         let user = string(plan.remove("user"))?;
         let order = string(plan.remove("order_id"))?;
+        let order_text = string(plan.remove("order_text"))?;
         let signed_in = string(plan.remove("signed_in_text"))?;
         let refused = string(plan.remove("refused_text"))?;
         let Some(Value::Array(pages)) = plan.remove("pages") else {
@@ -193,8 +196,15 @@ impl Plan {
             .into_iter()
             .map(|page| string(Some(page)))
             .collect::<Result<Vec<_>>>()?;
-        // Sign-in, order list, independently readable note, and editor in that order.
-        if pages.len() != 4 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
+        // Sign-in, list, order card, independently readable note, and editor.
+        if pages.len() != 5 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
+            return Err(BAD_PLAN);
+        }
+        let (_, card_query) = query_pairs(&pages[2]).ok_or(BAD_PLAN)?;
+        if card_query.get("id") != Some(&order.as_str())
+            || card_query.get("save_lastsearch_values") != Some(&"1")
+            || query_pairs(&pages[3]).is_none()
+        {
             return Err(BAD_PLAN);
         }
         let mut post_map = object(plan.remove("posts").ok_or(BAD_PLAN)?)?;
@@ -259,6 +269,7 @@ impl Plan {
             signed_in: string(selectors.remove("signed_in"))?,
             refused: string(selectors.remove("refused"))?,
             list: string(selectors.remove("list"))?,
+            open_order: string(selectors.remove("open_order"))?,
             open_note: string(selectors.remove("open_note"))?,
             order: string(selectors.remove("order"))?,
             note: string(selectors.remove("note"))?,
@@ -283,6 +294,7 @@ impl Plan {
             save_form,
             rules,
             order,
+            order_text,
             selectors: target,
             signed_in,
             refused,
@@ -345,19 +357,22 @@ fn fixture_plan(port: u16) -> Value {
         "pinned_address": "192.168.0.1",
         "user": "reader",
         "order_id": "7",
-        "pages": ["/index.php?mainmenu=home", "/list.php", "/memo/note.php?id=7", "/memo/editor.php"],
+        "order_text": "EXAMPLE-007",
+        "pages": ["/index.php?mainmenu=home", "/list.php", "/card.php?id=7&save_lastsearch_values=1", "/memo/note.php?id=7", "/memo/editor.php"],
         "posts": {"sign_in":"/index.php?mainmenu=home","save":"/memo/note.php"},
         "order_field": "id",
         "save_fields": {"action":"save"},
         "save_submit": "modify",
         "read_rules": [
             {"path":"/list.php","query":{}},
+            {"path":"/card.php","query":{"id":"7","save_lastsearch_values":"1"}},
             {"path":"/memo/note.php","query":{"id":"7"}},
             {"path":"/memo/note.php","query":{"action":"editnote_private","id":"7","token":null}}
         ],
         "selectors": {
             "user":"[name=u]", "secret_input":"[name=p]", "sign_in":"#login input[type=submit]",
-            "signed_in":"#signed-in", "refused":"#refused", "list":"#records", "open_note":"#records a",
+            "signed_in":"#signed-in", "refused":"#refused", "list":"#records",
+            "open_order":"#records a", "open_note":"#open-note",
             "order":"#order", "note":"#note", "edit":"#edit", "editor":"textarea", "save":"[name=modify]"
         },
         "signed_in_text":"Signed in", "refused_text":"Refused"
@@ -376,6 +391,18 @@ fn strict_plan_and_typed_confirmation() {
     for key in ["extra", "password", "PasswordToken"] {
         let mut value = good.clone();
         value[key] = Value::String("unused".into());
+        assert!(parse(&value).is_err());
+    }
+    let mut value = good.clone();
+    value.as_object_mut().unwrap().remove("order_text");
+    assert!(parse(&value).is_err());
+    for card in [
+        "/card.php?id=8&save_lastsearch_values=1",
+        "/card.php?id=7",
+        "/card.php?id=7&save_lastsearch_values=0",
+    ] {
+        let mut value = good.clone();
+        value["pages"][2] = Value::String(card.into());
         assert!(parse(&value).is_err());
     }
     let mut value = good.clone();

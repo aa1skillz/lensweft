@@ -18,22 +18,25 @@ to 64 KiB and has these fields.
 |---|---|
 | `origin`, `pinned_address` | Canonical lowercase HTTPS DNS origin with an explicit port, and the private or shared-range IPv4 pin |
 | `user`, `order_id` | User name and decimal order ID as strings |
-| `pages` | Four root-relative routes in order for login, list, note, and editor |
+| `order_text` | Exact visible order reference |
+| `pages` | Five root-relative routes in order for login, list, card, note, and editor. The card query includes the matching `id` and `save_lastsearch_values=1` |
 | `posts` | Object with exactly two root-relative POST routes, `sign_in` and `save`, each with its exact query |
 | `order_field` | Save field name that must occur once with the exact order ID |
 | `save_fields`, `save_submit` | Zero to eight additional exact save fields, and the save button name |
 | `read_rules` | Objects with `path` and a `query` object. Query values are exact strings or `null` for a plain value |
-| `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
+| `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_order`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
 | `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |
 
-The `order` selector must read the exact ID on both the note and editor
-pages. The editor must be a textarea. The program displays the target and
-mark, asks for the exact host name, and reads the password without echo.
+The `order` selector must read `order_text` on the card, note, and editor,
+including the note readback after saving. The editor must be a textarea.
+The program displays the target, order ID, order reference, and mark before
+asking for the exact host name. It reads the password without echo.
 A local mismatch stops before intent creation. A paused request with a different
 body is refused and the refusal is recorded. After local checks and before
 pressing Enter, the program flushes a new intent under the Windows
 LocalAppData Known Folder in `Lensweft\live-note`. The intent is keyed by
 server host, port and order ID, so copies of the plan share the same intent.
+An existing intent must include the exact order reference from the plan.
 On restart an unfinished intent triggers read-only reconciliation.
 A completed intent returns its recorded result for that server and order.
 Only `written` and `present` return a success exit code.

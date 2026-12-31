@@ -31,6 +31,8 @@ pub(crate) enum LiveFault {
     DuplicateOrder,
     WrongSubmit,
     PausedBody,
+    OtherCardLink,
+    OtherCardText,
 }
 
 #[derive(Default)]
@@ -57,6 +59,7 @@ fn parent(name: &str) -> bool {
     crate::windows::watchdog::checked_parent(name, &[CANARY, PASSWORD, MARK])
 }
 
+const ORDER_TEXT: &str = "EXAMPLE-007";
 const MARK: &str = "probe472";
 const CANARY: &str = "privatePage683";
 #[cfg(feature = "live-note")]
@@ -125,7 +128,12 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             #[cfg(feature = "live-note")]
             let fault = *n.live_fault.lock().unwrap();
             #[cfg(feature = "live-note")]
-            let fixture_editor = fault.is_some_and(|fault| fault != LiveFault::SignInAction);
+            let fixture_editor = fault.is_some_and(|fault| {
+                !matches!(
+                    fault,
+                    LiveFault::SignInAction | LiveFault::OtherCardLink | LiveFault::OtherCardText
+                )
+            });
             #[cfg(not(feature = "live-note"))]
             let fixture_editor = false;
             #[cfg(feature = "live-note")]
@@ -150,6 +158,9 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                 matches!(mode, Mode::Retry408 | Mode::RetryClose) && line.starts_with("GET /edit?");
             let html = match line.trim_end() {
                 "GET /index.php?mainmenu=home HTTP/1.1" if mode == Mode::CallerPages => {
+                    if signed && cookie {
+                        "<p id=signed-in>Signed in</p>".into()
+                    } else {
                     let hidden = (0..16).map(|i| {
                         let value = if i % 2 == 0 { "sample" } else { "" };
                         format!(r#"<input type=hidden name=h{i} value="{value}">"#)
@@ -158,8 +169,9 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     #[cfg(feature = "live-note")]
                     let action = if fault == Some(LiveFault::SignInAction) { "/other" } else { action };
                     format!(
-                        r#"<form id=login method=post action="{action}">{hidden}<a href="/help.php">Help</a><img src="/blocked-logo"><br><div><input name=u><span><input name=p type=password></span></div><script>document.title = 'unexpected';</script><input type=submit value="Sign in"></form>"#
+                        r#"<p id=refused>Refused</p><form id=login method=post action="{action}">{hidden}<a href="/help.php">Help</a><img src="/blocked-logo"><br><div><input name=u><span><input name=p type=password></span></div><script>document.title = 'unexpected';</script><input type=submit value="Sign in"></form>"#
                     )
+                    }
                 }
                 "POST /index.php?mainmenu=home HTTP/1.1" if mode == Mode::CallerPages => {
                     n.login.fetch_add(1, Ordering::SeqCst);
@@ -168,22 +180,31 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         format!("h{i}={value}&")
                     }).collect::<String>() + &format!("u=reader&p={PASSWORD}");
                     signed = bytes == expected.as_bytes();
-                    status = "302 Found";
-                    headers = if signed {
-                        "Location: /list.php\r\nSet-Cookie: session=ok; HttpOnly; SameSite=Strict\r\n"
-                    } else {
-                        "Location: /list.php\r\n"
-                    };
-                    String::new()
-                }
-                "GET /list.php HTTP/1.1" if mode == Mode::CallerPages => {
-                    if signed && cookie {
-                        r#"<p id=signed-in>Signed in</p><form><table id=records><tr><th>Pick</th><th>Order</th></tr>
-                        <tr><td></td><td><input type=search></td></tr>
-                        <tr><td><input type=checkbox name=pick value=7></td><td><a href="/memo/note.php?id=7">Order 7</a></td></tr></table></form>"#.into()
+                    if signed {
+                        headers = "Set-Cookie: session=ok; HttpOnly; SameSite=Strict\r\n";
+                        "<p id=signed-in>Signed in</p>".into()
                     } else {
                         "<p id=refused>Refused</p>".into()
                     }
+                }
+                "GET /list.php HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
+                    let id = 7;
+                    #[cfg(feature = "live-note")]
+                    let id = if fault == Some(LiveFault::OtherCardLink) { 8 } else { id };
+                    format!(r#"<form><table id=records>
+                        <tr><td><input type=search></td><td><select><option>Any</option></select>
+                        <button>Filter</button><script>document.title = 'unexpected';</script></td></tr>
+                        <tr><th></th><th>Order</th></tr>
+                        <tr><td><input type=checkbox name=pick value=7></td><!-- cells -->
+                        <td><a href="/card.php?id={id}&amp;save_lastsearch_values=1">{ORDER_TEXT}</a></td></tr>
+                        <tr><td>Total</td><td>1</td></tr></table></form>"#)
+                }
+                "GET /card.php?id=7&save_lastsearch_values=1 HTTP/1.1"
+                | "GET /card.php?id=8&save_lastsearch_values=1 HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
+                    let order = if line.contains("id=8&") { "EXAMPLE-008" } else { ORDER_TEXT };
+                    #[cfg(feature = "live-note")]
+                    let order = if fault == Some(LiveFault::OtherCardText) { "EXAMPLE-008" } else { order };
+                    format!(r#"<h1 id=order>{order}</h1><a id=open-note href="/memo/note.php?id=7">Notes</a>"#)
                 }
                 "GET /memo/note.php?id=7 HTTP/1.1" if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) => {
                     memo_token += 1;
@@ -192,7 +213,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     let note = if n.foreign_note.load(Ordering::SeqCst) { FOREIGN_NOTE } else { memo_note };
                     #[cfg(not(feature = "live-note"))]
                     let note = memo_note;
-                    format!(r#"<p id=order>7</p><p id=note>{note}</p><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}">Edit</a>"#)
+                    format!(r#"<h1 id=order>{ORDER_TEXT}</h1><table><tr><td id=note style="padding:0">{note}</td></tr></table><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}"><span style="float:right"></span></a>"#)
                 }
                 request if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) &&
                     (request == "GET /memo/editor.php HTTP/1.1" ||
@@ -214,7 +235,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         Some(LiveFault::WrongSubmit) => (id, extra, "other"),
                         _ => (id, extra, button),
                     };
-                    format!(r#"<p id=order>7</p><form method=post action="{action}"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value={id}>{extra}<textarea name=note>{memo_note}</textarea><input type=submit name={button} id=save value=yes {submit}><input type=submit name=cancel value=yes></form>"#)
+                    format!(r#"<h1 id=order>{ORDER_TEXT}</h1><form method=post action="{action}"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value={id}>{extra}<textarea name=note>{memo_note}</textarea><input type=submit name={button} id=save value=yes {submit}><input type=submit name=cancel value=yes></form>"#)
                 }
                 "POST /memo/note.php HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
                     n.modify.fetch_add(1, Ordering::SeqCst);
@@ -409,6 +430,7 @@ fn caller_pages_round_trip() {
         [
             "/index.php?mainmenu=home",
             "/list.php",
+            "/card.php?id=7&save_lastsearch_values=1",
             "/memo/note.php?id=7",
             "/memo/editor.php",
         ]
@@ -416,6 +438,16 @@ fn caller_pages_round_trip() {
         .into(),
         vec![
             ("/list.php".into(), vec![]),
+            (
+                "/card.php".into(),
+                vec![
+                    ("id".into(), QueryValue::Exact("7".into())),
+                    (
+                        "save_lastsearch_values".into(),
+                        QueryValue::Exact("1".into()),
+                    ),
+                ],
+            ),
             (
                 "/memo/note.php".into(),
                 vec![("id".into(), QueryValue::Exact("7".into()))],
@@ -442,16 +474,34 @@ fn caller_pages_round_trip() {
             Css("[name=p]"),
             Css("#login input[type=submit]"),
             Secret::new(PASSWORD.as_bytes().to_vec()),
-            (1, Css("#records"), Css("#refused")),
+            (0, Css("#signed-in"), Css("#refused")),
             || Ok(()),
         ),
         Login::SignedIn
     );
+    s.go(1, Ready::Complete).unwrap();
     let table = s.read_table(Css("#records")).unwrap();
-    assert!(table.columns == ["Pick", "Order"]);
-    assert!(table.rows == [vec![String::new(), "Order 7".into()]]);
+    assert!(table.columns == ["Column 1", "Order"]);
+    assert_eq!(
+        table.rows,
+        [
+            vec![String::new(), String::from(ORDER_TEXT)],
+            vec![String::from("Total"), String::from("1")],
+        ]
+    );
+    for (link, page, target) in [("#records a", 2, "#order"), ("#open-note", 3, "#note")] {
+        assert_eq!(
+            s.press(
+                Css(link),
+                || Ok(()),
+                check(page, Css(target)),
+                Duration::from_secs(12)
+            ),
+            Effect::Done
+        );
+    }
     let expected = || Check {
-        page: 2,
+        page: 3,
         target: Css("#note"),
         expected: Some(MARK),
     };
@@ -460,7 +510,7 @@ fn caller_pages_round_trip() {
         s.press(
             Css("#edit"),
             || Ok(()),
-            check(3, Css("textarea")),
+            check(4, Css("textarea")),
             Duration::from_secs(12)
         ),
         Effect::Done
@@ -751,6 +801,13 @@ fn live_note_flow(site: &Site, n: &Counts) {
             fault == LiveFault::PausedBody,
         );
         assert_eq!(n.all_posts.load(Ordering::SeqCst), 0, "{fault:?}");
+    }
+    for fault in [LiveFault::OtherCardLink, LiveFault::OtherCardText] {
+        *n.live_fault.lock().unwrap() = Some(fault);
+        let note_reads = n.order.load(Ordering::SeqCst);
+        crate::live_note::run::fixture_order_refusal(site.origin.clone(), PASSWORD);
+        assert_eq!(n.order.load(Ordering::SeqCst), note_reads, "{fault:?}");
+        assert_eq!(n.modify.load(Ordering::SeqCst), 0, "{fault:?}");
     }
     *n.live_fault.lock().unwrap() = None;
     crate::live_note::run::fixture(
