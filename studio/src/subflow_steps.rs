@@ -1,7 +1,7 @@
 //! A run names the steps inside a subflow. The user sees the step that calls it,
 //! so what is said about such a step leads there.
 use super::*;
-use lensweft_editor::Branch;
+use lensweft_editor::{Branch, WorkflowDocument};
 use lensweft_runtime::runtime_v1::{Phase, RunReport};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -24,19 +24,55 @@ pub(super) fn calls_of(draft: &Draft, wanted: &Id) -> Vec<Id> {
     if document.subflows().is_empty() || draft.node(wanted).is_some() {
         return Vec::new();
     }
+    let leads = leads(document, wanted);
+    let own = all(document.body()).into_iter();
+    let own = own.filter(|node| calls(node, &leads));
+    own.map(|node| node.id().clone()).collect()
+}
+
+fn calls(node: &Node, leads: &HashSet<Id>) -> bool {
+    matches!(node, Node::Call { subflow, .. } if leads.contains(subflow))
+}
+
+/// The subflows that hold this step, themselves or by a call.
+fn leads(document: &WorkflowDocument, wanted: &Id) -> HashSet<Id> {
     // A subflow calls only those before it, so one look at each is enough,
     // however often they call each other.
     let mut leads = HashSet::new();
-    let calls = |node: &Node, leads: &HashSet<Id>| matches!(node, Node::Call { subflow, .. } if leads.contains(subflow));
     for subflow in document.subflows() {
         let mut inside = all(subflow.document.body()).into_iter();
         if inside.any(|node| node.id() == wanted || calls(node, &leads)) {
             leads.insert(subflow.document.id().clone());
         }
     }
-    let own = all(document.body()).into_iter();
-    let own = own.filter(|node| calls(node, &leads));
-    own.map(|node| node.id().clone()).collect()
+    leads
+}
+
+/// The place, from 1, of the step in this subflow that is this one or calls it.
+pub(super) fn place_inside(
+    document: &WorkflowDocument,
+    subflow: &WorkflowDocument,
+    wanted: &Id,
+) -> Option<usize> {
+    let leads = leads(document, wanted);
+    let mut inside = all(subflow.body()).into_iter();
+    let at = inside.position(|node| node.id() == wanted || calls(node, &leads))?;
+    Some(at + 1)
+}
+
+/// The step of a subflow in which a run ended badly, before `seen` puts the
+/// step that called it in its place.
+pub(super) fn ended_inside(draft: &Draft, report: &RunReport) -> Option<Id> {
+    use lensweft_runtime::runtime_v1::Terminal;
+    if matches!(
+        report.terminal,
+        Terminal::Succeeded | Terminal::WorkflowStopped
+    ) {
+        return None;
+    }
+    let last = report.events.last().map(|event| &event.node);
+    let step = report.rejected_node.as_ref().or(last)?;
+    draft.node(step).is_none().then(|| step.clone())
 }
 
 /// Every step that a run can come to, those of the subflows that it calls

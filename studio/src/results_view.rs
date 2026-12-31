@@ -1281,9 +1281,7 @@ impl Studio {
             .python
             .and_then(|outcome| outcome.detail(script, locale))
             .or_else(|| script.map(|problem| crate::script::words(problem, locale)));
-        let repeated = results.repeated_key.as_ref();
-        let repeated =
-            repeated.map(|(table, key)| run_results::repeated_key_words(table, key, locale));
+        let repeated = results.repeated_key.clone();
         let next = script
             .or(repeated)
             .or_else(|| run_results::next_step(report, locale));
@@ -1323,16 +1321,22 @@ impl Studio {
                     true => Msg::Source("Edit step", "Sửa bước"),
                     false => Msg::Source("Show the step", "Hiện bước này"),
                 });
+                // It stopped inside a subflow, so that is where to look.
+                let inside = self.stopped_inside(&step);
+                let within = inside.map(|at| match locale {
+                    Locale::En => format!("Open step {at}"),
+                    Locale::Vi => format!("Mở bước {at}"),
+                });
+                let icon = match within.is_some() {
+                    true => Some(Icon::Canvas),
+                    false => chosen.then_some(Icon::Edit),
+                };
+                let words = within.unwrap_or_else(|| words.to_owned());
                 let click = step.clone();
                 body.child(
                     div().flex().child(
                         Parts::new(theme, Density::Compact)
-                            .button(
-                                "run-results-show-step",
-                                Button::Secondary,
-                                words,
-                                chosen.then_some(Icon::Edit),
-                            )
+                            .button("run-results-show-step", Button::Secondary, words, icon)
                             .debug_selector(|| "run-results-show-step".into())
                             .key_context("ActivateChoice")
                             .track_focus(&results.focus.show)
