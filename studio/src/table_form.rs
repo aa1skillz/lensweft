@@ -301,13 +301,13 @@ impl Kind {
     }
 
     /// Everything that takes the keyboard, for each block of the settings.
-    fn blocks(&self, has_omissions: bool, cx: &App) -> Vec<Vec<FocusHandle>> {
+    fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         match self {
             Self::Filter(filter) => filter.blocks(cx),
             Self::Sort(sort) => sort.blocks(),
             Self::Group(group) => group.blocks(cx),
             Self::Shape(shape) => shape.blocks(cx),
-            Self::Join(join) => join.blocks(has_omissions, cx),
+            Self::Join(join) => join.blocks(cx),
             Self::Read(read) => read.blocks(cx),
             Self::Compose(compose) => compose.blocks(cx),
             Self::Formula(formula) => formula.blocks(cx),

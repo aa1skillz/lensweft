@@ -126,8 +126,8 @@ pub(in crate::studio::table_form) struct CompareForm {
     add_value_focus: FocusHandle,
     show_focus: [FocusHandle; 2],
     /// Shared columns are left out because their number exceeds the step limit.
-    pub(super) too_many: bool,
-    pub(super) columns_accepted: bool,
+    pub(in crate::studio::table_form) too_many: bool,
+    pub(in crate::studio::table_form) columns_accepted: bool,
     accept_columns_focus: FocusHandle,
     /// Both table selectors remain usable if a saved binding loses its source.
     pub(super) unavailable: [Option<Msg>; 2],
@@ -741,7 +741,6 @@ impl Join {
     pub(in crate::studio::table_form) fn compare_blocks(
         &self,
         compare: &CompareForm,
-        has_omissions: bool,
         cx: &App,
     ) -> Vec<Vec<FocusHandle>> {
         let key = |pair: &PairRow| pair.comparison_stops(self.pairs.len() > 1, true);
@@ -750,11 +749,7 @@ impl Join {
             .chain(self.pairs.iter().map(key))
             .chain([
                 vec![self.add_focus.clone()],
-                self.unaccepted_columns()
-                    .filter(|_| has_omissions)
-                    .cloned()
-                    .into_iter()
-                    .collect(),
+                self.unaccepted_columns().cloned().into_iter().collect(),
             ])
             .chain(
                 compare

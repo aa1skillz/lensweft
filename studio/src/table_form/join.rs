@@ -367,9 +367,9 @@ impl Join {
 
     /// The tables, the heading of the pairs, each pair, one more pair, no
     /// match, several matches, the columns to add, each column.
-    pub(super) fn blocks(&self, has_omissions: bool, cx: &App) -> Vec<Vec<FocusHandle>> {
+    pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         if let Some(compare) = &self.comparison {
-            return self.compare_blocks(compare, has_omissions, cx);
+            return self.compare_blocks(compare, cx);
         }
         let sources = if self.fixed {
             Vec::new()

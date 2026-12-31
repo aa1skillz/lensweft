@@ -6,7 +6,7 @@ use lensweft_runtime::{
     csv::DataTable,
     runtime_v1::{
         RunReport, Terminal, Value,
-        suggest::{self, Pair, Reason, RuleEffect},
+        suggest::{self, ColumnMatches, Pair, Reason, RuleEffect},
     },
 };
 use std::sync::atomic::AtomicBool;
