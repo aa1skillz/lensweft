@@ -2,9 +2,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{
-    all_nodes, body_at, control, loop_edit, subflow::Walk, workflow, Action, Bindings, BranchStep,
-    Callees, Control, EditError, EditorSession, Id, Input, Node, Scalar, Scope, Signature, Subflow,
-    Variable, WorkflowDocument, MAX_CONTROL_DEPTH, MAX_SUBFLOWS,
+    all_nodes, body_at, control, loop_edit, subflow::Walk, workflow, Action, Bindings, Branch,
+    BranchStep, Callees, Control, EditError, EditorSession, Id, Input, Node, Scalar, Scope,
+    Signature, Subflow, Variable, WorkflowDocument, MAX_CONTROL_DEPTH, MAX_SUBFLOWS,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -174,12 +174,43 @@ impl EditorSession {
             .collect();
         let outside_writes: HashSet<_> = outside.iter().flat_map(|node| node.written()).collect();
         let outside_reads: HashSet<_> = outside.iter().flat_map(|node| node.used()).collect();
+        let repeats = selection
+            .scope
+            .iter()
+            .any(|step| step.branch == Branch::Body);
+        let contains_loop = nested
+            .iter()
+            .any(|node| matches!(node, Node::ForEach { .. }));
+        // A write inside the selection can also supply the incoming Text
+        // when the containing loop reaches the call again.
+        let unbounded_writes: HashSet<_> = outside
+            .iter()
+            .copied()
+            .chain(nested.iter().copied().filter(|_| repeats))
+            .filter(|node| !is_bounded_set(node))
+            .flat_map(Node::written)
+            .collect();
+        let seedable: HashSet<_> = source
+            .variables()
+            .iter()
+            .filter(|var| match var.ty {
+                Scalar::Integer | Scalar::Boolean => true,
+                Scalar::Text => {
+                    var.scope != Scope::Input
+                        && outside_writes.contains(&var.id)
+                        && !unbounded_writes.contains(&var.id)
+                }
+                _ => false,
+            })
+            .map(|var| &var.id)
+            .collect();
+        let mut seeded_outputs = HashSet::new();
         for var in source.variables() {
             let id = &var.id;
             if !reads.contains(id) && !writes.contains(id) && !owned.contains(id) {
                 continue;
             }
-            let input = required.contains(id);
+            let mut input = required.contains(id);
             let output = returns && writes.contains(id) && after.contains(id);
             let session = matches!(
                 var.ty,
@@ -206,7 +237,12 @@ impl EditorSession {
                 }));
             }
             if output && !definite.contains(id) {
-                return Err(refuse(ConditionalOutput(id.clone())));
+                if repeats || contains_loop || !before.contains(id) || !seedable.contains(id) {
+                    return Err(refuse(ConditionalOutput(id.clone())));
+                }
+                // The call returns the caller's old value on paths with no write.
+                input = true;
+                seeded_outputs.insert(id);
             }
             if input {
                 let port = Variable {
@@ -255,7 +291,8 @@ impl EditorSession {
                 identities: &identities,
                 locals: &locals,
                 initial: &initial,
-                seeded: HashSet::new(),
+                seedable: &seedable,
+                seeded: seeded_outputs,
             };
             rebind.sequence(selected, &mut body, Reaching::default())?;
             let [value, destination] =
@@ -432,6 +469,17 @@ struct Reaching<'a> {
     possible: HashSet<&'a Id>,
 }
 
+fn is_bounded_set(node: &Node) -> bool {
+    // Both runtime adapters cap every Text value they publish at the same
+    // limit used by the generated Set, including references in version 2.
+    matches!(
+        node,
+        Node::Action { action, .. }
+            if action.id() == crate::SET_VARIABLE_ID
+                && matches!(action.version(), 1 | crate::SET_VARIABLE_SCALAR_VERSION)
+    )
+}
+
 /// A read before the first write uses the Input. Later reads use the writable
 /// declaration, initialized on entry if those paths can meet.
 struct Rebind<'a, 'b> {
@@ -439,6 +487,7 @@ struct Rebind<'a, 'b> {
     identities: &'b HashMap<&'a Id, &'a Id>,
     locals: &'b HashMap<&'a Id, &'b Id>,
     initial: &'b HashMap<&'a Id, &'b Id>,
+    seedable: &'b HashSet<&'a Id>,
     seeded: HashSet<&'a Id>,
 }
 
@@ -462,12 +511,7 @@ impl<'a> Rebind<'a, '_> {
                         .get_key_value(&id)
                         .expect("writable declaration");
                     if reaching.possible.contains(&id) {
-                        let variable =
-                            &self.source.variables.ordered[self.source.variables.by_id[&id]];
-                        if !matches!(
-                            variable.ty,
-                            Scalar::Text | Scalar::Integer | Scalar::Boolean
-                        ) {
+                        if !self.seedable.contains(&id) {
                             return Err(refuse(SharedInitialValue(id)));
                         }
                         self.seeded.insert(*key);

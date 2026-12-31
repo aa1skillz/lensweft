@@ -1247,7 +1247,8 @@ fn extraction_accepts_a_read_with_two_possible_value_origins() {
             var("value", "Text", "local")
         ]),
         json!([
-            trim("initial", text("one"), "value"),
+            {"id":"initial","kind":"action","action":"var.set","version":2,
+                "inputs":{"value":text("one")},"outputs":{"value":"value"}},
             {"id":"choose","kind":"if","version":2,"condition":from("flag"),
                 "then":[trim("replace",text("two"),"value")],"else":[]},
             {"id":"say","kind":"action","action":"system.log","version":1,

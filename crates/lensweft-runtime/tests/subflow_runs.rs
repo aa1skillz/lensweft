@@ -29,6 +29,7 @@ use tables::*;
 struct Files {
     fail: Cell<usize>,
     seen: RefCell<Vec<(Vec<String>, String)>>,
+    content: Option<Vec<u8>>,
 }
 
 impl FileHost for Files {
@@ -49,7 +50,10 @@ impl FileHost for Files {
             self.fail.set(self.fail.get() - 1);
             return Err(ReadError::InUse);
         }
-        Ok(format!("Customer\n{}\n", read.path).into_bytes())
+        Ok(self
+            .content
+            .clone()
+            .unwrap_or_else(|| format!("Customer\n{}\n", read.path).into_bytes()))
     }
 }
 
@@ -754,19 +758,10 @@ fn extract_oracle(wire: Vec<u8>, fail_reads: usize, expected: Terminal) {
         }
     }
 
-    fn report(wire: &[u8], revision: u64, fail_reads: usize) -> RunReport {
+    fn report(wire: &[u8], fail_reads: usize) -> RunReport {
         let files = Files::default();
         files.fail.set(fail_reads);
-        let mut key = run_key(wire);
-        key.revision = revision;
-        Run {
-            wire,
-            columns: &[],
-            files: &files,
-            stop: &StopSignal::default(),
-            inputs: HashMap::new(),
-        }
-        .watched_with_key(key, &|_| {})
+        run(wire, &files)
     }
 
     fn outputs(report: &RunReport) -> Vec<(&Id, Json)> {
@@ -809,7 +804,7 @@ fn extract_oracle(wire: Vec<u8>, fail_reads: usize, expected: Terminal) {
 
     let original = draft(&wire);
     let document = original.editor().document();
-    let baseline = report(&wire, document.revision(), fail_reads);
+    let baseline = report(&wire, fail_reads);
     assert_eq!(baseline.terminal, expected);
     let canonical = original.to_bytes().unwrap();
     let mut targets = Vec::new();
@@ -850,7 +845,7 @@ fn extract_oracle(wire: Vec<u8>, fail_reads: usize, expected: Terminal) {
             .unwrap();
         assert_eq!(changed.editor().undo_depth(), 1);
         let after = changed.to_bytes().unwrap();
-        let result = report(&after, document.revision() + 1, fail_reads);
+        let result = report(&after, fail_reads);
         assert_eq!(result.terminal, baseline.terminal, "{selection:?}");
         assert_eq!(
             result.rejected_node, baseline.rejected_node,
@@ -911,7 +906,12 @@ fn extraction_preserves_runs_for_every_contiguous_selection() {
             wire(
                 &[("value", "Text", "local")],
                 vec![
-                    trim_step("seed", text("before"), "value"),
+                    step(
+                        "seed",
+                        "var.set",
+                        json!({"value":text("before")}),
+                        json!({"value":"value"}),
+                    ),
                     json!({"id":"choose","kind":"if","condition":literal("Boolean",json!(condition)),
                         "then":[trim_step("replace", text("after"), "value")],"else":[]}),
                     log_step("say", from("value")),
@@ -997,6 +997,66 @@ fn extraction_preserves_runs_for_every_contiguous_selection() {
         ],
     );
     extract_oracle(called, 0, Terminal::Succeeded);
+}
+
+#[test]
+fn extraction_refuses_seeding_long_text_from_a_file_inside_try() {
+    use lensweft_editor::{
+        Branch, BranchStep, Command, EditError, SubflowRefusal, SubflowSelection,
+    };
+
+    let source = wire(
+        &[("value", "Text", "local")],
+        vec![
+            read_from("load", "file.read_text", file("long.txt"), "value"),
+            json!({"id":"guard","kind":"try","version":1,"attempts":1,"wait_seconds":0,
+                "body":[
+                    {"id":"choose","kind":"if","condition":literal("Boolean",json!(true)),
+                        "then":[trim_step("replace", text("new"), "value")],"else":[]},
+                    log_step("say", from("value")),
+                ],
+                "catch":[log_step("caught",text("caught"))]}),
+        ],
+    );
+    let baseline = run(
+        &source,
+        &Files {
+            content: Some(vec![b'x'; 8193]),
+            ..Files::default()
+        },
+    );
+    assert_eq!(baseline.terminal, Terminal::Succeeded);
+    assert!(baseline.caught.is_empty());
+    assert_eq!(baseline.log.entries.len(), 1);
+    assert_eq!(baseline.log.entries[0].text, "new");
+
+    let OpenedWorkflow::Editable(mut draft) = decode(&source).unwrap() else {
+        panic!("editable fixture");
+    };
+    let document = draft.editor().document();
+    let selection = SubflowSelection {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        owner: None,
+        scope: vec![BranchStep {
+            parent: id("guard"),
+            branch: Branch::Try,
+        }],
+        steps: vec![id("choose"), id("say")],
+        name: "Choose text".into(),
+        call: id("call"),
+        subflow: id("extracted"),
+    };
+    let before = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let refusal = EditError::ExtractSubflow(SubflowRefusal::SharedInitialValue(id("value")));
+    assert_eq!(draft.preview_subflow(&selection), Err(refusal.clone()));
+    assert_eq!(
+        draft.dispatch(Command::ExtractSubflow(selection)),
+        Err(refusal)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), history);
 }
 
 #[test]
