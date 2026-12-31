@@ -19,7 +19,7 @@ fn path_ok(path: &str) -> bool {
         })
 }
 
-pub(super) fn query_pairs(route: &str) -> Option<(&str, std::collections::BTreeMap<&str, &str>)> {
+pub(crate) fn query_pairs(route: &str) -> Option<(&str, std::collections::BTreeMap<&str, &str>)> {
     let (path, query) = route.split_once('?').unwrap_or((route, ""));
     if !path_ok(path) {
         return None;

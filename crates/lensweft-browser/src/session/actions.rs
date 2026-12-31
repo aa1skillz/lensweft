@@ -428,7 +428,7 @@ impl Session {
         }
         if !(node["nodeName"] == "BUTTON" && attr(node, "type").unwrap_or("submit") == "submit"
             || node["nodeName"] == "INPUT" && attr(node, "type") == Some("submit"))
-            || ["formaction", "formmethod", "formtarget", "formenctype"]
+            || ["formmethod", "formtarget", "formenctype"]
                 .iter()
                 .any(|a| attr(node, a).is_some())
         {
@@ -444,10 +444,16 @@ impl Session {
             "post" | "POST" => "POST",
             _ => return Err(Error::WrongControl),
         };
-        let route = self
-            .setup
-            .origin
-            .route(method, attr(form, "action").ok_or(Error::WrongControl)?)?;
+        let action = attr(node, "formaction");
+        if action.is_some() && (method != "POST" || self.setup.posts.is_none()) {
+            return Err(Error::WrongControl);
+        }
+        let route = self.setup.origin.route(
+            method,
+            action
+                .or_else(|| attr(form, "action"))
+                .ok_or(Error::WrongControl)?,
+        )?;
         if method == "POST" && self.submitted.contains(&route.url) {
             return Err(Error::Changed);
         }
@@ -513,9 +519,8 @@ impl Session {
             }
             let submit = self.resolve(&button, end, 0)?;
             let submit_id = positive(&submit["backendNodeId"])?;
-            if self.destination(&submit, end)?.method != "POST" {
-                return Err(Error::WrongControl);
-            }
+            let route = self.destination(&submit, end)?;
+            self.setup.check_post(&route, true)?;
             self.focus(&submit, end)?;
             self.fill(user.0, user.1)?;
             let body = self.entries(
@@ -673,6 +678,9 @@ impl Session {
         let mut route = self.destination(&node, end)?;
         if (route.method == "POST") != (login.is_some() || check.expected.is_some()) {
             return Err(Error::WrongControl);
+        }
+        if route.method == "POST" {
+            self.setup.check_post(&route, login.is_some())?;
         }
         let (refused, body) = match login {
             Some((target, body)) => (Some(target), Some(body)),

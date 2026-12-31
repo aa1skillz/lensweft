@@ -622,3 +622,59 @@ pub(crate) fn fixture(
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
+    let port = origin.base().rsplit_once(':').unwrap().1.parse().unwrap();
+    let plan = Plan::parse(fixture_plan(port).to_string().as_bytes()).unwrap();
+    let confirmation = plan.confirm_fixture("pinned.test", origin).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let mark = new_mark().unwrap();
+    let intent = || Intent::create(dir, &plan.order, &mark).map(drop);
+    let mut s = Session::open(Vendor::Edge, true, confirmation.setup(&plan).unwrap()).unwrap();
+    let t = &plan.selectors;
+    if sign_in {
+        s.go(0, Ready::Complete).unwrap();
+        assert!(matches!(
+            s.sign_in(
+                (Css(&t.user), &plan.user),
+                Css(&t.secret_input),
+                Css(&t.sign_in),
+                Secret::new(password.as_bytes().to_vec()),
+                (1, Css(&t.signed_in), Css(&t.refused)),
+                intent,
+            ),
+            Login::Unknown
+        ));
+    } else {
+        s.begin_set(Check {
+            page: 2,
+            target: Css(&t.note),
+            expected: Some(&mark),
+        })
+        .unwrap();
+        assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order);
+        assert_eq!(
+            s.press(
+                Css(&t.edit),
+                || Ok(()),
+                Check {
+                    page: 3,
+                    target: Css(&t.editor),
+                    expected: None
+                },
+                WAIT,
+            ),
+            Effect::Done
+        );
+        assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order);
+        s.fill(Css(&t.editor), &mark).unwrap();
+        assert_eq!(
+            s.press_set(Css(&t.save), intent, WAIT),
+            Effect::NotDone(Error::WrongControl)
+        );
+        s.close().unwrap();
+    }
+    assert!(!dir.join("live-note.intent").exists());
+}

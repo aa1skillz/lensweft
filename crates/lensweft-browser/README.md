@@ -17,6 +17,7 @@ to 64 KiB and has these fields.
 | `origin`, `pinned_address` | Canonical lowercase HTTPS DNS origin with an explicit port, and the private or shared-range IPv4 pin |
 | `user`, `order_id` | User name and decimal order ID as strings |
 | `pages` | Four root-relative routes in order for login, list, note, and editor |
+| `posts` | Object with exactly two root-relative POST routes, `sign_in` and `save`, each with its exact query |
 | `read_rules` | Objects with `path` and a `query` object. Query values are exact strings or `null` for a plain value |
 | `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
 | `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |

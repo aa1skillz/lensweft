@@ -1,4 +1,4 @@
-mod gate;
+pub(crate) mod gate;
 use gate::{Gate, Route};
 pub(super) mod actions;
 
@@ -51,6 +51,7 @@ pub struct Setup {
     origin: Origin,
     pages: Vec<String>,
     follow: gate::Follow,
+    posts: Option<[String; 2]>,
 }
 
 impl Setup {
@@ -59,7 +60,7 @@ impl Setup {
         if !origin.is_loopback() {
             return Err(Error::Navigation("invalid setup"));
         }
-        Self::validated(origin, pages, follow)
+        Self::validated(origin, pages, follow, None)
     }
 
     #[cfg(all(windows, feature = "live-note"))]
@@ -67,18 +68,27 @@ impl Setup {
         origin: Origin,
         pages: Vec<String>,
         follow: gate::Follow,
+        posts: [String; 2],
         confirmation: &crate::live_note::Confirmed,
     ) -> Result<Self> {
         if !confirmation.matches(&origin) {
             return Err(Error::Navigation("invalid setup"));
         }
-        Self::validated(origin, pages, follow)
+        Self::validated(origin, pages, follow, Some(posts))
     }
 
-    fn validated(origin: Origin, pages: Vec<String>, follow: gate::Follow) -> Result<Self> {
+    fn validated(
+        origin: Origin,
+        pages: Vec<String>,
+        follow: gate::Follow,
+        posts: Option<[String; 2]>,
+    ) -> Result<Self> {
         if pages.is_empty()
             || pages.iter().any(|page| gate::query_pairs(page).is_none())
             || !gate::valid_rules(&follow)
+            || posts
+                .as_ref()
+                .is_some_and(|posts| posts.iter().any(|p| gate::query_pairs(p).is_none()))
         {
             return Err(Error::Navigation("invalid setup"));
         }
@@ -86,7 +96,21 @@ impl Setup {
             origin,
             pages,
             follow,
+            posts,
         })
+    }
+
+    fn check_post(&self, route: &Route, sign_in: bool) -> Result<()> {
+        if route.method != "POST" {
+            return Err(Error::WrongControl);
+        }
+        if let Some(posts) = &self.posts {
+            let declared = self.origin.route("POST", &posts[usize::from(!sign_in)])?;
+            if route != &declared {
+                return Err(Error::WrongControl);
+            }
+        }
+        Ok(())
     }
 
     fn page(&self, index: usize) -> Result<String> {

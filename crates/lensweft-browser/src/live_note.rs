@@ -1,5 +1,9 @@
 //! Owner-confirmed, single-intent note probe. Browser data never enters diagnostics.
-use crate::{origin::Origin, session::actions::QueryValue, Error, Result};
+use crate::{
+    origin::Origin,
+    session::{actions::QueryValue, gate::query_pairs},
+    Error, Result,
+};
 use serde_json::{Map, Value};
 use std::{io::Read, net::Ipv4Addr};
 
@@ -24,6 +28,7 @@ pub(super) struct Plan {
     address: Ipv4Addr,
     user: String,
     pages: Vec<String>,
+    posts: [String; 2],
     rules: Vec<(String, Vec<(String, QueryValue)>)>,
     order: String,
     selectors: Selectors,
@@ -103,6 +108,14 @@ impl Plan {
         if pages.len() != 4 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
             return Err(BAD_PLAN);
         }
+        let mut post_map = object(plan.remove("posts").ok_or(BAD_PLAN)?)?;
+        let posts = [
+            string(post_map.remove("sign_in"))?,
+            string(post_map.remove("save"))?,
+        ];
+        if !post_map.is_empty() || posts.iter().any(|route| query_pairs(route).is_none()) {
+            return Err(BAD_PLAN);
+        }
         let Some(Value::Array(rules)) = plan.remove("read_rules") else {
             return Err(BAD_PLAN);
         };
@@ -159,6 +172,7 @@ impl Plan {
             address,
             user,
             pages,
+            posts,
             rules,
             order,
             selectors: target,
@@ -204,7 +218,13 @@ impl Confirmed {
 
     #[cfg(windows)]
     fn setup(&self, plan: &Plan) -> Result<Setup> {
-        Setup::confirmed(self.0.clone(), plan.pages.clone(), plan.rules.clone(), self)
+        Setup::confirmed(
+            self.0.clone(),
+            plan.pages.clone(),
+            plan.rules.clone(),
+            plan.posts.clone(),
+            self,
+        )
     }
 }
 
@@ -217,6 +237,7 @@ fn fixture_plan(port: u16) -> Value {
         "user": "reader",
         "order_id": "7",
         "pages": ["/index.php?mainmenu=home", "/list.php", "/memo/note.php?id=7", "/memo/editor.php"],
+        "posts": {"sign_in":"/index.php?mainmenu=home","save":"/memo/note.php"},
         "read_rules": [
             {"path":"/list.php","query":{}},
             {"path":"/memo/note.php","query":{"id":"7"}},

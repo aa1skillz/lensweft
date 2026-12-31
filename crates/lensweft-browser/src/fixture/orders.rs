@@ -21,12 +21,24 @@ enum Mode {
     CallerPages,
 }
 
+#[cfg(feature = "live-note")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveFault {
+    SignInAction,
+    SaveAction,
+    SaveFormAction,
+}
+
 #[derive(Default)]
 struct Counts {
     #[cfg(feature = "live-note")]
     foreign_note: AtomicBool,
     #[cfg(feature = "live-note")]
     live_mark: std::sync::OnceLock<String>,
+    #[cfg(feature = "live-note")]
+    live_fault: std::sync::Mutex<Option<LiveFault>>,
+    #[cfg(feature = "live-note")]
+    all_posts: AtomicUsize,
     login: AtomicUsize,
     order: AtomicUsize,
     edit: AtomicUsize,
@@ -106,6 +118,16 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             if reader.read_exact(&mut bytes).is_err() {
                 continue;
             }
+            #[cfg(feature = "live-note")]
+            let fault = *n.live_fault.lock().unwrap();
+            #[cfg(feature = "live-note")]
+            let fixture_editor = fault.is_some_and(|fault| fault != LiveFault::SignInAction);
+            #[cfg(not(feature = "live-note"))]
+            let fixture_editor = false;
+            #[cfg(feature = "live-note")]
+            if line.starts_with("POST ") {
+                n.all_posts.fetch_add(1, Ordering::SeqCst);
+            }
             let mut status = "200 OK";
             let mut headers = "";
             let login = |nonce: u64| {
@@ -128,8 +150,11 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         let value = if i % 2 == 0 { "sample" } else { "" };
                         format!(r#"<input type=hidden name=h{i} value="{value}">"#)
                     }).collect::<String>();
+                    let action = "/index.php?mainmenu=home";
+                    #[cfg(feature = "live-note")]
+                    let action = if fault == Some(LiveFault::SignInAction) { "/other" } else { action };
                     format!(
-                        r#"<form id=login method=post action="/index.php?mainmenu=home">{hidden}<a href="/help.php">Help</a><img src="/blocked-logo"><br><div><input name=u><span><input name=p type=password></span></div><script>document.title = 'unexpected';</script><input type=submit value="Sign in"></form>"#
+                        r#"<form id=login method=post action="{action}">{hidden}<a href="/help.php">Help</a><img src="/blocked-logo"><br><div><input name=u><span><input name=p type=password></span></div><script>document.title = 'unexpected';</script><input type=submit value="Sign in"></form>"#
                     )
                 }
                 "POST /index.php?mainmenu=home HTTP/1.1" if mode == Mode::CallerPages => {
@@ -156,7 +181,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         "<p id=refused>Refused</p>".into()
                     }
                 }
-                "GET /memo/note.php?id=7 HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
+                "GET /memo/note.php?id=7 HTTP/1.1" if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) => {
                     memo_token += 1;
                     n.order.fetch_add(1, Ordering::SeqCst);
                     #[cfg(feature = "live-note")]
@@ -165,12 +190,19 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     let note = memo_note;
                     format!(r#"<p id=order>7</p><p id=note>{note}</p><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}">Edit</a>"#)
                 }
-                request if mode == Mode::CallerPages && signed && cookie &&
+                request if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) &&
                     (request == "GET /memo/editor.php HTTP/1.1" ||
                         request == format!("GET /memo/note.php?action=editnote_private&id=7&token={memo_token} HTTP/1.1")) =>
                 {
                     n.edit.fetch_add(1, Ordering::SeqCst);
-                    format!(r#"<p id=order>7</p><form method=post action="/memo/note.php"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value=7><textarea name=note>{memo_note}</textarea><input type=submit name=modify value=yes><input type=submit name=cancel value=yes></form>"#)
+                    let (action, submit) = ("/memo/note.php", "");
+                    #[cfg(feature = "live-note")]
+                    let (action, submit) = match fault {
+                        Some(LiveFault::SaveAction) => ("/other", submit),
+                        Some(LiveFault::SaveFormAction) => (action, r#"formaction="/other""#),
+                        _ => (action, submit),
+                    };
+                    format!(r#"<p id=order>7</p><form method=post action="{action}"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value=7><textarea name=note>{memo_note}</textarea><input type=submit name=modify value=yes {submit}><input type=submit name=cancel value=yes></form>"#)
                 }
                 "POST /memo/note.php HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
                     n.modify.fetch_add(1, Ordering::SeqCst);
@@ -690,6 +722,20 @@ fn trusted_https() {
 
 #[cfg(feature = "live-note")]
 fn live_note_flow(site: &Site, n: &Counts) {
+    for fault in [
+        LiveFault::SignInAction,
+        LiveFault::SaveAction,
+        LiveFault::SaveFormAction,
+    ] {
+        *n.live_fault.lock().unwrap() = Some(fault);
+        crate::live_note::run::fixture_refusal(
+            site.origin.clone(),
+            PASSWORD,
+            fault == LiveFault::SignInAction,
+        );
+        assert_eq!(n.all_posts.load(Ordering::SeqCst), 0, "{fault:?}");
+    }
+    *n.live_fault.lock().unwrap() = None;
     crate::live_note::run::fixture(
         site.origin.clone(),
         PASSWORD,
