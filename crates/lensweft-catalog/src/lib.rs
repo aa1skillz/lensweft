@@ -362,7 +362,7 @@ pub const HTTP_TABLE_VERSION: u32 = 3;
 pub const fn is_http_get_version(version: u32) -> bool {
     matches!(version, HTTP_GET_VERSION | HTTP_TABLE_VERSION)
 }
-static HTTP_GET_FIELDS: [Field; 5] = [
+const HTTP_GET_FIELDS: [Field; 5] = [
     typed_field("host", Role::Input, FieldType::Text),
     typed_field("path", Role::Input, FieldType::Text),
     // The ID of a connection. Its secret is never in a workflow.
