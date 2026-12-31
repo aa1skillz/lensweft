@@ -983,7 +983,7 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
     });
     // Only a workflow of two files and their comparison starts without its Run.
     studio.update_in(cx, |studio, window, cx| {
-        studio.allow_one_run([], window, cx);
+        studio.allow_one_run(dropped_run::GivenFiles::default(), window, cx);
         assert!(studio.unasked.is_none() && studio.in_memory.is_none());
     });
     run_dropped_workflow(&studio, cx);
@@ -1302,6 +1302,19 @@ fn compared_with_another<'a>(
     PathBuf,
     &'a mut gpui::VisualTestContext,
 ) {
+    compared_before(app, folder, |_| {})
+}
+
+/// The same, with more steps after the comparison. They are not run.
+fn compared_before<'a>(
+    app: &'a mut gpui::TestAppContext,
+    folder: &tempfile::TempDir,
+    more: impl FnOnce(&mut Studio),
+) -> (
+    gpui::Entity<Studio>,
+    PathBuf,
+    &'a mut gpui::VisualTestContext,
+) {
     let orders = "No,Amount\n1,10\n2,20\n3,30\n0004,40\n5,50\n";
     let invoices = "No,Amount\n1,10\n2,20\n3,31\n4,40\n9,90\n";
     let (studio, cx) = reviewed(app, folder, [orders, invoices]);
@@ -1313,7 +1326,12 @@ fn compared_with_another<'a>(
     // Two of its keys are only written in another way, and all amounts differ.
     let other = folder.path().join("april.csv");
     std::fs::write(&other, "No,Amount\n1,11\n2,21\n0003,31\n4,41\n").unwrap();
-    cx.simulate_keystrokes("ctrl-f5");
+    studio.update_in(cx, |studio, window, cx| {
+        more(studio);
+        let body = studio.document.editable().unwrap().document().body();
+        let compare = body[2].id().clone();
+        studio.run_as(in_memory_run::Reach::UpTo(compare), None, window, cx);
+    });
     mounted_frame(cx);
     click(cx, "run-file-browse-1");
     cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
@@ -1358,21 +1376,151 @@ fn the_rule_compares_the_files_that_are_shown(app: &mut gpui::TestAppContext) {
     says(cx, "Different: 4, Only in orders: 1");
 }
 
-/// One of them is another file by now, so the user is asked.
+fn runs(studio: &gpui::Entity<Studio>, cx: &gpui::VisualTestContext) -> u64 {
+    studio.read_with(cx, |studio, _| studio.in_memory_generation)
+}
+
+/// One of them is another file by now, so the user is asked. The question is
+/// about that file and never about the one that the step names.
 #[gpui::test]
 fn the_rule_asks_for_a_file_that_changed(app: &mut gpui::TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let (studio, other, cx) = compared_with_another(app, &folder);
-    let run = |cx: &gpui::VisualTestContext| {
-        studio.read_with(cx, |studio, _| studio.last_run().map(|(_, run)| run.run))
-    };
-    let before = run(cx);
+    let before = runs(&studio, cx);
     std::fs::write(&other, "No,Amount\n1,10\n2,20\n").unwrap();
     click(cx, "results-use-rule");
     away_and_back(cx);
-    assert!(cx.debug_bounds("run-file-1").is_some());
-    assert!(cx.debug_bounds("runtime-v1-submit").is_some());
-    assert_eq!(run(cx), before, "it ran with a file that nobody chose");
+    says(cx, "april.csv · Table: invoices");
+    says(
+        cx,
+        "This file has changed since the results that are shown.",
+    );
+    assert_eq!(runs(&studio, cx), before, "it ran with a file that changed");
+    // It stays the choice, and Run is the yes to it.
+    click(cx, "runtime-v1-submit");
+    says(cx, "Only in orders: 3, Same: 2");
+    assert_eq!(runs(&studio, cx), before + 1);
+}
+
+/// It is gone, and no other one takes its place.
+#[gpui::test]
+fn the_rule_says_which_file_is_gone(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, other, cx) = compared_with_another(app, &folder);
+    let before = runs(&studio, cx);
+    std::fs::remove_file(&other).unwrap();
+    click(cx, "results-use-rule");
+    away_and_back(cx);
+    says(cx, "april.csv · Table: invoices");
+    says(cx, "but it is not there any more. Choose a file.");
+    click(cx, "runtime-v1-submit");
+    away_and_back(cx);
+    says(cx, "but it is not there any more. Choose a file.");
+    assert_eq!(runs(&studio, cx), before, "it ran with another file");
+    // The file of the workflow is one press away, and called by its name.
+    says(cx, "Use workflow file · ");
+    click(cx, "run-file-browse-1");
+    std::fs::write(&other, "No,Amount\n1,10\n2,20\n").unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
+    mounted_frame(cx);
+    click(cx, "runtime-v1-submit");
+    says(cx, "Only in orders: 3, Same: 2");
+}
+
+/// Another workflow asks as with its Run button, for the files that are shown.
+#[gpui::test]
+fn the_rule_in_a_longer_workflow_asks_for_the_files_that_are_shown(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, _, cx) = compared_before(app, &folder, add_log);
+    let before = runs(&studio, cx);
+    click(cx, "results-use-rule");
+    away_and_back(cx);
+    says(cx, "orders.csv · Table: orders");
+    says(cx, "april.csv · Table: invoices");
+    assert_eq!(runs(&studio, cx), before);
+    click(cx, "runtime-v1-submit");
+    says(cx, "Different: 4, Only in orders: 1");
+    assert_eq!(runs(&studio, cx), before + 1);
+}
+
+/// A step that sends something asks about it, after the rule as always.
+#[gpui::test]
+fn the_rule_never_sends_a_request_without_its_question(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, _, cx) = compared_before(app, &folder, |studio| {
+        let answer = Id::new("answer").unwrap();
+        let draft = studio.document.editable_mut().unwrap();
+        let bindings = lensweft_editor::Bindings {
+            inputs: [
+                (
+                    "host".into(),
+                    lensweft_editor::Input::Text("orders.example.invalid".into()),
+                ),
+                (
+                    "path".into(),
+                    lensweft_editor::Input::Text("/orders".into()),
+                ),
+            ]
+            .into(),
+            outputs: [("text".into(), answer.clone())].into(),
+        };
+        let action = Action::catalog(
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_GET_VERSION,
+            bindings,
+        );
+        let variable = lensweft_editor::Variable {
+            id: answer,
+            name: "Answer".into(),
+            ty: lensweft_editor::Scalar::Text,
+            scope: lensweft_editor::Scope::Local,
+        };
+        let target = draft.root().target(3);
+        { draft.insert_action_with_local(&target, action.unwrap(), variable) }.unwrap();
+        // Nothing may go out here, and other systems have no web steps.
+        studio.fake_web = Some(web_run::FakeWeb {
+            store: std::sync::Arc::new(lensweft_connections::MemoryStore::default()),
+            send: |_, _, _, _| panic!("a request went out"),
+        });
+    });
+    let before = runs(&studio, cx);
+    click(cx, "results-use-rule");
+    away_and_back(cx);
+    says(cx, "april.csv · Table: invoices");
+    assert!(!cx.has_pending_prompt());
+    click(cx, "runtime-v1-submit");
+    for _ in 0..200 {
+        if cx.has_pending_prompt() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mounted_frame(cx);
+    }
+    assert!(cx.has_pending_prompt(), "nobody was asked");
+    assert_eq!(runs(&studio, cx), before);
+}
+
+/// The second press of a double press finds nothing left to do.
+#[gpui::test]
+fn the_rule_pressed_twice_runs_once(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, _, cx) = compared_with_another(app, &folder);
+    let before = runs(&studio, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let at = cx.debug_bounds("results-use-rule").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, gpui::Modifiers::default());
+    mounted_frame(cx);
+    cx.simulate_click(at, gpui::Modifiers::default());
+    says(cx, "Different: 4, Only in orders: 1");
+    away_and_back(cx);
+    assert_eq!(runs(&studio, cx), before + 1);
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
 }
 
 /// A key of two pairs of columns has a rule like a key of one.
@@ -1493,6 +1641,59 @@ fn the_rule_is_for_the_comparison_that_is_shown(app: &mut gpui::TestAppContext) 
     let after = compares(cx);
     assert_eq!(after[0], before[0]);
     assert_ne!(after[1], before[1]);
+}
+
+/// Two comparisons that each have a rule. The head has the one of the result
+/// that is open, also beside the name of a result that is not the main one.
+#[gpui::test]
+fn each_open_comparison_has_its_rule(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let rows = [
+        "No,Amount\n1,10\n2,20\n0003,30\n",
+        "No,Amount\n1,10\n2,20\n3,30\n",
+    ];
+    let (studio, cx) = reviewed(app, &folder, rows);
+    compare_by_no(&studio, cx);
+    wait_for_dropped_run(&studio, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    mounted_frame(cx);
+    let later = tempfile::tempdir().unwrap();
+    let rows = [
+        ("march.csv", "No,Amount\n1,10\n2,20\n0004,40\n0005,50\n"),
+        ("april.csv", "No,Amount\n1,10\n2,20\n4,40\n5,50\n"),
+    ];
+    let paths = rows.map(|(name, rows)| {
+        let path = later.path().join(name);
+        std::fs::write(&path, rows).unwrap();
+        path
+    });
+    studio.update_in(cx, |studio, window, cx| {
+        let paths = ExternalPaths(paths.into_iter().collect());
+        studio.drop_paths(&paths, None, window, cx);
+    });
+    mounted_frame(cx);
+    compare_by_no(&studio, cx);
+    studio.update(cx, |studio, _| studio.results = None);
+    run_dropped_workflow(&studio, cx);
+    let made: Vec<_> = studio.read_with(cx, |studio, _| {
+        let body = studio.document.editable().unwrap().document().body();
+        let made = [2, 5].map(|at| match &body[at] {
+            Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } => action.bindings().outputs["table"].clone(),
+            _ => panic!("expected Compare"),
+        });
+        made.into()
+    });
+    for (table, words) in [(0, "1 more"), (1, "2 more"), (0, "1 more")] {
+        studio.update_in(cx, |studio, window, cx| {
+            studio.open_result_named(made[table].as_str(), window, cx);
+        });
+        says(cx, &format!("Ignore leading zeros · {words}"));
+        assert!(cx.debug_bounds("results-use-rule").is_some());
+    }
 }
 
 /// The key is far to the right, where the first rows of a run no longer have a

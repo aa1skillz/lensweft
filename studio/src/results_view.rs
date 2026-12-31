@@ -455,14 +455,12 @@ impl Studio {
                 && Some(*item) != results.answered().map(Item::Output)
         });
         let other = other.map(|item| results.item_words(item, locale));
-        let parts = results
-            .differences()
-            .filter(|_| open && other.is_none() && results.page == Page::Results)
-            .filter(|_| !self.plain_comparison)
+        let comparison = { results.differences() }
+            .filter(|_| open && results.page == Page::Results && !self.plain_comparison);
+        let parts = { comparison.filter(|_| other.is_none()) }
             .and_then(|shown| self.differences_answer(shown, theme, cx));
-        let rule = parts
-            .as_ref()
-            .and_then(|_| self.rule_offer(&results.compared()?.step, theme, cx));
+        let rule = comparison.and_then(|shown| self.differences_rule(shown, theme, cx));
+        let rule = rule.map(IntoElement::into_any_element);
         let quiet = |text: String| {
             div()
                 .flex_initial()
@@ -491,12 +489,12 @@ impl Studio {
                     .into_any_element(),
             ]
             .into_iter()
-            .chain(rule.map(IntoElement::into_any_element))
+            .chain(rule)
             .collect(),
-            (None, Some((_, name, caption))) => vec![
-                words(name).into_any_element(),
-                quiet(caption).into_any_element(),
-            ],
+            (None, Some((_, name, caption))) => {
+                let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
+                name.into_iter().chain(rule).collect()
+            }
             (None, None) => vec![words(answer).into_any_element()],
         };
         let finished = div()

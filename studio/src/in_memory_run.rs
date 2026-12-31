@@ -306,9 +306,9 @@ impl Panel {
         self.files.opening().next().is_some()
     }
 
-    /// Nothing is left to ask, and it does not run yet.
+    /// Nothing is left to ask or to say, and it does not run yet.
     pub(super) fn can_start(&self) -> bool {
-        self.active.is_none() && self.files.all_chosen()
+        self.active.is_none() && self.files.all_chosen() && !self.files.has_news()
     }
 
     /// Its worker waits after the first event, until the test lets it go on.
@@ -1022,7 +1022,7 @@ impl Studio {
         self.run_with(reach, view_pin, None, w, c);
     }
 
-    /// `given`: the files of a run that asks nothing.
+    /// `given`: the files that it goes on with, not those that the steps name.
     pub(super) fn run_with(
         &mut self,
         reach: Reach,

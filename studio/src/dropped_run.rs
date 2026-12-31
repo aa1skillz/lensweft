@@ -6,7 +6,29 @@ use lensweft_editor::{Action, Input, workflow::typed_join::saved_compare};
 use lensweft_runtime::RememberedFile;
 
 /// The file of each step that reads one.
-pub(super) type GivenFiles = HashMap<Id, RememberedFile>;
+pub(super) type GivenFiles = HashMap<Id, GivenFile>;
+
+#[derive(Clone)]
+pub(super) enum GivenFile {
+    Known(RememberedFile),
+    /// One that could not be remembered, so nobody can say that it is the same.
+    Path(String),
+}
+
+impl GivenFile {
+    pub(super) fn path(&self) -> &str {
+        match self {
+            Self::Known(file) => file.scope(),
+            Self::Path(path) => path,
+        }
+    }
+}
+
+impl From<RememberedFile> for GivenFile {
+    fn from(file: RememberedFile) -> Self {
+        Self::Known(file)
+    }
+}
 
 /// The permission for one start without questions. It holds what it was given
 /// for: the workflow as it was, the files, and one attempt. It is looked at
@@ -52,7 +74,7 @@ impl Studio {
     /// the next frame. A file that cannot be opened again is asked for.
     pub(super) fn allow_one_run(
         &mut self,
-        files: impl IntoIterator<Item = (Id, RememberedFile)>,
+        files: impl IntoIterator<Item = (Id, impl Into<GivenFile>)>,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -60,7 +82,9 @@ impl Studio {
             .filter(|_| self.only_compares_files())
             .map(|pin| Unasked {
                 pin,
-                files: files.into_iter().collect(),
+                files: { files.into_iter() }
+                    .map(|(step, file)| (step, file.into()))
+                    .collect(),
                 setup: None,
             });
         if self.unasked.is_some() {

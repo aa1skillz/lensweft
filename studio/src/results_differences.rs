@@ -1676,6 +1676,19 @@ impl Studio {
             .then(|| self.unmatched_notice(facts, theme, cx))
     }
 
+    /// The rule for the head of Results. It stands in the notice where no row
+    /// matched.
+    pub(super) fn differences_rule(
+        &self,
+        differences: &Differences,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let facts = &differences.table.read(cx).delegate().facts;
+        let more = !facts.rows.is_empty() && !facts.unmatched();
+        more.then(|| self.rule_offer(&facts.step, theme, cx))?
+    }
+
     /// First of all that the comparison found no pair, and what to look at.
     fn unmatched_notice(&self, facts: &Facts, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
