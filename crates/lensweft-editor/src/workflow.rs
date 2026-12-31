@@ -107,8 +107,19 @@ impl JsonValue {
         })
     }
 
+    /// A single HTTP page. Uses the same depth and duplicate-key rules as Parse JSON.
+    pub const MAX_WEB_PAGE_BYTES: usize = 1024 * 1024;
+
+    pub fn parse_web_page(text: &str) -> Result<Self, JsonError> {
+        Self::parse_with_limit(text, Self::MAX_WEB_PAGE_BYTES).map_err(Self::error)
+    }
+
     fn parse_bounded(text: &str) -> Result<Self, WorkflowError> {
-        if text.len() > Self::MAX_BYTES {
+        Self::parse_with_limit(text, Self::MAX_BYTES)
+    }
+
+    fn parse_with_limit(text: &str, limit: usize) -> Result<Self, WorkflowError> {
+        if text.len() > limit {
             return Err(WorkflowError::TooLarge);
         }
         json::parse(text.as_bytes()).map(Self)

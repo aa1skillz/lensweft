@@ -768,6 +768,7 @@ mod invoices {
                     server: &need.server,
                     connection: need.connection.as_ref(),
                     path: need.path.as_deref(),
+                    pages: None,
                 };
                 assert_eq!(web.grants(web.run, claim), Err(WebRefusal::NoConnection));
             } else {
@@ -775,6 +776,7 @@ mod invoices {
                     calls: &need.calls,
                     node: &need.node,
                     address: &address,
+                    page_index: None,
                     connection: need.connection.as_ref(),
                 };
                 let (time, error) = if case == "timeout" {
@@ -843,6 +845,7 @@ mod invoices {
                     calls: &need.calls,
                     node: &need.node,
                     address: &address,
+                    page_index: None,
                     connection: need.connection.as_ref(),
                 },
                 Limits {
@@ -982,4 +985,179 @@ mod invoices {
             }
         }
     }
+}
+
+fn web_table(pages: &Json, max_rows: usize, path: &str) -> Vec<u8> {
+    let mut projection = json!({
+        "list":"/orders",
+        "columns":[
+            {"name":"ID","path":"/id","type":"integer"},
+            {"name":"Amount","path":"/total","type":"decimal"},
+            {"name":"Date","path":"/epoch","type":"unix_date","utc_offset_minutes":420},
+            {"name":"Product","path":"/lines/0/name","type":"text"}
+        ],
+        "max_rows":max_rows
+    });
+    if !pages.is_null() {
+        projection["pages"] = pages.clone();
+    }
+    let mut step = step(
+        "get",
+        "http.request",
+        json!({
+            "host": text("api.example.com"),
+            "path": text(path),
+            "projection": literal("JSON", projection),
+        }),
+        json!({"table":"orders"}),
+    );
+    step["version"] = json!(lensweft_catalog::HTTP_TABLE_VERSION);
+    wire(&[("orders", "DataTable", "output")], vec![step])
+}
+
+fn pages(max: usize, pause: u64) -> Json {
+    json!({"mode":"page","parameter":"page","start":0,"max_pages":max,"pause_ms":pause})
+}
+
+const ORDERS: &str = r#"{"orders":[{"id":"73","total":"45000000000000000.10","epoch":-1,"lines":[{"name":"Áo"}]},{"id":true,"total":null}]}"#;
+const ORDERS_PATH: &str = "/api/index.php/orders?sortfield=t.rowid&limit=100";
+
+#[test]
+fn web_table_all_pages_commits_complete_rows_and_reports_cell_issues() {
+    let mut options = pages(4, 0);
+    options["stop_status"] = json!(404);
+    let wire = web_table(&options, 10, ORDERS_PATH);
+    let web = Web::new(&[Ok((200, ORDERS)), Ok((404, "No orders found"))]);
+    let report = web.run(&wire, None, 2_000);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let Value::Table(table) = &report.outputs[0].1 else {
+        panic!("expected table");
+    };
+    assert_eq!(
+        table.rows()[0].cells(),
+        ["73", "45000000000000000.10", "1970-01-01", "Áo"]
+    );
+    assert_eq!(table.rows()[1].cells(), ["", "", "", ""]);
+    assert_eq!(report.cells[0].keys[0].unfit, 1);
+    assert_eq!(report.cells[0].keys[1].empty, 1);
+    assert_eq!(report.cells[0].keys[3].empty, 1);
+    assert!(web.sent()[1].contains("sortfield=t.rowid&limit=100&page=1"));
+    assert!(report.events.iter().any(|event| event.phase
+        == Phase::WebPage {
+            number: 2,
+            max: 4,
+            rows: 2,
+        }));
+    let OpenedWorkflow::Editable(draft) = decode(&wire).unwrap() else {
+        panic!("projected workflow is editable");
+    };
+    assert_eq!(web_needs(draft.editor().document())[0].max_requests(), 4);
+    assert!(matches!(
+        decode(&draft.to_bytes().unwrap()),
+        Ok(OpenedWorkflow::Editable(_))
+    ));
+}
+
+#[test]
+fn web_table_page_seven_failure_and_limits_publish_no_table() {
+    let path = ORDERS_PATH;
+    let status = std::iter::repeat_n(Ok((200, ORDERS)), 6)
+        .chain([Ok((503, "unavailable"))])
+        .collect::<Vec<_>>();
+    for (options, cap, script, expected) in [
+        (pages(8, 0), 40, status.as_slice(), WebProblem::Status(503)),
+        (
+            pages(1, 0),
+            10,
+            &[Ok((200, ORDERS))][..],
+            WebProblem::PageLimit,
+        ),
+        (
+            pages(2, 0),
+            1,
+            &[Ok((200, ORDERS))][..],
+            WebProblem::RowLimit,
+        ),
+        (
+            pages(2, 0),
+            10,
+            &[Ok((200, ORDERS)), Ok((200, "{}"))][..],
+            WebProblem::JsonList,
+        ),
+    ] {
+        let web = Web::new(script);
+        let report = web.run(&web_table(&options, cap, path), None, 2_000);
+        assert_eq!(report.terminal, Terminal::Failed(Failure::Web(expected)));
+        assert!(report.outputs.is_empty());
+        assert!(report.cells.is_empty());
+        assert_eq!(web.sent().len(), script.len());
+    }
+}
+
+#[test]
+fn web_table_offset_short_page_and_stop_between_requests() {
+    let mut options = pages(4, 0);
+    options["mode"] = json!("offset");
+    options["stride"] = json!(2);
+    options["short_page"] = json!(2);
+    let wire = web_table(&options, 10, ORDERS_PATH);
+    let web = Web::new(&[Ok((200, ORDERS)), Ok((200, r#"{"orders":[{}]}"#))]);
+    let report = web.run(&wire, None, 2_000);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert!(web.sent()[1].contains("&page=2"));
+
+    let wire = web_table(&pages(10, 30_000), 30, ORDERS_PATH);
+    let signal = StopSignal::default();
+    let web = Web::new(&[Ok((200, ORDERS))]);
+    let elapsed = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(30));
+            signal.stop();
+        });
+        let report = request(&wire, None, 2_000, |request| {
+            let control = signal.control();
+            run_with_waits(
+                Request {
+                    control: &control,
+                    ..request
+                },
+                Host {
+                    web: Some(&web),
+                    ..Host::default()
+                },
+                &|_| {},
+            )
+        });
+        assert!(matches!(report.terminal, Terminal::Stopped));
+        assert!(report.outputs.is_empty());
+    });
+    assert!(elapsed.elapsed() < Duration::from_secs(2));
+    assert_eq!(web.sent().len(), 1);
+}
+
+#[test]
+fn web_table_projects_two_hundred_hundred_row_pages() {
+    let response = json!({"orders": vec![
+        json!({"id":73,"total":"12.50","epoch":"1700000000","lines":[{"name":"Sample"}]});
+        100
+    ]})
+    .to_string();
+    let response: &'static str = Box::leak(response.into_boxed_str());
+    let mut replies = vec![Ok((200, response)); 200];
+    replies.push(Ok((200, r#"{"orders":[]}"#)));
+    let web = Web::new(&replies);
+    let started = Instant::now();
+    let report = web.run(
+        &web_table(&pages(201, 0), 20_000, ORDERS_PATH),
+        None,
+        10_000,
+    );
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let Value::Table(table) = &report.outputs[0].1 else {
+        panic!("expected table")
+    };
+    assert_eq!(table.rows().len(), 20_000);
+    assert_eq!(web.sent().len(), 201);
+    eprintln!("200 x 100 synthetic orders in {:?}", started.elapsed());
 }

@@ -164,6 +164,7 @@ impl WebHost for ConfirmedWeb<'_> {
             || &need.server != claim.server
             || need.connection.as_ref() != claim.connection
             || need.path.as_deref() != claim.path
+            || need.pages.as_ref() != claim.pages
         {
             return Err(WebRefusal::NotConfirmed);
         }
@@ -194,12 +195,17 @@ impl WebHost for ConfirmedWeb<'_> {
         let need = self
             .need(read.calls, read.node)
             .map_err(WebProblem::Refused)?;
+        let expected = match (need.pages.as_ref(), read.page_index) {
+            (Some(pages), Some(index)) if index < pages.max_pages => need
+                .path
+                .as_deref()
+                .map(|path| page_address(&need.server, path, pages, index)),
+            (None, None) => need.path.as_deref().map(|path| address(&need.server, path)),
+            _ => return Err(WebProblem::Refused(WebRefusal::NotConfirmed)),
+        };
         if &need.server != read.address.host()
             || need.connection.as_ref() != read.connection
-            || need
-                .path
-                .as_ref()
-                .is_some_and(|path| address(&need.server, path).as_ref() != Some(read.address))
+            || expected.is_some_and(|address| address.as_ref() != Some(read.address))
         {
             return Err(WebProblem::Refused(WebRefusal::NotConfirmed));
         }

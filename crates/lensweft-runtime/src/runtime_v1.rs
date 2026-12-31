@@ -379,6 +379,12 @@ pub enum Phase {
     Started,
     Completed,
     Selected(Branch),
+    /// One-based request number, maximum requests, rows read so far.
+    WebPage {
+        number: usize,
+        max: usize,
+        rows: usize,
+    },
     /// One-based position in the loop's entry snapshot. No item payload.
     Iteration {
         number: usize,
@@ -1390,7 +1396,7 @@ impl Trace<'_> {
                     Phase::Selected(branch) => branch == arm,
                     Phase::Iteration { .. } => arm == Branch::Body,
                     Phase::Attempt { .. } => arm == Branch::Try,
-                    Phase::Started | Phase::Completed => false,
+                    Phase::Started | Phase::Completed | Phase::WebPage { .. } => false,
                 }
         })
     }
@@ -1499,7 +1505,14 @@ fn execute(
                 }
                 trace.first_rows.clear_duplicate();
                 let mut notes = StepNotes::default();
-                let made = operation.evaluate(id, host, values, files, budget, &mut notes);
+                let made = match operation {
+                    Operation::Web(step) => {
+                        step.evaluate(id, host, values, budget, &mut notes, |phase| {
+                            trace.emit(id, phase);
+                        })
+                    }
+                    _ => operation.evaluate(id, host, values, files, budget, &mut notes),
+                };
                 let round = iteration.map(|(_, number)| number);
                 trace.log.console(id, round, &notes.logs, notes.logs_cut);
                 let (batch, bytes) = made.inspect_err(|error| {
