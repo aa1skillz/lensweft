@@ -141,16 +141,16 @@ fn wait_uses_exact_r3_descriptor_and_never_admits_another_direction_or_mode() {
     let mut d = draft();
     let prior = d.to_bytes().unwrap();
     assert_eq!(
-        d.dispatch(Command::InsertActionWithLocal {
+        d.dispatch(Command::InsertActionWithLocals {
             slot: slot(),
             node_id: id("wait"),
             action: wait("1"),
-            variable: Variable {
+            variables: vec![Variable {
                 id: id("unused"),
                 name: "Unused".into(),
                 ty: Scalar::Text,
                 scope: Scope::Local,
-            },
+            }],
         }),
         Err(EditError::InvalidBinding)
     );

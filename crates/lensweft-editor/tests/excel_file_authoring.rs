@@ -8,6 +8,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const EXCEL: &str = "excel.read_file";
 
 fn id(value: &str) -> Id {
@@ -177,16 +179,16 @@ fn excel_read_reference_authoring_keeps_stable_scoped_types() {
         assert_eq!(invalid.undo_depth(), 0);
     }
     bindings.outputs.insert("table".into(), id("new_rows"));
-    let mut draft = WorkflowDraft::new("No inline output declaration", editor());
+    let draft = WorkflowDraft::new("No inline output declaration", editor());
     let before = draft.to_bytes().unwrap();
-    assert_eq!(
-        draft.dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(),
             node_id: id("read"),
             action: Action::catalog(EXCEL, 1, bindings).unwrap(),
-            variable: variable("new_rows", Scalar::DataTable, Scope::Local),
-        }),
-        Err(EditError::InvalidBinding)
+            variables: vec![variable("new_rows", Scalar::DataTable, Scope::Local)],
+        },
     );
     assert_eq!(draft.to_bytes().unwrap(), before);
     assert_eq!(draft.editor().undo_depth(), 0);

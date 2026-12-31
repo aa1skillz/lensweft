@@ -9,6 +9,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const PDF: &str = "pdf.extract_pages";
 const REV: u64 = 7;
 const SOURCE: &str = "  synthetic ე e\u{301} \r\n  ";
@@ -182,13 +184,16 @@ fn pdf_extract_insert_refuses_paths_aliases_wrong_destinations_and_saved_edits()
         rejected(&mut draft, insert(configured(destination), REV));
     }
     rejected(&mut draft, insert(configured("local_file"), REV - 1));
-    rejected(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id("extract"),
             action: configured("inline"),
-            variable: variable("inline", Scalar::FilePath, Scope::Local),
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..variable("inline", Scalar::FilePath, Scope::Local)
+            }],
         },
     );
     draft

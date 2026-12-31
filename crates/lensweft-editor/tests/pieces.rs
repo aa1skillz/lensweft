@@ -172,11 +172,11 @@ fn a_new_step_can_make_the_variable_of_its_result() {
         left: Some(id("work")),
         right: None,
     };
-    let insert = |variable| Command::InsertActionWithLocal {
+    let insert = |variable| Command::InsertActionWithLocals {
         slot: slot.clone(),
         node_id: id("second"),
         action: action.clone(),
-        variable,
+        variables: vec![variable],
     };
     assert!(draft.dispatch(insert(new(Scalar::Integer))).is_err());
     draft.dispatch(insert(new(Scalar::Text))).unwrap();

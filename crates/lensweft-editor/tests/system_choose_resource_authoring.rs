@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const FILE: &str = "system.choose_file";
 const FOLDER: &str = "system.choose_folder";
 
@@ -222,14 +224,18 @@ fn chooser_rejects_retired_read_only_wrong_scope_and_prospective_local_destinati
         (FOLDER, "folder", Scalar::FolderPath),
     ] {
         let node = Action::catalog(name, 1, bindings(key, "new", None)).unwrap();
-        assert!(draft
-            .dispatch(Command::InsertActionWithLocal {
+        own_result::is_made_in_one_edit(
+            &draft,
+            Command::InsertActionWithLocals {
                 slot: slot(),
                 node_id: id("choose"),
                 action: node,
-                variable: variable("new", Scope::Local, ty),
-            })
-            .is_err());
+                variables: vec![Variable {
+                    name: "New result".into(),
+                    ..variable("new", Scope::Local, ty)
+                }],
+            },
+        );
         assert_eq!(draft.to_bytes().unwrap(), before);
         assert_eq!(draft.editor().undo_depth(), 0);
     }

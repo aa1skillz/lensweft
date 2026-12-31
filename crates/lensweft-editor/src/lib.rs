@@ -20,7 +20,7 @@ mod loop_edit;
 mod message;
 pub use message::{MessagePart, MAX_MESSAGE_PARTS};
 mod prior_text;
-mod saved_local;
+mod results;
 mod saved_value;
 mod subflow;
 mod up_to;
@@ -50,7 +50,7 @@ pub mod web_table;
 
 pub use extract_subflow::{ExtractedPort, SubflowInterface, SubflowRefusal, SubflowSelection};
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
-pub use saved_local::saved_local_output_type;
+pub use results::result_type;
 pub use saved_value::SavedValue;
 pub use subflow::{Signature, Subflow, MAX_SUBFLOWS};
 pub use workflow::browser::{Locator as BrowserLocator, TargetRef};
@@ -502,13 +502,14 @@ pub enum Command {
         node_id: Id,
         condition: IfV2Condition,
     },
-    /// Insert a catalog action and declare its new writable Local destination
-    /// as one authoring edit. The action must bind that exact ID as an output.
-    InsertActionWithLocal {
+    /// Insert an action and declare the new values that take its results, as
+    /// one edit. Any action may: the catalog's type of the result decides, and
+    /// each new value must take one of the action's results.
+    InsertActionWithLocals {
         slot: InsertionSlot,
         node_id: Id,
         action: Action,
-        variable: Variable,
+        variables: Vec<Variable>,
     },
     /// Write a script or a formula step and declare the new variables that take
     /// its results, as one edit. The step is a new one in `slot`, or the saved
@@ -709,7 +710,7 @@ impl Command {
             | Self::MoveTry { slot, .. }
             | Self::DuplicateTry { slot, .. }
             | Self::InsertIfV2 { slot, .. }
-            | Self::InsertActionWithLocal { slot, .. }
+            | Self::InsertActionWithLocals { slot, .. }
             | Self::MoveForEach { slot, .. }
             | Self::DuplicateForEach { slot, .. }
             | Self::DuplicateIfV2 { slot, .. }
@@ -912,13 +913,7 @@ impl WorkflowDocument {
                 subflow::check_call(&variables, &callable, subflow, inputs, outputs)?;
             }
             if let Node::Action { action, .. } = node {
-                if !table_forms
-                    && (action.id() == workflow::sort_binding::SORT_ID
-                        || workflow::tabular_successor_requires_active_route(
-                            action.id(),
-                            action.version(),
-                        ))
-                {
+                if !table_forms && action.is_table_step() {
                     return Err(EditError::InvalidBinding);
                 }
                 action.validate_scope(&variables)?;
@@ -1275,17 +1270,17 @@ impl EditorSession {
         }
         let guarded_excel = (self.document.has_excel_session_local()
             || matches!(&command,
-                Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. }
+                Command::InsertAction { action, .. } | Command::InsertActionWithLocals { action, .. }
                     if workflow::excel_session::is_profile(action.id(), action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let guarded_word = (self.document.has_word_session_local()
             || matches!(&command,
-            Command::InsertAction{action,..}|Command::InsertActionWithLocal{action,..}
+            Command::InsertAction{action,..}|Command::InsertActionWithLocals{action,..}
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let guarded_browser = (self.document.has_browser_session_local()
             || matches!(&command,
-                Command::InsertAction{action,..}|Command::InsertActionWithLocal{action,..}
+                Command::InsertAction{action,..}|Command::InsertActionWithLocals{action,..}
                 if workflow::browser::is_profile(action.id(), action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
@@ -1362,23 +1357,9 @@ impl EditorSession {
                             )
                         ))
             }
-            Command::InsertActionWithLocal { action, .. } => {
-                typed_profile(action.id(), action.version())
-                    || (persisted_draft
-                        && matches!(
-                            (action.id(), action.version()),
-                            (
-                                "data.parse_json"
-                                    | "clipboard.read"
-                                    | "data.lookup"
-                                    | "file.read_text"
-                                    | "text.replace"
-                                    | "text.trim"
-                                    | "text.split"
-                                    | "text.sanitize_filename",
-                                1
-                            )
-                        ))
+            // It adds a declaration beside the step, so the whole file counts.
+            Command::InsertActionWithLocals { action, .. } => {
+                persisted_draft || typed_profile(action.id(), action.version())
             }
             Command::SetBinding {
                 binding: Binding::Catalog(node),
@@ -1642,15 +1623,10 @@ impl EditorSession {
                 node_id,
                 action,
             } => {
-                if action.id() == workflow::sort_binding::SORT_ID
-                    || workflow::tabular_successor_requires_active_route(
-                        action.id(),
-                        action.version(),
-                    )
-                {
+                if action.is_table_step() {
                     return Err(EditError::InvalidBinding);
                 }
-                self.insert(slot, node_id, action, None)
+                self.insert(slot, node_id, action, Vec::new())
             }
             Command::InsertIf {
                 slot,
@@ -1696,59 +1672,16 @@ impl EditorSession {
                 },
                 vec![item],
             ),
-            Command::InsertActionWithLocal {
+            Command::InsertActionWithLocals {
                 slot,
                 node_id,
                 action,
-                variable,
+                variables,
             } => {
-                if (variable.ty == Scalar::ExcelSession)
-                    != (matches!(action.id(), "excel.create" | "excel.open")
-                        && action.version() == 1)
-                {
-                    return Err(EditError::InvalidScope);
-                }
-                if (variable.ty == Scalar::WordSession)
-                    != (action.id() == workflow::word_session::OPEN_ID
-                        && action.version() == workflow::word_session::VERSION)
-                {
-                    return Err(EditError::InvalidScope);
-                }
-                if (variable.ty == Scalar::BrowserSession)
-                    != (action.id() == workflow::browser::LAUNCH_ID
-                        && action.version() == workflow::browser::VERSION)
-                {
-                    return Err(EditError::InvalidScope);
-                }
-                // The historical Date Format profile requires an already-declared output.
-                if action.id() == workflow::sort_binding::SORT_ID
-                    || workflow::tabular_successor_requires_active_route(
-                        action.id(),
-                        action.version(),
-                    )
-                    || (action.id(), action.version()) == ("date.format", 1)
-                {
+                if action.is_table_step() {
                     return Err(EditError::InvalidBinding);
                 }
-                // These authoring forms require a previously declared output.
-                if matches!(
-                    (action.id(), action.version()),
-                    (
-                        "data.extract_json" | FILE_WRITE_TEXT_ID | EXCEL_READ_FILE_ID,
-                        1
-                    ) | ("data.extract_json", 2)
-                        | ("text.join", 1)
-                ) || crate::date_ops::DateOperation::from_identity(action.id(), action.version())
-                    .is_some()
-                    || crate::list_text::ListTextOperation::from_identity(
-                        action.id(),
-                        action.version(),
-                    )
-                    .is_some()
-                {
-                    return Err(EditError::InvalidBinding);
-                }
-                self.insert(slot, node_id, action, Some(variable))
+                self.insert(slot, node_id, action, variables)
             }
             Command::WriteStep {
                 workflow,
@@ -2073,14 +2006,7 @@ impl EditorSession {
     }
 
     fn push_local(&mut self, variable: Variable) {
-        let variables = &mut self.document.variables;
-        variables
-            .declaration_tokens
-            .insert(variable.id.clone(), Arc::new(()));
-        variables
-            .by_id
-            .insert(variable.id.clone(), variables.ordered.len());
-        variables.ordered.push(variable);
+        self.document.variables.push(variable);
     }
 
     fn pop_local(&mut self) -> Result<(), EditError> {
@@ -2114,7 +2040,7 @@ impl EditorSession {
         slot: InsertionSlot,
         node_id: Id,
         action: Action,
-        variable: Option<Variable>,
+        results: Vec<Variable>,
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if self.document.has_step(&node_id) {
@@ -2133,17 +2059,14 @@ impl EditorSession {
             return Err(EditError::InvalidBinding);
         }
         action.check_set_text(None)?;
-        if let Some(local) = &variable {
-            self.validate_new_local(local)?;
-            if node_id == local.id
-                || !matches!(&action, Action::Catalog(node) if
-                    node.bindings().outputs.values().any(|id| id == &local.id))
-            {
+        if results.is_empty() {
+            action.validate_scope(&self.document.variables)?;
+        } else {
+            if results.iter().any(|result| result.id == node_id) {
                 return Err(EditError::InvalidBinding);
             }
-            action.validate_scope_with_local(&self.document.variables, Some(local))?;
-        } else {
-            action.validate_scope(&self.document.variables)?;
+            let known = self.variables_with(&action, &results)?;
+            action.validate_scope(&known)?;
         }
         let body = body_at(&mut self.document.body, &slot.scope)?;
         let index = slot.index_in(body)?;
@@ -2155,9 +2078,9 @@ impl EditorSession {
                 action,
             },
         );
-        let added_locals = usize::from(variable.is_some());
-        if let Some(local) = variable {
-            self.push_local(local);
+        let added_locals = results.len();
+        for result in results {
+            self.push_local(result);
         }
         self.record_edit(
             revision,
@@ -2192,7 +2115,7 @@ impl EditorSession {
         }
         let action = Action::catalog(step.0, step.1, bindings)?;
         if let Some(slot) = slot {
-            candidate.insert(slot, node_id, action, None)?;
+            candidate.insert(slot, node_id, action, Vec::new())?;
         } else {
             let Action::Catalog(node) = action else {
                 return Err(EditError::InvalidBinding);
@@ -2237,7 +2160,7 @@ impl EditorSession {
         tables: &[Variable],
     ) -> Result<(), EditError> {
         self.declare_tables(tables)?;
-        self.insert(slot, node_id, action, None)?;
+        self.insert(slot, node_id, action, Vec::new())?;
         if let Some((_, UndoEntry::Insertion { added_locals, .. })) = self.undo.last_mut() {
             *added_locals = tables.len();
         }

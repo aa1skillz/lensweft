@@ -376,7 +376,7 @@ impl WorkflowDraft {
         let metadata = &self.metadata;
         self.editor
             .preflight_authoring_edit(
-                |candidate| candidate.insert(request.slot, request.node_id, action, None),
+                |candidate| candidate.insert(request.slot, request.node_id, action, Vec::new()),
                 |candidate| {
                     v1::encode(candidate, metadata)
                         .map(|_| ())

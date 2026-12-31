@@ -313,11 +313,11 @@ fn saved_edit_rechecks_exact_shape_scope_and_whole_sequence() {
 fn atomic_new_local_and_stale_cross_workflow_gaps_are_refused() {
     let mut d = base();
     let slot = gap(&d, None, None);
-    d.dispatch(Command::InsertActionWithLocal {
+    d.dispatch(Command::InsertActionWithLocals {
         slot: slot.clone(),
         node_id: id("new_open"),
         action: open("new_word", Input::FilePath("opaque".into())),
-        variable: var("new_word", Scalar::WordSession, Scope::Local),
+        variables: vec![var("new_word", Scalar::WordSession, Scope::Local)],
     })
     .unwrap();
     assert_eq!(d.editor().undo_depth(), 1);
@@ -403,11 +403,11 @@ fn word_native_open_exact_c3_seed_accepts_synthetic_path_unicode_atomic_local() 
         scope: Scope::Local,
     };
     let slot = gap(&d, None, None);
-    d.dispatch_with_diagnostic(Command::InsertActionWithLocal {
+    d.dispatch_with_diagnostic(Command::InsertActionWithLocals {
         slot,
         node_id: id("read_7"),
         action,
-        variable,
+        variables: vec![variable],
     })
     .unwrap();
     assert_eq!(d.editor().undo_depth(), 1);

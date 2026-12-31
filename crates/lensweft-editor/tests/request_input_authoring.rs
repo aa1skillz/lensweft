@@ -14,6 +14,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const REQUEST: &str = "system.request_input";
 const FLOW: &str = "request_input_v2_fixture";
 const STEP: &str = "request_step";
@@ -468,13 +470,13 @@ fn exact_v2_wire_and_directed_edits_reopen_and_undo_without_inline_or_wrong_scop
     hypothetical.push(unborn.clone());
     let would_be =
         Action::request_input_v2(bindings(&initial, 1, "new_record"), &hypothetical).unwrap();
-    unchanged(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id(STEP),
             action: would_be,
-            variable: unborn,
+            variables: vec![unborn],
         },
     );
     draft

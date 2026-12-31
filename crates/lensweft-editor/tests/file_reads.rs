@@ -1141,7 +1141,7 @@ fn saved_read_text_insert_with_local_literal_path_preflights_wire_capacity() {
         },
     )
     .unwrap();
-    let command = Command::InsertActionWithLocal {
+    let command = Command::InsertActionWithLocals {
         slot: InsertionSlot {
             workflow: id("demo"),
             revision: 7,
@@ -1151,12 +1151,12 @@ fn saved_read_text_insert_with_local_literal_path_preflights_wire_capacity() {
         },
         node_id: id("read"),
         action,
-        variable: Variable {
+        variables: vec![Variable {
             id: id("fresh"),
             name: "Fresh".into(),
             ty: Scalar::Text,
             scope: Scope::Local,
-        },
+        }],
     };
     let before = draft.to_bytes().unwrap();
     let history = draft.editor().history_state();

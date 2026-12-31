@@ -1,7 +1,7 @@
 //! One saved output rebind plus its Local declaration is one authoring transaction.
-use lensweft_catalog::{MonthBoundary, Role};
+use lensweft_catalog::MonthBoundary;
 use lensweft_editor::{
-    saved_local_output_type,
+    result_type,
     workflow::{decode, DraftEditError, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
     Action, Bindings, Command, Date, EditorSession, Id, Input, Node, Scalar, Scope, Variable,
     WorkflowDocument,
@@ -128,17 +128,13 @@ fn refusal(draft: &mut WorkflowDraft, command: Command) -> DraftEditError {
 fn canonical_supported_outputs_create_one_local_and_one_undo_without_changing_inputs() {
     for (profile, field, ty) in CASES {
         assert_eq!(
-            saved_local_output_type(profile, 1, &Role::Output, field),
+            action(profile, field, "old_output").new_result_type(field),
             Some(ty)
         );
-        assert_eq!(
-            saved_local_output_type(profile, 1, &Role::Input, field),
-            None
-        );
-        assert_eq!(
-            saved_local_output_type(profile, 2, &Role::Output, field),
-            None
-        );
+        for input in ["from", "to", "delimiter", "which", "key"] {
+            assert_eq!(result_type(profile, 1, input), None);
+        }
+        assert_eq!(result_type(profile, 1, field), Some(ty));
         let mut draft = seed(profile, field, ty);
         let before = wire(&draft);
         let original_history = draft.editor().history_state();
@@ -268,24 +264,27 @@ fn incompatible_role_profile_type_scope_revision_or_declaration_refuses_atomical
     ] {
         refusal(&mut draft, command);
     }
-    for (profile, version, key) in [
-        ("data.parse_json", 1, "value"),
-        ("csv.read", 1, "table"),
-        ("file.info", 1, "info"),
-        ("file.copy", 1, "file"),
-        ("file.list", 1, "files"),
-        ("file.mkdir", 1, "folder"),
-        ("boolean.not", 1, "result"),
-        ("date.add", 1, "date"),
-        ("date.format", 1, "text"),
-        ("var.set", 2, "value"),
-        ("system.choose_file", 1, "file"),
-        ("excel.open", 1, "session"),
+    // The catalog says it for every action, each kind of value once.
+    for (profile, version, key, ty) in [
+        ("data.parse_json", 1, "value", Some(Scalar::Json)),
+        ("csv.read", 1, "table", Some(Scalar::DataTable)),
+        ("file.info", 1, "info", Some(Scalar::Record)),
+        ("file.copy", 1, "file", Some(Scalar::FilePath)),
+        ("file.list", 1, "files", Some(Scalar::List)),
+        ("file.mkdir", 1, "folder", Some(Scalar::FolderPath)),
+        ("boolean.not", 1, "result", Some(Scalar::Boolean)),
+        ("date.components", 1, "month", Some(Scalar::Integer)),
+        ("date.add", 1, "date", Some(Scalar::Date)),
+        ("date.format", 1, "text", Some(Scalar::Text)),
+        ("excel.open", 1, "session", Some(Scalar::ExcelSession)),
+        // Its settings decide.
+        ("var.set", 2, "value", None),
+        // Not a result, and not an action.
+        ("date.add", 1, "value", None),
+        ("date.add", 9, "date", None),
+        ("control.if", 1, "value", None),
     ] {
-        assert_eq!(
-            saved_local_output_type(profile, version, &Role::Output, key),
-            None
-        );
+        assert_eq!(result_type(profile, version, key), ty, "{profile}.{key}");
     }
 }
 

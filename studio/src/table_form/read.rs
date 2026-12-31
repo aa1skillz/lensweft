@@ -785,11 +785,11 @@ impl Studio {
                     binding: lensweft_editor::Binding::Catalog(node),
                 }
             }
-            Some(variable) => Command::InsertActionWithLocal {
+            Some(variable) => Command::InsertActionWithLocals {
                 slot,
                 node_id,
                 action,
-                variable,
+                variables: vec![variable],
             },
             None => Command::InsertAction {
                 slot,

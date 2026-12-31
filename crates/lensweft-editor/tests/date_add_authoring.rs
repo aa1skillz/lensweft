@@ -8,6 +8,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const ACTION: &str = "date.add";
 const REV: u64 = 7;
 
@@ -274,7 +276,7 @@ fn date_add_defers_only_value_dependent_checks_for_exact_date_workflow_input() {
 }
 
 #[test]
-fn date_add_rejects_wrong_type_unit_or_prospective_destination_before_mutation() {
+fn date_add_rejects_wrong_type_unit_or_destination_before_mutation() {
     let mut draft = draft();
     let before = snapshot(&draft);
     let canonical = bindings(Input::Date(date("2024-02-29")), 1, "date_out");
@@ -330,14 +332,18 @@ fn date_add_rejects_wrong_type_unit_or_prospective_destination_before_mutation()
         bindings(Input::Date(date("2024-02-29")), 1, "prospective"),
     )
     .unwrap();
-    assert!(draft
-        .dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(),
             node_id: id("step"),
             action: meant_for_new_local,
-            variable: prospective,
-        })
-        .is_err());
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..prospective
+            }],
+        },
+    );
     assert_eq!(snapshot(&draft), before);
 }
 

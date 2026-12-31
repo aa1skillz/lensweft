@@ -9,6 +9,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const PDF: &str = "pdf.merge";
 const REV: u64 = 7;
 const SOURCES: [&str; 2] = ["  Synthetic Đ\r\n  ", "Synthetic e\u{301}"];
@@ -201,13 +203,16 @@ fn pdf_merge_rejects_singletons_wrong_modes_aliases_and_saved_edits() {
         refuse(&mut draft, insert(configured(wrong), REV));
     }
     refuse(&mut draft, insert(configured("output_path"), REV - 1));
-    refuse(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id("merge_once"),
             action: configured("fresh_local"),
-            variable: var("fresh_local", Scalar::FilePath, Scope::Local),
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..var("fresh_local", Scalar::FilePath, Scope::Local)
+            }],
         },
     );
     draft

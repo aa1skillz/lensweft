@@ -242,7 +242,7 @@ fn returned_business_terminals_do_not_admit_an_edited_downstream_step() {
         let output = id("synthetic-local-output");
         let revision = editor.editor().document().revision();
         editor
-            .dispatch(Command::InsertActionWithLocal {
+            .dispatch(Command::InsertActionWithLocals {
                 slot: InsertionSlot {
                     workflow: workflow.clone(),
                     revision,
@@ -261,12 +261,12 @@ fn returned_business_terminals_do_not_admit_an_edited_downstream_step() {
                     },
                 )
                 .unwrap(),
-                variable: Variable {
+                variables: vec![Variable {
                     id: output,
                     name: "Synthetic local output".into(),
                     ty: Scalar::Text,
                     scope: Scope::Local,
-                },
+                }],
             })
             .unwrap();
         let edited_path = dir.path().join("edited-with-tail.lwflow");

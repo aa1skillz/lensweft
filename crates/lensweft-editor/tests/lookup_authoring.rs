@@ -57,7 +57,7 @@ fn draft() -> WorkflowDraft {
 }
 
 fn command(revision: u64, selected: Bindings) -> Command {
-    Command::InsertActionWithLocal {
+    Command::InsertActionWithLocals {
         slot: InsertionSlot {
             workflow: id("flow"),
             revision,
@@ -67,7 +67,7 @@ fn command(revision: u64, selected: Bindings) -> Command {
         },
         node_id: id("lookup"),
         action: Action::catalog("data.lookup", 1, selected).unwrap(),
-        variable: variable("result", Scalar::Record, Scope::Local),
+        variables: vec![variable("result", Scalar::Record, Scope::Local)],
     }
 }
 
@@ -317,7 +317,7 @@ fn declaring_record_does_not_make_it_a_json_destination() {
     )
     .unwrap();
     let before = draft.to_bytes().unwrap();
-    let insertion = Command::InsertActionWithLocal {
+    let insertion = Command::InsertActionWithLocals {
         slot: InsertionSlot {
             workflow: id("flow"),
             revision: 5,
@@ -327,7 +327,7 @@ fn declaring_record_does_not_make_it_a_json_destination() {
         },
         node_id: id("parse"),
         action,
-        variable: variable("result", Scalar::Record, Scope::Local),
+        variables: vec![variable("result", Scalar::Record, Scope::Local)],
     };
     assert_eq!(draft.dispatch(insertion), Err(EditError::InvalidBinding));
     assert_eq!(draft.to_bytes().unwrap(), before);

@@ -8,6 +8,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const UNZIP: &str = "file.unzip";
 const ARCHIVE: &str = "  synthetic/Đo\u{301}t\tA.zip\n  ";
 const TARGET: &str = "  synthetic/đích\tB\n  ";
@@ -216,18 +218,18 @@ fn unzip_v1_refuses_other_policies_modes_types_and_undeclared_outputs() {
             .insert(key.into(), Input::Variable(id(wrong)));
         refuse(&mut draft, insert(exact(binding)));
     }
-    refuse(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(),
             node_id: id("archive_step"),
             action: exact(literal("future")),
-            variable: Variable {
+            variables: vec![Variable {
                 id: id("future"),
                 name: "Future".into(),
                 ty: Scalar::List,
                 scope: Scope::Local,
-            },
+            }],
         },
     );
 }
