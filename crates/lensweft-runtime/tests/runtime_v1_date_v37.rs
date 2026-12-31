@@ -213,7 +213,7 @@ fn four_derived_dates_use_exact_prior_parse_boundary_add_and_atomic_components()
             .unwrap(),
         ),
         (
-            "weekday",
+            "weekday_step",
             Some("comparison"),
             act(
                 "date.weekday",
@@ -224,7 +224,7 @@ fn four_derived_dates_use_exact_prior_parse_boundary_add_and_atomic_components()
         ),
         (
             "consumer",
-            Some("weekday"),
+            Some("weekday_step"),
             act(
                 "number.add",
                 vec![
