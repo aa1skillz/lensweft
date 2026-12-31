@@ -11,6 +11,8 @@ const VIEW: &str = "view";
 pub(super) struct Choices {
     /// Each step shows its place, "#4".
     pub(super) numbers: bool,
+    /// Which steps have their tables as threads on the canvas.
+    pub(super) threads: Threads,
     /// Left to right, all steps stand on one line and not in rows.
     pub(super) one_line: bool,
     /// The height that the user gave the results under the workflow. None: as
@@ -26,10 +28,37 @@ impl Default for Choices {
     fn default() -> Self {
         Self {
             numbers: true,
+            threads: Threads::Chosen,
             one_line: false,
             sheet: None,
             separator: Separator::Comma,
             closed: Vec::new(),
+        }
+    }
+}
+
+/// The line that says the order of the steps is no thread and always stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Threads {
+    Chosen,
+    All,
+    None,
+}
+
+impl Threads {
+    pub(super) const ALL: [Self; 3] = [Self::Chosen, Self::All, Self::None];
+
+    /// What the key chooses after this one.
+    pub(super) fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    /// Its name in the settings file.
+    fn code(self) -> &'static str {
+        match self {
+            Self::Chosen => "chosen",
+            Self::All => "all",
+            Self::None => "none",
         }
     }
 }
@@ -86,6 +115,11 @@ impl Choices {
         if let Some(numbers) = view["step_numbers"].as_bool() {
             choices.numbers = numbers;
         }
+        let threads = view["data_threads"].as_str();
+        let mut known = Threads::ALL.into_iter();
+        if let Some(known) = known.find(|one| Some(one.code()) == threads) {
+            choices.threads = known;
+        }
         choices.one_line = view["one_line"].as_bool().unwrap_or(false);
         let height = view["results_height"].as_u64();
         choices.sheet = height.and_then(|height| u16::try_from(height).ok());
@@ -106,6 +140,7 @@ impl Choices {
         let closed: Vec<_> = self.closed.iter().copied().map(group_code).collect();
         data[VIEW] = serde_json::json!({
             "step_numbers": self.numbers,
+            "data_threads": self.threads.code(),
             "one_line": self.one_line,
             "results_height": self.sheet,
             "csv_separator": self.separator.code(),
@@ -122,6 +157,7 @@ mod tests {
     fn choices_come_back_and_wrong_values_are_left_out() {
         let mut choices = Choices {
             numbers: false,
+            threads: Threads::None,
             one_line: true,
             sheet: Some(312),
             separator: Separator::Semicolon,
@@ -138,6 +174,7 @@ mod tests {
         assert_eq!(read, choices);
         data[VIEW] = serde_json::json!({
             "step_numbers": "no",
+            "data_threads": "some",
             "results_height": -4,
             "csv_separator": "pipe",
             "closed_groups": ["excel", 7, "later"],

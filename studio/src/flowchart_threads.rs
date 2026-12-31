@@ -1,8 +1,9 @@
 //! The tables of the chosen step as threads across the line of the flow: each
 //! one from the step that gave it, and the result down into Results.
+use super::choices::Threads as Shown;
 use super::*;
 use crate::graph::Item as GraphItem;
-use gpui::{Animation, AnimationExt as _, ease_out_quint};
+use gpui::{Animation, AnimationExt as _, Hsla, ease_out_quint};
 use std::time::Duration;
 
 /// The first thread stands this far from the cards, the others beside it.
@@ -72,9 +73,7 @@ struct Thread {
     /// It leaves the canvas for Results: how far from the left edge of the
     /// canvas, and how far above its lower end it turns.
     leaves: Option<Place>,
-    ink: u32,
-    /// The name of another table is under the pointer.
-    pale: bool,
+    ink: Hsla,
 }
 
 /// Where a thread goes into a card.
@@ -83,6 +82,10 @@ const PLUG: f32 = 3.5;
 /// From the edge of the canvas, and how high the name of a table is there.
 const AWAY: (f32, f32) = (8., 24.);
 const PALE: f32 = 0.22;
+/// The threads of the steps that are not chosen.
+const QUIET: f32 = 0.55;
+/// They come out here, below where others go in.
+const LEAVES: f32 = 0.8;
 
 fn thread_color(ink: u32, pale: bool) -> gpui::Hsla {
     gpui::Hsla::from(rgb(ink)).opacity(if pale { PALE } else { 1. })
@@ -132,14 +135,13 @@ impl RenderOnce for Threads {
                         path.line_to(place(at));
                     }
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, thread_color(thread.ink, thread.pale));
+                        window.paint_path(path, thread.ink);
                     }
                     if thread.leaves.is_none() && self.shown >= 1. {
                         let r = px(PLUG * self.zoom.clamp(0.75, 1.2));
                         let end =
                             Bounds::centered_at(place(line[line.len() - 1]), size(r * 2., r * 2.));
-                        let ink = thread_color(thread.ink, thread.pale);
-                        window.paint_quad(gpui::fill(end, ink).corner_radii(r));
+                        window.paint_quad(gpui::fill(end, thread.ink).corner_radii(r));
                     }
                 }
             },
@@ -147,6 +149,25 @@ impl RenderOnce for Threads {
         .absolute()
         .inset_0()
     }
+}
+
+/// Where a thread goes down, before the zoom.
+struct Lane {
+    x: f32,
+    from: f32,
+    to: f32,
+}
+
+/// The left edge of all cards between these two heights.
+fn left_of(items: &[GraphItem<'_>], from: f32, to: f32) -> f32 {
+    { items.iter() }
+        .filter(|item| {
+            matches!(item.kind, Kind::Node(..) | Kind::Block(..))
+                && item.origin.1 + item.size.1 > from
+                && item.origin.1 < to
+        })
+        .map(|item| item.origin.0)
+        .fold(f32::MAX, f32::min)
 }
 
 /// The card that stands for a step: its own, or the block it is folded into.
@@ -176,11 +197,117 @@ fn read_tables(node: &Node) -> Vec<(&Id, usize)> {
         .collect()
 }
 
+/// Every table goes down one lane, from the step that gives it past all that
+/// read it. Short ones are inside, and none takes a lane that is `taken`.
+fn quiet_ways<'a>(
+    items: &[GraphItem<'a>],
+    uses: &HashMap<&'a Id, data_page::Uses<'a>>,
+    own: Option<&Id>,
+    mut lanes: Vec<Lane>,
+) -> Vec<(&'a Id, [Place; 4])> {
+    // The cards by their height, each with what goes into it.
+    let mut into: Vec<(&GraphItem, Vec<(&Id, &GraphItem)>)> = Vec::new();
+    for item in items {
+        let steps: Vec<&Node> = match item.kind {
+            Kind::Node(node, _) => vec![node],
+            Kind::Block(steps, _) => steps.iter().collect(),
+            _ => continue,
+        };
+        let mut gives: Vec<(&Id, &GraphItem)> = Vec::new();
+        for node in steps.into_iter().filter(|node| Some(node.id()) != own) {
+            for (table, _) in read_tables(node) {
+                let writers = uses.get(table).map(|uses| uses.writers.iter());
+                for writer in writers.into_iter().flatten() {
+                    if let Some(giver) = card(items, writer.id())
+                        && giver.origin.1 < item.origin.1
+                        && !gives.iter().any(|(_, one)| std::ptr::eq(*one, giver))
+                    {
+                        gives.push((table, giver));
+                    }
+                }
+            }
+        }
+        gives.sort_by(|(_, a), (_, b)| b.origin.1.total_cmp(&a.origin.1));
+        if !gives.is_empty() {
+            into.push((item, gives));
+        }
+    }
+    // One lane for what leaves a card with one table, down to its last reader.
+    let mut trunks: Vec<(&Id, &GraphItem, f32)> = Vec::new();
+    for (reader, gives) in &into {
+        let end = reader.origin.1 + reader.size.1 * LEAVES;
+        for (table, giver) in gives {
+            let known = trunks.iter_mut();
+            let mut known =
+                known.filter(|(one, from, _)| one == table && std::ptr::eq(*from, *giver));
+            match known.next() {
+                Some(trunk) => trunk.2 = trunk.2.max(end),
+                None => trunks.push((table, giver, end)),
+            }
+        }
+    }
+    let from = |giver: &GraphItem| giver.origin.1 + giver.size.1 * LEAVES;
+    trunks.sort_by(|a, b| (a.2 - from(a.1)).total_cmp(&(b.2 - from(b.1))));
+    let mut ways = Vec::new();
+    for (table, giver, end) in trunks {
+        let start = from(giver);
+        let edge = left_of(items, giver.origin.1, end);
+        let free = |x: f32| {
+            let near = lanes.iter().filter(|lane| (lane.x - x).abs() < APART * 0.9);
+            near.into_iter()
+                .all(|lane| lane.to < start || lane.from > end)
+        };
+        let x = (0..)
+            .map(|at| edge - BESIDE - APART * at as f32)
+            .find(|x| free(*x));
+        let Some(x) = x else { continue };
+        lanes.push(Lane {
+            x,
+            from: start,
+            to: end,
+        });
+        ways.push((table, giver, x, start));
+    }
+    let mut threads = Vec::new();
+    for (reader, gives) in &into {
+        let parts = gives.len() as f32 + 1.;
+        for (at, (table, giver)) in gives.iter().enumerate() {
+            let mut way = ways.iter();
+            let way = way.find(|(one, from, ..)| one == table && std::ptr::eq(*from, *giver));
+            let Some(&(_, _, x, start)) = way else {
+                continue;
+            };
+            let end = reader.origin.1 + reader.size.1 * LEAVES * (at as f32 + 1.) / parts;
+            let corners = [
+                (giver.origin.0, start),
+                (x, start),
+                (x, end),
+                (reader.origin.0 - PLUG, end),
+            ];
+            threads.push((*table, corners));
+        }
+    }
+    threads
+}
+
 impl Studio {
+    /// Why the canvas has no threads now, whichever are chosen.
+    pub(super) fn threads_reason(&self) -> Option<Msg> {
+        let draft = self.document.editable()?;
+        (draft.view != View::Flowchart || draft.editor().orientation() != Orientation::Vertical)
+            .then_some(Msg::Source(
+                "Threads show in Flowchart, from top to bottom.",
+                "Sợi nối hiện trong Sơ đồ, khi các bước đi từ trên xuống.",
+            ))
+    }
+
     /// The ink of a table that the chosen step reads, wherever its name stands.
     pub(super) fn thread_ink(&self, table: &Id, theme: Theme) -> Option<u32> {
         let draft = self.document.editable()?;
-        if !draft.additional_steps.is_empty() || self.in_memory.is_some() {
+        if !draft.additional_steps.is_empty()
+            || self.in_memory.is_some()
+            || self.choices.threads == Shown::None
+        {
             return None;
         }
         let node = draft.selected_node()?;
@@ -220,7 +347,8 @@ impl Studio {
         let draft = self.document.editable()?;
         let results = self.results.as_ref().filter(|_| self.sheet.results)?;
         let step = draft.selected.as_ref()?;
-        if self.last_run_is_old()
+        if self.choices.threads == Shown::None
+            || self.last_run_is_old()
             || self.in_memory.is_some()
             || draft.view != View::Flowchart
             || !draft.additional_steps.is_empty()
@@ -282,15 +410,80 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !flowchart_paint::show_detail(zoom)
-            || draft.editor().orientation() != Orientation::Vertical
-            || !draft.additional_steps.is_empty()
-        {
+        if self.choices.threads == Shown::None || self.threads_reason().is_some() {
+            return None;
+        }
+        let uses = data_page::uses(draft.document());
+        let chosen = self.chosen_threads(draft, items, &uses, zoom, theme, cx);
+        let (chosen, lanes) = chosen.unzip();
+        let others = (self.choices.threads == Shown::All)
+            .then(|| {
+                self.other_threads(draft, items, &uses, lanes.unwrap_or_default(), zoom, theme)
+            })
+            .flatten();
+        if chosen.is_none() && others.is_none() {
+            return None;
+        }
+        // The chosen step's own lie over the others.
+        let all = div().absolute().inset_0().children(others).children(chosen);
+        Some(all.into_any_element())
+    }
+
+    /// The threads of the steps that are not chosen, all in one quiet ink.
+    fn other_threads(
+        &self,
+        draft: &Draft,
+        items: &[GraphItem<'_>],
+        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        taken: Vec<Lane>,
+        zoom: f32,
+        theme: Theme,
+    ) -> Option<AnyElement> {
+        // The chosen step has its own.
+        let own = { draft.selected.as_ref() }
+            .filter(|_| draft.additional_steps.is_empty() && flowchart_paint::show_detail(zoom));
+        let quiet = Hsla::from(rgb(theme.muted)).opacity(QUIET);
+        let threads: Vec<_> = { quiet_ways(items, uses, own, taken).into_iter() }
+            .map(|(table, corners)| Thread {
+                corners: corners.map(|(x, y)| (x * zoom, y * zoom)).into(),
+                leaves: None,
+                ink: match self.lit_table.as_ref() == Some(table) {
+                    true => rgb(theme.ink).into(),
+                    false => quiet,
+                },
+            })
+            .collect();
+        if threads.is_empty() {
+            return None;
+        }
+        let threads = Threads {
+            threads,
+            zoom,
+            shown: 1.,
+        };
+        let draws = Animation::new(DRAWS).with_easing(ease_out_quint());
+        let threads = threads.with_animation("threads-of-all", draws, |mut threads, shown| {
+            threads.shown = shown;
+            threads
+        });
+        Some(threads.into_any_element())
+    }
+
+    /// The threads of the chosen step, and the lanes that they take.
+    fn chosen_threads(
+        &self,
+        draft: &Draft,
+        items: &[GraphItem<'_>],
+        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        zoom: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<(AnyElement, Vec<Lane>)> {
+        if !flowchart_paint::show_detail(zoom) || !draft.additional_steps.is_empty() {
             return None;
         }
         let step = draft.selected.as_ref()?;
         let chosen = card(items, step)?;
-        let uses = data_page::uses(draft.document());
         let inks = theme.yarn().tables;
         let mut from: Vec<(&GraphItem, usize, (&Id, &Id))> = Vec::new();
         for (table, side) in read_tables(draft.node(step)?) {
@@ -314,17 +507,18 @@ impl Studio {
         // What is above this is out of sight.
         let seen = -f32::from(self.scroll.offset().y);
         let mut away = Vec::new();
+        let mut lanes = Vec::new();
         let mut threads: Vec<_> = { from.iter().enumerate() }
             .map(|(at, (giver, side, made))| {
-                let between = items.iter().filter(|item| {
-                    matches!(item.kind, Kind::Node(..) | Kind::Block(..))
-                        && item.origin.1 + item.size.1 > giver.origin.1
-                        && item.origin.1 < top + height
-                });
-                let edge = between.map(|item| item.origin.0).fold(f32::MAX, f32::min);
+                let edge = left_of(items, giver.origin.1, top + height);
                 let lane = edge - BESIDE - APART * at as f32;
                 let out = giver.origin.1 + giver.size.1 / 2.;
                 let into = top + height * (at as f32 + 1.) / parts;
+                lanes.push(Lane {
+                    x: lane,
+                    from: out,
+                    to: into,
+                });
                 let corners = [
                     (giver.origin.0, out),
                     (lane, out),
@@ -343,8 +537,7 @@ impl Studio {
                 Thread {
                     corners,
                     leaves: None,
-                    ink: inks[*side],
-                    pale: self.pale_thread(*side),
+                    ink: thread_color(inks[*side], self.pale_thread(*side)),
                 }
             })
             .collect();
@@ -363,13 +556,17 @@ impl Studio {
             let start = chosen.origin.0 + BESIDE + APART - side_by_side;
             let turn = top + height + OUT - side_by_side * OUT_APART;
             let lane = edge - BESIDE - side_by_side;
+            lanes.push(Lane {
+                x: lane,
+                from: turn,
+                to: f32::MAX,
+            });
             threads.push(Thread {
                 corners: [(start, top + height), (start, turn), (lane, turn)]
                     .map(|(x, y)| (x * zoom, y * zoom))
                     .into(),
                 leaves: Some((INTO[side] + metrics::SPACE_8, TURNS[side])),
-                ink: inks[side],
-                pale: leaves == 2 && self.pale_thread(side),
+                ink: thread_color(inks[side], leaves == 2 && self.pale_thread(side)),
             });
         }
         if threads.is_empty() {
@@ -390,14 +587,8 @@ impl Studio {
         let away = away.into_iter().map(|((x, y), side, (table, step))| {
             self.table_away(draft, (x, y), inks[side], (table, step), theme, cx)
         });
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(threads)
-                .children(away)
-                .into_any_element(),
-        )
+        let all = div().absolute().inset_0().child(threads).children(away);
+        Some((all.into_any_element(), lanes))
     }
 
     /// The name of a table at the edge of the canvas, when the step that gives
@@ -488,5 +679,92 @@ mod tests {
         assert_eq!(begun(&line, 0.25), [(0., 0.), (0., 10.), (0., 10.)]);
         assert_eq!(begun(&line, 0.5), [(0., 0.), (0., 10.), (10., 10.)]);
         assert_eq!(begun(&line, 0.), [(0., 0.), (0., 0.)]);
+    }
+
+    /// Ten files, then five steps that join two of them each, one in an If.
+    fn fifteen() -> Draft {
+        use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
+        use serde_json::{Value, json};
+        let literal = |kind: &str, value: Value| json!({"kind":"literal","value":{"type":kind,"value":value}});
+        let read = |at: usize| {
+            json!({"kind":"action","id":format!("read{at}"),"action":"csv.read","version":1,
+                "inputs":{"path":literal("FilePath", json!("a.csv"))},"outputs":{"table":format!("t{at}")}})
+        };
+        let column = |table: &str| {
+            let text = |value: &str| json!({"type":"Text","value":value});
+            json!({"type":"Record","value":{"table_id":text(table),"provider_id":text("prior"),
+                "schema_id":text(table),"schema_revision":text("v1"),"column_id":text("invoice")}})
+        };
+        let join = |at: usize| {
+            // The first table goes into two steps.
+            let (left, right) = (
+                format!("t{}", if at == 4 { 0 } else { at }),
+                format!("t{}", 9 - at),
+            );
+            let pair =
+                json!({"type":"Record","value":{"left":column(&left),"right":column(&right)}});
+            json!({"kind":"action","id":format!("join{at}"),"action":"data.join","version":1,
+                "inputs":{"left":{"kind":"variable","id":left},"right":{"kind":"variable","id":right},
+                    "keys":literal("List", json!([pair])),"mode":literal("Text", json!("inner")),
+                    "cardinality":literal("Text", json!("one_to_one"))},
+                "outputs":{"table":format!("j{at}"),"unmatched":format!("u{at}")}})
+        };
+        let names = (0..10).map(|at| format!("t{at}"));
+        let names = names.chain((0..5).flat_map(|at| [format!("j{at}"), format!("u{at}")]));
+        let variables: Vec<_> = names
+            .map(|id| json!({"id":id,"name":id,"type":"DataTable","scope":"local"}))
+            .collect();
+        let mut body: Vec<_> = (0..10).map(read).chain((0..3).map(join)).collect();
+        body.push(json!({"kind":"if","version":2,"id":"fork",
+            "condition":literal("Boolean", json!(true)),"then":[join(3)],"else":[]}));
+        body.push(join(4));
+        let wire = json!({"schema_version":1,"workflow_id":"flow","name":"Fifteen","revision":0,
+            "resources":[],"subflows":[],"layout":{"positions":{}},"variables":variables,"body":body});
+        match decode_for_run(&serde_json::to_vec(&wire).unwrap()).unwrap() {
+            OpenedWorkflow::Editable(workflow) => Draft::new(workflow),
+            OpenedWorkflow::ReadOnly(readonly) => panic!("{:?}", readonly.reason()),
+        }
+    }
+
+    #[test]
+    fn the_threads_of_all_steps_keep_off_the_cards_and_off_each_other() {
+        let draft = fifteen();
+        let graph = crate::graph::Graph::new(draft.root(), Orientation::Vertical);
+        let uses = data_page::uses(draft.document());
+        let ways = quiet_ways(&graph.items, &uses, None, Vec::new());
+        assert_eq!(ways.len(), 10);
+        // Down its lane, no thread goes through a card.
+        for (table, corners) in &ways {
+            let (x, from, to) = (corners[1].0, corners[1].1, corners[2].1);
+            assert!(from < to, "{table:?}");
+            for item in &graph.items {
+                let ((left, top), (width, height)) = (item.origin, item.size);
+                let card = matches!(item.kind, Kind::Node(..) | Kind::Block(..));
+                assert!(!card || x < left || x > left + width || to < top || from > top + height);
+            }
+        }
+        // Side by side only one table has a lane, and a table has one lane.
+        for (at, (table, corners)) in ways.iter().enumerate() {
+            for (other, beside) in &ways[at + 1..] {
+                let same = corners[1].0 == beside[1].0;
+                let apart = corners[2].1 < beside[1].1 || beside[2].1 < corners[1].1;
+                if table == other {
+                    assert!(same, "{table:?}");
+                } else {
+                    assert!(!same || apart, "{table:?} and {other:?}");
+                }
+            }
+        }
+        // The chosen step draws its own, and its lanes are taken.
+        let own = Id::new("join1").unwrap();
+        let first = ways[0].1[1];
+        let taken = vec![Lane {
+            x: first.0,
+            from: 0.,
+            to: f32::MAX,
+        }];
+        let others = quiet_ways(&graph.items, &uses, Some(&own), taken);
+        assert_eq!(others.len(), 8);
+        assert!(others.iter().all(|(_, corners)| corners[1].0 != first.0));
     }
 }
