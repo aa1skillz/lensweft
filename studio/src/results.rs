@@ -11,7 +11,7 @@ use run_results::SentInput;
 use std::{
     collections::HashSet,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(super) use view::{
@@ -62,6 +62,8 @@ pub(super) enum Item {
 /// What the last run that ended well gave.
 struct Previous {
     report: Arc<RunReport>,
+    identity: RunIdentity,
+    workbook: result_export::workbook::Run,
     /// It ended after a step that the user chose.
     part: bool,
     names: HashMap<Id, String>,
@@ -70,6 +72,9 @@ struct Previous {
 /// What the run hands over when it ends.
 pub(super) struct Ended {
     pub(super) pin: DraftPin,
+    pub(super) started: SystemTime,
+    pub(super) utc_offset_seconds: Option<i32>,
+    pub(super) export_names: HashMap<Id, String>,
     pub(super) identity: RunIdentity,
     pub(super) report: RunReport,
     pub(super) python: Option<python_run::Outcome>,
@@ -77,6 +82,7 @@ pub(super) struct Ended {
     /// The user asked to stop. Results that came all the same are not shown.
     pub(super) stopped: bool,
     pub(super) sent_inputs: Vec<SentInput>,
+    pub(super) files: dropped_run::GivenFiles,
     pub(super) took: Duration,
     pub(super) until: Option<Until>,
 }
@@ -101,7 +107,13 @@ pub(super) struct Results {
     pin: DraftPin,
     identity: RunIdentity,
     pub(super) comparisons: HashMap<usize, super::results_compare::ResultsCompare>,
+    /// The rule that would tie more rows of the two tables.
+    pub(super) rule_offer: Option<table_form::RuleOffer>,
+    pub(super) rule_asked: table_form::Asked,
+    /// What the steps of the workflow read in this run.
+    pub(super) files: dropped_run::GivenFiles,
     report: Arc<RunReport>,
+    workbook: result_export::workbook::Run,
     python: Option<python_run::Outcome>,
     unsaved: bool,
     stopped: bool,
@@ -388,11 +400,15 @@ impl Results {
         let Ended {
             pin,
             identity,
+            started,
+            utc_offset_seconds,
+            export_names,
             mut report,
             python,
             unsaved,
             stopped,
             sent_inputs,
+            files,
             took,
             until,
         } = ended;
@@ -486,6 +502,14 @@ impl Results {
         {
             items[..=at].rotate_right(1);
         }
+        let workbook = result_export::workbook::Run::capture(
+            draft,
+            &report,
+            &export_names,
+            started,
+            utc_offset_seconds,
+            until.is_some() || failed,
+        );
         let stop = || cx.focus_handle().tab_stop(true);
         let caught = report.caught.iter().map(|_| stop()).collect();
         Self {
@@ -497,7 +521,11 @@ impl Results {
             summary,
             rounds: rounds(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
+            rule_offer: None,
+            rule_asked: Default::default(),
+            files,
             report: Arc::new(report),
+            workbook,
             python,
             unsaved,
             stopped,
@@ -555,6 +583,8 @@ impl Results {
         }
         Some(Previous {
             report: self.report,
+            identity: self.identity,
+            workbook: self.workbook,
             part: self.until.is_some(),
             names: self.names,
         })
@@ -719,6 +749,17 @@ impl Results {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn export_source(&self) -> Option<result_export::Source> {
+        if let Some(at) = self.open_table() {
+            return Some((self.identity, at));
+        }
+        let Item::Previous(at) = self.item? else {
+            return None;
+        };
+        let old = self.previous.as_ref()?;
+        old.workbook.is_comparison(at).then_some((old.identity, at))
     }
 
     pub(super) fn differences(&self) -> Option<&results_differences::Differences> {
@@ -946,6 +987,18 @@ pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
     few_cells(report, current_table(report, id)?)
 }
 
+/// The names of all columns that this table had in the run. None where the run
+/// kept only a part of them.
+pub(super) fn all_column_names<'a>(report: &'a RunReport, id: &Id) -> Option<Vec<&'a str>> {
+    let step = current_table(report, id)?;
+    if let Some((_, Value::Table(table))) = report.outputs.iter().find(|(output, _)| output == id) {
+        return Some(table.columns().map(|column| column.name).collect());
+    }
+    let few = report.first_rows.get(&step.node, id)?;
+    let whole = few.columns.len() == step.columns && !few.columns.iter().any(|name| name.cut);
+    whole.then(|| few.columns.iter().map(|name| name.text.as_str()).collect())
+}
+
 /// Names can repeat. Only then the place that a name has in the workflow says
 /// which one it is.
 pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
@@ -1111,6 +1164,7 @@ impl Studio {
         results.show_item();
         let failed = results.failed_step().cloned();
         self.results = Some(results);
+        self.look_for_rule(cx);
         self.reveal_results_dock(window, cx);
         self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         // The run ended by itself: the keyboard stays where the user has it.
@@ -1183,6 +1237,8 @@ impl Studio {
                 }
             }
         }
+        // Its words are of one language.
+        self.look_for_rule(cx);
     }
 
     /// The results, as long as they say what the workflow does now.
@@ -1236,6 +1292,7 @@ impl Studio {
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
+            self.rule_follows(cx);
         }
         if data {
             self.data_follows(step, window, cx);
@@ -1291,6 +1348,7 @@ impl Studio {
         };
         results.show(item, locale, window, cx);
         results.page = Page::Results;
+        self.rule_follows(cx);
         self.open_results(window, cx);
     }
 
@@ -1398,6 +1456,7 @@ impl Studio {
             results.first_focus(&self.sheet, self.plain_comparison, cx)
         };
         window.focus(&focus, cx);
+        self.rule_follows(cx);
         cx.notify();
     }
 
@@ -1467,8 +1526,37 @@ impl Studio {
         };
         if let Some(table) = results.open_table() {
             let source = (results.identity, table);
-            self.save_result(Arc::clone(&results.report), source, window, cx);
+            self.save_result(
+                Arc::clone(&results.report),
+                source,
+                result_export::SaveAs::Csv(self.choices.separator.delimiter()),
+                window,
+                cx,
+            );
         }
+    }
+
+    pub(super) fn save_open_workbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
+            return;
+        };
+        let Some(source) = results.export_source() else {
+            return;
+        };
+        let (report, workbook, earlier) = match results.item {
+            Some(Item::Previous(_)) => {
+                let Some(old) = &results.previous else { return };
+                (&old.report, &old.workbook, true)
+            }
+            _ => (
+                &results.report,
+                &results.workbook,
+                results.older || self.last_run_is_old(),
+            ),
+        };
+        let format =
+            result_export::SaveAs::Workbook(workbook.select(source.1, earlier, self.locale));
+        self.save_result(Arc::clone(report), source, format, window, cx);
     }
 
     fn copy_open_result(&mut self, cx: &mut Context<Self>) {
@@ -1507,18 +1595,22 @@ impl Studio {
         let ended = Ended {
             pin: old.pin.clone(),
             identity: old.identity,
+            started: old.workbook.started(),
+            utc_offset_seconds: old.workbook.utc_offset_seconds(),
+            export_names: HashMap::new(),
             report,
             python: None,
             unsaved: false,
             stopped: false,
             sent_inputs: std::mem::take(&mut old.sent_inputs),
+            files: std::mem::take(&mut old.files),
             took: old.took,
             until: None,
         };
         self.show_ended_run(ended, None, window, cx);
     }
 
-    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    #[cfg(test)]
     pub(super) fn open_result_named(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let outputs = &self.last_report().unwrap().outputs;
         let at = outputs.iter().position(|output| output.0.as_str() == id);

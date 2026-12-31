@@ -154,6 +154,9 @@ fn comparison_facts_are_only_exposed_on_the_results_page(app: &mut gpui::TestApp
         s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
         s.show_ended_run(
             Ended {
+                started: std::time::UNIX_EPOCH,
+                utc_offset_seconds: Some(0),
+                export_names: Default::default(),
                 pin: DraftPin::current(s).unwrap(),
                 identity: RunIdentity {
                     run: NonZeroU64::MIN,
@@ -165,6 +168,7 @@ fn comparison_facts_are_only_exposed_on_the_results_page(app: &mut gpui::TestApp
                 unsaved: false,
                 stopped: false,
                 sent_inputs: Vec::new(),
+                files: Default::default(),
                 took: Duration::ZERO,
                 until: None,
             },
@@ -356,6 +360,9 @@ fn window_of<'a>(
         s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
         s.show_ended_run(
             Ended {
+                started: std::time::UNIX_EPOCH,
+                utc_offset_seconds: Some(0),
+                export_names: Default::default(),
                 pin: DraftPin::current(s).unwrap(),
                 identity: RunIdentity {
                     run: NonZeroU64::MIN,
@@ -367,6 +374,7 @@ fn window_of<'a>(
                 unsaved: false,
                 stopped: false,
                 sent_inputs: Vec::new(),
+                files: Default::default(),
                 took: Duration::ZERO,
                 until: None,
             },

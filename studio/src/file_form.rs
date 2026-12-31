@@ -1745,7 +1745,11 @@ struct NewLocal {
 
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
     if entry.http_get() && field.role == FieldRole::Output {
-        return Some(Scalar::Text);
+        return Some(if field.ty == FieldType::DataTable {
+            Scalar::DataTable
+        } else {
+            Scalar::Text
+        });
     }
     if field.role == FieldRole::Output
         && let Some(recipe) = lensweft_editor::recipe::find(entry.id, entry.version)
@@ -1911,6 +1915,7 @@ struct Row {
     focus: FocusHandle,
     new_local: Option<NewLocal>,
     web_connection: Option<web::ConnectionField>,
+    projection: Option<web::ProjectionForm>,
 }
 
 impl Row {
@@ -2004,6 +2009,7 @@ impl Row {
             focus: cx.focus_handle().tab_stop(true),
             new_local: None,
             web_connection: None,
+            projection: None,
         }
     }
 
@@ -2115,6 +2121,12 @@ impl Row {
                 value: web
                     .selected(self.index)
                     .map(|id| Input::Text(id.as_str().into())),
+            });
+        }
+        if let Some(projection) = &self.projection {
+            return Ok(Change::Input {
+                key: key.into(),
+                value: Some(projection.binding(locale, cx)?),
             });
         }
         if web::field(self.field, "timeout")
@@ -3599,6 +3611,11 @@ impl BindingForm {
                 .iter()
                 .filter_map(|row| row.browser_target.as_ref())
                 .any(|target| target.composing(cx))
+            || self
+                .rows
+                .iter()
+                .filter_map(|row| row.projection.as_ref())
+                .any(|form| form.composing(cx))
     }
     #[cfg(test)]
     pub(super) fn assert_saved_csv_table_choice(
@@ -3711,6 +3728,9 @@ impl BindingForm {
             if let Some(target) = &row.browser_target {
                 controls.extend(target.controls(cx));
             }
+            if let Some(projection) = &row.projection {
+                controls.extend(projection.controls(cx));
+            }
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
             }
@@ -3775,6 +3795,10 @@ impl BindingForm {
 
     fn row_has_focus(row: &Row, window: &Window, cx: &App) -> bool {
         row.focus.is_focused(window)
+            || row
+                .projection
+                .as_ref()
+                .is_some_and(|form| form.controls(cx).iter().any(|f| f.is_focused(window)))
             || row.browser_target.as_ref().is_some_and(|target| {
                 target
                     .controls(cx)
@@ -3864,6 +3888,8 @@ impl BindingForm {
         let row = &self.rows[index];
         if let Some(target) = &row.browser_target {
             window.focus(&target.refused_focus(cx), cx);
+        } else if let Some(projection) = &row.projection {
+            window.focus(&projection.controls(cx)[0], cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -7213,6 +7239,9 @@ impl Studio {
                         slot: &picker.target.slot,
                         vars,
                         current,
+                        entry,
+                        theme,
+                        locale,
                         can_manage: cfg!(windows),
                     };
                     web::configure(&mut row, settings, &self.web_catalog.entries, cx);
@@ -10870,6 +10899,9 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .child(parse_local_commit),
                 );
+            }
+            if let Some(projection) = &row.projection {
+                line = line.child(projection.render(theme, locale, cx));
             }
             if let Some(input) = row.literal() {
                 let editor = div()

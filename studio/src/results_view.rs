@@ -455,11 +455,12 @@ impl Studio {
                 && Some(*item) != results.answered().map(Item::Output)
         });
         let other = other.map(|item| results.item_words(item, locale));
-        let parts = results
-            .differences()
-            .filter(|_| open && other.is_none() && results.page == Page::Results)
-            .filter(|_| !self.plain_comparison)
+        let comparison = { results.differences() }
+            .filter(|_| open && results.page == Page::Results && !self.plain_comparison);
+        let parts = { comparison.filter(|_| other.is_none()) }
             .and_then(|shown| self.differences_answer(shown, theme, cx));
+        let rule = comparison.and_then(|shown| self.differences_rule(shown, theme, cx));
+        let rule = rule.map(IntoElement::into_any_element);
         let quiet = |text: String| {
             div()
                 .flex_initial()
@@ -486,11 +487,14 @@ impl Studio {
                     .min_w_0()
                     .child(parts)
                     .into_any_element(),
-            ],
-            (None, Some((_, name, caption))) => vec![
-                words(name).into_any_element(),
-                quiet(caption).into_any_element(),
-            ],
+            ]
+            .into_iter()
+            .chain(rule)
+            .collect(),
+            (None, Some((_, name, caption))) => {
+                let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
+                name.into_iter().chain(rule).collect()
+            }
             (None, None) => vec![words(answer).into_any_element()],
         };
         let finished = div()
@@ -957,10 +961,12 @@ impl Studio {
                     .mb_3()
                     // Leave space for the table's outset keyboard focus ring.
                     .map(|grid| match pairs {
-                        Some(pairs) => grid.child(pairs.view(&name, theme, cx)),
-                        None => grid.child(rows.result_view(&name, cx)),
-                    })
-                    .into_any_element(),
+                        Some(pairs) => {
+                            let grid = grid.child(pairs.view(&name, theme, cx));
+                            pairs.with_chosen(grid, room - INSET - GRID_INSET, theme, cx)
+                        }
+                        None => grid.child(rows.result_view(&name, cx)).into_any_element(),
+                    }),
                 None => {
                     let text = results.text.clone();
                     self.reading(results, theme)
@@ -993,6 +999,39 @@ impl Studio {
                 ))
                 .into_any_element(),
         };
+        let web_cells = match item {
+            Item::Rows(at) => results.report.tables.get(at),
+            Item::Output(at) => results
+                .report
+                .outputs
+                .get(at)
+                .and_then(|(id, _)| current_table(&results.report, id)),
+            _ => None,
+        }
+        .filter(|table| {
+            results.report.events.iter().any(|event| {
+                event.node == table.node
+                    && matches!(
+                        event.phase,
+                        lensweft_runtime::runtime_v1::Phase::WebPage { .. }
+                    )
+            })
+        })
+        .and_then(|table| {
+            results
+                .report
+                .cells
+                .iter()
+                .find(|cells| cells.node == table.node)
+        })
+        .and_then(|cells| {
+            let missing: u64 = cells.keys.iter().map(|column| column.empty).sum();
+            let bad: u64 = cells.keys.iter().map(|column| column.unfit).sum();
+            (missing != 0 || bad != 0).then(|| match locale {
+                Locale::En => format!("Missing cells: {missing} · Invalid cells: {bad}"),
+                Locale::Vi => format!("Ô thiếu: {missing} · Ô không hợp lệ: {bad}"),
+            })
+        });
         let compared = pairs.map(|pairs| {
             let notice = self.differences_notice(pairs, theme, cx);
             let since = cx.background_executor().now().duration_since(results.ended);
@@ -1014,6 +1053,9 @@ impl Studio {
             .flex()
             .flex_col()
             .children(compared)
+            .children(
+                web_cells.map(|words| Parts::new(theme, Density::Compact).caption(words).px_4()),
+            )
             .child(body)
     }
 
@@ -1067,8 +1109,7 @@ impl Studio {
         results: &Results,
         theme: Theme,
     ) -> Option<Stateful<Div>> {
-        let table = results.open_table()?;
-        let (text, error) = { self.result_export.feedback_for((results.identity, table)) }?;
+        let (text, error) = self.result_export.feedback_for(results.export_source()?)?;
         Some(
             div()
                 .id("run-export-status")
@@ -1111,7 +1152,10 @@ impl Studio {
                 .flex_none();
         }
         let (id, words) = if saving {
-            ("run-export-cancel", say("Cancel CSV save", "Hủy lưu CSV"))
+            (
+                "run-export-cancel",
+                self.locale.label(self.result_export.cancel_label()),
+            )
         } else {
             ("run-export-save", say("Save as CSV…", "Lưu thành CSV…"))
         };

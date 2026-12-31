@@ -172,7 +172,7 @@ impl Progress {
                 self.rounds.insert(node.clone(), ordinal);
                 self.attempts.insert(node.clone(), (number, total));
             }
-            Phase::Completed => {}
+            Phase::Completed | Phase::WebPage { .. } => {}
         }
         self.reported
             .insert(node.clone(), (ordinal, update.event.phase));
@@ -567,6 +567,21 @@ impl Studio {
         let words = match step {
             Some(step) => format!("{}: {step}", status.label(locale)),
             None => status.label(locale).to_owned(),
+        };
+        let words = if let Some(Phase::WebPage { number, max, rows }) =
+            progress.latest().map(|update| update.event.phase)
+        {
+            let [number, max, rows] = [number, max, rows].map(|n| locale.quantity(n));
+            match locale {
+                Locale::En => {
+                    format!("{words} · Request {number} of up to {max} · {rows} rows read")
+                }
+                Locale::Vi => {
+                    format!("{words} · Yêu cầu {number}, tối đa {max} · Đã đọc {rows} dòng")
+                }
+            }
+        } else {
+            words
         };
         let left = panel.time_left(self).filter(|_| line);
         let mut close = self.can_leave_lost_run().then(|| {

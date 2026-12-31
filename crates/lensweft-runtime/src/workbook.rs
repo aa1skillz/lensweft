@@ -19,7 +19,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-const MAX_PARTS: usize = 512;
+pub(crate) const MAX_PARTS: usize = 512;
 /// calamine keeps the content of these parts in memory, many times larger.
 const MAX_UNPACKED: usize = 8 * 1024 * 1024;
 /// Sheets are read cell by cell. Shared strings take no more than they do there.
@@ -497,7 +497,7 @@ impl Grid {
 }
 
 /// What the cell holds, not how the sheet formats it: a table column is Text.
-fn text(value: Data) -> String {
+pub(crate) fn text(value: Data) -> String {
     match value {
         Data::Empty => String::new(),
         Data::String(text) | Data::DateTimeIso(text) | Data::DurationIso(text) => text,

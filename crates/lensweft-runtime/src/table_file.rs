@@ -1,7 +1,9 @@
 //! A table as the exact bytes of a CSV file or of an Excel workbook. Pure:
 //! nothing here opens, looks for or creates a file. The host gives the place
 //! for the bytes and says whether the work may go on.
+mod comparison;
 mod sheet;
+pub use comparison::{write_comparison_workbook, ComparisonWorkbook, WorkbookLanguage};
 pub use sheet::{write_workbook, CellKind, SheetError};
 
 use crate::csv::{DataTable, Delimiter};

@@ -195,7 +195,9 @@ impl Summary {
                     entry.started = true;
                     entry.completed = false;
                 }
-                Phase::Iteration { .. } | Phase::Attempt { .. } => entry.started = true,
+                Phase::Iteration { .. } | Phase::Attempt { .. } | Phase::WebPage { .. } => {
+                    entry.started = true
+                }
                 Phase::Completed => entry.completed = true,
                 Phase::Selected(branch) => entry.selected = Some(branch),
             }
@@ -212,7 +214,7 @@ impl Summary {
             report
                 .events
                 .last()
-                .filter(|e| e.phase == Phase::Started)
+                .filter(|e| matches!(e.phase, Phase::Started | Phase::WebPage { .. }))
                 .map(|e| &e.node)
         })
         .flatten();

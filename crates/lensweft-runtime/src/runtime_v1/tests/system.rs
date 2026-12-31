@@ -349,6 +349,7 @@ fn time_inside_a_wait_is_not_working_time_when_the_host_allows_waits() {
         data: 0,
         last: false,
         person: None,
+        web_limits: Default::default(),
         web: None,
         script: None,
         python: None,
