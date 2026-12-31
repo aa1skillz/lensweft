@@ -1573,6 +1573,7 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
             unsaved: false,
             stopped: false,
             sent_inputs: Vec::new(),
+            files: Default::default(),
             took: Duration::from_millis(40),
             until: None,
         };

@@ -550,7 +550,7 @@ impl Studio {
                     self.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
                     self.intake_published(visit, &ids, window, cx);
                     if !key.is_empty() {
-                        cx.on_next_frame(window, Self::run_dropped);
+                        self.allow_one_run(Self::intake_files(visit, &ids), window, cx);
                     }
                 } else {
                     let choices = Self::intake_files(visit, &ids);
@@ -574,10 +574,10 @@ impl Studio {
                                 window,
                                 cx,
                             );
-                            studio.read_file_choices.extend(choices);
+                            studio.read_file_choices.extend(choices.clone());
                             studio.focus_selection(window, cx);
                             if compares {
-                                cx.on_next_frame(window, Self::run_dropped);
+                                studio.allow_one_run(choices, window, cx);
                             }
                             studio
                         })

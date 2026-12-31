@@ -22,29 +22,46 @@ pub(in crate::studio) struct RuleOffer {
 
 /// The search ends with the Results that asked for it.
 #[derive(Default)]
-pub(in crate::studio) struct Asked(Arc<AtomicBool>);
+pub(in crate::studio) struct Asked {
+    stop: Arc<AtomicBool>,
+    /// The comparison that it was for.
+    step: Option<Id>,
+}
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
 impl Studio {
+    /// Another comparison of the same run is shown, with an offer of its own.
+    pub(in crate::studio) fn rule_follows(&mut self, cx: &mut Context<Self>) {
+        let other = self.results.as_ref().is_some_and(|results| {
+            results.compared().map(|facts| &facts.step) != results.rule_asked.step.as_ref()
+        });
+        if other {
+            self.look_for_rule(cx);
+        }
+    }
+
     /// Looks for a rule in the tables of this run, away from the window.
     pub(in crate::studio) fn look_for_rule(&mut self, cx: &mut Context<Self>) {
         let locale = self.locale;
         let Some(results) = &mut self.results else {
             return;
         };
-        results.rule_asked = Asked::default();
+        results.rule_asked = Asked {
+            stop: Arc::default(),
+            step: results.compared().map(|facts| facts.step.clone()),
+        };
         results.rule_offer = None;
         let found = results.compared().map(|facts| {
             let alone = facts.only_first > 0 && facts.only_second > 0;
             (facts.step.clone(), alone)
         });
         let Some((step, true)) = found else { return };
-        let cancel = results.rule_asked.0.clone();
+        let cancel = results.rule_asked.stop.clone();
         let Some((report, _)) = self.last_run() else {
             return;
         };
@@ -113,10 +130,14 @@ impl Studio {
     /// compared again, one Undo takes it back.
     pub(in crate::studio) fn rule_offer(
         &self,
+        shown: &Id,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let offer = self.results.as_ref()?.rule_offer.as_ref()?;
+        if &offer.step != shown {
+            return None;
+        }
         // In another language it comes with the next answer of the search.
         if offer.locale != self.locale || self.last_run_is_old() || self.in_memory.is_some() {
             return None;
@@ -140,6 +161,8 @@ impl Studio {
         let Some(offer) = { self.results.as_mut() }.and_then(|r| r.rule_offer.take()) else {
             return;
         };
+        // The files of the result that the rows are from.
+        let files = { self.results.as_ref() }.map_or_else(Default::default, |r| r.files.clone());
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
@@ -160,16 +183,13 @@ impl Studio {
             self.show_form_problem(problem, window, cx);
             return;
         }
-        cx.on_next_frame(window, Self::compare_again);
-    }
-
-    /// Only the two files of a dropped comparison need no question. Another
-    /// workflow starts as with its Run button.
-    fn compare_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.only_compares_files() {
-            self.run_dropped(window, cx);
-        } else {
-            self.run_as(in_memory_run::Reach::All, None, window, cx);
+        // Only a comparison of two files needs no question. Another workflow
+        // starts as with its Run button.
+        self.allow_one_run(files, window, cx);
+        if self.unasked.is_none() {
+            cx.on_next_frame(window, |studio, window, cx| {
+                studio.run_as(in_memory_run::Reach::All, None, window, cx);
+            });
         }
     }
 }

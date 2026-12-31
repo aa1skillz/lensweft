@@ -448,7 +448,7 @@ impl Studio {
                             .on_mouse_down(MouseButton::Left, still)
                             .on_mouse_down(MouseButton::Right, still)
                             // Files that were dropped a moment ago ask nothing.
-                            .when(!self.drop_runs, |place| {
+                            .when(!self.asks_nothing(panel), |place| {
                                 place.child(TabPlace::Below.wrap(dialog))
                             }),
                     ),

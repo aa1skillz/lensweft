@@ -460,7 +460,9 @@ impl Studio {
             .filter(|_| open && other.is_none() && results.page == Page::Results)
             .filter(|_| !self.plain_comparison)
             .and_then(|shown| self.differences_answer(shown, theme, cx));
-        let rule = parts.as_ref().and_then(|_| self.rule_offer(theme, cx));
+        let rule = parts
+            .as_ref()
+            .and_then(|_| self.rule_offer(&results.compared()?.step, theme, cx));
         let quiet = |text: String| {
             div()
                 .flex_initial()

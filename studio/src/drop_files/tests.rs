@@ -412,7 +412,7 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
     });
     // Nothing runs behind another window, and nothing is asked there.
     studio.read_with(cx, |studio, _| {
-        assert!(studio.in_memory.is_none() && studio.drop_runs);
+        assert!(studio.in_memory.is_none() && studio.unasked.is_some());
         assert!(studio.last_report().is_none());
     });
     cx.update(|window, _| window.activate_window());
@@ -606,6 +606,42 @@ fn the_chosen_row_stands_beside_the_differences(app: &mut gpui::TestAppContext) 
     mounted_frame(cx);
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(cx.debug_bounds("difference-chosen").is_none());
+}
+
+/// Many wide letters before the place that differs: the value begins later, and
+/// the place is on one of its three lines at every width.
+#[gpui::test]
+fn the_difference_in_a_large_value_is_in_sight(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let rows = ["5", "8"].map(|last| {
+        let long = "W".repeat(80);
+        format!("No,Code,Shop,Note\n1,{long}{last},Shop {last},Note {last}\n2,same,A,B\n")
+    });
+    let (studio, cx) = reviewed(app, &folder, [&rows[0], &rows[1]]);
+    compare_by_no(&studio, cx);
+    wait_for_dropped_run(&studio, cx);
+    let mut narrow = f32::MAX;
+    for width in [
+        1920., 1440., 1280., 1160., 1100., 1060., 1020., 980., 940., 900.,
+    ] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        mounted_frame(cx);
+        let Some(value) = cx.debug_bounds("difference-chosen-0-0") else {
+            continue;
+        };
+        let room = f32::from(value.size.width);
+        narrow = narrow.min(room);
+        let (measured, values) = studio.read_with(cx, |studio, cx| {
+            let shown = studio.results.as_ref().unwrap().differences().unwrap();
+            shown.large(0, cx)
+        });
+        assert!((room - measured).abs() < 1., "{room} is not {measured}");
+        for ((text, line), last) in values.into_iter().zip(["5", "8"]) {
+            assert!(text.ends_with(last));
+            assert!(line < 3, "{room} px: {text} differs on line {line}");
+        }
+    }
+    assert!(narrow < 160., "a narrow place was not tried: {narrow}");
 }
 
 /// Where the names come from waits behind a mark. The words come at once when
@@ -947,8 +983,8 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
     });
     // Only a workflow of two files and their comparison starts without its Run.
     studio.update_in(cx, |studio, window, cx| {
-        studio.run_dropped(window, cx);
-        assert!(!studio.drop_runs && studio.in_memory.is_none());
+        studio.allow_one_run([], window, cx);
+        assert!(studio.unasked.is_none() && studio.in_memory.is_none());
     });
     run_dropped_workflow(&studio, cx);
     studio.read_with(cx, |studio, _| {
@@ -1119,6 +1155,372 @@ fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui
         assert_eq!(&table.rows()[0].cells()[..3], ["A", "0001", "1"]);
         assert_eq!(&table.rows()[1].cells()[..5], ["B", "2", "2", "20", "25"]);
     });
+}
+
+/// The files of a dropped comparison are being opened, and nothing ran yet.
+fn opening<'a>(
+    app: &'a mut gpui::TestAppContext,
+    folder: &tempfile::TempDir,
+) -> (gpui::Entity<Studio>, &'a mut gpui::VisualTestContext) {
+    let (studio, cx) = reviewed(app, folder, ["No,Amount\n1,10\n", "No,Amount\n1,11\n"]);
+    studio.update_in(cx, |studio, window, cx| {
+        let page = &studio.drop_visit.as_ref().unwrap().page;
+        let mut picks = (0..).map_while(|at| page.pick(at));
+        let at = picks.position(|pick| matches!(pick, Pick::Apply(_)));
+        studio.intake_pick(at.unwrap(), window, cx);
+    });
+    cx.run_until_parked();
+    // The next frame begins the run, and no file has answered.
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx);
+    });
+    studio.read_with(cx, |studio, _| {
+        let panel = studio.in_memory.as_ref().expect("the run began");
+        assert!(panel.execution_status(studio).is_some());
+        assert!(studio.last_report().is_none());
+    });
+    (studio, cx)
+}
+
+fn add_log(studio: &mut Studio) {
+    let draft = studio.document.editable_mut().unwrap();
+    let target = draft.root().target(3);
+    let action = Action::Log {
+        message: "added".into(),
+    };
+    draft.insert_action(&target, action).unwrap();
+}
+
+fn away_and_back(cx: &mut gpui::VisualTestContext) {
+    cx.deactivate_window();
+    mounted_frame(cx);
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..10 {
+        mounted_frame(cx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+    }
+}
+
+/// "Compare" is a yes to one run of the workflow that it made. What the user
+/// left or changed meanwhile never starts by itself.
+#[gpui::test]
+fn a_dropped_run_that_was_left_never_starts_by_itself(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = opening(app, &folder);
+    studio.update_in(cx, |studio, window, cx| {
+        studio.leave_run(window, cx);
+        assert!(studio.in_memory.is_none());
+        add_log(studio);
+    });
+    away_and_back(cx);
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.last_report().is_none(), "it ran by itself");
+        assert!(studio.in_memory.is_none(), "it asks by itself");
+    });
+}
+
+/// The same without an edit: leaving it was the answer.
+#[gpui::test]
+fn a_dropped_run_that_was_closed_stays_closed(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = opening(app, &folder);
+    studio.update_in(cx, |studio, window, cx| studio.leave_run(window, cx));
+    away_and_back(cx);
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.last_report().is_none() && studio.in_memory.is_none());
+    });
+}
+
+/// The window was behind another one, and the workflow is another one now. Undo
+/// gives the steps back, not the permission.
+#[gpui::test]
+fn an_edit_ends_a_dropped_run_that_still_waits(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = reviewed(app, &folder, ["No,Amount\n1,10\n", "No,Amount\n1,11\n"]);
+    cx.deactivate_window();
+    pick(&studio, cx, |pick| matches!(pick, Pick::Apply(_)));
+    studio.update_in(cx, |studio, window, cx| {
+        assert!(studio.in_memory.is_none() && studio.last_report().is_none());
+        add_log(studio);
+        studio.undo(window, cx);
+        assert_eq!(
+            studio.document.editable().unwrap().document().body().len(),
+            3
+        );
+    });
+    away_and_back(cx);
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.last_report().is_none() && studio.in_memory.is_none());
+    });
+}
+
+/// Stop while it runs by itself is an end like any other.
+#[gpui::test]
+fn stop_ends_a_dropped_run_for_good(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = opening(app, &folder);
+    let (worker_reached, resume) =
+        studio.read_with(cx, |studio, _| studio.in_memory.as_ref().unwrap().hold());
+    cx.run_until_parked();
+    let patience = std::time::Duration::from_secs(30);
+    worker_reached.recv_timeout(patience).unwrap();
+    mounted_frame(cx);
+    cx.simulate_keystrokes("shift-f5");
+    resume.send(()).unwrap();
+    for _ in 0..200 {
+        mounted_frame(cx);
+        if studio.read_with(cx, |studio, _| studio.in_memory.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+    }
+    let ended = |cx: &gpui::VisualTestContext| {
+        studio.read_with(cx, |studio, _| {
+            assert!(studio.in_memory.is_none(), "it is still running");
+            studio.last_run().map(|(_, run)| run.run)
+        })
+    };
+    let run = ended(cx);
+    assert!(run.is_some());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    away_and_back(cx);
+    assert_eq!(ended(cx), run, "another run came by itself");
+}
+
+/// The result of the two dropped files, and then of the first one and another.
+fn compared_with_another<'a>(
+    app: &'a mut gpui::TestAppContext,
+    folder: &tempfile::TempDir,
+) -> (
+    gpui::Entity<Studio>,
+    PathBuf,
+    &'a mut gpui::VisualTestContext,
+) {
+    let orders = "No,Amount\n1,10\n2,20\n3,30\n0004,40\n5,50\n";
+    let invoices = "No,Amount\n1,10\n2,20\n3,31\n4,40\n9,90\n";
+    let (studio, cx) = reviewed(app, folder, [orders, invoices]);
+    pick(&studio, cx, |pick| matches!(pick, Pick::Apply(_)));
+    wait_for_dropped_run(&studio, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    mounted_frame(cx);
+    // Two of its keys are only written in another way, and all amounts differ.
+    let other = folder.path().join("april.csv");
+    std::fs::write(&other, "No,Amount\n1,11\n2,21\n0003,31\n4,41\n").unwrap();
+    cx.simulate_keystrokes("ctrl-f5");
+    mounted_frame(cx);
+    click(cx, "run-file-browse-1");
+    cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
+    mounted_frame(cx);
+    click(cx, "runtime-v1-submit");
+    says(cx, "Different: 2, Only in orders: 3, Only in invoices: 2");
+    says(cx, "Ignore leading zeros · 2 more");
+    (studio, other, cx)
+}
+
+fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let at = cx.debug_bounds(id).unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    mounted_frame(cx);
+}
+
+fn says(cx: &mut gpui::VisualTestContext, words: &str) {
+    let mut said = String::new();
+    for _ in 0..100 {
+        mounted_frame(cx);
+        said = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+        if said.contains(words) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+    }
+    panic!("{words} is missing: {said}");
+}
+
+/// The rule goes on with the files that the shown result was made from, also
+/// where the user chose another one than the step names.
+#[gpui::test]
+fn the_rule_compares_the_files_that_are_shown(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, _, cx) = compared_with_another(app, &folder);
+    click(cx, "results-use-rule");
+    says(cx, "Different: 4, Only in orders: 1");
+}
+
+/// One of them is another file by now, so the user is asked.
+#[gpui::test]
+fn the_rule_asks_for_a_file_that_changed(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, other, cx) = compared_with_another(app, &folder);
+    let run = |cx: &gpui::VisualTestContext| {
+        studio.read_with(cx, |studio, _| studio.last_run().map(|(_, run)| run.run))
+    };
+    let before = run(cx);
+    std::fs::write(&other, "No,Amount\n1,10\n2,20\n").unwrap();
+    click(cx, "results-use-rule");
+    away_and_back(cx);
+    assert!(cx.debug_bounds("run-file-1").is_some());
+    assert!(cx.debug_bounds("runtime-v1-submit").is_some());
+    assert_eq!(run(cx), before, "it ran with a file that nobody chose");
+}
+
+/// A key of two pairs of columns has a rule like a key of one.
+#[gpui::test]
+fn the_rule_changes_a_key_of_two_pairs(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let orders = "Shop,No,Amount\nA,1,10\nA,0002,20\nB,1,30\nB,0002,40\n";
+    let invoices = "Shop,No,Amount\nA,1,10\nA,2,21\nB,1,30\nB,2,40\n";
+    let (studio, cx) = reviewed(app, &folder, [orders, invoices]);
+    studio.update_in(cx, |studio, window, cx| {
+        let key = ["Shop", "No"].map(|name| ([name, name].map(str::to_owned), inspect::EXACT));
+        studio.apply_intake(key.into(), window, cx);
+    });
+    says(cx, "Only in orders: 2, Only in invoices: 2, Same: 2");
+    says(cx, "Ignore leading zeros · 2 more");
+    click(cx, "results-use-rule");
+    says(cx, "Different: 1, Same: 3");
+    studio.read_with(cx, |studio, _| {
+        let draft = studio.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 2);
+    });
+}
+
+/// The user chooses "No" as the key of both tables.
+fn compare_by_no(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTestContext) {
+    let asks = studio.read_with(cx, |studio, _| {
+        let page = &studio.drop_visit.as_ref().unwrap().page;
+        let mut picks = (0..).map_while(|at| page.pick(at));
+        picks.any(|pick| matches!(pick, Pick::KeyColumn(..)))
+    });
+    if !asks {
+        pick(studio, cx, |pick| matches!(pick, Pick::ReviewKey));
+    }
+    for side in 0..2 {
+        pick(
+            studio,
+            cx,
+            |pick| matches!(pick, Pick::KeyColumn(at, name) if *at == side && name == "No"),
+        );
+    }
+    pick(studio, cx, |pick| matches!(pick, Pick::Apply(_)));
+}
+
+/// Two comparisons in one run. The offer is for the one that is shown, and it
+/// changes that one.
+#[gpui::test]
+fn the_rule_is_for_the_comparison_that_is_shown(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let rows = ["No,Amount\nA,10\nB,20\n", "No,Amount\nX,10\nY,20\n"];
+    let (studio, cx) = reviewed(app, &folder, rows);
+    compare_by_no(&studio, cx);
+    wait_for_dropped_run(&studio, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    mounted_frame(cx);
+    assert!(cx.debug_bounds("differences-unmatched").is_some());
+    let later = tempfile::tempdir().unwrap();
+    let rows = [
+        ("march.csv", "No,Amount\n1,10\n2,20\n0004,40\n"),
+        ("april.csv", "No,Amount\n1,10\n2,20\n4,40\n"),
+    ];
+    let paths = rows.map(|(name, rows)| {
+        let path = later.path().join(name);
+        std::fs::write(&path, rows).unwrap();
+        path
+    });
+    studio.update_in(cx, |studio, window, cx| {
+        studio.drop_paths(
+            &ExternalPaths(paths.into_iter().collect()),
+            None,
+            window,
+            cx,
+        );
+    });
+    mounted_frame(cx);
+    compare_by_no(&studio, cx);
+    let compares = |cx: &gpui::VisualTestContext| {
+        studio.read_with(cx, |studio, _| {
+            let body = studio.document.editable().unwrap().document().body();
+            assert_eq!(body.len(), 6);
+            [2, 5].map(|at| match &body[at] {
+                Node::Action {
+                    action: Action::Catalog(action),
+                    ..
+                } => action.clone(),
+                _ => panic!("expected Compare"),
+            })
+        })
+    };
+    let before = compares(cx);
+    let names = before
+        .each_ref()
+        .map(|one| one.bindings().outputs["table"].clone());
+    studio.update(cx, |studio, _| studio.results = None);
+    run_dropped_workflow(&studio, cx);
+    let offers = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..20 {
+            mounted_frame(cx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.debug_bounds("results-use-rule").map(|at| at.center())
+    };
+    assert!(offers(cx).is_some());
+    // No row of the first one matched, and no rule would help.
+    studio.update_in(cx, |studio, window, cx| {
+        studio.open_result_named(names[0].as_str(), window, cx);
+    });
+    assert!(offers(cx).is_none(), "the offer is of the other comparison");
+    assert!(cx.debug_bounds("differences-unmatched").is_some());
+    studio.update_in(cx, |studio, window, cx| {
+        studio.open_result_named(names[1].as_str(), window, cx);
+    });
+    let button = offers(cx).expect("its own offer is back");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.simulate_click(button, Default::default());
+    mounted_frame(cx);
+    let after = compares(cx);
+    assert_eq!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+}
+
+/// The key is far to the right, where the first rows of a run no longer have a
+/// name for it. The run itself says that it is gone.
+#[gpui::test]
+fn a_renamed_key_far_to_the_right_is_news_too(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let table = |key: &str| {
+        let heads: Vec<_> = (0..20).map(|at| format!("Note{at}")).collect();
+        let row = |n: u32| format!("{}{n},{}", "x,".repeat(20), n * 10);
+        format!("{},{key},Amount\n{}\n{}\n", heads.join(","), row(1), row(2))
+    };
+    let (studio, cx) = reviewed(app, &folder, [&table("No"), &table("No")]);
+    compare_by_no(&studio, cx);
+    wait_for_dropped_run(&studio, cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    mounted_frame(cx);
+    assert!(cx.debug_bounds("columns-from-workflow").is_some());
+    assert!(cx.debug_bounds("columns-out-of-date").is_none());
+    std::fs::write(folder.path().join("orders.csv"), table("Number")).unwrap();
+    studio.update(cx, |studio, _| studio.results = None);
+    run_dropped_workflow(&studio, cx);
+    mounted_frame(cx);
+    studio.read_with(cx, |studio, _| {
+        let report = studio.last_report().unwrap();
+        assert_eq!(report.refused_column.as_deref(), Some("No"));
+    });
+    assert!(cx.debug_bounds("columns-out-of-date").is_some());
 }
 
 fn run_dropped_workflow(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTestContext) {
