@@ -144,6 +144,17 @@ fn string(value: Option<Value>) -> Result<String> {
     }
 }
 
+fn password_like(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("password")
+}
+
+fn save_name(name: String) -> Result<String> {
+    if name.is_empty() || name.chars().any(char::is_control) || password_like(&name) {
+        return Err(BAD_PLAN);
+    }
+    Ok(name)
+}
+
 fn private_address(address: Ipv4Addr) -> bool {
     matches!(
         address.octets(),
@@ -194,12 +205,11 @@ impl Plan {
         if !post_map.is_empty() || posts.iter().any(|route| query_pairs(route).is_none()) {
             return Err(BAD_PLAN);
         }
-        let save_fields = object(plan.remove("save_fields").ok_or(BAD_PLAN)?)?
+        let order_field = save_name(string(plan.remove("order_field"))?)?;
+        let mut save_fields = object(plan.remove("save_fields").ok_or(BAD_PLAN)?)?
             .into_iter()
             .map(|(name, value)| {
-                if name.is_empty() || name.chars().any(char::is_control) {
-                    return Err(BAD_PLAN);
-                }
+                let name = save_name(name)?;
                 match value {
                     Value::String(value) if !value.chars().any(char::is_control) => {
                         Ok((name, value))
@@ -208,12 +218,11 @@ impl Plan {
                 }
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-        if !(1..=8).contains(&save_fields.len())
-            || !save_fields.values().any(|value| value == &order)
-        {
+        if save_fields.len() > 8 || save_fields.contains_key(&order_field) {
             return Err(BAD_PLAN);
         }
-        let save_form = (save_fields, string(plan.remove("save_submit"))?);
+        save_fields.insert(order_field, order.clone());
+        let save_form = (save_fields, save_name(string(plan.remove("save_submit"))?)?);
         let Some(Value::Array(rules)) = plan.remove("read_rules") else {
             return Err(BAD_PLAN);
         };
@@ -230,7 +239,7 @@ impl Plan {
                             Value::String(s) => QueryValue::Exact(s),
                             _ => return Err(BAD_PLAN),
                         };
-                        if key.to_ascii_lowercase().contains("password") {
+                        if password_like(&key) {
                             return Err(BAD_PLAN);
                         }
                         Ok((key, value))
@@ -338,7 +347,8 @@ fn fixture_plan(port: u16) -> Value {
         "order_id": "7",
         "pages": ["/index.php?mainmenu=home", "/list.php", "/memo/note.php?id=7", "/memo/editor.php"],
         "posts": {"sign_in":"/index.php?mainmenu=home","save":"/memo/note.php"},
-        "save_fields": {"action":"save","id":"7"},
+        "order_field": "id",
+        "save_fields": {"action":"save"},
         "save_submit": "modify",
         "read_rules": [
             {"path":"/list.php","query":{}},
@@ -397,4 +407,32 @@ fn rejects_duplicate_keys_at_every_depth() {
     }
     let good = fixture_plan(8443);
     assert_eq!(unique_json(good.to_string().as_bytes()), Some(good));
+}
+
+#[test]
+fn order_binding_and_password_like_names() {
+    use serde_json::json;
+    let parse = |value: &Value| Plan::parse(value.to_string().as_bytes());
+    let mut plan = fixture_plan(8443);
+    plan["save_fields"] = json!({"id":"8","category":"7"});
+    assert!(parse(&plan).is_err());
+    plan["save_fields"] = json!({"category":"7"});
+    let parsed = parse(&plan).unwrap();
+    assert_eq!(parsed.save_form.0.get("id").map(String::as_str), Some("7"));
+    plan["save_fields"] = json!({});
+    assert!(parse(&plan).is_ok());
+
+    for (key, value) in [
+        ("order_field", json!("recordPassword")),
+        ("save_fields", json!({"myPASSWORD":"7"})),
+        ("save_submit", json!("PASSWORD-reset")),
+        (
+            "read_rules",
+            json!([{"path":"/note","query":{"PasswordToken":null}}]),
+        ),
+    ] {
+        let mut invalid = plan.clone();
+        invalid[key] = value;
+        assert!(parse(&invalid).is_err(), "{key}");
+    }
 }

@@ -452,14 +452,6 @@ impl Session {
         Error::Timeout
     }
     fn receive(&mut self, end: Instant) -> Result<Value> {
-        self.receive_with_intent(end, &mut |_| Ok(()))
-    }
-
-    fn receive_with_intent(
-        &mut self,
-        end: Instant,
-        intent: &mut impl FnMut(&mut Self) -> Result<()>,
-    ) -> Result<Value> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 return Err(self.stopped());
@@ -585,8 +577,6 @@ impl Session {
                             continue;
                         }
                     }
-                    let first_post =
-                        matches!(self.gate, Gate::Armed(ref route, _) if route.method == "POST");
                     let decision = self.gate.continuation(
                         p,
                         &self.main,
@@ -595,9 +585,6 @@ impl Session {
                     );
                     gate::erase_body(&mut p["request"]);
                     if let Some(params) = decision? {
-                        if first_post {
-                            intent(self)?;
-                        }
                         self.send("Fetch.continueRequest", params)?;
                         continue;
                     }
@@ -696,16 +683,6 @@ impl Session {
     }
 
     fn call(&mut self, method: &str, params: Value, end: Instant) -> Result<Value> {
-        self.call_with_intent(method, params, end, &mut |_| Ok(()))
-    }
-
-    fn call_with_intent(
-        &mut self,
-        method: &str,
-        params: Value,
-        end: Instant,
-        intent: &mut impl FnMut(&mut Self) -> Result<()>,
-    ) -> Result<Value> {
         if Instant::now() >= end {
             return Err(self.expired());
         }
@@ -715,19 +692,11 @@ impl Session {
         #[cfg(windows)]
         phase(Phase::Reply);
         let id = self.send(method, params)?;
-        self.reply_with_intent(id, end, intent)
+        self.reply(id, end)
     }
     fn reply(&mut self, id: u64, end: Instant) -> Result<Value> {
-        self.reply_with_intent(id, end, &mut |_| Ok(()))
-    }
-    fn reply_with_intent(
-        &mut self,
-        id: u64,
-        end: Instant,
-        intent: &mut impl FnMut(&mut Self) -> Result<()>,
-    ) -> Result<Value> {
         loop {
-            let mut msg = self.receive_with_intent(end, intent)?;
+            let mut msg = self.receive(end)?;
             if msg["id"] == id {
                 return msg
                     .get_mut("result")

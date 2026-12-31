@@ -670,16 +670,7 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         },
         WAIT,
     );
-    let result = match effect {
-        Effect::Done
-            if s.read_text(Css(&t.order))
-                .is_ok_and(|order| order == plan.order) =>
-        {
-            Outcome::Written
-        }
-        Effect::NotDone(_) => Outcome::NotWritten,
-        _ => Outcome::Unknown,
-    };
+    let result = save_outcome(s, plan, effect);
     if let Some(intent) = &mut intent {
         intent.finish(result)?;
     }
@@ -688,6 +679,19 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         println!("{}", result.word());
     }
     Ok(result)
+}
+
+fn save_outcome(s: &mut Session, plan: &Plan, effect: Effect) -> Outcome {
+    match effect {
+        Effect::Done
+            if s.read_text(Css(&plan.selectors.order))
+                .is_ok_and(|order| order == plan.order) =>
+        {
+            Outcome::Written
+        }
+        Effect::NotDone(_) => Outcome::NotWritten,
+        _ => Outcome::Unknown,
+    }
 }
 
 #[cfg(test)]
@@ -800,7 +804,7 @@ pub(crate) fn fixture(
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
+pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool, paused_body: bool) {
     let port = origin.base().rsplit_once(':').unwrap().1.parse().unwrap();
     let plan = Plan::parse(fixture_plan(port).to_string().as_bytes()).unwrap();
     let confirmation = plan.confirm_fixture("pinned.test", origin).unwrap();
@@ -846,6 +850,22 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
         );
         assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order);
         s.fill(Css(&t.editor), &mark).unwrap();
+        if paused_body {
+            let mut pending = None;
+            let effect = s.swap_in_intent(false, || {
+                pending = Some(Intent::create(&store, &plan, &mark)?);
+                Ok(())
+            });
+            assert_eq!(effect, Effect::NotDone(Error::Changed));
+            let mut pending = pending.expect("intent must precede Enter");
+            pending.finish(save_outcome(&mut s, &plan, effect)).unwrap();
+            drop(pending);
+            assert_eq!(
+                Intent::open(&store, &plan).unwrap().unwrap().finished(),
+                Some(Outcome::NotWritten)
+            );
+            return;
+        }
         assert_eq!(
             s.press_set(Css("#save"), intent, WAIT),
             Effect::NotDone(Error::WrongControl)

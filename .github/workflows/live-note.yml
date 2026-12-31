@@ -46,7 +46,8 @@ jobs:
             "order_id": "7",
             "pages": ["/login", "/list", "/note?id=7", "/editor"],
             "posts": {"sign_in": "/login", "save": "/note"},
-            "save_fields": {"id": "7"},
+            "order_field": "id",
+            "save_fields": {},
             "save_submit": "modify",
             "read_rules": [],
             "selectors": {

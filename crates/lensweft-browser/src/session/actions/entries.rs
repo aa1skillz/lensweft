@@ -185,3 +185,16 @@ fn encoding_and_external_controls() {
         Err(Error::WrongControl)
     );
 }
+
+#[test]
+fn another_field_cannot_substitute_for_the_order() {
+    let button = json!({"attributes":["name","modify"]});
+    let form = (
+        [("id".into(), "7".into()), ("category".into(), "7".into())].into(),
+        "modify".into(),
+    );
+    let wrong = Packet(b"id=8&category=7&modify=yes".to_vec());
+    assert_eq!(check_save(&button, &wrong, &form), Err(Error::WrongControl));
+    let right = Packet(b"id=7&category=7&modify=yes".to_vec());
+    assert_eq!(check_save(&button, &right, &form), Ok(()));
+}

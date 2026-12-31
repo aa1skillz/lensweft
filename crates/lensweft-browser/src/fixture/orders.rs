@@ -30,6 +30,7 @@ pub(crate) enum LiveFault {
     WrongOrder,
     DuplicateOrder,
     WrongSubmit,
+    PausedBody,
 }
 
 #[derive(Default)]
@@ -740,12 +741,14 @@ fn live_note_flow(site: &Site, n: &Counts) {
         LiveFault::WrongOrder,
         LiveFault::DuplicateOrder,
         LiveFault::WrongSubmit,
+        LiveFault::PausedBody,
     ] {
         *n.live_fault.lock().unwrap() = Some(fault);
         crate::live_note::run::fixture_refusal(
             site.origin.clone(),
             PASSWORD,
             fault == LiveFault::SignInAction,
+            fault == LiveFault::PausedBody,
         );
         assert_eq!(n.all_posts.load(Ordering::SeqCst), 0, "{fault:?}");
     }
@@ -845,7 +848,10 @@ fn changed_entries() {
             assert_eq!(s.fill(Css("textarea"), MARK), Err(Error::WrongControl));
         } else {
             fill(&mut s);
-            assert_eq!(s.swap_in_intent(focus), Effect::NotDone(Error::Changed));
+            assert_eq!(
+                s.swap_in_intent(focus, || Ok(())),
+                Effect::NotDone(Error::Changed)
+            );
         }
         s.close().unwrap();
         assert_eq!(

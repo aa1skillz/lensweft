@@ -20,7 +20,8 @@ to 64 KiB and has these fields.
 | `user`, `order_id` | User name and decimal order ID as strings |
 | `pages` | Four root-relative routes in order for login, list, note, and editor |
 | `posts` | Object with exactly two root-relative POST routes, `sign_in` and `save`, each with its exact query |
-| `save_fields`, `save_submit` | One to eight exact save field names and values, including the order ID as a value, and the save button name |
+| `order_field` | Save field name that must occur once with the exact order ID |
+| `save_fields`, `save_submit` | Zero to eight additional exact save fields, and the save button name |
 | `read_rules` | Objects with `path` and a `query` object. Query values are exact strings or `null` for a plain value |
 | `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
 | `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |
@@ -28,7 +29,9 @@ to 64 KiB and has these fields.
 The `order` selector must read the exact ID on both the note and editor
 pages. The editor must be a textarea. The program displays the target and
 mark, asks for the exact host name, and reads the password without echo.
-Before releasing the checked POST, it flushes a new intent under the Windows
+A local mismatch stops before intent creation. A paused request with a different
+body is refused and the refusal is recorded. After local checks and before
+pressing Enter, the program flushes a new intent under the Windows
 LocalAppData Known Folder in `Lensweft\live-note`. The intent is keyed by
 server host, port and order ID, so copies of the plan share the same intent.
 On restart an unfinished intent triggers read-only reconciliation.

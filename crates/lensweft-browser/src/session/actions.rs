@@ -722,32 +722,21 @@ impl Session {
         }
         self.arrived = None;
         self.lifecycle.clear();
-        let mut intent = Some(intent);
-        if !live_save {
-            intent.take().ok_or(Error::Protocol)?(self)?;
-        }
-        let mut on_post = |session: &mut Self| {
-            if let Some(write) = intent.take() {
-                write(session)?;
-            }
-            Ok(())
-        };
+        intent(self)?;
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
         self.gate = Gate::Armed(route, body);
         self.loaded = None;
-        self.call_with_intent(
+        self.call(
             "Input.dispatchKeyEvent",
             json!({"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"text":"\r"}),
             end,
-            &mut on_post,
         )?;
-        self.call_with_intent(
+        self.call(
             "Input.dispatchKeyEvent",
             json!({"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}),
             end,
-            &mut on_post,
         )?;
         loop {
             if let (Gate::Loaded(url), Some((current, loader))) = (&self.gate, &self.arrived) {
@@ -761,7 +750,7 @@ impl Session {
                     break;
                 }
             }
-            self.receive_with_intent(end, &mut on_post)?;
+            self.receive(end)?;
         }
         let doc = self.call("DOM.getDocument", json!({"depth":0}), end)?;
         let refresh = self.call(
@@ -804,11 +793,12 @@ impl Session {
 
 #[cfg(all(test, windows))]
 impl Session {
-    pub fn swap_in_intent(&mut self, focus: bool) -> Effect {
+    pub fn swap_in_intent(&mut self, focus: bool, intent: impl FnOnce() -> Result<()>) -> Effect {
         let check = self.before.take().unwrap();
         self.dispatch(
             Target::Css("[name=modify]"),
             |s| {
+                intent()?;
                 let end = Instant::now() + Duration::from_secs(3);
                 if focus {
                     let n = s.resolve(&Target::Css("[name=cancel]"), end, 0)?;
