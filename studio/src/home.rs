@@ -382,9 +382,9 @@ impl Studio {
         cx.notify();
     }
 
-    /// What stopped stands first. The list of runs says at once which these may
-    /// be, and the files say soon after it which they are. Neither is waited for
-    /// much longer than it takes to read it.
+    /// What stopped stands first. The list of runs and the files say together
+    /// which these are. Neither is waited for much longer than it takes to read
+    /// it, and what comes later changes no place.
     fn settle_order(&mut self, cx: &mut Context<Self>) {
         fn listed(studio: &Studio) -> bool {
             studio.run_log.as_ref().is_none_or(|log| log.was_read())
@@ -602,12 +602,18 @@ impl Studio {
                 return;
             };
             let same = |seen: &Seen| *seen == seen_of(draft);
+            // An equal ID in another workflow is another step.
+            let own = |seen: &Seen| seen.flow.as_ref() == Some(draft.document().id());
             let has = |step: &Id| sketch::steps_of(draft.document().body()).contains(step);
             let vi = studio.locale == Locale::Vi;
             let said = match &act {
                 Act::Run(seen) if !same(seen) => Some(match vi {
                     true => format!("{name} đã đổi sau khi Trang chủ hiện ra, nên chưa chạy."),
                     false => format!("{name} changed after Home showed it, so it did not run."),
+                }),
+                Act::Step(seen, _) if !own(seen) => Some(match vi {
+                    true => format!("{name} không còn là quy trình mà Trang chủ đã hiện."),
+                    false => format!("{name} is not the workflow that Home showed any more."),
                 }),
                 Act::Step(seen, step) if !same(seen) => Some(match (has(step), vi) {
                     (true, true) => format!("{name} đã đổi sau khi Trang chủ hiện ra."),
@@ -624,7 +630,7 @@ impl Studio {
             let goes = match &act {
                 Act::Look => false,
                 Act::Run(_) => said.is_none(),
-                Act::Step(_, step) => has(step),
+                Act::Step(seen, step) => own(seen) && has(step),
             };
             if let Some(said) = said {
                 studio.set_status(said, false);

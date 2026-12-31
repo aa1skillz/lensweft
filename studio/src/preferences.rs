@@ -315,7 +315,10 @@ impl Store {
             }
             let own = { path.symlink_metadata() }
                 .is_ok_and(|file| file.is_file() && file.len() == bytes.len() as u64);
-            if own && fs::read(&path).is_ok_and(|there| there == bytes) {
+            let mut there = Vec::new();
+            let most = bytes.len() as u64 + 1;
+            let read = |file: fs::File| file.take(most).read_to_end(&mut there);
+            if own && fs::File::open(&path).and_then(read).is_ok() && there == bytes {
                 return Ok(path);
             }
         }

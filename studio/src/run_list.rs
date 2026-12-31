@@ -175,14 +175,7 @@ fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     use in_memory_run::ExecutionStatus as Status;
     let status = match run.end {
         End::Finished | End::FinishedAfterErrors => Status::Succeeded,
-        End::Failed
-            if matches!(
-                run.error,
-                Some(Error::PythonUncertain | Error::WebUncertain)
-            ) =>
-        {
-            Status::Uncertain
-        }
+        End::Failed if run.end_is_unknown() => Status::Uncertain,
         End::Failed => Status::Failed,
         End::WorkflowStopped => Status::WorkflowStopped,
         End::Stopped => Status::Stopped,
