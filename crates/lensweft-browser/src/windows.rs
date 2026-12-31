@@ -226,11 +226,21 @@ fn launch(
         }
     }
     drop(job);
-    // SAFETY: process stays owned until the PID check finishes.
-    let pid = unsafe { GetProcessId(process.as_raw_handle()) };
+    let mut created = FILETIME::default();
+    // SAFETY: process is still owned and all four time outputs are writable.
+    let pid = unsafe {
+        check(GetProcessTimes(
+            process.as_raw_handle(),
+            &mut created,
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+        ))?;
+        GetProcessId(process.as_raw_handle())
+    };
     let end = Instant::now() + Duration::from_secs(10);
     while !cancelled.load(Ordering::Acquire) && Instant::now() < end {
-        if pid != 0 && trust::owns_history(profile, pid) {
+        if pid != 0 && trust::owns_history(profile, pid, created) {
             return Ok((reader, writer));
         }
         thread::sleep(Duration::from_millis(100));

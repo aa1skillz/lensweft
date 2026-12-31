@@ -1,4 +1,8 @@
 //! Draft only. The entire adapter lives in the test harness, with no runtime caller.
+//! Seeing the browser use our profile cannot exclude a second profile.
+//! Offline revocation checks use only cached information, so a revoked
+//! certificate may pass. If the first CreateProcessW hangs, the launcher
+//! can retain a Job handle until that call returns.
 #![cfg(test)]
 
 use serde_json::Value;

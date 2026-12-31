@@ -74,7 +74,14 @@ fn validate_node(n: &Value, full: bool) -> Result<()> {
 impl Session {
     #[cfg(windows)]
     pub fn open(vendor: Vendor, headless: bool, site: &fixture::Site) -> Result<Self> {
-        let (stop, read, mut write) = windows::start(vendor, headless)?;
+        Self::connect(windows::start(vendor, headless)?, site.pages())
+    }
+
+    #[cfg(windows)]
+    fn connect(
+        (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
+        pages: [String; 2],
+    ) -> Result<Self> {
         let (tx, out) = mpsc::sync_channel::<Vec<u8>>(16);
         let (input, rx) = mpsc::sync_channel(32);
         thread::spawn(move || {
@@ -94,7 +101,7 @@ impl Session {
                 }
             }
         });
-        Self::configure(tx, rx, site.pages(), stop.cancelled.clone(), stop)
+        Self::configure(tx, rx, pages, stop.cancelled.clone(), stop)
     }
 
     fn configure(
@@ -121,6 +128,9 @@ impl Session {
             loaded: None,
         };
         let end = Instant::now() + Duration::from_secs(20);
+        let guard = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
+            "filter":[{"type":"browser","exclude":true},{"type":"tab","exclude":true},{}]});
+        s.call("Target.setAutoAttach", guard.clone(), end)?;
         // Claim the sole startup page in our own private pipe. No second
         // unguarded tab and no adoption of an existing user's browser.
         let targets = s.call(
@@ -132,10 +142,11 @@ impl Session {
         if target["type"] != "page" || target["url"] != "about:blank" {
             return Err(Error::Navigation);
         }
-        s.primary = identifier(&target["targetId"])?.into();
-        let guard = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
-            "filter":[{"type":"browser","exclude":true},{"type":"tab","exclude":true},{}]});
-        s.call("Target.setAutoAttach", guard.clone(), end)?;
+        let id = identifier(&target["targetId"])?;
+        if !s.primary.is_empty() && id != s.primary {
+            return Err(Error::Navigation);
+        }
+        s.primary = id.into();
         let attach = s.call(
             "Target.attachToTarget",
             json!({"targetId":target["targetId"],"flatten":true}),
@@ -201,12 +212,20 @@ impl Session {
             // including nested frames and workers, on the first attachment.
             if msg["method"] == "Target.attachedToTarget" {
                 let p = &msg["params"];
-                if p["targetInfo"]["targetId"] == self.primary
-                    && p["waitingForDebugger"] == false
-                    && p["targetInfo"]["type"] == "page"
-                    && !self.primary.is_empty()
+                let info = &p["targetInfo"];
+                // Existing pages are reported during setAutoAttach, before
+                // discovery. Allow only one already-running startup page.
+                if p["waitingForDebugger"] == false
+                    && info["type"] == "page"
+                    && info["url"] == "about:blank"
                 {
-                    continue;
+                    let id = identifier(&info["targetId"])?;
+                    if self.primary.is_empty() {
+                        self.primary = id.into();
+                    }
+                    if self.primary == id {
+                        continue;
+                    }
                 }
                 self.cancelled.store(true, Ordering::Release);
                 #[cfg(windows)]
@@ -426,6 +445,7 @@ fn synthetic_pipe_transcript() {
     let url = "http://127.0.0.1:1234/orders";
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
+        let mut guarded = false;
         let mut pending_nav = None;
         let mut blocked = false;
         let mut loader = "new";
@@ -439,7 +459,19 @@ fn synthetic_pipe_transcript() {
                     .unwrap()
             };
             response["result"] = match cmd["method"].as_str().unwrap() {
+                "Target.setAutoAttach" if cmd["sessionId"].is_null() => {
+                    assert!(
+                        params["waitForDebuggerOnStart"] == true && params["autoAttach"] == true
+                    );
+                    guarded = true;
+                    event(
+                        "Target.attachedToTarget",
+                        json!({"waitingForDebugger":false,"targetInfo":{"targetId":"t","type":"page","url":"about:blank"}}),
+                    );
+                    json!({})
+                }
                 "Target.getTargets" => {
+                    assert!(guarded);
                     json!({"targetInfos":[{"targetId":"t","type":"page","url":"about:blank"}]})
                 }
                 "Target.attachToTarget" => json!({"sessionId":"s"}),
@@ -543,4 +575,39 @@ fn malformed_proofs_fail_closed() {
         assert_eq!(validate_node(&v, true), Err(Error::Protocol));
     }
     assert!(identifier(&json!("")).is_err() && positive(&json!(0)).is_err());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn extra_startup_target_revokes_session_before_discovery() {
+    let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(4);
+    let (reply, rx) = mpsc::sync_channel(4);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    for id in ["first", "extra"] {
+        reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":id,"type":"page","url":"about:blank"}}}))).unwrap();
+    }
+    let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
+    assert!(matches!(result, Err(Error::Navigation)));
+    assert!(cancelled.load(Ordering::Acquire));
+    let first = commands.try_recv().unwrap();
+    assert!(frame(&mut first.as_slice()).unwrap()["method"] == "Target.setAutoAttach");
+    assert!(commands.try_recv().is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn existing_second_tab_closes_the_browser_job() {
+    if Vendor::Edge.installed().is_none() {
+        panic!("NOT TESTED: installed Edge unavailable");
+    }
+    let (stop, read, mut write) = windows::start(Vendor::Edge, true).unwrap();
+    let profile = stop.profile.clone();
+    // The pipe processes this request before the guard. No external navigation.
+    write.write_all(b"{\"id\":900,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}\0").unwrap();
+    let result = Session::connect((stop, read, write), Default::default());
+    assert!(matches!(
+        result,
+        Err(Error::Navigation | Error::PausedTarget)
+    ));
+    assert!(!profile.try_exists().unwrap());
 }

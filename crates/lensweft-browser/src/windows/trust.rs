@@ -155,8 +155,14 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
     Ok(files)
 }
 
-// Match the actual browser PID against open handles, never its requested flags.
-pub(super) fn owns_history(profile: &Path, pid: u32) -> bool {
+fn same_process(entry: &RM_UNIQUE_PROCESS, pid: u32, created: FILETIME) -> bool {
+    entry.dwProcessId == pid
+        && entry.ProcessStartTime.dwLowDateTime == created.dwLowDateTime
+        && entry.ProcessStartTime.dwHighDateTime == created.dwHighDateTime
+}
+
+// Restart Manager identifies a process by PID and creation time together.
+pub(super) fn owns_history(profile: &Path, pid: u32, created: FILETIME) -> bool {
     let file = profile.join("Default").join("History");
     if !file.is_file() {
         return false;
@@ -184,7 +190,7 @@ pub(super) fn owns_history(profile: &Path, pid: u32) -> bool {
             && apps
                 .iter()
                 .take(count as usize)
-                .any(|app| app.Process.dwProcessId == pid);
+                .any(|app| same_process(&app.Process, pid, created));
         RmEndSession(session);
         ok
     }
@@ -211,7 +217,8 @@ fn policy_seam_and_profile_mismatch() {
     }
     assert!(!owns_history(
         tempfile::tempdir().unwrap().path(),
-        std::process::id()
+        std::process::id(),
+        FILETIME::default()
     ));
 }
 #[test]
@@ -219,4 +226,19 @@ fn unsigned_wrong_publisher_and_old_version_are_refused() {
     assert!(pin(&Vendor::Edge, &std::env::current_exe().unwrap()).is_err());
     assert!(!accepted(&Vendor::Chrome, "Microsoft Corporation", 150));
     assert!(!accepted(&Vendor::Edge, "Microsoft Corporation", 135));
+}
+
+#[test]
+fn recycled_pid_is_not_the_browser() {
+    let mut entry = RM_UNIQUE_PROCESS {
+        dwProcessId: 42,
+        ProcessStartTime: FILETIME {
+            dwHighDateTime: 1,
+            dwLowDateTime: 2,
+        },
+    };
+    let started = entry.ProcessStartTime;
+    assert!(same_process(&entry, 42, started));
+    entry.ProcessStartTime.dwLowDateTime += 1;
+    assert!(!same_process(&entry, 42, started));
 }
