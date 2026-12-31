@@ -95,6 +95,19 @@ impl Walk {
         Ok(facts)
     }
 
+    pub(super) fn through<'a>(
+        self,
+        document: &WorkflowDocument,
+        body: &'a [Node],
+        facts: &mut Facts<'a>,
+    ) -> Result<bool, EditError> {
+        let mut exits = LoopFacts {
+            next: Facts::new(),
+            after: Facts::new(),
+        };
+        self.collect(document, body, facts, &mut exits, 0)
+    }
+
     pub(super) fn loop_facts<'a>(
         self,
         document: &WorkflowDocument,
@@ -143,6 +156,7 @@ impl Walk {
                 } => match self {
                     Walk::Reads => prior_text::publish_outputs(document, action, facts)?,
                     Walk::Conditions => if_v2::publish_outputs(document, action, facts)?,
+                    Walk::Values => facts.extend(action.bindings().outputs.values()),
                 },
                 Node::Action { .. } => (),
                 Node::Call {

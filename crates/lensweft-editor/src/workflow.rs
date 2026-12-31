@@ -233,6 +233,13 @@ pub(crate) fn validate_extract_wire(editor: &EditorSession) -> Result<(), EditEr
         .map_err(|_| EditError::InvalidBinding)
 }
 
+pub(crate) fn split_subflow_look(
+    look: &crate::subflow::Look,
+    ids: &[Id],
+) -> (crate::subflow::Look, crate::subflow::Look) {
+    v1::Metadata::split_look(look, ids)
+}
+
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 pub enum OpenedWorkflow {
@@ -422,6 +429,15 @@ impl WorkflowDraft {
             .map_err(EditError::ExcelSession)
     }
 
+    pub fn preview_subflow(
+        &self,
+        selection: &crate::SubflowSelection,
+    ) -> Result<crate::SubflowInterface, EditError> {
+        let mut candidate = self.detached();
+        candidate.dispatch(Command::ExtractSubflow(selection.clone()))?;
+        selection.interface(candidate.editor.document())
+    }
+
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
         self.dispatch_with_diagnostic(command).map_err(Into::into)
     }
@@ -440,6 +456,12 @@ impl WorkflowDraft {
     pub fn would_take(&self, command: Command) -> Result<(), DraftEditError> {
         // Paste must also survive reopening with the current subflow ports
         // and copied metadata. Other edits can still shape an incomplete draft.
+        if let Command::ExtractSubflow(selection) = &command {
+            return self
+                .preview_subflow(selection)
+                .map(|_| ())
+                .map_err(DraftEditError::Edit);
+        }
         if matches!(command, Command::InsertSteps { .. }) {
             return match self.detached().dispatch_step_edit(command) {
                 Err(DraftEditError::WireTooLarge) => Ok(()),
@@ -517,11 +539,37 @@ impl WorkflowDraft {
             _ => None,
         };
         let copied = matches!(&command, Command::InsertSteps { .. });
+        let extracting = matches!(&command, Command::ExtractSubflow(_));
         let previous = self.editor.orientation();
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let mut projected_metadata =
             { renamed.as_ref() }.map(|(id, label)| self.metadata.with_label(id, label.as_deref()));
+        let mut extracted_look = None;
         let deleted = match &command {
+            Command::ExtractSubflow(selection) if selection.owner.is_none() => {
+                self.editor
+                    .check_target(&selection.workflow, selection.revision)
+                    .map_err(DraftEditError::Edit)?;
+                let ids = selection
+                    .moved_ids(self.editor.document())
+                    .map_err(DraftEditError::Edit)?;
+                if self
+                    .layout()
+                    .get("groups")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|group| group["id"].as_str() == Some(selection.call.as_str()))
+                {
+                    return Err(DraftEditError::Edit(EditError::ExtractSubflow(
+                        crate::SubflowRefusal::Identity(selection.call.clone()),
+                    )));
+                }
+                extracted_look =
+                    Some((selection.subflow.clone(), self.metadata.extract_look(&ids)));
+                projected_metadata = Some(self.metadata.without_nodes(&ids));
+                Some(ids)
+            }
             Command::DeleteAction { node_id, .. } => Some(vec![node_id.clone()]),
             Command::DeleteSteps { scope, nodes, .. } => {
                 let ids = self
@@ -606,6 +654,15 @@ impl WorkflowDraft {
         let mut wire_too_large = false;
         self.editor
             .dispatch_with_authoring_wire(command, origin, binding_detail, |candidate| {
+                if let Some((id, look)) = extracted_look {
+                    let subflow = candidate
+                        .document
+                        .subflows
+                        .iter_mut()
+                        .find(|subflow| subflow.document.id() == &id)
+                        .expect("extraction installed its subflow");
+                    subflow.look = look;
+                }
                 let regrouped = blocks.as_ref().map(|edit| {
                     let mut metadata = metadata.without_nodes(&[]);
                     edit.apply(&mut metadata, candidate.document().body());
@@ -638,7 +695,7 @@ impl WorkflowDraft {
                 })
             })
             .map_err(|error| {
-                if wire_too_large {
+                if wire_too_large && !extracting {
                     DraftEditError::WireTooLarge
                 } else {
                     DraftEditError::Edit(error)

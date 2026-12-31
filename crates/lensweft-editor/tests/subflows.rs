@@ -1073,3 +1073,194 @@ fn check_pending_sibling(input: Option<Input>) {
     set(&mut reopened, all).unwrap();
     assert_eq!(content(&reopened), applied);
 }
+
+fn extraction(draft: &WorkflowDraft, steps: &[&str]) -> lensweft_editor::SubflowSelection {
+    let document = draft.editor().document();
+    lensweft_editor::SubflowSelection {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        owner: None,
+        scope: Vec::new(),
+        steps: steps.iter().map(|step| id(step)).collect(),
+        name: "Extracted".into(),
+        subflow: id("extracted"),
+        call: id("replacement"),
+    }
+}
+
+#[test]
+fn extraction_is_by_identity_and_moves_step_metadata() {
+    let mut document = good();
+    document["variables"][0]["name"] = json!("Same name");
+    document["variables"][1]["name"] = json!("Same name");
+    document["variables"][1]["scope"] = json!("output");
+    document["body"][1]["label"] = json!("Named");
+    document["layout"] = json!({
+        "positions":{"after":{"x":10,"y":20}},
+        "horizontal_positions":{"after":{"x":20,"y":10}},
+        "groups":[{"id":"group","name":"Group","members":["call","after"]}]
+    });
+    let mut draft = open(&document).unwrap();
+    let selection = extraction(&draft, &["after"]);
+    let preview = draft.preview_subflow(&selection).unwrap();
+    assert_eq!(preview.inputs.len(), 1);
+    assert_eq!(preview.inputs[0].caller, id("name"));
+    assert_eq!(preview.inputs[0].port.scope, Scope::Input);
+    assert_eq!(preview.inputs[0].port.name, "Same name");
+    assert_eq!(preview.outputs.len(), 1);
+    assert_eq!(preview.outputs[0].caller, id("again"));
+    assert_eq!(preview.outputs[0].port.scope, Scope::Output);
+    assert_ne!(preview.inputs[0].port.id, preview.outputs[0].port.id);
+    assert_eq!(draft.editor().undo_depth(), 0);
+
+    draft.dispatch(Command::ExtractSubflow(selection)).unwrap();
+    let wire = saved(&draft);
+    assert_eq!(wire["subflows"][1]["body"][0]["id"], "after");
+    assert_eq!(wire["subflows"][1]["body"][0]["label"], "Named");
+    assert_eq!(wire["subflows"][1]["layout"]["positions"]["after"]["x"], 10);
+    assert_eq!(
+        wire["subflows"][1]["layout"]["horizontal_positions"]["after"]["x"],
+        20
+    );
+    assert_eq!(wire["layout"]["groups"][0]["members"], json!(["call"]));
+    assert_eq!(
+        wire["subflows"][1]["layout"]["groups"][0]["members"],
+        json!(["after"])
+    );
+    assert!(open(&wire).is_some());
+    draft.dispatch(Command::Undo).unwrap();
+    let mut undone = saved(&draft);
+    undone["revision"] = document["revision"].clone();
+    assert_eq!(undone, document);
+}
+
+fn check_extraction_refused(
+    draft: &mut WorkflowDraft,
+    selection: lensweft_editor::SubflowSelection,
+    reason: lensweft_editor::SubflowRefusal,
+) {
+    let bytes = draft.to_bytes().unwrap();
+    let state = draft.editor().history_state();
+    let expected = EditError::ExtractSubflow(reason);
+    assert_eq!(draft.preview_subflow(&selection), Err(expected.clone()));
+    assert_eq!(
+        draft.dispatch(Command::ExtractSubflow(selection)),
+        Err(expected)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), bytes);
+    assert_eq!(draft.editor().history_state(), state);
+}
+
+#[test]
+fn extraction_refuses_partial_outputs_and_non_siblings() {
+    use lensweft_editor::SubflowRefusal;
+
+    let choose = json!({
+        "id":"choose","kind":"if","condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+        "then":[trim("make",text("x"),"result")],"else":[]
+    });
+    let document = flow(
+        json!([]),
+        json!([var("result", "Text", "output")]),
+        json!([choose, {"id":"log","kind":"action","action":"system.log","version":1,"inputs":{"message":text("done")},"outputs":{}}]),
+    );
+    let mut draft = open(&document).unwrap();
+    let selection = extraction(&draft, &["choose"]);
+    check_extraction_refused(
+        &mut draft,
+        selection,
+        SubflowRefusal::ConditionalOutput(id("result")),
+    );
+    let selection = extraction(&draft, &["choose", "make"]);
+    check_extraction_refused(&mut draft, selection, SubflowRefusal::Selection);
+    let mut selection = extraction(&draft, &["log"]);
+    selection.call = id("make");
+    check_extraction_refused(&mut draft, selection, SubflowRefusal::Identity(id("make")));
+}
+
+#[test]
+fn extraction_refuses_a_loop_jump_and_a_list_input() {
+    use lensweft_editor::SubflowRefusal;
+    let split = json!({"id":"split","kind":"action","action":"text.split","version":1,
+        "inputs":{"text":text("one,two"),"delimiter":text(",")},
+        "outputs":{"parts":"items"}});
+    let each = json!({"id":"each","kind":"for_each","items":"items","item":"item",
+        "body":[{"id":"leave","kind":"break","version":1}]});
+    let document = flow(
+        json!([]),
+        json!([var("items", "List", "local"), var("item", "Text", "local")]),
+        json!([split, each]),
+    );
+    let mut draft = open(&document).unwrap();
+    let selection = extraction(&draft, &["each"]);
+    check_extraction_refused(
+        &mut draft,
+        selection,
+        SubflowRefusal::CannotPass(id("items")),
+    );
+    let mut selection = extraction(&draft, &["leave"]);
+    selection.scope.push(BranchStep {
+        parent: id("each"),
+        branch: Branch::Body,
+    });
+    check_extraction_refused(&mut draft, selection, SubflowRefusal::OuterJump);
+}
+
+#[test]
+fn extraction_refuses_when_the_subflow_or_expanded_plan_is_full() {
+    use lensweft_editor::SubflowRefusal;
+    let log = |node: &str| {
+        json!({"id":node,"kind":"action","action":"system.log","version":1,
+        "inputs":{"message":text("ok")},"outputs":{}})
+    };
+    let subflows: Value = (0..64)
+        .map(|n| {
+            json!({"id":format!("flow-{n}"),"name":"Empty",
+        "body":[],"variables":[],"layout":{"positions":{}}})
+        })
+        .collect();
+    let mut full = open(&flow(subflows, json!([]), json!([log("log")]))).unwrap();
+    let selection = extraction(&full, &["log"]);
+    check_extraction_refused(&mut full, selection, SubflowRefusal::SubflowLimit);
+    let logs = (0..256).map(|n| log(&format!("log-{n}"))).collect();
+    let mut full = open(&flow(json!([]), json!([]), Value::Array(logs))).unwrap();
+    let selection = extraction(&full, &["log-0"]);
+    check_extraction_refused(&mut full, selection, SubflowRefusal::PlanLimit);
+}
+
+#[test]
+fn extraction_refuses_a_file_over_the_wire_limit() {
+    use lensweft_editor::{workflow::MAX_WORKFLOW_BYTES, SubflowRefusal};
+
+    let mut draft = open(&good()).unwrap();
+    let mut selection = extraction(&draft, &["after"]);
+    selection.name = "x".repeat(MAX_WORKFLOW_BYTES);
+    check_extraction_refused(&mut draft, selection, SubflowRefusal::WireLimit);
+}
+
+#[test]
+fn extraction_refuses_a_read_with_two_possible_value_origins() {
+    use lensweft_editor::SubflowRefusal;
+
+    let document = flow(
+        json!([]),
+        json!([
+            var("flag", "Boolean", "input"),
+            var("value", "Text", "local")
+        ]),
+        json!([
+            trim("initial", text("one"), "value"),
+            {"id":"choose","kind":"if","version":2,"condition":from("flag"),
+                "then":[trim("replace",text("two"),"value")],"else":[]},
+            {"id":"say","kind":"action","action":"system.log","version":1,
+                "inputs":{"message":from("value")},"outputs":{}}
+        ]),
+    );
+    let mut draft = open(&document).unwrap();
+    let selection = extraction(&draft, &["choose", "say"]);
+    check_extraction_refused(
+        &mut draft,
+        selection,
+        SubflowRefusal::SharedInitialValue(id("value")),
+    );
+}

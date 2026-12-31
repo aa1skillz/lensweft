@@ -314,13 +314,36 @@ pub(super) fn rename_copy(
     locals: &HashMap<&Id, &Id>,
     rebind_private: bool,
 ) -> Result<(), EditError> {
+    rename_occurrence(node, ids, locals, locals, rebind_private)?;
+    for branch in crate::Branch::ALL {
+        if let Some(children) = node.branch_mut(branch) {
+            for child in children {
+                rename_copy(child, ids, locals, rebind_private)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn rename_occurrence(
+    node: &mut Node,
+    ids: &HashMap<&Id, &Id>,
+    reads: &HashMap<&Id, &Id>,
+    writes: &HashMap<&Id, &Id>,
+    rebind_private: bool,
+) -> Result<(), EditError> {
     let fresh = |id: &Id| {
         ids.get(id)
             .map(|id| (*id).clone())
             .ok_or(EditError::InvalidBinding)
     };
     let remap = |id: &mut Id| {
-        if let Some(copied) = locals.get(id) {
+        if let Some(copied) = reads.get(id) {
+            *id = (*copied).clone();
+        }
+    };
+    let write = |id: &mut Id| {
+        if let Some(copied) = writes.get(id) {
             *id = (*copied).clone();
         }
     };
@@ -340,7 +363,7 @@ pub(super) fn rename_copy(
                 };
                 let was_typed = typed(action);
                 // Before the tables: their longer names can end the reading.
-                action.rebind_rule_variables(locals)?;
+                action.rebind_rule_variables(reads)?;
                 if table_step {
                     let literals = action.bindings.inputs.values_mut().filter_map(|input| {
                         if let Input::Json(literal) = input {
@@ -350,7 +373,7 @@ pub(super) fn rename_copy(
                         }
                     });
                     for literal in literals.chain(action.sort_columns.as_mut()) {
-                        column_identity::rebind_tables(literal, locals)?;
+                        column_identity::rebind_tables(literal, reads)?;
                     }
                 }
                 for input in action.bindings.inputs.values_mut() {
@@ -363,7 +386,7 @@ pub(super) fn rename_copy(
                     return Err(EditError::InvalidBinding);
                 }
                 if rebind_private {
-                    action.bindings.outputs.values_mut().for_each(remap);
+                    action.bindings.outputs.values_mut().for_each(write);
                 }
             }
         }
@@ -377,14 +400,12 @@ pub(super) fn rename_copy(
             for input in inputs.values_mut() {
                 match input {
                     Input::Variable(source) => remap(source),
-                    Input::TextParts(parts) => {
-                        parts.iter_mut().for_each(|part| part.rebind(locals))
-                    }
+                    Input::TextParts(parts) => parts.iter_mut().for_each(|part| part.rebind(reads)),
                     _ => {}
                 }
             }
             if rebind_private {
-                outputs.values_mut().for_each(remap);
+                outputs.values_mut().for_each(write);
             }
         }
         Node::ForEach {
@@ -392,53 +413,26 @@ pub(super) fn rename_copy(
             item,
             items,
             cells,
-            body,
+            ..
         } => {
             *id = fresh(id)?;
-            remap(item);
+            write(item);
             if rebind_private {
                 remap(items);
             }
             for cell in cells {
-                remap(&mut cell.item);
+                write(&mut cell.item);
                 cell.column = cell.column.of_table(items);
             }
-            for child in body {
-                rename_copy(child, ids, locals, rebind_private)?;
-            }
         }
-        Node::If {
-            id,
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::Try {
-            id,
-            body: then_body,
-            catch_body: else_body,
-            ..
-        } => {
-            *id = fresh(id)?;
-            for child in then_body.iter_mut().chain(else_body) {
-                rename_copy(child, ids, locals, rebind_private)?;
-            }
-        }
-        Node::IfV2 {
-            id,
-            condition,
-            then_body,
-            else_body,
-        } => {
+        Node::If { id, .. } | Node::Try { id, .. } => *id = fresh(id)?,
+        Node::IfV2 { id, condition, .. } => {
             *id = fresh(id)?;
             match condition {
                 IfV2Condition::Variable(id) if rebind_private => remap(id),
                 // These can also read what a copied loop declares.
                 IfV2Condition::Rules(rules) => rules.rebind(remap),
                 _ => {}
-            }
-            for child in then_body.iter_mut().chain(else_body) {
-                rename_copy(child, ids, locals, rebind_private)?;
             }
         }
     }
