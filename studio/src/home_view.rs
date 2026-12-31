@@ -393,15 +393,6 @@ impl Studio {
             .when(!starts.is_empty(), |content| {
                 content
                     .child(heading(START))
-                    .child(
-                        div()
-                            .pb(px(metrics::SPACE_12))
-                            .text_color(rgb(theme.muted))
-                            .child(locale.label(Msg::Source(
-                                "Open a copy without running it. Workflow and variable names stay in English.",
-                                "Mở bản sao mà không chạy. Tên quy trình và tên biến trong mẫu vẫn giữ nguyên tiếng Anh.",
-                            ))),
-                    )
                     .child(self.home_cards(home, &starts, shell, theme, cx))
             })
             .when(nothing, |content| {

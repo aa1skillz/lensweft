@@ -14,6 +14,7 @@ use lensweft_editor::{
         typed_table::{TypedTableConfig, saved_typed_table},
     },
 };
+use lensweft_runtime::runtime_v1::{CompareColumnProblem, Failure, Terminal};
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
     "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Data first.",
@@ -194,6 +195,32 @@ impl Picker {
     }
 }
 
+/// The columns that a step names itself, each with the table that it reads.
+fn names_of(step: &CatalogAction) -> Vec<(Id, String)> {
+    let of = |side: &str, columns: Vec<&ColumnRef>| {
+        let table = match step.bindings().inputs.get(side) {
+            Some(Input::Variable(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let names = columns.into_iter().filter_map(ColumnRef::saved_name);
+        let names: Vec<_> = names.map(str::to_owned).collect();
+        { table.into_iter() }
+            .flat_map(move |id| names.clone().into_iter().map(move |n| (id.clone(), n)))
+    };
+    let both =
+        |[left, right]: [Vec<&ColumnRef>; 2]| of("left", left).chain(of("right", right)).collect();
+    if let Some(compare) = saved_compare(step) {
+        both(compare.references())
+    } else if let Some(join) = saved_typed_join(step) {
+        both(join.references())
+    } else if let Some(table) = saved_typed_table(step) {
+        let columns = table.columns().into_iter();
+        of("table", columns.map(|(column, _)| column).collect()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 impl Studio {
     /// The tables that the step of this popup can read, with their names. A saved
     /// one cannot read what it writes.
@@ -280,7 +307,8 @@ impl Studio {
         locale: Locale,
         theme: Theme,
     ) -> Option<Stateful<Div>> {
-        self.only_recalled(tables).then(|| {
+        let tables: Vec<_> = tables.into_iter().collect();
+        self.only_recalled(tables.iter().copied()).then(|| {
             let of = match (locale, table) {
                 (Locale::En, None) => "These column names".to_owned(),
                 (Locale::En, Some(table)) => format!("The column names of {table}"),
@@ -288,15 +316,67 @@ impl Studio {
                 (Locale::Vi, Some(table)) => format!("Tên cột của {table}"),
             };
             let text = SharedString::from(format!("{of} {}", locale.label(FROM_WORKFLOW)));
-            div()
+            let note = div()
                 .id("columns-from-workflow")
                 .debug_selector(|| "columns-from-workflow".into())
                 .role(Role::Note)
-                .aria_label(text.clone())
-                .whitespace_normal()
-                .text_size(px(metrics::CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(text)
+                .aria_label(text.clone());
+            // It is true of most workflows that are opened, so it waits behind a
+            // mark. It is news when the last run found other columns.
+            if self.recalled_are_old(&tables) {
+                return note
+                    .debug_selector(|| "columns-out-of-date".into())
+                    .w_full()
+                    .whitespace_normal()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.warning))
+                    .child(text);
+            }
+            note.flex()
+                .flex_none()
+                .size(px(16.))
+                .tooltip(rail::status_tip(theme, &text))
+                .child(Icon::Info.glyph(theme.muted))
+        })
+    }
+
+    /// The last run read one of these tables without a column that the steps
+    /// still look for.
+    fn recalled_are_old(&self, tables: &[&Id]) -> bool {
+        let Some((report, _)) = self.last_run() else {
+            return false;
+        };
+        let step = { self.document.editable() }.and_then(|draft| draft.selected_node());
+        let (step_id, wanted) = match step {
+            Some(Node::Action {
+                id,
+                action: Action::Catalog(step),
+            }) => (id, names_of(step)),
+            _ => return false,
+        };
+        // The run says it itself, also of a column whose name it did not keep.
+        if let Some(name) = &report.refused_column {
+            let whose = report.first_rows.compare_column_problem();
+            let lacks = |table: &Id| match whose {
+                Some((of, _, problem)) => {
+                    of.id == *table && problem == CompareColumnProblem::Missing
+                }
+                None => {
+                    report.terminal == Terminal::Failed(Failure::MissingColumn)
+                        && report.rejected_node.as_ref() == Some(step_id)
+                }
+            };
+            let mut wanted = wanted.iter();
+            if wanted.any(|(of, column)| column == name && tables.contains(&of) && lacks(of)) {
+                return true;
+            }
+        }
+        tables.iter().any(|table| {
+            let Some(there) = results::all_column_names(&report, table) else {
+                return false;
+            };
+            let mut wanted = wanted.iter().filter(|(of, _)| of == *table);
+            wanted.any(|(_, name)| !there.contains(&name.as_str()))
         })
     }
 
@@ -523,9 +603,11 @@ impl Studio {
                 }
             },
         );
-        panel = panel.child(self.edit_step_button("saved-table-edit", open, theme, cx));
-        // Below the button, which must stay in reach in a small window.
-        Some(panel.children(notice).children(origin).into_any_element())
+        let edit = self.edit_step_button("saved-table-edit", open, theme, cx);
+        // Words go below the button, which must stay in reach in a small window.
+        let row = div().flex().flex_wrap().items_center().gap_2();
+        panel = panel.child(row.child(edit).children(origin));
+        Some(panel.children(notice).into_any_element())
     }
 
     pub(in crate::studio) fn table_selection_current(&self) -> bool {

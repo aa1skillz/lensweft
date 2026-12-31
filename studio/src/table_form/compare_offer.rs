@@ -80,7 +80,7 @@ impl Join {
         Some([find(0, first)?, find(1, second)?])
     }
 
-    fn same_keys(&self, choices: &[Choice], rules: bool) -> bool {
+    pub(super) fn same_keys(&self, choices: &[Choice], rules: bool) -> bool {
         self.pairs.len() == choices.len()
             && self.pairs.iter().zip(choices).all(|(pair, (names, how))| {
                 (!rules || pair.compare == *how)
