@@ -14,6 +14,7 @@ use serde_json::json;
 #[cfg(windows)]
 use std::io::{BufReader, Write};
 use std::{
+    collections::BTreeSet,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -36,6 +37,13 @@ pub enum Ready {
 }
 
 const MAX_BUILT_INS: usize = 2;
+const MAX_PENDING_BLOCK_REPLIES: usize = 64;
+#[cfg(any(test, windows))]
+const INCOMING: usize = 128;
+// The browser can pause a burst of its own requests at once and each needs an
+// answer queued before the writer thread runs. Hold a full incoming queue twice over.
+#[cfg(any(test, windows))]
+const OUTGOING: usize = 2 * INCOMING;
 
 type Identity = Arc<std::sync::OnceLock<(String, String)>>;
 
@@ -153,6 +161,7 @@ pub struct Session {
     arrived: Option<(String, String)>,
     pub blocked: Vec<Error>,
     pub blocked_overflow: usize,
+    pending_block_replies: BTreeSet<u64>,
     #[cfg(all(test, windows))]
     proxy_refused: bool,
     lifecycle: Vec<(String, String)>,
@@ -247,8 +256,8 @@ impl Session {
         (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
         setup: Setup,
     ) -> Result<Self> {
-        let (tx, out) = mpsc::sync_channel::<Packet>(16);
-        let (input, rx) = mpsc::sync_channel(128);
+        let (tx, out) = mpsc::sync_channel::<Packet>(OUTGOING);
+        let (input, rx) = mpsc::sync_channel(INCOMING);
         let identity = Arc::new(std::sync::OnceLock::<(String, String)>::new());
         let watch = identity.clone();
         let kill = stop.clone();
@@ -333,6 +342,7 @@ impl Session {
             arrived: None,
             blocked: vec![],
             blocked_overflow: 0,
+            pending_block_replies: BTreeSet::new(),
             #[cfg(all(test, windows))]
             proxy_refused: false,
             lifecycle: vec![],
@@ -540,6 +550,13 @@ impl Session {
                 }
                 msg = paused;
             }
+            if msg["id"]
+                .as_u64()
+                .is_some_and(|id| self.pending_block_replies.remove(&id))
+            {
+                // Chromium can cancel a blocked request before it handles failRequest.
+                continue;
+            }
             if msg.get("error").is_some() {
                 return Err(Error::Protocol);
             }
@@ -617,6 +634,10 @@ impl Session {
                         {
                             self.gate = Gate::Refusing(refusal_id);
                             continue;
+                        }
+                        // At capacity, the usual strict reply handling still applies.
+                        if self.pending_block_replies.len() < MAX_PENDING_BLOCK_REPLIES {
+                            self.pending_block_replies.insert(refusal_id);
                         }
                         if self.blocked.len() < 64 {
                             self.blocked.push(error.clone());
@@ -1509,6 +1530,256 @@ fn only_document_events_skip_the_queue() {
 }
 
 #[cfg(not(windows))]
+fn scripted_session() -> (
+    Session,
+    mpsc::Receiver<Packet>,
+    mpsc::SyncSender<Result<Value>>,
+) {
+    let (tx, commands) = mpsc::sync_channel(OUTGOING);
+    let (reply, rx) = mpsc::sync_channel(INCOMING);
+    let session = Session {
+        tx,
+        rx,
+        session: "s".into(),
+        primary: "t".into(),
+        main: "f".into(),
+        id: 0,
+        cancelled: Arc::new(AtomicBool::new(false)),
+        saw_attachment: true,
+        startup_background: None,
+        built_in_count: 0,
+        pending: None,
+        gate: Gate::Idle,
+        body_query: None,
+        before: None,
+        submitted: vec![],
+        form: None,
+        edits: Default::default(),
+        arrived: None,
+        blocked: vec![],
+        lifecycle: vec![],
+        setup: test_setup(),
+        blocked_overflow: 0,
+        pending_block_replies: BTreeSet::new(),
+        loaded: None,
+    };
+    (session, commands, reply)
+}
+
+#[cfg(not(windows))]
+fn paused_request(kind: &str, url: &str) -> Value {
+    json!({"sessionId":"s","method":"Fetch.requestPaused","params":{
+        "requestId":"paused","frameId":"f","resourceType":kind,"request":{"method":"GET","url":url}
+    }})
+}
+
+#[cfg(not(windows))]
+fn cdp_result(id: u64, result: Value) -> Value {
+    json!({"id":id,"sessionId":"s","result":result})
+}
+
+#[cfg(not(windows))]
+fn cdp_error(id: u64) -> Value {
+    json!({"id":id,"sessionId":"s","error":{"code":-32602,"message":"Invalid InterceptionId."}})
+}
+
+#[cfg(not(windows))]
+fn assert_command(commands: &mpsc::Receiver<Packet>, id: u64, method: &str) {
+    let bytes = commands.try_recv().unwrap();
+    let command = frame(&mut bytes.0.as_slice()).unwrap();
+    assert_eq!(command["id"], id);
+    assert_eq!(command["method"], method);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn late_block_reply_during_go() {
+    let (mut session, commands, reply) = scripted_session();
+    let url = session.setup.page(0).unwrap();
+    for msg in [
+        paused_request("Image", "https://other.test/image"),
+        cdp_error(2),
+        paused_request("Document", &url),
+        cdp_result(1, json!({"frameId":"f","loaderId":"new"})),
+        json!({"sessionId":"s","method":"Page.lifecycleEvent","params":{
+            "frameId":"f","loaderId":"new","name":"load"
+        }}),
+        cdp_result(
+            4,
+            json!({"frameTree":{"frame":{"id":"f","loaderId":"new","url":url}}}),
+        ),
+    ] {
+        reply.send(Ok(msg)).unwrap();
+    }
+    session.go(0, Ready::Complete).unwrap();
+    assert_command(&commands, 1, "Page.navigate");
+    assert_command(&commands, 2, "Fetch.failRequest");
+    assert_command(&commands, 3, "Fetch.continueRequest");
+    assert_eq!(
+        session.blocked,
+        [Error::Request {
+            kind: "image",
+            class: OriginClass::Other
+        }]
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn refusals_for_a_burst_are_queued_before_the_writer_runs() {
+    let (mut session, commands, reply) = scripted_session();
+    for _ in 1..INCOMING {
+        reply
+            .try_send(Ok(paused_request("Image", "https://other.test/image")))
+            .unwrap();
+    }
+    reply.try_send(Ok(cdp_result(1, json!({})))).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    session.call("Page.getFrameTree", json!({}), end).unwrap();
+    assert_command(&commands, 1, "Page.getFrameTree");
+    for id in 2..=INCOMING as u64 {
+        assert_command(&commands, id, "Fetch.failRequest");
+    }
+    assert!(commands.try_recv().is_err());
+    assert_eq!(
+        session.blocked.len() + session.blocked_overflow,
+        INCOMING - 1
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn late_block_reply_during_read() {
+    let (mut session, commands, reply) = scripted_session();
+    let url = session.setup.page(0).unwrap();
+    session.loaded = Some((0, "loaded".into()));
+    let tree = json!({"frameTree":{"frame":{"id":"f","loaderId":"loaded","url":url}}});
+    for msg in [
+        cdp_result(1, tree.clone()),
+        paused_request("Image", "https://other.test/image"),
+        cdp_error(3),
+        cdp_result(2, json!({"root":{"nodeId":1}})),
+        cdp_result(4, json!({"nodeIds":[2]})),
+        cdp_result(
+            5,
+            json!({"node":{
+                "nodeType":1,"nodeName":"DIV","nodeValue":"","backendNodeId":2,"childNodeCount":1,
+                "children":[{"nodeType":3,"nodeName":"#text","nodeValue":"Đơn","backendNodeId":3}]
+            }}),
+        ),
+        cdp_result(6, tree),
+    ] {
+        reply.send(Ok(msg)).unwrap();
+    }
+    assert_eq!(session.read_text(Target::Css("div")).unwrap(), "Đơn");
+    assert_command(&commands, 1, "Page.getFrameTree");
+    assert_command(&commands, 2, "DOM.getDocument");
+    assert_command(&commands, 3, "Fetch.failRequest");
+    assert_eq!(
+        session.blocked,
+        [Error::Request {
+            kind: "image",
+            class: OriginClass::Other
+        }]
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn continue_request_error_remains_fatal() {
+    let (mut session, commands, reply) = scripted_session();
+    let url = session.setup.page(0).unwrap();
+    session.pending = Some(url.clone());
+    for msg in [
+        paused_request("Document", &url),
+        cdp_error(2),
+        cdp_result(1, json!({})),
+    ] {
+        reply.send(Ok(msg)).unwrap();
+    }
+    let end = Instant::now() + Duration::from_secs(1);
+    assert_eq!(
+        session.call("Page.navigate", json!({"url":url}), end),
+        Err(Error::Protocol)
+    );
+    assert_command(&commands, 1, "Page.navigate");
+    assert_command(&commands, 2, "Fetch.continueRequest");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn awaited_reply_error_remains_fatal() {
+    let (mut session, commands, reply) = scripted_session();
+    reply.send(Ok(cdp_error(1))).unwrap();
+    let end = Instant::now() + Duration::from_secs(1);
+    assert_eq!(
+        session.call("Page.getFrameTree", json!({}), end),
+        Err(Error::Protocol)
+    );
+    assert_command(&commands, 1, "Page.getFrameTree");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn armed_document_refusal_still_requires_success() {
+    for (response, expected) in [
+        (cdp_error(1), Error::Protocol),
+        (cdp_result(1, json!({})), Error::Changed),
+    ] {
+        let (mut session, commands, reply) = scripted_session();
+        let route = session.setup.origin.route("POST", "/orders").unwrap();
+        session.gate = Gate::Armed(route, None);
+        reply
+            .send(Ok(paused_request("Document", "https://other.test/")))
+            .unwrap();
+        reply.send(Ok(response)).unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        assert_eq!(session.receive(end), Err(expected.clone()));
+        assert_command(&commands, 1, "Fetch.failRequest");
+        assert!(session.blocked.is_empty());
+        if expected == Error::Protocol {
+            assert!(matches!(session.gate, Gate::Refusing(1)));
+        } else {
+            assert!(matches!(session.gate, Gate::Refused));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn pending_block_reply_bound_keeps_overflow_strict() {
+    let (mut session, commands, reply) = scripted_session();
+    let image = paused_request("Image", "https://other.test/image");
+    let marker = cdp_result(0, json!({}));
+    let end = Instant::now() + Duration::from_secs(2);
+    for id in 1..=MAX_PENDING_BLOCK_REPLIES as u64 + 1 {
+        let mut paused = image.clone();
+        paused["params"]["requestId"] = json!(id.to_string());
+        reply.send(Ok(paused)).unwrap();
+        reply.send(Ok(marker.clone())).unwrap();
+        assert_eq!(session.receive(end), Ok(marker.clone()));
+        assert_command(&commands, id, "Fetch.failRequest");
+    }
+    let overflow = session.id;
+    assert_eq!(
+        session.pending_block_replies.len(),
+        MAX_PENDING_BLOCK_REPLIES
+    );
+    reply.send(Ok(cdp_result(1, json!({})))).unwrap();
+    reply.send(Ok(image)).unwrap();
+    reply.send(Ok(cdp_error(overflow + 1))).unwrap();
+    reply.send(Ok(marker.clone())).unwrap();
+    assert_eq!(session.receive(end), Ok(marker));
+    assert_command(&commands, overflow + 1, "Fetch.failRequest");
+    assert_eq!(
+        session.pending_block_replies.len(),
+        MAX_PENDING_BLOCK_REPLIES - 1
+    );
+    reply.send(Ok(cdp_error(overflow))).unwrap();
+    assert_eq!(session.receive(end), Err(Error::Protocol));
+}
+
+#[cfg(not(windows))]
 #[test]
 fn loss_with_paused_request_is_terminal() {
     for event in [
@@ -1517,33 +1788,8 @@ fn loss_with_paused_request_is_terminal() {
         json!({"method":"Inspector.detached","sessionId":"s"}),
         json!({"method":"Inspector.targetCrashed","sessionId":"s"}),
     ] {
-        let (tx, commands) = mpsc::sync_channel(8);
-        let (reply, rx) = mpsc::sync_channel(8);
-        let mut session = Session {
-            tx,
-            rx,
-            session: "s".into(),
-            primary: "t".into(),
-            main: "f".into(),
-            id: 0,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            saw_attachment: true,
-            startup_background: None,
-            built_in_count: 0,
-            pending: None,
-            gate: Gate::Idle,
-            body_query: None,
-            before: None,
-            submitted: vec![],
-            form: None,
-            edits: Default::default(),
-            arrived: None,
-            blocked: vec![Error::Protocol; 64],
-            lifecycle: vec![],
-            setup: test_setup(),
-            blocked_overflow: 0,
-            loaded: None,
-        };
+        let (mut session, commands, reply) = scripted_session();
+        session.blocked = vec![Error::Protocol; 64];
         let end = Instant::now() + Duration::from_secs(1);
         let paused = json!({"method":"Fetch.requestPaused","sessionId":"s","params":{"requestId":"x","request":{"url":"https://other.test/private"}}});
         reply.send(Ok(paused.clone())).unwrap();
