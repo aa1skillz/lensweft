@@ -86,7 +86,7 @@ impl Origin {
         Ok(format!("{}/{route}", self.base()))
     }
 
-    fn base(&self) -> String {
+    pub(super) fn base(&self) -> String {
         let port = match (self.scheme, self.port) {
             ("https", 443) | ("http", 80) => String::new(),
             (_, p) => format!(":{p}"),

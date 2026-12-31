@@ -123,6 +123,7 @@ impl Session {
         let end = Instant::now() + Duration::from_secs(5);
         let node = self.resolve(&target, end, 0)?;
         editable(&node, false)?;
+        self.remember_form(&node, end)?;
         self.focus(&node, end)?;
         self.key("a", 65, 2, end)?;
         if text.is_empty() {
@@ -197,4 +198,305 @@ fn field_decisions() {
     assert!(
         live_value(&snapshot, &json!({"backendNodeId":8,"nodeName":"INPUT"})).unwrap() == "current"
     );
+}
+
+// Neither the caller's owned bytes nor a queued command survive disposal.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: exclusive access to each live byte until this drop returns.
+        unsafe { std::ptr::write_volatile(byte, 0) }
+    }
+}
+pub(super) struct Packet(pub Vec<u8>);
+impl Drop for Packet {
+    fn drop(&mut self) {
+        wipe(&mut self.0)
+    }
+}
+pub struct Secret(Vec<u8>);
+impl Secret {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    Done,
+    NotDone(Error),
+    Unknown,
+}
+#[derive(Debug, PartialEq)]
+pub enum Login {
+    SignedIn,
+    Refused,
+    Unknown,
+}
+
+pub struct Check<'a> {
+    pub page: usize,
+    pub target: Target<'a>,
+    pub expected: Option<&'a str>,
+}
+
+fn containing_form<'a>(
+    n: &'a Value,
+    id: u64,
+    form: Option<&'a Value>,
+) -> Result<Option<&'a Value>> {
+    let form = if n["nodeName"] == "FORM" {
+        Some(n)
+    } else {
+        form
+    };
+    if n["backendNodeId"] == id {
+        return Ok(form);
+    }
+    for child in children(n)? {
+        if let Some(f) = containing_form(child, id, form)? {
+            return Ok(Some(f));
+        }
+    }
+    Ok(None)
+}
+
+// Ignore frontend node IDs reassigned on DOM.getDocument.
+fn normalize(n: &mut Value) {
+    if let Some(o) = n.as_object_mut() {
+        o.remove("nodeId");
+        o.remove("parentId");
+    }
+    if let Some(children) = n.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children {
+            normalize(child)
+        }
+    }
+}
+
+impl Session {
+    fn form_for(&mut self, node: &Value, end: Instant) -> Result<Option<Value>> {
+        if attr(node, "form").is_some() {
+            return Err(Error::WrongControl);
+        }
+        let doc = self.call("DOM.getDocument", json!({"depth":-1}), end)?;
+        let mut form =
+            containing_form(&doc["root"], positive(&node["backendNodeId"])?, None)?.cloned();
+        if let Some(f) = &mut form {
+            normalize(f)
+        }
+        Ok(form)
+    }
+    fn remember_form(&mut self, node: &Value, end: Instant) -> Result<()> {
+        let form = self.form_for(node, end)?;
+        if self.form.is_some() && self.form != form {
+            return Err(Error::Changed);
+        }
+        self.form = form;
+        Ok(())
+    }
+    fn destination(&mut self, node: &Value, end: Instant) -> Result<Route> {
+        if attr(node, "target").is_some() {
+            return Err(Error::WrongControl);
+        }
+        if node["nodeName"] == "A" {
+            return self
+                .origin
+                .route("GET", attr(node, "href").ok_or(Error::WrongControl)?);
+        }
+        if !(node["nodeName"] == "BUTTON" && attr(node, "type").unwrap_or("submit") == "submit"
+            || node["nodeName"] == "INPUT" && attr(node, "type") == Some("submit"))
+            || ["formaction", "formmethod", "formtarget", "formenctype"]
+                .iter()
+                .any(|a| attr(node, a).is_some())
+        {
+            return Err(Error::WrongControl);
+        }
+        self.remember_form(node, end)?;
+        let form = self.form.as_ref().ok_or(Error::WrongControl)?;
+        if attr(form, "target").is_some() {
+            return Err(Error::WrongControl);
+        }
+        let method = match attr(form, "method").unwrap_or("get") {
+            "get" | "GET" => "GET",
+            "post" | "POST" => "POST",
+            _ => return Err(Error::WrongControl),
+        };
+        let route = self
+            .origin
+            .route(method, attr(form, "action").ok_or(Error::WrongControl)?)?;
+        if method == "POST" && self.submitted.contains(&route.url) {
+            return Err(Error::Changed);
+        }
+        Ok(route)
+    }
+    fn insert_secret(&mut self, secret: Secret, end: Instant) -> Result<()> {
+        let text = std::str::from_utf8(&secret.0).map_err(|_| Error::WrongControl)?;
+        if text.len() > 4096 || text.is_empty() {
+            return Err(Error::Limit);
+        }
+        self.id += 1;
+        let mut packet = Packet(Vec::with_capacity(
+            256 + self.session.len() * 6 + text.len() * 6,
+        ));
+        packet.0.extend_from_slice(
+            format!(
+                r#"{{"id":{},"method":"Input.insertText","sessionId":{},"params":{{"text":"#,
+                self.id,
+                json!(self.session)
+            )
+            .as_bytes(),
+        );
+        serde_json::to_writer(&mut packet.0, text).map_err(|_| Error::Protocol)?;
+        packet.0.extend_from_slice(b"}}\0");
+        if self.cancelled.load(Ordering::Acquire) || Instant::now() >= end {
+            return Err(Error::Stopped);
+        }
+        self.tx.try_send(packet).map_err(|_| Error::Protocol)?;
+        self.reply(self.id, end).map(drop)
+    }
+    fn terminate(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        #[cfg(windows)]
+        let _ = self.stop.stop();
+    }
+    pub fn sign_in(
+        &mut self,
+        user: Target,
+        name: &str,
+        password: Target,
+        button: Target,
+        secret: Secret,
+        proof: (usize, Target, Target),
+        intent: impl FnOnce() -> Result<()>,
+    ) -> Login {
+        let end = Instant::now() + Duration::from_secs(12);
+        let prepare = || -> Result<()> {
+            self.fill(user, name)?;
+            let submit = self.resolve(&button, end, 0)?;
+            if self.destination(&submit, end)?.method != "POST" {
+                return Err(Error::WrongControl);
+            }
+            self.focus(&submit, end)?;
+            let node = self.resolve(&password, end, 0)?;
+            editable(&node, true)?;
+            self.remember_form(&node, end)?;
+            self.focus(&node, end)?;
+            self.key("a", 65, 2, end)?;
+            self.verify_document(end)?;
+            self.insert_secret(secret, end)
+        };
+        if prepare().is_ok() {
+            let check = Check {
+                page: proof.0,
+                target: proof.1,
+                expected: None,
+            };
+            match self.submit(button, intent, check, end, Some(proof.2)) {
+                Ok(true) => return Login::SignedIn,
+                Ok(false) => return Login::Refused,
+                Err(_) => {}
+            }
+        }
+        self.terminate();
+        Login::Unknown
+    }
+    pub fn press(
+        &mut self,
+        target: Target,
+        intent: impl FnOnce() -> Result<()>,
+        check: Check,
+        timeout: Duration,
+    ) -> Effect {
+        let end = Instant::now() + timeout.min(Duration::from_secs(30));
+        match self.submit(target, intent, check, end, None) {
+            Ok(true) => Effect::Done,
+            Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(_)) => {
+                if matches!(self.gate, Gate::Armed(_)) {
+                    self.terminate();
+                }
+                self.gate = Gate::Idle;
+                Effect::NotDone(e)
+            }
+            _ => {
+                self.terminate();
+                Effect::Unknown
+            }
+        }
+    }
+    fn submit(
+        &mut self,
+        target: Target,
+        intent: impl FnOnce() -> Result<()>,
+        check: Check,
+        end: Instant,
+        refused: Option<Target>,
+    ) -> Result<bool> {
+        let node = self.resolve(&target, end, 0)?;
+        if refused.is_some() {
+            // Visibility was checked before filling the password. Avoid a
+            // snapshot of the populated secret field.
+            self.call(
+                "DOM.focus",
+                json!({"backendNodeId":node["backendNodeId"]}),
+                end,
+            )?;
+            if self.resolve(&Target::Css(":focus"), end, 0)?["backendNodeId"]
+                != node["backendNodeId"]
+            {
+                return Err(Error::Inactive);
+            }
+        } else {
+            self.focus(&node, end)?;
+        }
+        let route = self.destination(&node, end)?;
+        self.verify_document(end)?;
+        if Instant::now() >= end {
+            return Err(Error::Timeout);
+        }
+        self.arrived = None;
+        self.lifecycle.clear();
+        intent()?;
+        if route.method == "POST" {
+            self.submitted.push(route.url.clone());
+        }
+        self.gate = Gate::Armed(route);
+        self.loaded = None;
+        self.call("Input.dispatchKeyEvent",json!({"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"text":"\r"}),end)?;
+        self.call(
+            "Input.dispatchKeyEvent",
+            json!({"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}),
+            end,
+        )?;
+        loop {
+            if let (Gate::Loaded(url), Some((current, loader))) = (&self.gate, &self.arrived) {
+                if url == current
+                    && self
+                        .lifecycle
+                        .iter()
+                        .any(|(l, e)| l == loader && e == "load")
+                {
+                    break;
+                }
+            }
+            self.receive(end)?;
+        }
+        self.go(check.page, Ready::Complete)?;
+        let verified = match self.resolve(&check.target, end, -1) {
+            Ok(n) => check
+                .expected
+                .is_none_or(|s| text(&n).is_ok_and(|t| t == s)),
+            Err(Error::Missing) if refused.is_some() => false,
+            Err(e) => return Err(e),
+        };
+        if !verified {
+            self.resolve(&refused.ok_or(Error::Readback)?, end, 0)?;
+        }
+        self.gate = Gate::Idle;
+        Ok(verified)
+    }
 }

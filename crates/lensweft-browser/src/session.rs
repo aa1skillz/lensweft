@@ -1,4 +1,6 @@
-mod actions;
+mod gate;
+use gate::{Gate, Route};
+pub(super) mod actions;
 
 #[cfg(windows)]
 use super::windows::{
@@ -18,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use actions::Packet;
+#[derive(Clone, Copy)]
 pub enum Target<'a> {
     Css(&'a str),
     Role(&'a str, &'a str),
@@ -34,7 +38,7 @@ pub struct Session {
     #[cfg(windows)]
     pub stop: Stop,
     cancelled: Arc<AtomicBool>,
-    tx: mpsc::SyncSender<Vec<u8>>,
+    tx: mpsc::SyncSender<Packet>,
     rx: mpsc::Receiver<Result<Value>>,
     id: u64,
     session: String,
@@ -44,6 +48,10 @@ pub struct Session {
     pub built_in_count: usize,
     main: String,
     pending: Option<String>,
+    gate: Gate,
+    submitted: Vec<String>,
+    form: Option<Value>,
+    arrived: Option<(String, String)>,
     pub blocked: Vec<Error>,
     #[cfg(windows)]
     proxy_refused: bool,
@@ -142,7 +150,7 @@ impl Session {
         (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
         origin: Origin,
     ) -> Result<Self> {
-        let (tx, out) = mpsc::sync_channel::<Vec<u8>>(16);
+        let (tx, out) = mpsc::sync_channel::<Packet>(16);
         let (input, rx) = mpsc::sync_channel(128);
         let identity = Arc::new(std::sync::OnceLock::<(String, String)>::new());
         let watch = identity.clone();
@@ -171,7 +179,7 @@ impl Session {
         });
         thread::spawn(move || {
             while let Ok(bytes) = out.recv_timeout(Duration::from_secs(90)) {
-                if write.write_all(&bytes).is_err() {
+                if write.write_all(&bytes.0).is_err() {
                     break;
                 }
             }
@@ -183,7 +191,7 @@ impl Session {
     }
 
     fn configure(
-        tx: mpsc::SyncSender<Vec<u8>>,
+        tx: mpsc::SyncSender<Packet>,
         rx: mpsc::Receiver<Result<Value>>,
         origin: Origin,
         cancelled: Arc<AtomicBool>,
@@ -203,6 +211,10 @@ impl Session {
             built_in_count: 0,
             main: String::new(),
             pending: None,
+            gate: Gate::Idle,
+            submitted: vec![],
+            form: None,
+            arrived: None,
             blocked: vec![],
             #[cfg(windows)]
             proxy_refused: false,
@@ -264,6 +276,7 @@ impl Session {
         for (method, params) in [
             ("Page.enable", json!({})),
             ("Network.enable", json!({})),
+            ("Network.setCacheDisabled", json!({"cacheDisabled":true})),
             ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
             (
                 "Emulation.setScriptExecutionDisabled",
@@ -297,7 +310,9 @@ impl Session {
             return Err(Error::Limit);
         }
         bytes.push(0);
-        self.tx.try_send(bytes).map_err(|_| Error::Protocol)?;
+        self.tx
+            .try_send(Packet(bytes))
+            .map_err(|_| Error::Protocol)?;
         Ok(self.id)
     }
 
@@ -394,6 +409,10 @@ impl Session {
             match msg["method"].as_str() {
                 Some("Fetch.requestPaused") => {
                     let id = identifier(&p["requestId"])?;
+                    if let Some(params) = self.gate.continuation(p, &self.main, &self.origin)? {
+                        self.send("Fetch.continueRequest", params)?;
+                        continue;
+                    }
                     if admit(p, &self.main, &mut self.pending) {
                         self.send("Fetch.continueRequest", json!({"requestId":id}))?;
                     } else {
@@ -422,6 +441,13 @@ impl Session {
                             return Err(error);
                         }
                     }
+                }
+                Some("Page.frameNavigated") if p["frame"]["id"] == self.main => {
+                    self.arrived = Some((
+                        identifier(&p["frame"]["url"])?.into(),
+                        identifier(&p["frame"]["loaderId"])?.into(),
+                    ));
+                    return Ok(msg);
                 }
                 Some("Page.lifecycleEvent") if p["frameId"] == self.main => {
                     if self.lifecycle.len() >= 64 {
@@ -468,6 +494,9 @@ impl Session {
         #[cfg(windows)]
         phase(Phase::Reply);
         let id = self.send(method, params)?;
+        self.reply(id, end)
+    }
+    fn reply(&mut self, id: u64, end: Instant) -> Result<Value> {
         loop {
             let mut msg = self.receive(end)?;
             if msg["id"] == id {
@@ -493,6 +522,7 @@ impl Session {
         self.loaded = None;
         let end = Instant::now() + Duration::from_secs(12);
         self.lifecycle.clear();
+        self.form = None;
         self.pending = Some(url.clone());
         let nav = self.call("Page.navigate", json!({"url":url}), end);
         let allowed = self.pending.take().is_none();
@@ -671,7 +701,7 @@ fn component(index: usize, waiting: bool) -> Value {
 
 #[cfg(not(windows))]
 fn replay(late: bool) {
-    let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(16);
+    let (tx, commands) = mpsc::sync_channel::<Packet>(16);
     let (reply, rx) = mpsc::sync_channel(32);
     let cancelled = Arc::new(AtomicBool::new(false));
     let url = "http://localhost:1234/orders";
@@ -685,7 +715,7 @@ fn replay(late: bool) {
         let mut loader = "new";
         let mut current = url.to_owned();
         while let Ok(bytes) = commands.recv_timeout(Duration::from_secs(2)) {
-            let cmd = frame(&mut bytes.as_slice()).unwrap();
+            let cmd = frame(&mut bytes.0.as_slice()).unwrap();
             let mut response = json!({"id":cmd["id"],"sessionId":cmd["sessionId"]});
             let params = &cmd["params"];
             let event = |method: &str, p: Value| {
@@ -875,7 +905,7 @@ fn malformed_proofs_fail_closed() {
 #[cfg(not(windows))]
 #[test]
 fn extra_startup_target_revokes_session_before_discovery() {
-    let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(4);
+    let (tx, commands) = mpsc::sync_channel::<Packet>(4);
     let (reply, rx) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     for id in ["first", "extra"] {
@@ -885,7 +915,7 @@ fn extra_startup_target_revokes_session_before_discovery() {
     assert_second_page(result);
     assert!(cancelled.load(Ordering::Acquire));
     let first = commands.try_recv().unwrap();
-    assert!(frame(&mut first.as_slice()).unwrap()["method"] == "Target.setAutoAttach");
+    assert!(frame(&mut first.0.as_slice()).unwrap()["method"] == "Target.setAutoAttach");
     assert!(commands.try_recv().is_err());
 }
 
@@ -1185,6 +1215,10 @@ fn loss_with_paused_request_is_terminal() {
             startup_background: None,
             built_in_count: 0,
             pending: None,
+            gate: Gate::Idle,
+            submitted: vec![],
+            form: None,
+            arrived: None,
             blocked: vec![Error::Protocol; 64],
             lifecycle: vec![],
             origin: test_origin(),
@@ -1195,7 +1229,7 @@ fn loss_with_paused_request_is_terminal() {
         reply.send(Ok(paused.clone())).unwrap();
         assert_eq!(session.receive(end), Err(Error::Limit));
         assert_eq!(
-            frame(&mut commands.try_recv().unwrap().as_slice()).unwrap()["method"],
+            frame(&mut commands.try_recv().unwrap().0.as_slice()).unwrap()["method"],
             "Fetch.failRequest"
         );
         // No response to failRequest yet. A second paused request queued
