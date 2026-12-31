@@ -2,7 +2,7 @@
 //! certain, and what stands in its way.
 use super::sketch::{Sketch, Went};
 use super::*;
-use crate::run_log::{End, Error, Run, place_of};
+use crate::run_log::{End, Error, Problem, Run, place_of};
 use results::row_words;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
@@ -74,7 +74,7 @@ pub(super) struct Known {
 impl Known {
     pub(super) fn went(&self) -> Went {
         match &self.run {
-            Some(run) if self.version != Version::Same || run.pending.is_some() => Went::Unknown,
+            Some(run) if self.version != Version::Same || run.end_is_unknown() => Went::Unknown,
             Some(run) if is_through(run) => Went::Through,
             Some(run) => (run.step.as_ref()).map_or(Went::Unknown, |step| Went::To(step.number)),
             None => Went::Unknown,
@@ -160,10 +160,10 @@ impl Known {
     }
 }
 
-/// One that still goes in another window is in the list as failed until it
-/// ends, so that nothing is lost when its window is.
+/// One whose end nobody knows is in the list as failed, so that nothing is lost
+/// when its window is.
 fn is_failed(run: &Run) -> bool {
-    run.end == End::Failed && run.pending.is_none()
+    run.end == End::Failed && !run.end_is_unknown()
 }
 
 fn is_through(run: &Run) -> bool {
@@ -219,6 +219,11 @@ impl Studio {
         };
         let log = log.snapshot();
         let history = match (log.recording, log.problem) {
+            // Switched off here, though that could not be saved.
+            _ if log.unsaved.recording == Some(false) => History::Off,
+            // The last reading failed, so a newer run may be missing. A list
+            // that only cannot be written was read.
+            (_, Some(problem)) if problem != Problem::ReadOnly => History::Unknown,
             (Some(true), _) => History::Kept,
             (Some(false), _) => History::Off,
             (None, None) => History::Reading,
@@ -243,25 +248,16 @@ impl Studio {
         }
     }
 
-    /// What stands first: the rows whose last run failed. Of a file that was
-    /// not looked at yet the list of runs alone says it. The card says nothing
-    /// before the file was read.
+    /// What stands first: the rows whose last run failed. A file that was not
+    /// looked at yet stands where it would without a run.
     pub(super) fn home_troubles(&self) -> Vec<Row> {
         let Some(home) = &self.home else {
             return Vec::new();
         };
         let (runs, history) = self.home_runs();
         let clock = run_list::Clock::now();
-        let failed = |row: &Row| match row {
-            Row::File(path) if !home.facts.contains_key(path) => {
-                let last = runs.iter().find(|run| {
-                    let flow = run.flow.as_ref();
-                    run.place.is_some() && flow.map(|flow| place_of(flow, path)) == run.place
-                });
-                history == History::Kept && last.is_some_and(is_failed)
-            }
-            _ => { self.known_row(home, row.clone(), &runs, history, &clock) }.failed(),
-        };
+        let failed =
+            |row: &Row| { self.known_row(home, row.clone(), &runs, history, &clock) }.failed();
         { self.home_order("").into_iter() }.filter(failed).collect()
     }
 
@@ -430,7 +426,7 @@ fn no_run(history: History) -> Msg {
 fn run_words(run: &Run, version: Version, clock: &run_list::Clock, locale: Locale) -> String {
     let when = when(run, clock, locale);
     let vi = locale == Locale::Vi;
-    if run.pending.is_some() {
+    if run.end_is_unknown() {
         return match vi {
             true => format!("Đang chạy, hoặc chưa rõ kết thúc ra sao. Bắt đầu {when}"),
             false => format!("Running, or its end is not known. Started {when}"),

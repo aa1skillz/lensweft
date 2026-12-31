@@ -99,15 +99,19 @@ impl Sample {
     }
 }
 
-/// The file with exactly these rows, so its run needs no question. It is held
-/// before it is read, and the run takes only the file that was held and did not
-/// change since.
+/// The file with exactly these rows, so its run needs no question. What is
+/// compared is the file that is held, and the run takes only that one, as it is.
 fn hold(path: &Path, rows: &[u8]) -> Option<RememberedFile> {
     let control = Arc::new(StopSignal::default().control());
     let deadline = Deadline::after(std::time::Duration::from_secs(5)).ok()?;
     let held = SelectedFile::hold_up_to(path.display().to_string(), 1 << 20, control, deadline);
-    let held = held.ok()?.remember()?;
-    (std::fs::read(path).ok()? == rows).then_some(held)
+    let held = held.ok().filter(|held| has_rows(held, rows))?;
+    held.remember()
+}
+
+fn has_rows(held: &SelectedFile, rows: &[u8]) -> bool {
+    let read = held.share().and_then(SelectedFile::capture);
+    read.is_ok_and(|read| read.holds(rows))
 }
 
 impl Studio {
@@ -141,5 +145,38 @@ impl Studio {
             studio.read_file_choices.insert(read.clone(), file.clone());
             studio.allow_one_run([(read, file)], window, cx);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(path: &Path) -> SelectedFile {
+        let control = Arc::new(StopSignal::default().control());
+        let deadline = Deadline::after(std::time::Duration::from_secs(60)).unwrap();
+        SelectedFile::hold_up_to(path.to_str().unwrap().into(), 64, control, deadline).unwrap()
+    }
+
+    /// What is compared is the file that is held and not what lies at its path.
+    #[test]
+    fn the_rows_are_those_of_the_held_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let path = folder.join("orders.csv");
+        std::fs::write(&path, "A\n1\n").unwrap();
+        assert!(has_rows(&held(&path), b"A\n1\n"));
+        assert!(!has_rows(&held(&path), b"A\n2\n"));
+        assert!(!has_rows(&held(&path), b"A\n1"));
+        assert!(!has_rows(&held(&path), b"A\n1\n2\n"));
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::write(&path, "A\n2\n").unwrap();
+            let other = held(&path);
+            std::fs::write(folder.join("new.csv"), "A\n1\n").unwrap();
+            std::fs::rename(folder.join("new.csv"), &path).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"A\n1\n");
+            assert!(!has_rows(&other, b"A\n1\n"));
+        }
     }
 }

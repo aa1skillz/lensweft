@@ -145,6 +145,7 @@ fn a_difference_without_ink_has_a_sign() {
         ("Food", "Food Hall", "Food", "Food·Hall"),
         // After the whole letter, and not between it and its accent.
         ("e\u{301}", "e\u{301} x", "e\u{301}", "e\u{301}·x"),
+        ("a\u{200d}", "a", "aZWJ", "a"),
     ] {
         let [(a, _), (b, _)] = shown(first, second);
         assert_eq!([a.as_str(), &b], [one, two], "{first:?} / {second:?}");
@@ -152,13 +153,51 @@ fn a_difference_without_ink_has_a_sign() {
     let [(_, tab), (_, none)] = shown("a\tX", "aY");
     assert_eq!((tab.as_str(), none.as_str()), ("\t", ""));
     // What can be seen explains itself.
-    for (first, second) in [("a b", "a c"), ("", "x"), ("e", "e\u{301} x")] {
+    for (first, second) in [
+        ("a b", "a c"),
+        ("", "x"),
+        ("e", "e\u{301} x"),
+        // A blank with an accent has ink, whatever stands beside the accent.
+        ("a \u{301}", "ax\u{301}"),
+        ("a \u{301}b", "a \u{300}b"),
+    ] {
         let [(a, x), (b, y)] = shown(first, second);
         assert_eq!([a.as_str(), &b, &x, &y], [first, second, "", ""]);
     }
     // The engine takes them for equal, so nothing is to be explained.
     let [one, two] = shown_pair("a\tb", "a b", false);
     assert_eq!((one.text, two.text), ("a b".into(), "a b".into()));
+}
+
+/// The other side can have the sign itself in its text. The two never look the
+/// same, also for someone who does not see the colours.
+#[test]
+fn a_sign_never_looks_like_the_same_letters_of_a_text() {
+    for (hidden, letters) in [
+        ("a\tb", "a→b"),
+        ("a b", "a·b"),
+        ("a\nb", "a↵b"),
+        ("a\u{200f}b", "aRLMb"),
+    ] {
+        let looks = shown_pair(hidden, letters, true).map(|one| {
+            let mark = Some(1..one.text.len() - 1);
+            let line = Line {
+                text: one.text,
+                mark,
+                signs: one.signs,
+                hidden: one.hidden,
+            };
+            let looks = looks(&line, gpui::black(), gpui::white());
+            assert_eq!(line.text, letters);
+            let [(at, look)] = &looks[..] else {
+                panic!("one part of it differs: {looks:?}");
+            };
+            assert_eq!(at, &(1..letters.len() - 1));
+            *look
+        });
+        assert!(looks[0].underline.is_some() && looks[1].underline.is_none());
+        assert_ne!(looks[0].font_weight, looks[1].font_weight);
+    }
 }
 
 #[test]

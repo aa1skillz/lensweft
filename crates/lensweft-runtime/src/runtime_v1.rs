@@ -64,7 +64,8 @@ use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use reads::InCall;
 pub use reads::{
     chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
-    FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey, TableHeader,
+    FileInfo, FileNeed, FileRead, FileVersion, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey,
+    TableHeader,
 };
 pub use registry::{
     is_supported, is_supported_control, needs_host, needs_person, needs_python, needs_script,
@@ -171,6 +172,7 @@ impl Value {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub workflow: &'a [u8],
     /// Captured by the host alongside the wire, never supplied by the document.
@@ -2489,8 +2491,9 @@ pub fn run_up_to(
 ///
 /// `selection` stands for the files and folders the user confirmed: the host gives
 /// another number after every new choice, because the same path in a step can then
-/// mean another file. Every call checks that all files on the way are granted, but
-/// kept tables are not read again.
+/// mean another file. Every call checks that all files on the way are granted.
+/// Kept values are reused only while the host can verify each contributing file
+/// is still the same version.
 ///
 /// Waits are skipped. `RunReport::outputs` has only what the step gave, and the
 /// rest of the report only what was run by this call. An If or a loop has no
@@ -2503,19 +2506,49 @@ pub fn preview_step(
     kept: &mut StepPreview,
     deliver: &dyn Fn(StepUpdate),
 ) -> PartialRun {
-    kept.reused.clear();
+    let deadline = work_deadline(request.deadline);
     let mut around = Vec::new();
-    let report = run_inner(
-        request,
-        host,
-        Some(deliver),
-        &mut Extent::Preview {
-            step,
-            selection,
-            kept: &mut *kept,
-            around: &mut around,
-        },
-    );
+    let mut attempt = |kept: &mut StepPreview| {
+        host.files.begin_preview_attempt();
+        kept.begin_attempt();
+        around.clear();
+        run_inner(
+            request,
+            host,
+            Some(deliver),
+            &mut Extent::Preview {
+                step,
+                deadline,
+                selection,
+                kept,
+                around: &mut around,
+            },
+        )
+    };
+    let mut report = attempt(kept);
+    if matches!(
+        report.terminal,
+        Terminal::Failed(Failure::File(ReadError::Changed))
+    ) {
+        kept.clear();
+        drop(report);
+        report = attempt(kept);
+        if matches!(
+            report.terminal,
+            Terminal::Failed(Failure::File(ReadError::Changed))
+        ) {
+            kept.clear();
+            report.first_rows = FirstRows::default();
+            report.tables.clear();
+            report.outputs.clear();
+            kept.reused.clear();
+        }
+    }
+    // Admission may have rejected this preview before checking the prefix's
+    // files. Never expose those tables after that rejection.
+    if matches!(report.terminal, Terminal::Rejected(_)) {
+        kept.clear();
+    }
     let mut run = PartialRun::new(report, step, &around);
     run.rounds.append(&mut kept.reused);
     run
@@ -2530,6 +2563,7 @@ enum Extent<'a> {
     UpTo(&'a Id, &'a mut Vec<Id>),
     Preview {
         step: &'a Id,
+        deadline: Result<Deadline, Failure>,
         selection: u64,
         kept: &'a mut StepPreview,
         around: &'a mut Vec<Id>,
@@ -2663,6 +2697,11 @@ fn run_inner(
     run_session(request, host, sink, extent, None)
 }
 
+fn work_deadline(requested: Deadline) -> Result<Deadline, Failure> {
+    let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
+    Ok(requested.extended(Duration::ZERO, cap.expires_at()))
+}
+
 fn run_session(
     request: Request<'_>,
     host: Host<'_>,
@@ -2706,12 +2745,10 @@ fn run_session(
         outputs: Vec::new(),
     };
     let result = (|| {
-        let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
-        let deadline = if request.deadline.expires_at() < cap.expires_at() {
-            request.deadline
-        } else {
-            cap
-        };
+        let deadline = match extent {
+            Extent::Preview { deadline, .. } => *deadline,
+            _ => work_deadline(request.deadline),
+        }?;
         let mut budget = Budget {
             control: request.control,
             deadline,

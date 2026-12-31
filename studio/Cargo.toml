@@ -11,6 +11,7 @@ license = "Apache-2.0"
 resolver = "3"
 
 [dependencies]
+futures-channel = "=0.3.34"
 gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "tree-sitter-javascript", "tree-sitter-python"] }
 herogpui-components = "=0.16.0"
 herogpui-theme = "=0.16.0"

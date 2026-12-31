@@ -145,6 +145,34 @@ fn a_run_that_still_goes_is_not_told_as_stopped(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("home-several").is_none());
 }
 
+/// 3. Nor is one that ended without anybody knowing how.
+#[gpui::test]
+fn an_end_that_nobody_knows_is_not_told_as_a_failure(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let [a, b, c] = ["A", "B", "C"].map(|name| written(dir.path(), name, vec![log("One")]));
+    let lost = |path: &Path, step, error| Run {
+        error: Some(error),
+        ..ran(path, HOUR, End::Failed, step)
+    };
+    let runs = vec![
+        ran(&a, HOUR, End::Finished, None),
+        lost(&b, Some((1, "One")), Error::PythonUncertain),
+        lost(&c, None, Error::WebUncertain),
+    ];
+    at_home(&studio, cx, dir.path(), &[&a, &b, &c], runs);
+    assert_eq!(names(&studio, cx), ["A", "B", "C"], "none stands first");
+    for at in [1, 2] {
+        let (line, failed, went) = told(&studio, cx, at);
+        assert!(
+            line.starts_with("Running, or its end is not known. Started "),
+            "{line}"
+        );
+        assert!(!failed && went == Went::Unknown);
+    }
+    assert!(cx.debug_bounds("home-several").is_none());
+}
+
 /// 4. An entry that does not say what ran is told as one that ran, and no more.
 #[gpui::test]
 fn without_the_version_only_the_time_is_told(app: &mut TestAppContext) {
@@ -210,6 +238,63 @@ fn a_list_that_cannot_say_it_says_no_never(app: &mut TestAppContext) {
     }
 }
 
+/// 4. A list that was read once and cannot be read now may miss a newer run.
+#[gpui::test]
+fn an_old_reading_of_the_list_is_not_the_newest(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let never = written(dir.path(), "Never", vec![log("One")]);
+    let once = written(dir.path(), "Once", vec![log("One")]);
+    let run = ran(&once, HOUR, End::Failed, Some((1, "One")));
+    at_home(&studio, cx, dir.path(), &[&never, &once], vec![run]);
+    assert!(told(&studio, cx, 0).1);
+    // A folder has the place of the list.
+    let list = dir.path().join("log/run-log.json");
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    studio.read_with(cx, |s, _| {
+        let log = s.run_log.as_ref().unwrap();
+        log.refresh();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while log.snapshot().problem.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let log = log.snapshot();
+        assert!(log.recording == Some(true) && !log.runs.is_empty());
+    });
+    let (line, failed, went) = told(&studio, cx, 0);
+    assert!(line.starts_with("Ran "), "{line}");
+    assert!(!failed && went == Went::Unknown);
+    let line = told(&studio, cx, 1).0;
+    assert!(
+        line.starts_with("The list of runs is not available"),
+        "{line}"
+    );
+}
+
+/// 4. A file that was not read yet gets no place from a run at its path.
+#[gpui::test]
+fn a_run_gives_no_place_before_the_file_was_read(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let [a, b] = ["A", "B"].map(|name| written(dir.path(), name, vec![log("One")]));
+    let runs = vec![ran(&b, HOUR, End::Failed, Some((1, "One")))];
+    at_home(&studio, cx, dir.path(), &[&a, &b], runs);
+    assert_eq!(names(&studio, cx), ["B", "A"]);
+    // The fact comes after the order was settled.
+    studio.update(cx, |s, _| {
+        let fact = s.home.as_mut().unwrap().facts.remove(&b);
+        assert!(s.home_troubles().is_empty());
+        let home = s.home.as_mut().unwrap();
+        home.troubles = Some(Vec::new());
+        home.facts.insert(b.clone(), fact.unwrap());
+    });
+    settle(cx);
+    assert_eq!(names(&studio, cx), ["A", "B"], "it keeps its place");
+    assert!(told(&studio, cx, 1).1, "and says how it went");
+}
+
 /// 5. The file is another one than the card shows: it opens and does not run.
 #[gpui::test]
 fn a_card_older_than_its_file_runs_nothing(app: &mut TestAppContext) {
@@ -267,6 +352,30 @@ fn a_card_older_than_its_file_opens_the_same_step_or_none(app: &mut TestAppConte
     click(cx, "home-row-step-0");
     assert_ne!(chosen(cx).as_deref(), Some("Three"));
     assert!(message(&studio, cx).ends_with("That step is not there any more."));
+}
+
+/// 5. An equal ID of a step says nothing in another workflow.
+#[gpui::test]
+fn no_step_is_opened_in_another_workflow(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let path = written(dir.path(), "Orders", vec![log("One"), log("Two")]);
+    let run = ran(&path, HOUR, End::Failed, Some((2, "Two")));
+    at_home(&studio, cx, dir.path(), &[&path], vec![run]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let other = text.replace("\"workflow_id\":\"orders\"", "\"workflow_id\":\"other\"");
+    assert_ne!(text, other);
+    std::fs::write(&path, other).unwrap();
+    click(cx, "home-row-step-0");
+    assert_eq!(opened(&studio, cx), (Some(path), false));
+    studio.read_with(cx, |s, _| {
+        let selected = &s.document.editable().unwrap().selected;
+        assert_ne!(selected.as_ref().map(Id::as_str), Some("Two"));
+    });
+    assert_eq!(
+        message(&studio, cx),
+        "Orders is not the workflow that Home showed any more."
+    );
 }
 
 /// 6. The list of runs comes late and changes the order. The keyboard stays on

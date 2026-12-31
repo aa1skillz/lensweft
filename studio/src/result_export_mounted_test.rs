@@ -130,11 +130,11 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             assert!(tree.contains(copy_label));
             assert!(tree.contains(save_label));
             assert!(tree.contains(locale.label(Msg::Source(
-                "Excel workbook (.xlsx)", "Sổ làm việc Excel (.xlsx)",
+                "Save as Excel…", "Lưu thành Excel…",
             ))));
         });
         // How the values are set apart is chosen here too, and nothing is saved.
-        test.simulate_keystrokes("down down down");
+        test.simulate_keystrokes("down");
         enter(test);
         assert!(!test.did_prompt_for_new_path());
         assert!(test.debug_bounds("sheet-menu").is_some());
@@ -143,7 +143,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         assert!(test.debug_bounds("sheet-menu").is_none());
         assert!(test.update(|w, c| results::tests::export_menu(studio.read(c)).is_focused(w)));
         open_menu(test);
-        test.simulate_keystrokes("down down");
+        test.simulate_keystrokes("end");
         enter(test);
         test.update(|_, c| {
             let copied = c.read_from_clipboard().unwrap().text().unwrap();
@@ -153,7 +153,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         assert!(notice(test).contains("21"));
 
         open_menu(test);
-        test.simulate_keystrokes("down");
+        test.simulate_keystrokes("end up");
         enter(test);
         assert!(test.did_prompt_for_new_path());
         test.simulate_new_path_selection(|_| None);
@@ -179,7 +179,9 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         assert!(!saved.contains("replacement"));
         assert!(notice(test).contains(path.to_str().unwrap()));
         assert!(notice(test).contains("21"));
-        wait_for(test, "run-export-status");
+        // It is said once, and the counts beside the answer keep their room.
+        wait_for(test, "studio-status");
+        assert!(test.debug_bounds("run-export-status").is_none());
         test.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
             assert!(tree.contains(path.to_str().unwrap()));

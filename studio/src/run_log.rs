@@ -541,6 +541,13 @@ fn file_name(path: &str) -> String {
 }
 
 impl Run {
+    /// It may still go in another window, or Python or a website may have
+    /// finished its work without saying so. It is in the list as failed.
+    pub(crate) fn end_is_unknown(&self) -> bool {
+        use Error::{PythonUncertain, WebUncertain};
+        self.pending.is_some() || matches!(self.error, Some(PythonUncertain | WebUncertain))
+    }
+
     /// The form in which the file gives it back: tidy names, whole milliseconds.
     fn stored(self) -> Self {
         Self {

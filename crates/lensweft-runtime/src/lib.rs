@@ -312,13 +312,18 @@ impl SelectedFile {
 
     /// When the file was last changed, if it is still exactly the held one.
     pub(crate) fn modified(&self, check: &Check<'_>) -> Result<SystemTime, ReadError> {
+        self.verify(check)?;
+        Ok(self.stamp.modified)
+    }
+
+    fn verify(&self, check: &Check<'_>) -> Result<(), ReadError> {
         check()?;
         let now = local::verify_selection(&self.file, &self.scope, self.len, check);
         check()?;
         if now? != self.stamp {
             return Err(ReadError::Changed);
         }
-        Ok(self.stamp.modified)
+        Ok(())
     }
 
     /// Consume this exact selection only after independent snapshot consent.
@@ -394,6 +399,11 @@ impl PinnedFile {
             source_len: expected.len(),
             bytes: expected.into(),
         })
+    }
+
+    /// Whether these are the bytes that were captured, and all of them.
+    pub fn holds(&self, bytes: &[u8]) -> bool {
+        self.source_len == bytes.len() && *self.bytes == *bytes
     }
 
     pub fn resource_digest(&self) -> [u8; 32] {
