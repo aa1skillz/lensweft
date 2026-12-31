@@ -32,6 +32,7 @@ pub(super) struct Plan {
     save_form: SaveForm,
     rules: Vec<(String, Vec<(String, QueryValue)>)>,
     order: String,
+    order_text: String,
     selectors: Selectors,
     signed_in: String,
     refused: String,
@@ -45,6 +46,7 @@ struct Selectors {
     signed_in: String,
     refused: String,
     list: String,
+    open_order: String,
     open_note: String,
     order: String,
     note: String,
@@ -184,6 +186,7 @@ impl Plan {
             .map_err(|_| BAD_PLAN)?;
         let user = string(plan.remove("user"))?;
         let order = string(plan.remove("order_id"))?;
+        let order_text = string(plan.remove("order_text"))?;
         let signed_in = string(plan.remove("signed_in_text"))?;
         let refused = string(plan.remove("refused_text"))?;
         let Some(Value::Array(pages)) = plan.remove("pages") else {
@@ -193,8 +196,8 @@ impl Plan {
             .into_iter()
             .map(|page| string(Some(page)))
             .collect::<Result<Vec<_>>>()?;
-        // Sign-in, order list, independently readable note, and editor in that order.
-        if pages.len() != 4 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
+        // Sign-in, list, order card, independently readable note, and editor.
+        if pages.len() != 5 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
             return Err(BAD_PLAN);
         }
         let mut post_map = object(plan.remove("posts").ok_or(BAD_PLAN)?)?;
@@ -206,6 +209,20 @@ impl Plan {
             return Err(BAD_PLAN);
         }
         let order_field = save_name(string(plan.remove("order_field"))?)?;
+        let is_order_key = |key: &str| key == "id" || key == order_field;
+        let mut order_paths = Vec::new();
+        for (index, route) in pages[2..].iter().chain([&posts[1]]).enumerate() {
+            let (path, query) = query_pairs(route).ok_or(BAD_PLAN)?;
+            if (index < 2 && query.get("id") != Some(&order.as_str()))
+                || (index == 0 && query.get("save_lastsearch_values") != Some(&"1"))
+                || query
+                    .iter()
+                    .any(|(key, value)| is_order_key(key) && *value != order)
+            {
+                return Err(BAD_PLAN);
+            }
+            order_paths.push(path);
+        }
         let mut save_fields = object(plan.remove("save_fields").ok_or(BAD_PLAN)?)?
             .into_iter()
             .map(|(name, value)| {
@@ -221,7 +238,7 @@ impl Plan {
         if save_fields.len() > 8 || save_fields.contains_key(&order_field) {
             return Err(BAD_PLAN);
         }
-        save_fields.insert(order_field, order.clone());
+        save_fields.insert(order_field.clone(), order.clone());
         let save_form = (save_fields, save_name(string(plan.remove("save_submit"))?)?);
         let Some(Value::Array(rules)) = plan.remove("read_rules") else {
             return Err(BAD_PLAN);
@@ -239,7 +256,11 @@ impl Plan {
                             Value::String(s) => QueryValue::Exact(s),
                             _ => return Err(BAD_PLAN),
                         };
-                        if password_like(&key) {
+                        if password_like(&key)
+                            || (order_paths.contains(&path.as_str())
+                                && is_order_key(&key)
+                                && !matches!(&value, QueryValue::Exact(id) if id == &order))
+                        {
                             return Err(BAD_PLAN);
                         }
                         Ok((key, value))
@@ -259,6 +280,7 @@ impl Plan {
             signed_in: string(selectors.remove("signed_in"))?,
             refused: string(selectors.remove("refused"))?,
             list: string(selectors.remove("list"))?,
+            open_order: string(selectors.remove("open_order"))?,
             open_note: string(selectors.remove("open_note"))?,
             order: string(selectors.remove("order"))?,
             note: string(selectors.remove("note"))?,
@@ -283,6 +305,7 @@ impl Plan {
             save_form,
             rules,
             order,
+            order_text,
             selectors: target,
             signed_in,
             refused,
@@ -345,19 +368,22 @@ fn fixture_plan(port: u16) -> Value {
         "pinned_address": "192.168.0.1",
         "user": "reader",
         "order_id": "7",
-        "pages": ["/index.php?mainmenu=home", "/list.php", "/memo/note.php?id=7", "/memo/editor.php"],
+        "order_text": "EXAMPLE-007",
+        "pages": ["/index.php?mainmenu=home", "/list.php", "/card.php?id=7&save_lastsearch_values=1", "/memo/note.php?id=7", "/memo/editor.php"],
         "posts": {"sign_in":"/index.php?mainmenu=home","save":"/memo/note.php"},
         "order_field": "id",
         "save_fields": {"action":"save"},
         "save_submit": "modify",
         "read_rules": [
             {"path":"/list.php","query":{}},
+            {"path":"/card.php","query":{"id":"7","save_lastsearch_values":"1"}},
             {"path":"/memo/note.php","query":{"id":"7"}},
             {"path":"/memo/note.php","query":{"action":"editnote_private","id":"7","token":null}}
         ],
         "selectors": {
             "user":"[name=u]", "secret_input":"[name=p]", "sign_in":"#login input[type=submit]",
-            "signed_in":"#signed-in", "refused":"#refused", "list":"#records", "open_note":"#records a",
+            "signed_in":"#signed-in", "refused":"#refused", "list":"#records",
+            "open_order":"#open-order", "open_note":"#open-note",
             "order":"#order", "note":"#note", "edit":"#edit", "editor":"textarea", "save":"[name=modify]"
         },
         "signed_in_text":"Signed in", "refused_text":"Refused"
@@ -376,6 +402,18 @@ fn strict_plan_and_typed_confirmation() {
     for key in ["extra", "password", "PasswordToken"] {
         let mut value = good.clone();
         value[key] = Value::String("unused".into());
+        assert!(parse(&value).is_err());
+    }
+    let mut value = good.clone();
+    value.as_object_mut().unwrap().remove("order_text");
+    assert!(parse(&value).is_err());
+    for card in [
+        "/card.php?id=8&save_lastsearch_values=1",
+        "/card.php?id=7",
+        "/card.php?id=7&save_lastsearch_values=0",
+    ] {
+        let mut value = good.clone();
+        value["pages"][2] = Value::String(card.into());
         assert!(parse(&value).is_err());
     }
     let mut value = good.clone();
@@ -435,4 +473,40 @@ fn order_binding_and_password_like_names() {
         invalid[key] = value;
         assert!(parse(&invalid).is_err(), "{key}");
     }
+}
+
+#[test]
+fn order_routes_and_rules_reject_conflicting_ids() {
+    use serde_json::json;
+
+    let good = fixture_plan(8443);
+    for (route, index) in [
+        ("/memo/note.php", 3),
+        ("/memo/note.php?id=8", 3),
+        ("/memo/editor.php?id=8", 4),
+    ] {
+        let mut plan = good.clone();
+        plan["pages"][index] = json!(route);
+        assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
+    }
+    let mut plan = good.clone();
+    plan["posts"]["save"] = json!("/memo/note.php?id=8");
+    assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
+
+    for (key, value) in [
+        ("id", Value::Null),
+        ("id", json!("8")),
+        ("record", json!("8")),
+    ] {
+        let mut plan = good.clone();
+        plan["order_field"] = json!("record");
+        let mut rule = json!({"path":"/memo/editor.php","query":{}});
+        rule["query"][key] = value;
+        plan["read_rules"].as_array_mut().unwrap().push(rule);
+        assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
+    }
+    let mut plan = good;
+    plan["order_field"] = json!("record");
+    plan["posts"]["save"] = json!("/memo/note.php?record=8");
+    assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
 }
