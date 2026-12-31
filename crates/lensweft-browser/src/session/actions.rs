@@ -89,6 +89,13 @@ impl Session {
         let mut i = index(&nodes["backendNodeId"], id)?;
         while i > 0 {
             if let Ok(row) = index(&layout["nodeIndex"], i as u64) {
+                if nodes["backendNodeId"][i] == id
+                    && ![2, 3]
+                        .into_iter()
+                        .all(|k: usize| layout["bounds"][row][k].as_f64().is_some_and(|n| n > 0.))
+                {
+                    return Err(Error::Inactive);
+                }
                 let style = &layout["styles"][row];
                 let get = |n: usize| {
                     snapshot["strings"]
@@ -119,9 +126,7 @@ impl Session {
             end,
         )?;
         self.call("DOM.focus", key, end)?;
-        let focused = self
-            .resolve(&Target::Css(":focus"), end, 0)
-            .inspect_err(|e| eprintln!("focus confirmation {e}"))?;
+        let focused = self.resolve(&Target::Css(":focus"), end, 0)?;
         if focused["backendNodeId"] != id {
             return Err(Error::Inactive);
         }
@@ -133,8 +138,7 @@ impl Session {
         let node = self.resolve(&target, end, 0)?;
         editable(&node, false)?;
         self.remember_form(&node, end)?;
-        self.focus(&node, end)
-            .inspect_err(|e| eprintln!("field focus {e}"))?;
+        self.focus(&node, end)?;
         self.key("a", 65, 2, end)?;
         if text.is_empty() {
             self.key("Backspace", 8, 0, end)?;
@@ -146,7 +150,7 @@ impl Session {
             json!({"computedStyles":[]}),
             end,
         )?;
-        if live_value(&snapshot, &node).inspect_err(|e| eprintln!("value lookup {e}"))? != text {
+        if live_value(&snapshot, &node).map_err(|_| Error::Readback)? != text {
             return Err(Error::Readback);
         }
         self.verify_document(end)
@@ -180,8 +184,7 @@ impl Session {
             _ => return Err(Error::Ambiguous(matches.len())),
         };
         self.remember_form(&node, end)?;
-        self.focus(&node, end)
-            .inspect_err(|e| eprintln!("field focus {e}"))?;
+        self.focus(&node, end)?;
         self.key("Home", 36, 0, end)?;
         for _ in 0..chosen {
             self.key("ArrowDown", 40, 0, end)?;
@@ -219,6 +222,7 @@ fn wipe(bytes: &mut [u8]) {
         unsafe { std::ptr::write_volatile(byte, 0) }
     }
 }
+
 pub(super) struct Packet(pub Vec<u8>);
 impl Drop for Packet {
     fn drop(&mut self) {
@@ -392,27 +396,21 @@ impl Session {
     ) -> Login {
         let end = Instant::now() + Duration::from_secs(12);
         let prepare = || -> Result<()> {
-            self.fill(user.0, user.1)
-                .inspect_err(|e| eprintln!("user field {e}"))?;
+            self.fill(user.0, user.1)?;
             let submit = self.resolve(&button, end, 0)?;
             if self.destination(&submit, end)?.method != "POST" {
                 return Err(Error::WrongControl);
             }
-            self.focus(&submit, end)
-                .inspect_err(|e| eprintln!("button focus {e}"))?;
+            self.focus(&submit, end)?;
             let node = self.resolve(&password, end, 0)?;
             editable(&node, true)?;
             self.remember_form(&node, end)?;
-            self.focus(&node, end)
-                .inspect_err(|e| eprintln!("field focus {e}"))?;
+            self.focus(&node, end)?;
             self.key("a", 65, 2, end)?;
             self.verify_document(end)?;
             self.insert_secret(secret, end)
         };
-        if prepare()
-            .inspect_err(|e| eprintln!("sign-in preparation {e}"))
-            .is_ok()
-        {
+        if prepare().is_ok() {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
@@ -421,7 +419,7 @@ impl Session {
             match self.submit(button, intent, check, end, Some(proof.2)) {
                 Ok(true) => return Login::SignedIn,
                 Ok(false) => return Login::Refused,
-                Err(e) => eprintln!("sign-in submission {e}"),
+                Err(_) => {}
             }
         }
         self.terminate();
@@ -435,10 +433,7 @@ impl Session {
         timeout: Duration,
     ) -> Effect {
         let end = Instant::now() + timeout.min(Duration::from_secs(30));
-        match self
-            .submit(target, intent, check, end, None)
-            .inspect_err(|e| eprintln!("press {e}"))
-        {
+        match self.submit(target, intent, check, end, None) {
             Ok(true) => Effect::Done,
             Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(_)) => {
                 if matches!(self.gate, Gate::Armed(_)) {
@@ -476,8 +471,7 @@ impl Session {
                 return Err(Error::Inactive);
             }
         } else {
-            self.focus(&node, end)
-                .inspect_err(|e| eprintln!("field focus {e}"))?;
+            self.focus(&node, end)?;
         }
         let route = self.destination(&node, end)?;
         self.verify_document(end)?;
@@ -492,7 +486,11 @@ impl Session {
         }
         self.gate = Gate::Armed(route);
         self.loaded = None;
-        self.call("Input.dispatchKeyEvent",json!({"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"text":"\r"}),end)?;
+        self.call(
+            "Input.dispatchKeyEvent",
+            json!({"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"text":"\r"}),
+            end,
+        )?;
         self.call(
             "Input.dispatchKeyEvent",
             json!({"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}),

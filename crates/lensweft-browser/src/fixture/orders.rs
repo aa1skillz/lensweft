@@ -115,6 +115,10 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         if saved { MARK } else { "" }
                     )
                 }
+                "GET /edit?t=42 HTTP/1.1" if !signed && mode == Mode::Expired => {
+                    n.edit.fetch_add(1, Ordering::SeqCst);
+                    login(0)
+                }
                 "GET /edit?t=42 HTTP/1.1" if signed && cookie => {
                     n.edit.fetch_add(1, Ordering::SeqCst);
                     if mode == Mode::Expired {
