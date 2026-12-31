@@ -172,6 +172,7 @@ impl Value {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub workflow: &'a [u8],
     /// Captured by the host alongside the wire, never supplied by the document.
@@ -2484,19 +2485,41 @@ pub fn preview_step(
     kept: &mut StepPreview,
     deliver: &dyn Fn(StepUpdate),
 ) -> PartialRun {
-    kept.reused.clear();
     let mut around = Vec::new();
-    let report = run_inner(
-        request,
-        host,
-        Some(deliver),
-        &mut Extent::Preview {
-            step,
-            selection,
-            kept: &mut *kept,
-            around: &mut around,
-        },
-    );
+    let mut attempt = |kept: &mut StepPreview| {
+        kept.reused.clear();
+        around.clear();
+        run_inner(
+            request,
+            host,
+            Some(deliver),
+            &mut Extent::Preview {
+                step,
+                selection,
+                kept,
+                around: &mut around,
+            },
+        )
+    };
+    let mut report = attempt(kept);
+    if matches!(
+        report.terminal,
+        Terminal::Failed(Failure::File(ReadError::Changed))
+    ) {
+        kept.clear();
+        drop(report);
+        report = attempt(kept);
+        if matches!(
+            report.terminal,
+            Terminal::Failed(Failure::File(ReadError::Changed))
+        ) {
+            kept.clear();
+            report.first_rows = FirstRows::default();
+            report.tables.clear();
+            report.outputs.clear();
+            kept.reused.clear();
+        }
+    }
     // Admission may have rejected this preview before checking the prefix's
     // files. Never expose those tables after that rejection.
     if matches!(report.terminal, Terminal::Rejected(_)) {

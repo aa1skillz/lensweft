@@ -847,6 +847,16 @@ impl Studio {
                 }
                 return;
             }
+            if form.join().is_some_and(Join::awaiting_column_omissions) {
+                self.table_form_apply_notice(
+                    Msg::Source(
+                        "Choose which columns to compare first.",
+                        "Chọn các cột cần so sánh trước.",
+                    ),
+                    cx,
+                );
+                return;
+            }
             if let Some(stop) = form.join().and_then(Join::unaccepted_columns) {
                 if form.preview.compare_left_out().is_some() {
                     window.focus(stop, cx);

@@ -10,7 +10,7 @@ use lensweft_runtime::{
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -161,33 +161,25 @@ pub(super) fn inspect(
         };
         selected.push(held);
     }
-    let read = |at: usize| {
+    let read = |at: usize, control: &WaitControl| {
         let (source, file) = (&sources[at], &selected[at]);
         match source.kind {
-            Kind::Csv => table_intake::csv(file, source.separator, &control, deadline),
-            Kind::Excel => table_intake::excel(file, source.sheet.as_deref(), &control, deadline),
+            Kind::Csv => table_intake::csv(file, source.separator, control, deadline),
+            Kind::Excel => table_intake::excel(file, source.sheet.as_deref(), control, deadline),
         }
         .map_err(read_error)
     };
     let previews = if sources.len() == 2 {
-        std::thread::scope(|scope| -> Result<_, Msg> {
-            let left = std::thread::Builder::new().spawn_scoped(scope, || read(0));
-            let previews = match left {
-                Ok(left) => {
-                    let right = read(1);
-                    vec![left.join().map_err(|_| UNREADABLE)?, right]
-                }
-                Err(_) => vec![read(0), read(1)],
-            };
-            Ok(previews)
-        })?
+        let pair = cancel.stop.control();
+        Vec::from(read_pair(&pair, read)?)
     } else {
-        (0..sources.len()).map(read).collect()
+        (0..sources.len())
+            .map(|at| read(at, &control))
+            .collect::<Result<Vec<_>, _>>()?
     };
     let mut tables = Vec::with_capacity(sources.len());
     let mut data = Vec::with_capacity(sources.len());
     for (at, preview) in previews.into_iter().enumerate() {
-        let preview = preview?;
         match preview {
             Preview::ChooseSeparator => return Ok(Outcome::Ask(Question::Separator(at))),
             Preview::ChooseSheet(sheets) => return Ok(Outcome::Ask(Question::Sheet(at, sheets))),
@@ -213,6 +205,37 @@ pub(super) fn inspect(
     };
     verify_with(sources, control, deadline)?;
     Ok(Outcome::Ready { tables, advice })
+}
+
+pub(super) fn read_pair<T: Send>(
+    control: &WaitControl,
+    read: impl Fn(usize, &WaitControl) -> Result<T, Msg> + Sync,
+) -> Result<[T; 2], Msg> {
+    let error = Mutex::new(None);
+    let read = |at| {
+        read(at, control).inspect_err(|&words| {
+            if words != CANCELLED {
+                error.lock().unwrap().get_or_insert(words);
+                control.cancel();
+            }
+        })
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        match std::thread::Builder::new().spawn_scoped(scope, || read(0)) {
+            Ok(left) => {
+                let right = read(1);
+                (left.join().unwrap_or(Err(UNREADABLE)), right)
+            }
+            Err(_) => match read(0) {
+                Ok(left) => (Ok(left), read(1)),
+                Err(words) => (Err(words), Err(CANCELLED)),
+            },
+        }
+    });
+    if let Some(words) = error.into_inner().unwrap() {
+        return Err(words);
+    }
+    Ok([left?, right?])
 }
 
 pub(super) fn verify(sources: &[Source], cancel: &Cancel) -> Result<(), Msg> {

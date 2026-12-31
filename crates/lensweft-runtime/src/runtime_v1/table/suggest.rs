@@ -596,6 +596,8 @@ impl<'a> Search<'a> {
     }
 
     fn value_rule(&self, pair: Pair) -> JoinCompare {
+        #[cfg(test)]
+        tests::VALUE_RULE_STARTED.set(true);
         let number = |side: usize| {
             self.value_format(side, pair[side], numbers(), |format, cell| {
                 let digits = cell.strip_prefix('-').unwrap_or(cell);

@@ -54,6 +54,7 @@ struct Form {
     kept: StepPreview,
     stop: StopSignal,
     stop_after: Option<String>,
+    change_after: Option<(&'static str, bool)>,
 }
 
 impl Form {
@@ -69,6 +70,7 @@ impl Form {
             kept: StepPreview::default(),
             stop: StopSignal::default(),
             stop_after: None,
+            change_after: None,
         }
     }
 
@@ -102,7 +104,20 @@ impl Form {
         };
         if preview {
             let selection = self.files.selection.get();
+            let changed = Cell::new(false);
             let deliver = |update: StepUpdate| {
+                if self.change_after.is_some_and(|(node, repeat)| {
+                    update.event.node.as_str() == node
+                        && update.event.phase == Phase::Completed
+                        && (!changed.replace(true) || repeat)
+                }) {
+                    let mut text = self.files.text.borrow_mut();
+                    *text = if text.len() == "word,id\na,22\n".len() {
+                        "word,id\na,1\n"
+                    } else {
+                        "word,id\na,22\n"
+                    };
+                }
                 if self.stop_after.as_deref() == Some(update.event.node.as_str())
                     && update.event.phase == Phase::Completed
                 {
@@ -568,4 +583,35 @@ fn a_kept_preview_rechecks_changed_replaced_and_removed_files() {
             assert_eq!(output(&current.report, "some"), ["word|id", value]);
         }
     }
+}
+
+#[test]
+fn preview_never_publishes_two_versions_of_the_same_path() {
+    let mut form = Form::new();
+    let path = r"C:\choice.csv";
+    let wire = of(vec![
+        read("first", path, "raw"),
+        read("second", path, "out"),
+    ]);
+    form.change_after = Some(("first", true));
+    let result = form.show(&wire, vec![], "second");
+    assert_eq!(
+        result.report.terminal,
+        Terminal::Failed(Failure::File(ReadError::Changed))
+    );
+    assert!(result.report.outputs.is_empty());
+    assert!(form.kept.is_empty());
+    assert_eq!(form.reads(), 4);
+}
+
+#[test]
+fn preview_retries_when_a_cached_input_changes_before_publication() {
+    let mut form = Form::new();
+    let wire = of(vec![read("read", r"C:\choice.csv", "raw"), keep("a")]);
+    assert!(form.show(&wire, vec![], "keep").reached);
+    form.change_after = Some(("keep", false));
+    let result = form.show(&wire, vec![], "keep");
+    assert_eq!(result.report.terminal, Terminal::Succeeded);
+    assert_eq!(output(&result.report, "some"), ["word|id", "a|22"]);
+    assert_eq!(form.reads(), 2);
 }

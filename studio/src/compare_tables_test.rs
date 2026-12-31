@@ -1818,3 +1818,36 @@ fn previous_comparison_workbook_labels_the_earlier_result_in_both_languages(app:
         assert!(first_line.starts_with(prefix), "{first_line}");
     }
 }
+
+#[test]
+fn compare_tables_names_canonically_equivalent_duplicate_key_spellings() {
+    let rows = runtime_v1::DuplicateKeyRows {
+        right: false,
+        keys: [vec!["Café!".into()], vec!["Cafe\u{301}!".into()]],
+        lines: [3, 8],
+    };
+    let words = run_results::duplicate_keys(&rows, Locale::En);
+    assert!(words.contains("Caf[U+00E9]!"), "{words}");
+    assert!(words.contains("Caf[U+0065][U+0301]!"), "{words}");
+}
+
+#[gpui::test]
+fn compare_tables_blocks_apply_before_replacement_omissions(app: &mut TestAppContext) {
+    let directory = folder();
+    let long = directory.path().canonicalize().unwrap();
+    let long = std::path::Path::new(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, long, COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+
+    let replacement = long.join("replacement.csv");
+    std::fs::write(&replacement, "invoice,amount_minor\n0001,12345\n").unwrap();
+    presses::delay_preview(&studio, cx);
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &replacement);
+    assert!(cx.debug_bounds("compare-left-out").is_none());
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form-apply").is_some());
+    assert!(says(cx, "Choose which columns to compare first."));
+}

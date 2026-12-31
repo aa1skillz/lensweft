@@ -885,6 +885,7 @@ fn drop_suggestion_40k_reports_exact_key_before_typed_values() {
             panic!("expected the complete comparison proposal");
         };
         let (exact, line) = first.expect("the exact proposal arrives before checking values");
+        assert!(exact < elapsed);
         assert_eq!(line, advice.line);
         assert_eq!(advice.line, "Match by ID: 40,000 of 40,000 rows match");
         assert_eq!(advice.keys, [(["ID".into(), "ID".into()], inspect::EXACT)]);
@@ -903,4 +904,29 @@ fn drop_suggestion_40k_reports_exact_key_before_typed_values() {
             advice.values,
         );
     }
+}
+
+#[test]
+fn drop_files_reader_failure_cancels_its_peer_and_keeps_the_error() {
+    use lensweft_wait::{Deadline, StopSignal};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let cancelled = AtomicBool::new(false);
+    let result = inspect::read_pair(&control, |at, pair| -> Result<(), Msg> {
+        if at == 1 {
+            return Err(CHANGED);
+        }
+        let deadline = Deadline::after(Duration::from_secs(2)).unwrap();
+        cancelled.store(
+            pair.delay(Duration::from_millis(100), deadline).is_err(),
+            Ordering::Relaxed,
+        );
+        Err(CANCELLED)
+    });
+    assert!(cancelled.load(Ordering::Relaxed));
+    assert_eq!(result, Err(CHANGED));
+    assert!(stop.control().check().is_ok());
 }

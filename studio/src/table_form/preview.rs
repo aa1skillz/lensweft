@@ -79,6 +79,10 @@ const NOT_WAITED: Msg = Msg::Source(
     "Stopped. You can press Apply without the rows.",
     "Đã dừng. Vẫn nhấn Áp dụng được khi chưa có các hàng.",
 );
+pub(super) const RESUME_FOR_OMISSIONS: Msg = Msg::Source(
+    "Preview stopped. Resume it to see which columns are left out before applying.",
+    "Đã dừng xem trước. Hãy tiếp tục để xem các cột bị bỏ qua trước khi áp dụng.",
+);
 const CODE_STOPPED: Msg = Msg::Source(
     "Stopped. You can press Apply without trying the code.",
     "Đã dừng. Vẫn nhấn Áp dụng được khi chưa chạy thử code.",
@@ -640,6 +644,12 @@ impl Kind {
     /// that stops.
     fn failure_words(&self, failure: Failure, here: bool, locale: Locale) -> Option<String> {
         match (self, failure) {
+            (_, Failure::File(lensweft_runtime::ReadError::Changed)) => Some(
+                locale.label(Msg::Source(
+                    "A file is changing. Choose it again when it is stable to preview the rows.",
+                    "Một tệp đang thay đổi. Hãy chọn lại khi tệp ổn định để xem trước các hàng.",
+                )).into(),
+            ),
             (Self::Join(_), Failure::DuplicateKey) if here => {
                 Some(locale.label(join::SEVERAL).into())
             }
@@ -1193,6 +1203,8 @@ impl Studio {
                 && let Some(compare) = form.join_mut().and_then(|join| join.comparison.as_mut())
             {
                 compare.columns_accepted = false;
+                compare.too_many = None;
+                form.preview.compare_left_out = None;
             }
         }
         self.allow_read_file(cx);
@@ -1590,7 +1602,7 @@ impl Studio {
         {
             preview.cancel_match.store(true, Ordering::Relaxed);
             let (left_out, advice) = evidence.map_or((None, None), |evidence| {
-                compare.too_many = evidence.too_many;
+                compare.too_many = Some(evidence.too_many);
                 (Some(evidence.left_out), evidence.advice)
             });
             preview.compare_left_out = left_out;

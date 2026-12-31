@@ -344,3 +344,27 @@ fn new_rules_check_duplicates_beyond_the_suggestion_prefix() {
         }
     }
 }
+
+thread_local! {
+    pub(super) static VALUE_RULE_STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn exact_key_is_delivered_before_number_or_date_checks_start() {
+    let data = table(
+        ["id", "amount", "date"],
+        &[["A", "12.34", "2026-01-31"], ["B", "56.78", "2026-12-24"]],
+    );
+    VALUE_RULE_STARTED.set(false);
+    let called = std::cell::Cell::new(false);
+    let result = suggest_with_first([&data, &data], None, &AtomicBool::new(false), |_, key| {
+        assert!(!VALUE_RULE_STARTED.get());
+        assert_eq!(key.unwrap().columns, [[0, 0]]);
+        called.set(true);
+    })
+    .unwrap();
+
+    assert!(called.get() && VALUE_RULE_STARTED.get());
+    assert!(matches!(result.values[0].1, JoinCompare::Number { .. }));
+    assert!(matches!(result.values[1].1, JoinCompare::Date { .. }));
+}

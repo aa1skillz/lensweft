@@ -126,7 +126,7 @@ pub(in crate::studio::table_form) struct CompareForm {
     add_value_focus: FocusHandle,
     show_focus: [FocusHandle; 2],
     /// Shared columns are left out because their number exceeds the step limit.
-    pub(in crate::studio::table_form) too_many: bool,
+    pub(in crate::studio::table_form) too_many: Option<bool>,
     pub(in crate::studio::table_form) columns_accepted: bool,
     accept_columns_focus: FocusHandle,
     /// Both table selectors remain usable if a saved binding loses its source.
@@ -346,7 +346,7 @@ impl CompareForm {
             names_focus: new_stop(cx),
             add_value_focus: new_stop(cx),
             show_focus: std::array::from_fn(|_| new_stop(cx)),
-            too_many: false,
+            too_many: Some(false),
             columns_accepted: false,
             accept_columns_focus: new_stop(cx),
             unavailable,
@@ -460,7 +460,7 @@ impl CompareForm {
                 .map(|value| (value.pair.columns.clone(), value.pair.compare))
                 .collect(),
             names: self.names().map(|name| name.text(cx).to_owned()).collect(),
-            accepts_columns: self.columns_accepted || !self.too_many,
+            accepts_columns: self.columns_accepted || self.too_many == Some(false),
         }
     }
 
@@ -696,7 +696,7 @@ impl Join {
         self.pairs.push(key);
         let compare = self.comparison.as_mut().unwrap();
         compare.values.clear();
-        compare.too_many = too_many;
+        compare.too_many = Some(too_many);
         compare.columns_accepted = false;
         for columns in common.into_iter().skip(1) {
             let value = self.comparison_pair(true, Some(columns), cx);
@@ -732,10 +732,17 @@ impl Join {
         )
     }
 
+    pub(in crate::studio::table_form) fn awaiting_column_omissions(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(|compare| compare.too_many.is_none())
+    }
+
     /// The button to press before Apply, when shared columns were left out unasked.
     pub(in crate::studio::table_form) fn unaccepted_columns(&self) -> Option<&FocusHandle> {
         let compare = self.comparison.as_ref()?;
-        (compare.too_many && !compare.columns_accepted).then_some(&compare.accept_columns_focus)
+        (compare.too_many == Some(true) && !compare.columns_accepted)
+            .then_some(&compare.accept_columns_focus)
     }
 
     pub(in crate::studio::table_form) fn compare_blocks(

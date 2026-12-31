@@ -7,7 +7,11 @@ use super::{
 use super::{ReadCheck, ReadPlace, RunKey};
 use crate::{csv::DataTable, ReadError};
 use lensweft_editor::{workflow::column_identity::ColumnRef, Retry, Subflow};
-use std::{cell::RefCell, collections::HashMap, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    time::Duration,
+};
 
 /// Everything the steps before one step gave, in memory only: whole tables of the
 /// user, intentionally without Debug. The host drops it when the form or the
@@ -63,16 +67,8 @@ impl StepPreview {
         let kept = self.kept.take().filter(|kept| {
             kept.place == place
                 && kept.made_from.still_holds(&made_from)
-                && kept.files.as_ref().is_some_and(|versions| {
-                    versions.iter().all(|((place, path), before)| {
-                        let read = FileRead {
-                            calls: &place.calls,
-                            node: &place.node,
-                            path,
-                        };
-                        files.version(read, &check).as_ref() == Some(before)
-                    })
-                })
+                && kept.cacheable
+                && verify_versions(files, &check, kept.files.iter())
         });
         let mut kept = if let Some(kept) = kept {
             self.reused.clone_from(&kept.rounds);
@@ -96,9 +92,15 @@ impl StepPreview {
             if !way.is_none_or(|(id, branch)| trace.took(id, branch)) {
                 return Ok((Flow::Next, HashMap::new()));
             }
+            if observed.changed.get() {
+                budget.check()?;
+                return Err(Failure::File(ReadError::Changed));
+            }
+            let versions = observed.versions.into_inner();
             Kept {
                 made_from,
-                files: observed.versions.into_inner(),
+                cacheable: !observed.unknown.get() && versions.len() <= 256,
+                files: versions,
                 place,
                 values,
                 bytes: budget.bytes - bytes,
@@ -118,12 +120,26 @@ impl StepPreview {
         let mut last = [last];
         skip_waits(&mut last);
         let values = &mut kept.values;
-        let result = execute(&last, inputs, files, values, trace, budget, None);
+        let observed = ReadVersions::new(files);
+        let result = execute(&last, inputs, &observed, values, trace, budget, None);
+        let target = observed.versions.into_inner();
         let given = outputs
             .iter()
             .filter_map(|id| kept.values.remove_entry(*id))
             .collect();
         kept.values.extend(covered);
+        if let Err(error) = budget.check() {
+            // The next visit still verifies these prefix versions before reuse.
+            self.kept = Some(kept);
+            return Err(error);
+        }
+        let check = || budget.poll().map_err(ReadError::Wait);
+        if observed.changed.get()
+            || !verify_versions(files, &check, kept.files.iter().chain(&target))
+        {
+            budget.check()?;
+            return Err(Failure::File(ReadError::Changed));
+        }
         self.kept = Some(kept);
         result.map(|flow| (flow, given))
     }
@@ -206,7 +222,8 @@ fn skip_waits(steps: &mut [Step<'_>]) {
 
 struct Kept {
     made_from: MadeFrom,
-    files: Option<Versions>,
+    files: Versions,
+    cacheable: bool,
     /// The innermost If or loop around the step, and the arm with the step. The
     /// steps before it alone do not tell where it stands.
     place: Option<(Id, Branch)>,
@@ -223,14 +240,18 @@ type Versions = HashMap<(ReadPlace, String), FileVersion>;
 /// and call identities in subflows. Unknown versions prevent reuse.
 struct ReadVersions<'a> {
     host: &'a dyn FileHost,
-    versions: RefCell<Option<Versions>>,
+    versions: RefCell<Versions>,
+    unknown: Cell<bool>,
+    changed: Cell<bool>,
 }
 
 impl<'a> ReadVersions<'a> {
     fn new(host: &'a dyn FileHost) -> Self {
         Self {
             host,
-            versions: RefCell::new(Some(HashMap::new())),
+            versions: RefCell::default(),
+            unknown: Cell::default(),
+            changed: Cell::default(),
         }
     }
 
@@ -240,26 +261,30 @@ impl<'a> ReadVersions<'a> {
         check: &ReadCheck<'_>,
         perform: impl FnOnce() -> Result<T, ReadError>,
     ) -> Result<T, ReadError> {
-        let mut versions = self.versions.borrow_mut();
-        let Some(seen) = versions.as_mut() else {
-            return perform();
-        };
         let before = self.host.version(read, check);
         let result = perform();
-        if let Some(version) = before.filter(|before| {
-            result.is_ok() && self.host.version(read, check).as_ref() == Some(before)
-        }) {
-            let place = ReadPlace {
-                calls: read.calls.to_vec(),
-                node: read.node.clone(),
-            };
-            let previous = seen.insert((place, read.path.to_owned()), version.clone());
-            // Bound bookkeeping for loops over large numbers of computed paths.
-            if seen.len() <= 256 && previous.is_none_or(|previous| previous == version) {
-                return result;
+        if result.is_ok() {
+            match before {
+                Some(version) if self.host.version(read, check).as_ref() == Some(&version) => {
+                    let place = ReadPlace {
+                        calls: read.calls.to_vec(),
+                        node: read.node.clone(),
+                    };
+                    let mut versions = self.versions.borrow_mut();
+                    let first = versions
+                        .entry((place, read.path.to_owned()))
+                        .or_insert_with(|| version.clone());
+                    self.changed.set(self.changed.get() || *first != version);
+                }
+                Some(_) => self.changed.set(true),
+                None => self.unknown.set(true),
             }
+        } else if matches!(result, Err(ReadError::Changed)) {
+            self.changed.set(true);
+        } else {
+            self.unknown.set(true);
         }
-        *versions = None;
+
         result
     }
 }
@@ -283,7 +308,7 @@ impl FileHost for ReadVersions<'_> {
     }
 
     fn exists(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<bool, ReadError> {
-        *self.versions.borrow_mut() = None;
+        self.unknown.set(true);
         self.host.exists(read, check)
     }
 
@@ -293,9 +318,31 @@ impl FileHost for ReadVersions<'_> {
         keep: &dyn Fn(&str) -> bool,
         check: &ReadCheck<'_>,
     ) -> Result<Vec<String>, ReadError> {
-        *self.versions.borrow_mut() = None;
+        self.unknown.set(true);
         self.host.list(read, keep, check)
     }
+}
+
+fn verify_versions<'a>(
+    host: &dyn FileHost,
+    check: &ReadCheck<'_>,
+    versions: impl Iterator<Item = (&'a (ReadPlace, String), &'a FileVersion)>,
+) -> bool {
+    let mut by_path = HashMap::new();
+    for ((place, path), version) in versions {
+        if *by_path.entry(&version.path).or_insert(version) != version {
+            return false;
+        }
+        let read = FileRead {
+            calls: &place.calls,
+            node: &place.node,
+            path,
+        };
+        if host.version(read, check).as_ref() != Some(version) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Values made from the same are the same, but for files whose content changed
