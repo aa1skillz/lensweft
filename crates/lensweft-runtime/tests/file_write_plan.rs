@@ -6,6 +6,7 @@ mod tables;
 use lensweft_runtime::{file_write_plan::*, runtime_v1::*};
 use lensweft_wait::StopSignal;
 use serde_json::{json, Value as Json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use tables::*;
 
@@ -113,14 +114,13 @@ fn only_the_pinned_revision_is_planned() {
     let mut later = run.clone();
     later.revision += 1;
     assert_eq!(prepare(&wire, &later), PlanError::Stale);
-    let mut other = run;
+    let mut other = run.clone();
     other.workflow_id = id("other");
     assert_eq!(prepare(&wire, &other), PlanError::Stale);
     let broken = b"{}".to_vec();
-    assert_eq!(
-        prepare(&broken, &run_key(&broken)),
-        PlanError::InvalidWorkflow
-    );
+    let mut broken_run = run;
+    broken_run.revision_hash = Sha256::digest(&broken).into();
+    assert_eq!(prepare(&broken, &broken_run), PlanError::InvalidWorkflow);
 }
 
 #[test]

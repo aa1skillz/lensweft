@@ -104,6 +104,64 @@ impl Metadata {
         projected
     }
 
+    pub(super) fn split_look(look: &Look, ids: &[Id]) -> (Look, Look) {
+        let mut metadata = Self::new(String::new());
+        metadata.layout.clone_from(&look.layout);
+        metadata.nodes.clone_from(&look.nodes);
+        (
+            metadata.without_nodes(ids).look(),
+            metadata.extract_look(ids),
+        )
+    }
+
+    pub(super) fn extract_look(&self, ids: &[Id]) -> Look {
+        let mut rest = self.without_nodes(&[]);
+        let removed = rest.take_nodes(ids);
+        let mut taken = Self::new(String::new());
+        for (key, value) in self.layout.as_object().expect("validated layout") {
+            if matches!(key.as_str(), "orientation" | "preset") {
+                taken.layout[key] = value.clone();
+            }
+        }
+        for node in removed.nodes {
+            if let Some(fields) = node.fields {
+                taken.nodes.insert(node.id.clone(), fields);
+            }
+            for (key, position) in POSITION_MAPS.into_iter().zip(node.positions) {
+                if let Some(point) = position {
+                    let layout = taken.layout.as_object_mut().expect("layout object");
+                    let points = layout.entry(key).or_insert_with(|| json!({}));
+                    points[node.id.as_str()] = point;
+                }
+            }
+        }
+        let groups = self.layout.get("groups").and_then(Value::as_array);
+        if let Some(groups) = groups {
+            let ids: HashSet<_> = ids.iter().map(Id::as_str).collect();
+            let taken_groups: Vec<_> = groups
+                .iter()
+                .filter_map(|group| {
+                    let members: Vec<_> = group["members"]
+                        .as_array()?
+                        .iter()
+                        .filter(|member| member.as_str().is_some_and(|id| ids.contains(id)))
+                        .cloned()
+                        .collect();
+                    if members.is_empty() {
+                        return None;
+                    }
+                    let mut group = group.clone();
+                    group["members"] = Value::Array(members);
+                    Some(group)
+                })
+                .collect();
+            if !taken_groups.is_empty() {
+                taken.layout["groups"] = Value::Array(taken_groups);
+            }
+        }
+        taken.look()
+    }
+
     /// The name and the switch that these steps have.
     pub(super) fn labels_of<'a>(&self, ids: impl Iterator<Item = &'a Id>) -> Vec<(Id, Object)> {
         ids.filter_map(|id| Some((id.clone(), self.nodes.get(id)?.clone())))

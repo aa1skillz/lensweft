@@ -11,6 +11,7 @@ pub use control::Control;
 mod date;
 mod edit_fields;
 pub use edit_fields::{DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS};
+mod extract_subflow;
 mod groups;
 pub use groups::{CopiedSteps, MAX_STEPS_AT_ONCE};
 mod if_structure;
@@ -47,6 +48,7 @@ pub mod scalar_ops;
 pub mod script;
 pub mod web_table;
 
+pub use extract_subflow::{ExtractedPort, SubflowInterface, SubflowRefusal, SubflowSelection};
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
 pub use saved_value::SavedValue;
@@ -481,6 +483,11 @@ pub enum Command {
         inputs: BTreeMap<Id, Input>,
         outputs: BTreeMap<Id, Id>,
     },
+    /// Extract adjacent siblings into a new subflow and replace them by one call.
+    /// The call costs a step and its input bytes. Any steps that initialize
+    /// writable copies also count, so a run near a limit can stop earlier with
+    /// the limit's message. Missing initial values are reported at the call.
+    ExtractSubflow(SubflowSelection),
     /// The subflows of the workflow from now on, in any order: a new one, one
     /// changed in its own draft, one with another name, or one less. The edit is
     /// rejected if any Call mapping would become stale.
@@ -733,6 +740,7 @@ impl Command {
             | Self::RenameVariable { revision, .. }
             | Self::SetSavedValue { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
+            Self::ExtractSubflow(selection) => selection.revision = current,
             Self::WriteStep { revision, slot, .. } => {
                 *revision = current;
                 if let Some(slot) = slot {
@@ -772,6 +780,7 @@ pub enum EditError {
     },
     /// The subflow would come back to itself.
     SubflowCycle,
+    ExtractSubflow(SubflowRefusal),
     InvalidAnchors,
     NothingToUndo,
     RevisionExhausted,
@@ -861,9 +870,11 @@ impl WorkflowDocument {
             .enumerate()
             .map(|(i, v)| (v.id.clone(), i))
             .collect();
+        let subflow = matches!(&callees, Callees::Before(_));
         if by_id.len() != variables.len()
             || variables.iter().any(|v| {
-                (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
+                (v.scope == Scope::Input
+                    && (v.ty == Scalar::List || v.ty == Scalar::Json && !subflow))
                     || (matches!(
                         v.ty,
                         Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession
@@ -1152,12 +1163,9 @@ impl EditorSession {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
-        self.dispatch_with_authoring_wire(
-            command,
-            EditOrigin::Session,
-            false,
-            workflow::validate_extract_wire,
-        )
+        self.dispatch_with_authoring_wire(command, EditOrigin::Session, false, |candidate| {
+            workflow::validate_extract_wire(candidate)
+        })
     }
 
     pub(crate) fn dispatch_with_authoring_wire(
@@ -1165,8 +1173,21 @@ impl EditorSession {
         command: Command,
         origin: EditOrigin,
         binding_detail: bool,
-        validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
+        validate_wire: impl FnOnce(&mut Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
+        if let Command::ExtractSubflow(selection) = &command {
+            return self.preflight_authoring_edit_inner(
+                |candidate| candidate.extract_subflow(selection),
+                |candidate| {
+                    validate_wire(candidate).map_err(|error| match error {
+                        EditError::InvalidBinding => {
+                            EditError::ExtractSubflow(SubflowRefusal::WireLimit)
+                        }
+                        error => error,
+                    })
+                },
+            );
+        }
         let persisted_draft = origin != EditOrigin::Session;
         // Multi-step authoring requires the full persisted workflow encoder,
         // not EditorSession's narrower extract-wire entry point.
@@ -1514,7 +1535,7 @@ impl EditorSession {
             return self.dispatch_command(command, origin);
         }
 
-        let validate_candidate = |candidate: &Self| {
+        let validate_candidate = |candidate: &mut Self| {
             if guarded_excel {
                 workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
                     .map_err(EditError::ExcelSession)?;
@@ -1538,7 +1559,7 @@ impl EditorSession {
                 control::validate(candidate.document.body())?;
                 prior_text::validate(&candidate.document)?;
                 if_v2::validate(&candidate.document)?;
-                validate_candidate(&candidate)?;
+                validate_candidate(&mut candidate)?;
                 self.document = candidate.document;
                 self.removed_declarations = candidate.removed_declarations;
                 self.undo.pop();
@@ -1574,14 +1595,14 @@ impl EditorSession {
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
-        self.preflight_authoring_edit_inner(edit, validate_wire)
+        self.preflight_authoring_edit_inner(edit, |candidate| validate_wire(candidate))
             .map_err(EditError::without_binding_detail)
     }
 
     fn preflight_authoring_edit_inner(
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
-        validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
+        validate_wire: impl FnOnce(&mut Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
         // Run the real command and current validation once on a bounded
         // candidate, without copying or changing existing undo history.
@@ -1598,7 +1619,7 @@ impl EditorSession {
         control::validate(candidate.document.body())?;
         prior_text::validate(&candidate.document)?;
         if_v2::validate(&candidate.document)?;
-        validate_wire(&candidate)?;
+        validate_wire(&mut candidate)?;
         self.document = candidate.document;
         self.removed_declarations = candidate.removed_declarations;
         self.last_issued = candidate.last_issued;
@@ -1899,6 +1920,7 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.set_call(node_id, inputs, outputs)
             }
+            Command::ExtractSubflow(selection) => self.extract_subflow(&selection),
             Command::SetSubflows {
                 workflow,
                 revision,
