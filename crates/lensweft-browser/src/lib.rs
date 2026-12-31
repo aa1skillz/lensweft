@@ -4,6 +4,12 @@
 use serde_json::Value;
 use std::io::{BufRead, Read};
 
+#[cfg(windows)]
+mod fixture;
+mod session;
+#[cfg(windows)]
+mod windows;
+
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +21,13 @@ enum Error {
     Header,
     Merged,
     Shape,
+    #[cfg(windows)]
+    Launch,
+    #[cfg(windows)]
+    Cleanup,
+    Timeout,
+    Stopped,
+    Navigation,
 }
 
 const MAX_FRAME: u64 = 4 << 20;

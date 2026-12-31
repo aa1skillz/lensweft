@@ -79,6 +79,9 @@
     ]
   },
   "ignored": {
+    "lensweft-browser:lib:lensweft_browser": [
+      "fixture::chrome_pipe_orders_and_independent_stop"
+    ],
     "lensweft-queue:test:employee_save": [
       "historical_queue_writer",
       "initialize_rollback_fixture"
