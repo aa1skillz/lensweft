@@ -174,7 +174,8 @@ mod windows {
                 if h.is_null() {
                     assert_eq!(GetLastError(), ERROR_INVALID_PARAMETER)
                 } else {
-                    let state = WaitForSingleObject(h, 0);
+                    // The handle can signal just after the Job's active count reaches zero.
+                    let state = WaitForSingleObject(h, 2000);
                     CloseHandle(h);
                     assert_eq!(state, WAIT_OBJECT_0)
                 }

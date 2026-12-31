@@ -272,3 +272,11 @@ pub(in crate::studio) fn revoke(studio: &Entity<Studio>, cx: &mut VisualTestCont
 
 /// A path that is whole on this system, for a file that nobody opens.
 pub(in crate::studio) const SOME_FILE: &str = if cfg!(windows) { "C:\\x" } else { "/x" };
+
+/// Keep a preview in flight while the user changes a source.
+pub(in crate::studio) fn delay_preview(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update(cx, |s, _| {
+        let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
+        form.preview.hold = Duration::from_secs(2);
+    });
+}

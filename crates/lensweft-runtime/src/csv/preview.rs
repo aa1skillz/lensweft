@@ -33,6 +33,8 @@ pub struct CsvPreview {
     pub encoding: FileEncoding,
     pub encoding_reason: EncodingReason,
     pub delimiter: Option<Delimiter>,
+    /// Every viable split gives a single column, including the comma split.
+    pub single_column: bool,
     pub matched_rows: usize,
     pub column_count: usize,
     pub columns: Vec<String>,
@@ -264,6 +266,7 @@ fn propose(bytes: &[u8], complete: bool, check: &Check<'_>) -> Result<CsvPreview
         .iter()
         .filter(|(_, sample)| sample.columns.len() > 1)
         .count();
+    let single_column = multi == 0 && samples.iter().any(|(d, _)| *d == Delimiter::Comma);
     let (selected, sample) = if multi == 1 {
         let (delimiter, sample) = samples
             .into_iter()
@@ -289,6 +292,7 @@ fn propose(bytes: &[u8], complete: bool, check: &Check<'_>) -> Result<CsvPreview
         encoding,
         encoding_reason,
         delimiter: selected,
+        single_column,
         matched_rows: sample.matched_rows,
         column_count: sample.columns.len(),
         columns: sample

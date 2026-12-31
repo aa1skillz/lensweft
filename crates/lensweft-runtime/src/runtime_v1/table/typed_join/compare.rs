@@ -58,6 +58,32 @@ fn shortened(cell: &str) -> String {
     short
 }
 
+/// Keep the first differing character visible when the common prefix is long.
+pub(in crate::runtime_v1::table) fn duplicate_spellings(cells: [&str; 2]) -> [String; 2] {
+    let common = cells[0]
+        .chars()
+        .zip(cells[1].chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = if cells[0] != cells[1] && common >= 100 {
+        common - 50
+    } else {
+        0
+    };
+    cells.map(|cell| {
+        if start == 0 {
+            return shortened(cell);
+        }
+        let mut excerpt = String::from("…");
+        let mut chars = cell.chars().skip(start);
+        excerpt.extend(chars.by_ref().take(100));
+        if chars.next().is_some() {
+            excerpt.push('…');
+        }
+        excerpt
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Line {
     left: Option<usize>,
@@ -163,24 +189,33 @@ impl Compare {
             plan.push(line);
             Ok(())
         };
-        // A present key maps to its right row until a left row claims it.
-        // None means a left row has already used that key, even if unpaired.
+        enum Seen {
+            Right(usize),
+            Left(usize),
+        }
         let mut index = HashMap::new();
         let mut matched = vec![false; right.rows.len()];
         let mut examples = vec![[None, None]; self.pairs.len()];
-        let duplicate = |side: usize, row: &Row, notes: &mut StepNotes| {
-            let cells = reads[side][..n]
-                .iter()
-                .map(|&(at, _)| shortened(&row.cells[at]))
-                .collect();
-            notes.duplicate = Some((side == 1, cells));
+        let duplicate = |side: usize, first: usize, second: usize, notes: &mut StepNotes| {
+            let rows = [first, second].map(|at| &tables[side].rows[at]);
+            let mut keys = [Vec::new(), Vec::new()];
+            for &(at, _) in &reads[side][..n] {
+                let [first, second] = duplicate_spellings(rows.map(|row| row.cells[at].as_str()));
+                keys[0].push(first);
+                keys[1].push(second);
+            }
+            notes.duplicate = Some(crate::runtime_v1::DuplicateKeyRows {
+                right: side == 1,
+                lines: rows.map(|row| row.end_line()),
+                keys,
+            });
             Failure::DuplicateKey
         };
         for (at, row) in right.rows.iter().enumerate() {
             check()?;
             if let Some(k) = key(row, &reads[1][..n], &mut counts[1][..n]) {
-                if index.insert(k, Some(at)).is_some() {
-                    return Err(duplicate(1, row, notes));
+                if let Some(Seen::Right(first)) = index.insert(k, Seen::Right(at)) {
+                    return Err(duplicate(1, first, at, notes));
                 }
             }
         }
@@ -188,9 +223,9 @@ impl Compare {
             check()?;
             let partner = match key(row, &reads[0][..n], &mut counts[0][..n]) {
                 None => None,
-                Some(k) => match index.insert(k, None) {
-                    Some(None) => return Err(duplicate(0, row, notes)),
-                    Some(partner) => partner,
+                Some(k) => match index.insert(k, Seen::Left(at)) {
+                    Some(Seen::Left(first)) => return Err(duplicate(0, first, at, notes)),
+                    Some(Seen::Right(partner)) => Some(partner),
                     None => None,
                 },
             };
@@ -381,6 +416,8 @@ mod tests {
         let compare = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: false,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
         let step = CompareTables {
             pairs: vec![JoinPair {

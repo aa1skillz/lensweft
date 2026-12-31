@@ -127,13 +127,27 @@ pub(crate) fn sheet(
     area: Option<Area>,
     check: &Check<'_>,
 ) -> Result<DataTable, ReadError> {
+    populated_sheet(bytes, name, area, check)?.ok_or(ReadError::InvalidHeader)
+}
+
+/// An empty sheet is distinct from a populated sheet with an invalid header.
+pub(crate) fn populated_sheet(
+    bytes: &[u8],
+    name: &str,
+    area: Option<Area>,
+    check: &Check<'_>,
+) -> Result<Option<DataTable>, ReadError> {
     with_workbook(bytes, check, |kind, reader| {
         let mut grid = Grid::new(area);
         match kind {
             Kind::Current => xlsx::read(reader, name, &mut grid, check)?,
             Kind::Old => xls::read(reader, name, &mut grid, check)?,
         }
-        grid.table(check)
+        grid.settle(check)?;
+        if grid.rows.is_none() {
+            return Ok(None);
+        }
+        grid.table(check).map(Some)
     })
 }
 
@@ -431,7 +445,6 @@ impl Grid {
     /// Blank rows after the last value are not part of the table. Blank cells
     /// between values are empty text.
     fn table(mut self, check: &Check<'_>) -> Result<DataTable, ReadError> {
-        self.settle(check)?;
         let (Some((first, last)), Some(columns)) = (self.rows, self.columns) else {
             return Err(ReadError::InvalidHeader);
         };
