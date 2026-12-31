@@ -61,6 +61,7 @@ pub struct Session {
     gate: Gate,
     submitted: Vec<String>,
     form: Option<Value>,
+    edits: std::collections::BTreeMap<u64, String>,
     arrived: Option<(String, String)>,
     pub blocked: Vec<Error>,
     #[cfg(windows)]
@@ -235,6 +236,7 @@ impl Session {
             gate: Gate::Idle,
             submitted: vec![],
             form: None,
+            edits: Default::default(),
             arrived: None,
             blocked: vec![],
             #[cfg(windows)]
@@ -363,7 +365,7 @@ impl Session {
             let left = end
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| self.expired())?;
-            let msg = match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
+            let mut msg = match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
                 Ok(Ok(v)) => v,
                 Ok(Err(Error::Cleanup)) => return Err(Error::Cleanup),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -437,11 +439,14 @@ impl Session {
             if msg.get("id").is_some() {
                 return Ok(msg);
             }
-            let p = &msg["params"];
-            match msg["method"].as_str() {
+            let method = msg["method"].clone();
+            let p = &mut msg["params"];
+            match method.as_str() {
                 Some("Fetch.requestPaused") => {
-                    let id = identifier(&p["requestId"])?;
-                    if let Some(params) = self.gate.continuation(p, &self.main, &self.origin)? {
+                    let id = identifier(&p["requestId"])?.to_owned();
+                    let decision = self.gate.continuation(p, &self.main, &self.origin);
+                    gate::erase_body(&mut p["request"]);
+                    if let Some(params) = decision? {
                         self.send("Fetch.continueRequest", params)?;
                         continue;
                     }
@@ -576,6 +581,7 @@ impl Session {
         self.loaded = None;
         self.lifecycle.clear();
         self.form = None;
+        self.edits.clear();
         self.pending = Some(url.clone());
         let nav = self.call("Page.navigate", json!({"url":url}), end);
         let allowed = self.pending.take().is_none();
@@ -1351,6 +1357,7 @@ fn loss_with_paused_request_is_terminal() {
             gate: Gate::Idle,
             submitted: vec![],
             form: None,
+            edits: Default::default(),
             arrived: None,
             blocked: vec![Error::Protocol; 64],
             lifecycle: vec![],

@@ -24,7 +24,7 @@ impl Origin {
 
 pub(super) enum Gate {
     Idle,
-    Armed(Route),
+    Armed(Route, Option<Packet>),
     Response(Route, String, u8),
     Redirect(String, u8),
     Loaded(String),
@@ -52,17 +52,24 @@ impl Gate {
         let status = p.get("responseStatusCode");
         let matches = |route: &Route| request["method"] == route.method && url == route.url;
         let (next, response) = match &*self {
-            Self::Armed(r) if matches(r) && redirect.is_none() && status.is_none() => (
-                Self::Response(
-                    Route {
-                        method: r.method,
-                        url: url.into(),
-                    },
-                    id.into(),
-                    0,
-                ),
-                false,
-            ),
+            Self::Armed(r, body)
+                if matches(r)
+                    && matches_body(request, body.as_ref())
+                    && redirect.is_none()
+                    && status.is_none() =>
+            {
+                (
+                    Self::Response(
+                        Route {
+                            method: r.method,
+                            url: url.into(),
+                        },
+                        id.into(),
+                        0,
+                    ),
+                    false,
+                )
+            }
             Self::Response(r, expected, hops) if id == expected && matches(r) => {
                 let next = match status.and_then(Value::as_u64) {
                     Some(301..=303) if *hops < 5 => Self::Redirect(id.into(), hops + 1),
@@ -102,9 +109,12 @@ impl Gate {
 #[test]
 fn form_exchange_is_single_use() {
     let origin = Origin::fixture("127.0.0.1:1234".parse().unwrap());
-    let post = json!({"requestId":"a","resourceType":"Document","frameId":"f","request":{"url":"http://localhost:1234/n?t=1","method":"POST"}});
+    let post = json!({"requestId":"a","resourceType":"Document","frameId":"f","request":{"url":"http://localhost:1234/n?t=1","method":"POST","postData":"a=x","headers":{"Content-Type":"application/x-www-form-urlencoded"}}});
     for status in [301, 302, 303, 307, 308] {
-        let mut gate = Gate::Armed(origin.route("POST", "/n?t=1").unwrap());
+        let mut gate = Gate::Armed(
+            origin.route("POST", "/n?t=1").unwrap(),
+            Some(Packet(b"a=x".to_vec())),
+        );
         let allow = |g: &mut Gate, p: &Value| g.continuation(p, "f", &origin).unwrap().is_some();
         for (key, value) in [
             ("/frameId", "x"),
@@ -131,4 +141,100 @@ fn form_exchange_is_single_use() {
         assert_eq!(allow(&mut gate, &follow), status <= 303);
         assert!(!allow(&mut gate, &follow));
     }
+}
+
+// Compare the single binary element Chromium uses for urlencoded forms
+// without materializing a second encoded copy of a password.
+fn encoded_matches(text: &str, bytes: &[u8]) -> bool {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut input = text.bytes();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        let quartet = [
+            ABC[(a >> 2) as usize],
+            ABC[((a & 3) << 4 | b >> 4) as usize],
+            if chunk.len() > 1 {
+                ABC[((b & 15) << 2 | c >> 6) as usize]
+            } else {
+                b'='
+            },
+            if chunk.len() > 2 {
+                ABC[(c & 63) as usize]
+            } else {
+                b'='
+            },
+        ];
+        if !input.by_ref().take(4).eq(quartet) {
+            return false;
+        }
+    }
+    input.next().is_none()
+}
+
+fn matches_body(request: &Value, expected: Option<&Packet>) -> bool {
+    let Some(body) = expected else {
+        return request["method"] == "GET";
+    };
+    if request["method"] == "GET" {
+        return request["url"]
+            .as_str()
+            .and_then(|url| url.split_once('?'))
+            .is_some_and(|(_, q)| q.as_bytes() == body.0);
+    }
+    let Some(headers) = request["headers"].as_object() else {
+        return false;
+    };
+    let mut types = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    if !types
+        .next()
+        .is_some_and(|(_, v)| v == "application/x-www-form-urlencoded")
+        || types.next().is_some()
+    {
+        return false;
+    }
+    if let Some(entries) = request.get("postDataEntries") {
+        return one(entries)
+            .ok()
+            .and_then(|v| v["bytes"].as_str())
+            .is_some_and(|s| encoded_matches(s, &body.0));
+    }
+    request["postData"]
+        .as_str()
+        .is_some_and(|s| s.as_bytes() == body.0)
+}
+
+pub(super) fn erase_body(request: &mut Value) {
+    fn erase(value: &mut Value) {
+        if let Value::String(s) = value.take() {
+            drop(Packet(s.into_bytes()))
+        }
+    }
+    if let Some(v) = request.get_mut("postData") {
+        erase(v)
+    }
+    if let Some(entries) = request
+        .get_mut("postDataEntries")
+        .and_then(Value::as_array_mut)
+    {
+        for entry in entries {
+            if let Some(v) = entry.get_mut("bytes") {
+                erase(v)
+            }
+        }
+    }
+}
+
+#[test]
+fn body_is_exact() {
+    let body = Packet(b"a=x".to_vec());
+    let mut request = json!({"method":"POST","headers":{"Content-Type":"application/x-www-form-urlencoded"},"postDataEntries":[{"bytes":"YT14"}]});
+    assert!(matches_body(&request, Some(&body)));
+    request["postDataEntries"][0]["bytes"] = json!("YT15");
+    assert!(!matches_body(&request, Some(&body)));
+    erase_body(&mut request);
+    assert!(!matches_body(&request, Some(&body)));
 }

@@ -1,3 +1,4 @@
+mod entries;
 use super::*;
 
 fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
@@ -153,6 +154,8 @@ impl Session {
         if live_value(&snapshot, &node).map_err(|_| Error::Readback)? != text {
             return Err(Error::Readback);
         }
+        self.edits
+            .insert(positive(&node["backendNodeId"])?, text.into());
         self.verify_document(end)
     }
 
@@ -200,6 +203,8 @@ impl Session {
             positive(&options[chosen]["backendNodeId"])?,
         )?;
         index(&nodes["optionSelected"]["index"], i as u64).map_err(|_| Error::Readback)?;
+        self.edits
+            .insert(positive(&node["backendNodeId"])?, option.into());
         self.verify_document(end)
     }
 }
@@ -305,6 +310,7 @@ impl Session {
             return Err(Error::WrongControl);
         }
         let doc = self.call("DOM.getDocument", json!({"depth":-1}), end)?;
+        entries::validate(&doc["root"])?;
         let mut form =
             containing_form(&doc["root"], positive(&node["backendNodeId"])?, None)?.cloned();
         if let Some(f) = &mut form {
@@ -395,7 +401,7 @@ impl Session {
         intent: impl FnOnce() -> Result<()>,
     ) -> Login {
         let end = Instant::now() + Duration::from_secs(12);
-        let prepare = || -> Result<()> {
+        let prepare = || -> Result<Packet> {
             self.fill(user.0, user.1)?;
             let submit = self.resolve(&button, end, 0)?;
             if self.destination(&submit, end)?.method != "POST" {
@@ -405,21 +411,24 @@ impl Session {
             let node = self.resolve(&password, end, 0)?;
             editable(&node, true)?;
             self.remember_form(&node, end)?;
+            let body = self.entries(
+                &submit,
+                Some((positive(&node["backendNodeId"])?, &secret)),
+                end,
+            )?;
             self.focus(&node, end)?;
             self.key("a", 65, 2, end)?;
             self.verify_document(end)?;
-            self.insert_secret(secret, end)
+            self.insert_secret(secret, end)?;
+            Ok(body)
         };
-        if prepare()
-            .inspect_err(|e| eprintln!("sign-in preparation {e}"))
-            .is_ok()
-        {
+        if let Ok(body) = prepare().inspect_err(|e| eprintln!("sign-in preparation {e}")) {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
                 expected: None,
             };
-            match self.submit(button, intent, check, end, Some(proof.2)) {
+            match self.submit(button, intent, check, end, Some((proof.2, body))) {
                 Ok(true) => return Login::SignedIn,
                 Ok(false) => return Login::Refused,
                 Err(e) => eprintln!("sign-in submission {e}"),
@@ -440,7 +449,7 @@ impl Session {
         if let Err(e) = &result {
             let stage = match self.gate {
                 Gate::Idle => "preflight",
-                Gate::Armed(_) => "armed",
+                Gate::Armed(..) => "armed",
                 Gate::Response(..) => "response",
                 Gate::Redirect(..) => "redirect",
                 Gate::Loaded(_) => "load or verification",
@@ -449,8 +458,8 @@ impl Session {
         }
         match result {
             Ok(true) => Effect::Done,
-            Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(_)) => {
-                if matches!(self.gate, Gate::Armed(_)) {
+            Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(..)) => {
+                if matches!(self.gate, Gate::Armed(..)) {
                     self.terminate();
                 }
                 self.gate = Gate::Idle;
@@ -468,10 +477,10 @@ impl Session {
         intent: impl FnOnce() -> Result<()>,
         check: Check,
         end: Instant,
-        refused: Option<Target>,
+        login: Option<(Target, Packet)>,
     ) -> Result<bool> {
         let node = self.resolve(&target, end, 0)?;
-        if refused.is_some() {
+        if login.is_some() {
             // Visibility was checked before filling the password. Avoid a
             // snapshot of the populated secret field.
             self.call(
@@ -488,6 +497,11 @@ impl Session {
             self.focus(&node, end)?;
         }
         let route = self.destination(&node, end)?;
+        let (refused, body) = match login {
+            Some((target, body)) => (Some(target), Some(body)),
+            None if node["nodeName"] == "A" => (None, None),
+            None => (None, Some(self.entries(&node, None, end)?)),
+        };
         self.verify_document(end)?;
         if Instant::now() >= end {
             return Err(Error::Timeout);
@@ -498,7 +512,7 @@ impl Session {
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
-        self.gate = Gate::Armed(route);
+        self.gate = Gate::Armed(route, body);
         self.loaded = None;
         self.call(
             "Input.dispatchKeyEvent",
