@@ -1636,3 +1636,139 @@ fn match_suggest_keeps_new_sources_when_an_old_preview_returns(app: &mut TestApp
     presses::press(cx, "match-use-key");
     wait_for_comparison(cx, "2 same");
 }
+
+#[gpui::test]
+fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut TestAppContext) {
+    use table_form::{Open, PairPart};
+
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh_named(
+        &studio,
+        cx,
+        directory.path(),
+        ["Hóa đơn.csv", "Sổ cái.csv"],
+        [
+            "invoice,amount,first_note\n0001,12,ok\n0002,25,seen\n0003,30,=1+2\n",
+            "invoice,amount,second_note\n0001,12,ok\n0002,26,seen\n0004,72,Đã trả\n",
+        ],
+    );
+    wait_for_comparison(cx, "1 same · 1 different");
+    presses::press(cx, "pair-1-options");
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 2);
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(1)), 2);
+    wait_for_comparison(cx, "1 same · 1 different");
+    click(cx, "table-form-apply");
+    let run = run_comparison(&studio, cx);
+    let exported = directory.path().join("comparison.xlsx");
+    save_comparison_workbook(&studio, cx, &exported);
+    let workbook = std::fs::read(&exported).unwrap();
+    let read = |sheet: &str| read_comparison_worksheet(&workbook, sheet).1;
+
+    let summary = read("Summary");
+    assert!(summary.contains(&vec!["First source".into(), "Hóa đơn.csv".into()]));
+    assert!(summary.contains(&vec!["Second source".into(), "Sổ cái.csv".into()]));
+    assert!(summary.iter().any(|row| row[1] == "first_note"));
+    assert!(summary.iter().any(|row| row[1] == "second_note"));
+    let differences = read("Differences");
+    assert_eq!(&differences[0][..3], &run[0][..3]);
+    assert_eq!(differences[0][3], "1");
+    assert_eq!(read("Only in Hóa đơn.csv"), [["0003", "30", "=1+2"]]);
+    assert_eq!(read("Only in Sổ cái.csv"), [["0004", "72", "Đã trả"]]);
+
+    if let Some(path) = std::env::var_os("LENSWEFT_TEST_WORKBOOK_SAMPLE") {
+        std::fs::write(path, workbook).unwrap();
+    }
+}
+
+
+fn save_comparison_workbook(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &std::path::Path) {
+    crate::studio::results::tests::choose_entry(cx, "run-export-workbook");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(path.to_path_buf()));
+    for _ in 0..200 {
+        if studio.read_with(cx, |s, _| s.result_export.active.is_none()) {
+            break;
+        }
+        comparison_pause(cx);
+    }
+}
+
+fn read_comparison_worksheet(workbook: &[u8], sheet: &str) -> (String, Vec<Vec<String>>) {
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"export","name":"Read workbook","revision":1,
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"}],
+            "body":[{"id":"reader","kind":"action","action":"excel.read_file","version":1,
+                "inputs":{
+                    "path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}},
+                    "sheet":{"kind":"literal","value":{"type":"Text","value":sheet}}
+                },
+                "outputs":{"table":"table"}}]
+        }))
+        .unwrap();
+        let mut report = crate::studio::result_export::tests::run_fixture(workbook, &wire);
+        assert_eq!(report.terminal, lensweft_runtime::runtime_v1::Terminal::Succeeded, "{sheet}");
+        let (_, lensweft_runtime::runtime_v1::Value::Table(table)) = report.outputs.pop().unwrap() else {
+            panic!("workbook sheet {sheet} should give a table");
+        };
+        let first = table.columns().next().unwrap().name.to_owned();
+        let rows = table.rows().iter().map(|row| row.cells().to_vec()).collect();
+        (first, rows)
+}
+
+#[gpui::test]
+fn previous_comparison_workbook_labels_the_earlier_result_in_both_languages(app: &mut TestAppContext) {
+    use crate::studio::{
+        result_export::tests::read_report,
+        results::{Item, tests::choose_entry},
+    };
+
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let last_output = studio.read_with(cx, |s, _| s.last_report().unwrap().outputs.len() - 1);
+    let selected_previous =
+        |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                s.results.as_ref().unwrap().item == Some(Item::Previous(last_output))
+            })
+        };
+    studio.update_in(cx, |s, w, c| {
+        let mut failed = read_report(b"Item\nTea\n", vec![]);
+        failed.terminal = runtime_v1::Terminal::Failed(runtime_v1::Failure::Limit);
+        failed.outputs.clear();
+        failed.tables.clear();
+        s.replace_report(failed, w, c);
+    });
+    settle(cx);
+    choose_entry(cx, "results-toggle-list");
+    click(cx, "result-problem");
+    for _ in 0..=last_output + 3 {
+        if selected_previous(cx) {
+            break;
+        }
+        keys(cx, "down");
+    }
+    assert!(selected_previous(cx));
+    for (locale, sheet, prefix) in [
+        (Locale::En, "Summary", "Earlier result · "),
+        (Locale::Vi, "Tổng quan", "Kết quả của lượt chạy trước · "),
+    ] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.results_change_language(w, c);
+        });
+        settle(cx);
+        let file = directory.path().join(format!("{sheet}.xlsx"));
+        save_comparison_workbook(&studio, cx, &file);
+        let workbook = std::fs::read(file).unwrap();
+        let (first_line, _) = read_comparison_worksheet(&workbook, sheet);
+        assert!(first_line.starts_with(prefix), "{first_line}");
+    }
+}

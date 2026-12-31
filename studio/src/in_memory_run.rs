@@ -1849,6 +1849,9 @@ impl Studio {
             );
             let ended = results::Ended {
                 identity: active.identity,
+                started: active.entry.started(),
+                utc_offset_seconds: active.entry.utc_offset_seconds(),
+                export_names: active.entry.take_export_names(),
                 report: finished,
                 python,
                 unsaved,

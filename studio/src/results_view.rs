@@ -1067,8 +1067,7 @@ impl Studio {
         results: &Results,
         theme: Theme,
     ) -> Option<Stateful<Div>> {
-        let table = results.open_table()?;
-        let (text, error) = { self.result_export.feedback_for((results.identity, table)) }?;
+        let (text, error) = self.result_export.feedback_for(results.export_source()?)?;
         Some(
             div()
                 .id("run-export-status")
@@ -1111,7 +1110,10 @@ impl Studio {
                 .flex_none();
         }
         let (id, words) = if saving {
-            ("run-export-cancel", say("Cancel CSV save", "Hủy lưu CSV"))
+            (
+                "run-export-cancel",
+                self.locale.label(self.result_export.cancel_label()),
+            )
         } else {
             ("run-export-save", say("Save as CSV…", "Lưu thành CSV…"))
         };

@@ -687,6 +687,7 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     click(cx, "result-previous-first");
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
+    // Earlier comparisons can label their workbook. Ordinary tables offer no export here.
     saves_no_table(cx, false);
 }
 
@@ -1529,6 +1530,9 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
     };
     studio.update_in(cx, |s, w, c| {
         let ended = Ended {
+            started: std::time::UNIX_EPOCH,
+            utc_offset_seconds: Some(0),
+            export_names: Default::default(),
             pin: s.results.as_ref().unwrap().pin.clone(),
             identity: s.results.as_ref().unwrap().identity,
             report: RunReport {
@@ -1579,6 +1583,9 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
         s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
         s.show_ended_run(
             Ended {
+                started: std::time::UNIX_EPOCH,
+                utc_offset_seconds: Some(0),
+                export_names: Default::default(),
                 pin: DraftPin::current(s).unwrap(),
                 ..ended
             },
