@@ -163,6 +163,10 @@ mod tests {
     fn the_rows_are_those_of_the_held_file() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().canonicalize().unwrap();
+        // Windows gives the long names behind a prefix that a file is not
+        // chosen with.
+        let folder = folder.to_str().unwrap();
+        let folder = PathBuf::from(folder.strip_prefix(r"\\?\").unwrap_or(folder));
         let path = folder.join("orders.csv");
         std::fs::write(&path, "A\n1\n").unwrap();
         assert!(has_rows(&held(&path), b"A\n1\n"));
