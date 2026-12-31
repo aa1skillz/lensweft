@@ -31,6 +31,7 @@ pub struct Session {
     rx: mpsc::Receiver<Result<Value>>,
     id: u64,
     session: String,
+    primary: String,
     main: String,
     pending: Option<String>,
     pub blocked: usize,
@@ -44,6 +45,30 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.stop.stop();
     }
+}
+
+fn identifier(v: &Value) -> Result<&str> {
+    v.as_str().filter(|s| !s.is_empty()).ok_or(Error::Protocol)
+}
+
+fn positive(v: &Value) -> Result<u64> {
+    v.as_u64().filter(|n| *n > 0).ok_or(Error::Protocol)
+}
+
+fn validate_node(n: &Value, full: bool) -> Result<()> {
+    positive(&n["backendNodeId"])?;
+    identifier(&n["nodeName"])?;
+    let kind = positive(&n["nodeType"])?;
+    n["nodeValue"].as_str().ok_or(Error::Protocol)?;
+    if kind == 1 {
+        n["childNodeCount"].as_u64().ok_or(Error::Protocol)?;
+    }
+    if full {
+        for child in children(n)? {
+            validate_node(child, true)?;
+        }
+    }
+    Ok(())
 }
 
 impl Session {
@@ -87,6 +112,7 @@ impl Session {
             rx,
             id: 0,
             session: String::new(),
+            primary: String::new(),
             main: String::new(),
             pending: None,
             blocked: 0,
@@ -95,16 +121,28 @@ impl Session {
             loaded: None,
         };
         let end = Instant::now() + Duration::from_secs(20);
-        let target = s.call("Target.createTarget", json!({"url":"about:blank"}), end)?;
+        // Claim the sole startup page in our own private pipe. No second
+        // unguarded tab and no adoption of an existing user's browser.
+        let targets = s.call(
+            "Target.getTargets",
+            json!({"filter":[{"type":"page"}]}),
+            end,
+        )?;
+        let target = one(&targets["targetInfos"])?;
+        if target["type"] != "page" || target["url"] != "about:blank" {
+            return Err(Error::Navigation);
+        }
+        s.primary = identifier(&target["targetId"])?.into();
+        let guard = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
+            "filter":[{"type":"browser","exclude":true},{"type":"tab","exclude":true},{}]});
+        s.call("Target.setAutoAttach", guard.clone(), end)?;
         let attach = s.call(
             "Target.attachToTarget",
             json!({"targetId":target["targetId"],"flatten":true}),
             end,
         )?;
-        s.session = attach["sessionId"]
-            .as_str()
-            .ok_or(Error::Protocol)?
-            .to_owned();
+        s.session = identifier(&attach["sessionId"])?.into();
+        s.call("Target.setAutoAttach", guard, end)?;
         for (method, params) in [
             ("Page.enable", json!({})),
             ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
@@ -122,10 +160,7 @@ impl Session {
             s.call(method, params, end)?;
         }
         let tree = s.call("Page.getFrameTree", json!({}), end)?;
-        s.main = tree["frameTree"]["frame"]["id"]
-            .as_str()
-            .ok_or(Error::Protocol)?
-            .to_owned();
+        s.main = identifier(&tree["frameTree"]["frame"]["id"])?.into();
         Ok(s)
     }
 
@@ -161,6 +196,27 @@ impl Session {
                 _ if self.cancelled.load(Ordering::Acquire) => return Err(Error::Stopped),
                 _ => return Err(Error::Protocol),
             };
+            // Browser and child-session events must precede the session filter.
+            // Nothing ever resumes an extra target. Revoke the entire Job,
+            // including nested frames and workers, on the first attachment.
+            if msg["method"] == "Target.attachedToTarget" {
+                let p = &msg["params"];
+                if p["targetInfo"]["targetId"] == self.primary
+                    && p["waitingForDebugger"] == false
+                    && p["targetInfo"]["type"] == "page"
+                    && !self.primary.is_empty()
+                {
+                    continue;
+                }
+                self.cancelled.store(true, Ordering::Release);
+                #[cfg(windows)]
+                self.stop.stop()?;
+                return Err(if p["waitingForDebugger"] == true {
+                    Error::PausedTarget
+                } else {
+                    Error::Navigation
+                });
+            }
             if !self.session.is_empty() && msg["sessionId"] != self.session {
                 continue;
             }
@@ -173,7 +229,7 @@ impl Session {
             let p = &msg["params"];
             match msg["method"].as_str() {
                 Some("Fetch.requestPaused") => {
-                    let id = &p["requestId"];
+                    let id = identifier(&p["requestId"])?;
                     if admit(p, &self.main, &mut self.pending) {
                         self.send("Fetch.continueRequest", json!({"requestId":id}))?;
                     } else {
@@ -215,6 +271,7 @@ impl Session {
             if msg["id"] == id {
                 return msg
                     .get_mut("result")
+                    .filter(|v| v.is_object())
                     .map(Value::take)
                     .ok_or(Error::Protocol);
             }
@@ -233,7 +290,7 @@ impl Session {
         if !allowed || nav.get("errorText").is_some() || nav["frameId"] != self.main {
             return Err(Error::Navigation);
         }
-        let loader = nav["loaderId"].as_str().ok_or(Error::Navigation)?;
+        let loader = identifier(&nav["loaderId"])?;
         let event = match ready {
             Ready::Interactive => "DOMContentLoaded",
             Ready::Complete => "load",
@@ -268,7 +325,7 @@ impl Session {
     fn resolve(&mut self, target: &Target, end: Instant, depth: i32) -> Result<Value> {
         self.verify_document(end)?;
         let doc = self.call("DOM.getDocument", json!({"depth":0}), end)?;
-        let root = &doc["root"]["nodeId"];
+        let root = positive(&doc["root"]["nodeId"])?;
         let key = match target {
             Target::Css(css) => {
                 let res = self.call(
@@ -276,7 +333,7 @@ impl Session {
                     json!({"nodeId":root,"selector":css}),
                     end,
                 )?;
-                json!({"nodeId":one(&res["nodeIds"])?,"depth":depth})
+                json!({"nodeId":positive(one(&res["nodeIds"])?)?,"depth":depth})
             }
             Target::Role(role, name) => {
                 let res = self.call(
@@ -291,12 +348,19 @@ impl Session {
                 {
                     return Err(Error::Missing);
                 }
-                json!({"backendNodeId":node["backendDOMNodeId"],"depth":depth})
+                json!({"backendNodeId":positive(&node["backendDOMNodeId"])?,"depth":depth})
             }
         };
-        let mut res = self.call("DOM.describeNode", key, end)?;
+        let mut res = self.call("DOM.describeNode", key.clone(), end)?;
         self.verify_document(end)?;
-        res.get_mut("node").map(Value::take).ok_or(Error::Protocol)
+        let node = res.get_mut("node").ok_or(Error::Protocol)?;
+        validate_node(node, depth != 0)?;
+        if node["nodeType"] != 1
+            || (key.get("backendNodeId").is_some() && node["backendNodeId"] != key["backendNodeId"])
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(node.take())
     }
 
     pub fn wait(&mut self, target: Target, timeout: Duration) -> Result<()> {
@@ -316,6 +380,34 @@ impl Session {
     }
     pub fn read_table(&mut self, target: Target) -> Result<Table> {
         table(&self.resolve(&target, Instant::now() + Duration::from_secs(5), -1)?)
+    }
+    #[cfg(windows)]
+    pub fn popup_probe(&mut self, site: &fixture::Site) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(5);
+        // Adversarial harness only, before any fixture navigation. No script
+        // is enabled on served pages. The only argument comes from the listener.
+        let tree = self.call("Page.getFrameTree", json!({}), end)?;
+        if tree["frameTree"]["frame"]["url"] != "about:blank" || self.loaded.is_some() {
+            return Err(Error::Navigation);
+        }
+        let expression = format!(
+            "window.open('http://{}/popup','_blank','popup')",
+            site.probe()
+        );
+        self.call(
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value":false}),
+            end,
+        )?;
+        self.send(
+            "Runtime.evaluate",
+            json!({"expression":expression,"userGesture":true}),
+        )?;
+        // Require the actual paused-target event, not just Page.windowOpen.
+        self.session.clear();
+        loop {
+            self.receive(end)?;
+        }
     }
     #[cfg(windows)]
     pub fn close(self) -> Result<()> {
@@ -347,7 +439,9 @@ fn synthetic_pipe_transcript() {
                     .unwrap()
             };
             response["result"] = match cmd["method"].as_str().unwrap() {
-                "Target.createTarget" => json!({"targetId":"t"}),
+                "Target.getTargets" => {
+                    json!({"targetInfos":[{"targetId":"t","type":"page","url":"about:blank"}]})
+                }
                 "Target.attachToTarget" => json!({"sessionId":"s"}),
                 "Page.getFrameTree" => {
                     json!({"frameTree":{"frame":{"id":"f","loaderId":loader,"url":url}}})
@@ -389,14 +483,18 @@ fn synthetic_pipe_transcript() {
                     loader = "replaced";
                     json!({"nodeIds":[2]})
                 }
+                "DOM.querySelectorAll" if params["selector"] == "#null" => json!({"nodeIds":[5]}),
                 "DOM.querySelectorAll" => json!({"nodeIds":[2]}),
                 "Accessibility.queryAXTree" => {
                     json!({"nodes":[{"role":{"value":"heading"},"name":{"value":"Đơn"},"ignored":false,"backendDOMNodeId":3}]})
                 }
                 "DOM.describeNode" if params["backendNodeId"] == 3 => {
-                    json!({"node":{"nodeName":"#text","nodeValue":"Đơn"}})
+                    json!({"node":{"nodeType":1,"nodeName":"H1","nodeValue":"","backendNodeId":3,"childNodeCount":1,"children":[{"nodeName":"#text","nodeType":3,"backendNodeId":4,"nodeValue":"Đơn"}]}})
                 }
-                "DOM.describeNode" => json!({"node":{"nodeName":"DIV"}}),
+                "DOM.describeNode" if params["nodeId"] == 5 => json!({"node":null}),
+                "DOM.describeNode" => {
+                    json!({"node":{"nodeName":"DIV","nodeType":1,"nodeValue":"","backendNodeId":2,"childNodeCount":0}})
+                }
                 _ => json!({}),
             };
             if reply.send(Ok(response)).is_err() {
@@ -408,6 +506,10 @@ fn synthetic_pipe_transcript() {
     let mut s = Session::configure(tx, rx, [url.into(), url.into()], cancelled.clone()).unwrap();
     s.go(0, Ready::Complete).unwrap();
     assert_eq!(s.blocked, 1);
+    assert_eq!(
+        s.wait(Target::Css("#null"), Duration::from_secs(1)),
+        Err(Error::Protocol)
+    );
     assert!(s.read_text(Target::Role("heading", "Đơn")).unwrap() == "Đơn");
     assert_eq!(s.read_table(Target::Css("div")).err(), Some(Error::Shape));
     assert_eq!(
@@ -429,4 +531,16 @@ fn synthetic_pipe_transcript() {
     );
     drop(s);
     assert!(completed.recv_timeout(Duration::from_secs(3)).unwrap());
+}
+
+#[test]
+fn malformed_proofs_fail_closed() {
+    for v in [
+        Value::Null,
+        json!({}),
+        json!({"nodeType":1,"nodeName":"DIV","backendNodeId":1,"nodeValue":"","childNodeCount":1}),
+    ] {
+        assert_eq!(validate_node(&v, true), Err(Error::Protocol));
+    }
+    assert!(identifier(&json!("")).is_err() && positive(&json!(0)).is_err());
 }

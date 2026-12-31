@@ -104,6 +104,9 @@ impl Site {
         site
     }
 
+    pub fn probe(&self) -> std::net::SocketAddr {
+        self.denied.local_addr().unwrap()
+    }
     fn verify(&self) {
         assert_eq!(self.unexpected.load(Ordering::Relaxed), 0);
         assert!(matches!(self.denied.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
@@ -186,5 +189,16 @@ fn exercise(vendor: Vendor, headless: bool) {
         s.close().unwrap();
     }
     assert!(!profile.try_exists().unwrap());
+    site.verify();
+}
+
+#[test]
+fn extra_window_paused_before_loopback_request() {
+    if Vendor::Edge.installed().is_none() {
+        panic!("NOT TESTED: installed Edge unavailable");
+    }
+    let site = Site::new();
+    let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+    assert_eq!(session.popup_probe(&site), Err(Error::PausedTarget));
     site.verify();
 }

@@ -28,6 +28,7 @@ enum Error {
     Timeout,
     Stopped,
     Navigation,
+    PausedTarget,
 }
 
 const MAX_FRAME: u64 = 4 << 20;

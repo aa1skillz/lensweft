@@ -22,6 +22,10 @@ use windows_sys::Win32::{
     System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
+mod profile;
+mod trust;
+
+#[derive(Clone, Copy)]
 pub enum Vendor {
     Edge,
     Chrome,
@@ -152,16 +156,25 @@ fn job() -> Result<OwnedHandle> {
 }
 
 fn launch(
-    job: &OwnedHandle,
+    supervisor: std::sync::Weak<OwnedHandle>,
+    vendor: Vendor,
     exe: &Path,
     profile: &Path,
     headless: bool,
     cancelled: &AtomicBool,
 ) -> Result<(File, File)> {
+    let _pins = trust::pin(&vendor, exe)?;
+    trust::no_override(&vendor)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(Error::Stopped);
+    }
     let (input, writer) = pipe()?;
     let (reader, output) = pipe()?;
+    let job = supervisor.upgrade().ok_or(Error::Stopped)?;
     let (parent, _thread) =
         suspended(exe, "", PROC_THREAD_ATTRIBUTE_JOB_LIST, job.as_raw_handle())?;
+
+    drop(job);
     let mut remote = [null_mut(); 2];
     // SAFETY: only the never-resumed job member owns the duplicated handles.
     unsafe {
@@ -183,12 +196,17 @@ fn launch(
         r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding --proxy-server=http://blocked.invalid:80 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --disable-quic about:blank"#,
         remote[0] as usize, remote[1] as usize
     );
+    trust::no_override(&vendor)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(Error::Stopped);
+    }
     let (process, primary) = suspended(
         exe,
         &args,
         PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
         parent.as_raw_handle(),
     )?;
+    let job = supervisor.upgrade().ok_or(Error::Stopped)?;
     // SAFETY: the owned primary thread is suspended. Verify inherited job
     // membership before allowing execution, then retire the dormant parent.
     unsafe {
@@ -207,7 +225,17 @@ fn launch(
             return Err(Error::Launch);
         }
     }
-    Ok((reader, writer))
+    drop(job);
+    // SAFETY: process stays owned until the PID check finishes.
+    let pid = unsafe { GetProcessId(process.as_raw_handle()) };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !cancelled.load(Ordering::Acquire) && Instant::now() < end {
+        if pid != 0 && trust::owns_history(profile, pid) {
+            return Ok((reader, writer));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(Error::Launch)
 }
 
 fn cleanup(job: &OwnedHandle, path: &Path) -> Result<()> {
@@ -264,7 +292,21 @@ impl Stop {
 
 pub fn start(vendor: Vendor, headless: bool) -> Result<(Stop, File, File)> {
     let exe = vendor.installed().ok_or(Error::Launch)?;
-    let dir = tempfile::tempdir().map_err(|_| Error::Launch)?;
+    supervise(Duration::from_secs(25), move |job, path, cancelled| {
+        launch(job, vendor, &exe, &path, headless, &cancelled)
+    })
+}
+
+fn supervise(
+    timeout: Duration,
+    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Arc<AtomicBool>) -> Result<(File, File)>
+        + Send
+        + 'static,
+) -> Result<(Stop, File, File)> {
+    let profile = profile::create(&std::env::temp_dir()).map_err(|_| Error::Launch)?;
+    let dir = profile.dir;
+    let lease = profile._lease;
+    let job = Arc::new(job()?);
     let (request, rx) = mpsc::channel();
     let (tx, started) = mpsc::sync_channel(1);
     let done = Arc::new(OnceLock::new());
@@ -275,26 +317,60 @@ pub fn start(vendor: Vendor, headless: bool) -> Result<(Stop, File, File)> {
         done: done.clone(),
         profile: dir.path().to_owned(),
     };
-    // Independent of both blocking pipe threads. Loss of the caller and
-    // the hard session ceiling are stop requests too.
+    let child_job = Arc::downgrade(&job);
+    let flag = cancelled.clone();
+    let data = dir.path().join("data");
     thread::spawn(move || {
-        let result = job().and_then(|job| {
-            let pipes = launch(&job, &exe, dir.path(), headless, &cancelled);
-            let ok = pipes.is_ok();
-            if tx.send(pipes).is_ok() && ok {
-                let _ = rx.recv_timeout(Duration::from_secs(90));
-            }
-            cancelled.store(true, Ordering::Release);
-            cleanup(&job, dir.path())
-        });
-        drop(dir);
-        let _ = done.set(result);
+        let _ = tx.send(launcher(child_job, data, flag));
     });
-    match started.recv_timeout(Duration::from_secs(15)) {
+    // Neither CreateProcessW nor a blocked pipe can hold this supervisor.
+    thread::spawn(move || {
+        let _ = rx.recv_timeout(Duration::from_secs(90));
+        cancelled.store(true, Ordering::Release);
+        let result = cleanup(&job, &dir.path().join("data"));
+        drop(job);
+        drop(lease);
+        let closed = dir.close().map_err(|_| Error::Cleanup);
+        let _ = done.set(result.and(closed));
+    });
+    match started.recv_timeout(timeout) {
         Ok(Ok((r, w))) => Ok((stop, r, w)),
         failure => {
             stop.stop()?;
-            Err(failure.err().map_or(Error::Launch, |_| Error::Timeout))
+            Err(match failure {
+                Ok(Err(e)) => e,
+                _ => Error::Timeout,
+            })
         }
     }
+}
+
+#[test]
+fn blocked_second_creation_cannot_hold_job_or_profile() {
+    let (tx, rx) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let result = supervise(Duration::from_secs(2), move |job, path, _| {
+        let job = job.upgrade().ok_or(Error::Stopped)?;
+        let exe = std::env::current_exe().unwrap();
+        let (parent, _thread) = suspended(
+            &exe,
+            "",
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            job.as_raw_handle(),
+        )?;
+        let weak = Arc::downgrade(&job);
+        drop(job);
+        tx.send((parent, weak, path)).unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(15));
+        Err(Error::Launch)
+    });
+    assert!(matches!(result, Err(Error::Timeout)));
+    let (parent, job, path) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(job.upgrade().is_none() && !path.parent().unwrap().exists());
+    // SAFETY: test owns the suspended process handle.
+    assert_eq!(
+        unsafe { WaitForSingleObject(parent.as_raw_handle(), 1000) },
+        WAIT_OBJECT_0
+    );
+    release.send(()).unwrap();
 }
