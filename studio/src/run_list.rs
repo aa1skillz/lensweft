@@ -1638,7 +1638,8 @@ impl Studio {
             })
             .children(counts.into_iter().map(|(title, rows, change)| {
                 let change = change.map(|change| small(change.into()));
-                block(title).child(line(rows)).children(change)
+                let rows = line(rows).debug_selector(|| "run-details-made".into());
+                block(title).child(rows).children(change)
             }))
             .children(by_name.map(|words| {
                 small(words.into())

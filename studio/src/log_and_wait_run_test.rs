@@ -215,6 +215,8 @@ mod log_and_wait {
         let state =
             |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
         assert_eq!(state(cx), (Scalar::Integer, false, false));
+        // The list has a way out, and still catches a press while it goes.
+        cx.update(|_, c| c.set_reduce_motion(false));
         click_on(cx, "data-port-type-select");
         cx.executor().advance_clock(Duration::from_millis(400));
         loop_draw(cx);
@@ -236,14 +238,10 @@ mod log_and_wait {
         cx.simulate_click(overlap.center(), Default::default());
         loop_draw(cx);
         let after_click = state(cx);
-        // It can press the box that shows there, and no row that is gone.
-        assert_eq!((after_click.0, after_click.1), (Scalar::Integer, false));
+        assert_eq!(after_click, (Scalar::Integer, false, false));
 
         cx.executor().advance_clock(Duration::from_millis(400));
         loop_draw(cx);
-        if after_click.2 {
-            click_on(cx, "data-port-default-set");
-        }
         click_on(cx, "data-port-apply");
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -817,6 +815,20 @@ mod log_and_wait {
                 assert!(cx.debug_bounds("lower-bar").is_none());
             }
             stop_stays_beside_our_own_window_buttons(&studio, cx, extent);
+            // The step that waits has its row in the list, with the time left.
+            click_on(cx, "run-progress-toggle");
+            loop_draw(cx);
+            assert!(cx.debug_bounds("run-progress-step-hold").is_some());
+            let shown = studio.read_with(cx, |s, _| {
+                s.in_memory.as_ref().unwrap().time_left(s).unwrap()
+            });
+            let title = studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let node = draft.node(&Id::new("hold").unwrap()).unwrap();
+                draft.localized_title(node, locale).to_owned()
+            });
+            let row = format!(". {title}. {}. {shown}", progress::Stage::Now.label(locale));
+            assert!(loop_tree(cx).contains(&row), "{row}");
 
             studio.update_in(cx, |s, w, c| s.stop_in_memory(w, c));
             assert_eq!(status(&studio, cx), ExecutionStatus::Stopping);
@@ -1095,10 +1107,21 @@ mod log_and_wait {
         let entry = |cx: &mut VisualTestContext| cx.debug_bounds("run-log-entry-2").unwrap();
         assert!(entry(cx).bottom() > reading.bottom(), "control: it is long");
         // Tab reaches the text, and End shows its end.
-        crate::studio::results::tests::tab_to_the_text(&studio, cx);
+        let text = crate::studio::results::tests::tab_to_the_text(&studio, cx);
         cx.simulate_keystrokes("end");
         loop_draw(cx);
         assert!(entry(cx).bottom() <= reading.bottom());
+        // The text holds nobody: Shift+Tab leaves it for the line above, which
+        // has the way back to the list, and Tab comes to it again.
+        cx.simulate_keystrokes("shift-tab");
+        loop_draw(cx);
+        cx.update(|w, c| {
+            assert!(!text.is_focused(w));
+            assert!(studio.read(c).sheet.panel.contains_focused(w, c));
+        });
+        cx.simulate_keystrokes("tab");
+        loop_draw(cx);
+        assert!(cx.update(|w, _| text.is_focused(w)));
         studio.read_with(cx, |s, _| assert!(s.sheet.results));
     }
 }

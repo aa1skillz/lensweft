@@ -26,12 +26,31 @@ pub(in crate::studio) fn choose_entry(cx: &mut VisualTestContext, entry: &'stati
     click(cx, entry);
 }
 
+/// There is nothing here to save as a table. The menu is opened to see it: a
+/// closed one has no entry of any kind.
+pub(in crate::studio) fn saves_no_table(cx: &mut VisualTestContext, copies: bool) {
+    let menu = cx.debug_bounds("results-export-menu");
+    assert_eq!(menu.is_some(), copies, "the menu is there for what it has");
+    if copies {
+        click(cx, "results-export-menu");
+        assert!(cx.debug_bounds("run-export-copy").is_some(), "it is open");
+    }
+    assert!(cx.debug_bounds("run-export-save").is_none());
+    if copies {
+        click(cx, "results-export-menu");
+        assert!(cx.debug_bounds("run-export-copy").is_none(), "it is closed");
+    }
+}
+
 /// Tab comes to the text that is longer than its place.
-pub(in crate::studio) fn tab_to_the_text(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+pub(in crate::studio) fn tab_to_the_text(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+) -> FocusHandle {
     let text = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.reading.clone());
     for _ in 0..12 {
         if cx.update(|w, _| text.is_focused(w)) {
-            return;
+            return text;
         }
         cx.simulate_keystrokes("tab");
         settle(cx);
@@ -461,6 +480,44 @@ fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mu
     );
 }
 
+/// The splitter may be pulled further than the panel can go. It stops there,
+/// lets go, and still has the keyboard.
+#[gpui::test]
+fn the_splitter_keeps_the_keyboard_past_its_limit(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(200, 3))]);
+    let before = studio.read_with(cx, |s, _| (s.workbench.prefs, s.workbench.persisted));
+    let height = |cx: &mut VisualTestContext| cx.debug_bounds("results-dock").unwrap().size.height;
+    let mut seen = Vec::new();
+    for far in [-2000., -90., 2000.] {
+        let from = cx.debug_bounds("results-splitter").unwrap().center();
+        let to = point(from.x, (from.y + px(far)).clamp(px(2.), px(898.)));
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        for part in [0.3, 0.7, 1.] {
+            let at = point(from.x, from.y + (to.y - from.y) * part);
+            cx.simulate_mouse_move(at, MouseButton::Left, Default::default());
+            settle(cx);
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.separators[Side::Bottom as usize].is_focused(w), "{far}");
+            assert!(s.workbench.drag.is_none(), "{far}");
+            assert_eq!((s.workbench.prefs, s.workbench.persisted), before);
+        });
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.size.height > px(0.), "{far}");
+        seen.push(height(cx));
+    }
+    assert_eq!(seen[0], seen[1], "it was at its most already");
+    assert!(seen[2] < seen[0], "{seen:?}");
+    // The keys go on from where the pointer left it.
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert!(height(cx) > seen[2]);
+}
+
 #[gpui::test]
 fn results_without_a_final_table_stack_in_a_narrow_window(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
@@ -630,7 +687,7 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     click(cx, "result-previous-first");
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
-    assert!(cx.debug_bounds("run-export-save").is_none());
+    saves_no_table(cx, false);
 }
 
 /// Results of a part never look like those of all, not even after the next run.
@@ -797,12 +854,18 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     });
     let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
     let before = studio.read_with(cx, bytes);
-    for control in 0..3 {
+    for control in 0..4 {
         give(&studio, cx, vec![("first", table(3, 2))]);
+        if control == 3 {
+            // An entry of the open menu: how the values in a CSV are parted.
+            click(cx, "results-export-menu");
+            assert!(cx.debug_bounds("run-export-semicolon").is_some());
+        }
         let handle = studio.read_with(cx, |s, _| match control {
             0 => s.separators[Side::Bottom as usize].clone(),
             1 => s.sheet.bar.clone(),
-            _ => s.sheet.menus[1].clone(),
+            2 => s.sheet.menus[1].clone(),
+            _ => s.sheet.entries[3].clone(),
         });
         cx.update(|w, c| {
             assert!(handle.is_rendered(w), "{control}");
@@ -817,6 +880,11 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
                 assert!(s.picker.is_none() && s.placing.is_none(), "{control} {key}");
                 assert!(bytes(s, c) == before, "{control} {key}");
             });
+        }
+        if control == 3 {
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(cx.debug_bounds("run-export-semicolon").is_none());
         }
         cx.simulate_keystrokes("escape");
         settle(cx);

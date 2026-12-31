@@ -68,7 +68,7 @@ fn export(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path, rows
 }
 
 fn no_new_table(cx: &mut VisualTestContext) {
-    assert!(cx.debug_bounds("run-export-save").is_none());
+    crate::studio::results::tests::saves_no_table(cx, true);
     assert!(cx.debug_bounds("result-rows").is_none());
     // What the run before it gave is still there, among all results.
     if cx.debug_bounds("results-list").is_none() {
@@ -142,6 +142,8 @@ fn reconciliation_two_months_and_interrupted_runs(app: &mut TestAppContext) {
     // What the last run gave is in sight, and waits for the new one.
     click(cx, "results-export-menu");
     assert!(cx.debug_bounds("run-export-save").is_none());
+    assert!(cx.debug_bounds("run-export-copy").is_none(), "it opens nothing");
+    assert!(says(cx, "Wait for the new results"));
     assert!(!cx.did_prompt_for_new_path());
     keys(cx, "shift-f5");
     resume.send(()).unwrap();

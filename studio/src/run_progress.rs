@@ -320,6 +320,23 @@ impl Studio {
         })
     }
 
+    /// What the list of the steps needs, with the line above it and the words
+    /// below that. None: there is something to press as well.
+    pub(in crate::studio) fn run_list_height(&self) -> Option<i32> {
+        let panel = self.in_memory.as_ref()?;
+        let active = panel.active.as_ref()?;
+        if self.can_leave_lost_run() || active.shows_stop() {
+            return None;
+        }
+        let rows = active.progress.lines.len() + usize::from(active.progress.more > 0);
+        let note = panel.execution_status(self)?.detail(self.locale).is_some();
+        let height = crate::workbench::m::RESULTS_BAR as f32
+            + rows as f32 * metrics::ROW_COMPACT
+            + if note { 28. } else { 0. }
+            + 8.;
+        Some((height as i32).max(120))
+    }
+
     /// The line of a run that goes on opens the list of its steps.
     fn toggle_run_steps(&mut self, cx: &mut Context<Self>) {
         self.sheet.run_steps = !self.sheet.run_steps;

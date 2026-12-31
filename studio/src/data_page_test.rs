@@ -433,7 +433,7 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     click(cx, "data-rows");
     studio.read_with(cx, |s, c| {
         assert!(s.sheet.results && s.data_open());
-        assert!(s.open_rows_text(c)[0].starts_with("A-1"));
+        assert_eq!(s.open_rows_text(c)[0], "A-1,An,1500,2026-12-02");
     });
     // A change of the workflow makes the numbers old and keeps them.
     keys(cx, "escape");
@@ -444,6 +444,8 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     keys(cx, "delete");
     click(cx, "data-tab");
     assert!(says(cx, "before your last change"));
+    // The number in the list looks like that of the last run, so it says it too.
+    assert!(cx.debug_bounds("data-from-before").is_some());
 }
 
 /// A result that is no table, and what was answered for the run.
@@ -612,8 +614,10 @@ fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
     look_at(cx, "data-item-wide");
     assert!(says(cx, "30 rows, 35 columns, from the last run"));
     // The names of its columns are there, though nothing can be counted from
-    // a part of the rows.
+    // a part of the rows. That the others are missing is said below them.
     assert!(cx.debug_bounds("data-column-0").is_some());
+    assert!(says(cx, "The run kept the first 20 of 35 columns."));
+    assert!(!says(cx, "The rows have all of them."));
     // Thirty rounds made this table thirty times. The run kept the last one.
     assert!(says(cx, "Again, 30 rows, last round"));
     click(cx, "data-item-again");
@@ -800,6 +804,17 @@ fn the_page_fits_every_window_and_folds_what_is_open(app: &mut TestAppContext) {
         let list = cx.debug_bounds("data-list").unwrap();
         assert!(list.right() <= page.right() + px(1.), "{extent:?}");
         assert!(list.size.width > px(150.), "{extent:?}");
+        // What is known of a name has the width of the list in every window.
+        look_at(cx, "data-item-orders");
+        let detail = cx.debug_bounds("data-detail").unwrap();
+        assert!(detail.left() >= list.left() && detail.right() <= list.right());
+        assert!(detail.size.width > px(150.), "{extent:?} {detail:?}");
+        for part in ["data-column-0", "data-rows"] {
+            let part = cx.debug_bounds(part).expect(part);
+            assert!(part.left() >= detail.left() && part.right() <= detail.right() + px(1.));
+        }
+        studio.update_in(cx, |s, w, c| s.show_detail(false, w, c));
+        settle(cx);
     }
     look_at(cx, "data-item-orders");
     let [list, detail] = ["data-list", "data-detail"].map(|name| cx.debug_bounds(name).unwrap());

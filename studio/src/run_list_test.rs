@@ -776,19 +776,17 @@ fn the_run_files_can_be_read_with_the_keyboard_in_a_tiny_dock(app: &mut TestAppC
     cx.simulate_keystrokes("end");
     settle(cx);
     settle(cx);
-    // What the run made stands below its files.
-    let sees = |cx: &mut VisualTestContext| {
-        let file = cx.debug_bounds("run-details-file-7");
-        file.is_some_and(|file| details.contains(&file.center()))
-    };
-    for _ in 0..6 {
-        if sees(cx) {
-            break;
-        }
-        cx.simulate_keystrokes("pageup");
-        settle(cx);
-    }
-    assert!(sees(cx));
+    // End shows the end, which is what the run made. The last file stands right
+    // above that, one page up.
+    let made = cx.debug_bounds("run-details-made").unwrap();
+    assert!(details.contains(&made.center()), "{made:?} {details:?}");
+    cx.simulate_keystrokes("pageup");
+    settle(cx);
+    let last_file = cx.debug_bounds("run-details-file-7").unwrap();
+    assert!(
+        details.contains(&last_file.center()),
+        "{last_file:?} {details:?}"
+    );
     cx.simulate_keystrokes("shift-tab enter");
     settle(cx);
     assert!(cx.debug_bounds("run-list-details").is_some());

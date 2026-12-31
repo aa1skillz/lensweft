@@ -29,6 +29,9 @@ pub(super) struct Sheet {
     pub(super) pins: [FocusHandle; 2],
     /// Which of the two menus in the head is open.
     pub(super) menu: Option<results::results_menu::SheetMenu>,
+    /// The press that closed one, where it fell. On its own button the click
+    /// that follows would open it again.
+    pub(super) menu_let_go: Option<(results::results_menu::SheetMenu, Point<Pixels>)>,
     pub(super) menus: [FocusHandle; 2],
     pub(super) entries: [FocusHandle; results::results_menu::ENTRIES],
 }
@@ -52,6 +55,7 @@ impl Sheet {
             bar: stop(),
             pins: std::array::from_fn(|_| stop()),
             menu: None,
+            menu_let_go: None,
             menus: std::array::from_fn(|_| stop()),
             entries: std::array::from_fn(|_| cx.focus_handle()),
         }
