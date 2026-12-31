@@ -161,7 +161,7 @@ A formula is written as in Excel, with a variable in brackets: `IF([Amount] >= 1
 
 ## Tables as file bytes
 
-`table_file.rs` turns a table into the bytes of a CSV file or of a new `.xlsx` workbook with one sheet. It opens and creates nothing: the host gives the place for the bytes. "Save as CSV" of a result uses it. No workflow step does, and it does not open the G2 hold.
+`table_file.rs` turns a result table into CSV or `.xlsx` bytes. Studio uses the same staged save and overwrite confirmation for both formats. A workbook for an ordinary result has one sheet. A comparison workbook has a summary and a sheet for each nonempty group available from the run. The summary flags earlier and partial results and source rows the run could not retain. No workflow step uses this writer, and the G2 hold stays in effect.
 
 - **CSV**: UTF-8 with a mark, one of the four delimiters that `csv.read` knows. Every cell stays as it is, and cells that a spreadsheet application could run as a formula are counted.
 - **Workbook**: a cell is text unless its column is told to be numbers or dates. A cell that is no such number or date, or a number with more digits than Excel keeps, stays text and is counted. No cell becomes a formula. The same table gives the same bytes. Excel's limits for a cell, a sheet and its name are errors, never a silent cut. Read back in tests by the engine and by an independent library; not opened in Excel yet.

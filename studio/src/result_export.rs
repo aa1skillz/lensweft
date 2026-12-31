@@ -13,7 +13,7 @@ use lensweft_runtime::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -22,6 +22,14 @@ use std::{
     time::SystemTime,
 };
 use tempfile::NamedTempFile;
+
+#[path = "result_workbook.rs"]
+pub(super) mod workbook;
+
+pub(super) enum SaveAs {
+    Csv(Delimiter),
+    Workbook(workbook::Selection),
+}
 
 const COPY_LIMIT: usize = 256 * 1024;
 const WRITING: u8 = 0;
@@ -56,6 +64,7 @@ pub(super) type Source = (RunIdentity, usize);
 pub(super) struct Job {
     pub(super) active: Option<Arc<Cancellation>>,
     pub(super) feedback: Option<(SharedString, bool)>,
+    workbook: bool,
     /// The table that `feedback` is about.
     about: Option<Source>,
     /// The table being saved, while `active` is set.
@@ -65,6 +74,14 @@ pub(super) struct Job {
 }
 
 impl Job {
+    pub(super) fn cancel_label(&self) -> Msg {
+        if self.workbook {
+            Msg::Source("Cancel Excel save", "Hủy lưu tệp Excel")
+        } else {
+            Msg::Source("Cancel CSV save", "Hủy lưu CSV")
+        }
+    }
+
     pub(super) fn feedback_for(&self, table: Source) -> Option<(SharedString, bool)> {
         self.feedback.clone().filter(|_| self.about == Some(table))
     }
@@ -197,22 +214,73 @@ fn save(
     )
 }
 
+// The workbook writer can refuse its XML size before it touches this sink.
+struct Stage<'a> {
+    directory: &'a Path,
+    file: Option<NamedTempFile>,
+}
+
+impl Stage<'_> {
+    fn open(&mut self) -> io::Result<&mut File> {
+        if self.file.is_none() {
+            self.file = Some(NamedTempFile::new_in(self.directory)?);
+        }
+        Ok(self.file.as_mut().expect("stage was opened").as_file_mut())
+    }
+}
+
+impl Write for Stage<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.open()?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.open()?.flush()
+    }
+}
+
+impl Seek for Stage<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.open()?.seek(to)
+    }
+}
+
 fn save_with(
     destination: &Destination,
     cancel: &Cancellation,
     write: impl FnOnce(&mut File) -> io::Result<usize>,
     publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
 ) -> Result<ExportStats, SaveError> {
+    save_staged(
+        destination,
+        cancel,
+        |stage| write(stage.open()?),
+        publish_stage,
+    )
+}
+
+fn save_staged(
+    destination: &Destination,
+    cancel: &Cancellation,
+    write: impl FnOnce(&mut Stage<'_>) -> io::Result<usize>,
+    publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
+) -> Result<ExportStats, SaveError> {
     cancel.check()?;
-    let mut stage = NamedTempFile::new_in(destination.path.parent().expect("resolved path"))?;
-    let formulas = write(stage.as_file_mut())?;
+    let mut stage = Stage {
+        directory: destination.path.parent().expect("resolved path"),
+        file: None,
+    };
+    let formulas = write(&mut stage)?;
+    let stage = stage
+        .file
+        .ok_or_else(|| io::Error::other("No result stage was written"))?;
     let stats = ExportStats {
         formulas,
         bytes: stage.as_file().metadata()?.len(),
     };
     let _guard = PUBLICATION_LOCK
         .lock()
-        .map_err(|_| io::Error::other("CSV save lock poisoned"))?;
+        .map_err(|_| io::Error::other("Result save lock poisoned"))?;
     cancel.check()?;
     let mode = if let Some(previous) = &destination.previous {
         if file_version(&destination.path, cancel)?.as_ref() != Some(previous) {
@@ -411,7 +479,11 @@ impl Studio {
         {
             self.result_export.about = self.result_export.saving;
             self.set_export_notice(
-                Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…"),
+                if self.result_export.workbook {
+                    Msg::Source("Cancelling Excel save…", "Đang hủy lưu tệp Excel…")
+                } else {
+                    Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…")
+                },
                 false,
             );
             cx.notify();
@@ -422,6 +494,7 @@ impl Studio {
         &mut self,
         report: Arc<RunReport>,
         source: Source,
+        format: SaveAs,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -429,17 +502,19 @@ impl Studio {
             return;
         }
         let output = source.1;
-        let delimiter = self.choices.separator.delimiter();
+        let excel = matches!(format, SaveAs::Workbook(_));
         let directory = self
             .document
             .path()
             .and_then(Path::parent)
             .unwrap_or(Path::new(""));
-        let selection = cx.prompt_for_new_path(directory, Some("results.csv"));
+        let filename = if excel { "results.xlsx" } else { "results.csv" };
+        let selection = cx.prompt_for_new_path(directory, Some(filename));
         let cancel = Arc::new(Cancellation::default());
         self.result_export.active = Some(cancel.clone());
         self.result_export.feedback = None;
         self.result_export.saving = Some(source);
+        self.result_export.workbook = excel;
         self.file_busy = true;
         cx.notify();
 
@@ -462,7 +537,19 @@ impl Studio {
                             cancel.check()?;
                             Ok::<_, io::Error>(w.prompt(
                                 PromptLevel::Warning,
-                                label(s.locale, "Replace this CSV file?", "Thay thế tệp CSV này?"),
+                                if excel {
+                                    label(
+                                        s.locale,
+                                        "Replace this Excel file?",
+                                        "Thay thế tệp Excel này?",
+                                    )
+                                } else {
+                                    label(
+                                        s.locale,
+                                        "Replace this CSV file?",
+                                        "Thay thế tệp CSV này?",
+                                    )
+                                },
                                 Some(&destination.displayed.to_string_lossy()),
                                 &[
                                     PromptButton::cancel(s.locale.label(Msg::Cancel)),
@@ -479,7 +566,12 @@ impl Studio {
                 this.update_in(cx, |s, _, c| {
                     s.file_busy = false;
                     s.result_export.about = Some(source);
-                    s.set_export_notice(Msg::Source("Saving CSV…", "Đang lưu CSV…"), false);
+                    let saving = if excel {
+                        Msg::Source("Saving Excel workbook…", "Đang lưu sổ làm việc Excel…")
+                    } else {
+                        Msg::Source("Saving CSV…", "Đang lưu CSV…")
+                    };
+                    s.set_export_notice(saving, false);
                     c.notify();
                 })
                 .map_err(|_| SaveError::Cancelled)?;
@@ -490,7 +582,20 @@ impl Studio {
                         let Value::Table(table) = &report.outputs[output].1 else {
                             return Err(SaveError::Cancelled);
                         };
-                        let stats = save(table, delimiter, &destination, &worker_cancel)?;
+                        let stats = match format {
+                            SaveAs::Csv(delimiter) => {
+                                save(table, delimiter, &destination, &worker_cancel)
+                            }
+                            SaveAs::Workbook(selection) => save_staged(
+                                &destination,
+                                &worker_cancel,
+                                |stage| {
+                                    selection
+                                        .write(&report, table, stage, &|| worker_cancel.check())
+                                },
+                                publish,
+                            ),
+                        }?;
                         Ok((destination.displayed, stats))
                     })
                     .await
@@ -510,7 +615,7 @@ impl Studio {
                         Err(_) => false,
                     };
                 s.result_export.about = Some(source);
-                s.show_result_export(result);
+                s.show_result_export(result, excel);
                 if close && s.should_close(w, c) {
                     w.remove_window();
                 }
@@ -520,7 +625,7 @@ impl Studio {
         .detach();
     }
 
-    /// Whether closing must wait for the user, because a CSV save is running.
+    /// Whether closing must wait for the user, because a result save is running.
     pub(super) fn holds_close_for_save(
         &mut self,
         window: &mut Window,
@@ -537,13 +642,13 @@ impl Studio {
             PromptLevel::Warning,
             label(
                 l,
-                "A CSV file is still being saved",
-                "Tệp CSV vẫn đang được lưu",
+                "A result file is still being saved",
+                "Tệp kết quả vẫn đang được lưu",
             ),
             Some(label(
                 l,
-                "If you stop now, the CSV file may not be saved.",
-                "Nếu dừng bây giờ, tệp CSV có thể không được lưu.",
+                "If you stop now, the file may not be saved.",
+                "Nếu dừng bây giờ, tệp có thể không được lưu.",
             )),
             &[
                 PromptButton::cancel(label(l, "Keep saving", "Tiếp tục lưu")),
@@ -579,39 +684,53 @@ impl Studio {
         self.set_export_feedback(self.locale.label(key), error);
     }
 
-    fn show_result_export(&mut self, result: Result<(PathBuf, ExportStats), SaveError>) {
+    fn show_result_export(
+        &mut self,
+        result: Result<(PathBuf, ExportStats), SaveError>,
+        excel: bool,
+    ) {
         let l = self.locale;
+        let cancelled = if excel {
+            Msg::Source("Excel save cancelled.", "Đã hủy lưu tệp Excel.")
+        } else {
+            Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV.")
+        };
+        let notice = |stats: ExportStats| {
+            if excel {
+                String::new()
+            } else {
+                stats.notice(l)
+            }
+        };
         let reason = match result {
             Ok((path, stats)) => {
-                let saved = label(l, "CSV saved to", "Đã lưu CSV vào");
+                let saved = if excel {
+                    label(l, "Excel workbook saved to", "Đã lưu sổ làm việc Excel vào")
+                } else {
+                    label(l, "CSV saved to", "Đã lưu CSV vào")
+                };
                 self.set_export_feedback(
-                    format!("{saved} {}.{}", path.display(), stats.notice(l)),
+                    format!("{saved} {}.{}", path.display(), notice(stats)),
                     false,
                 );
                 return;
             }
             Err(SaveError::Cancelled) => {
-                self.set_export_notice(
-                    Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."),
-                    false,
-                );
+                self.set_export_notice(cancelled, false);
                 return;
             }
             Err(SaveError::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {
-                self.set_export_notice(
-                    Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."),
-                    false,
-                );
+                self.set_export_notice(cancelled, false);
                 return;
             }
             Err(SaveError::Uncertain { path, error, stats }) => {
                 let message = label(
                     l,
-                    "CSV is visible, but durability could not be confirmed.",
-                    "Tệp CSV đã xuất hiện, nhưng chưa xác nhận được lưu bền vững.",
+                    "The file is visible, but durability could not be confirmed.",
+                    "Tệp đã xuất hiện, nhưng chưa xác nhận được lưu bền vững.",
                 );
                 self.set_export_feedback(
-                    format!("{message} {} ({error}).{}", path.display(), stats.notice(l)),
+                    format!("{message} {} ({error}).{}", path.display(), notice(stats)),
                     true,
                 );
                 return;
@@ -631,7 +750,15 @@ impl Studio {
             Err(SaveError::Io(error)) => io_reason(l, &error),
             Err(SaveError::Dialog(error)) => error,
         };
-        let failed = label(l, "Could not save CSV.", "Không thể lưu CSV.");
+        let failed = if excel {
+            label(
+                l,
+                "Could not save the Excel workbook.",
+                "Không thể lưu sổ làm việc Excel.",
+            )
+        } else {
+            label(l, "Could not save CSV.", "Không thể lưu CSV.")
+        };
         self.set_export_feedback(format!("{failed} {reason}"), true);
     }
 }
