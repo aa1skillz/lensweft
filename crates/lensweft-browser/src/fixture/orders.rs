@@ -1,0 +1,347 @@
+use super::*;
+use crate::session::{actions::*, Target};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Normal,
+    Slow,
+    Redirect,
+    Expired,
+    Foreign,
+}
+
+#[derive(Default)]
+struct Counts {
+    login: AtomicUsize,
+    order: AtomicUsize,
+    edit: AtomicUsize,
+    modify: AtomicUsize,
+    cancel: AtomicUsize,
+    other: AtomicUsize,
+}
+const MARK: &str = "probe472";
+const CANARY: &str = "privatePage683";
+const PASSWORD: &str = "opaquePass583";
+
+fn shop(mode: Mode) -> (Site, Arc<Counts>) {
+    let mut site = Site::new();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    site.origin = Origin::fixture(server.local_addr().unwrap());
+    server.set_nonblocking(true).unwrap();
+    let counts = Arc::<Counts>::default();
+    let n = counts.clone();
+    let quit = site.quit.clone();
+    thread::spawn(move || {
+        let mut signed = false;
+        let mut token = false;
+        let mut saved = false;
+        while !quit.load(Ordering::Acquire) {
+            let Ok((mut stream, _)) = server.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new((&stream).take(16384));
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut len = 0;
+            let mut cookie = false;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length: ") {
+                    len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                cookie |= h.contains("session=ok");
+            }
+            if len > 8192 {
+                continue;
+            }
+            let mut bytes = vec![0; len];
+            if reader.read_exact(&mut bytes).is_err() {
+                continue;
+            }
+            let mut status = "200 OK";
+            let mut headers = "";
+            let login = format!(
+                r#"<div>{CANARY}</div><form method=post action="/login"><input name=u><input name=p type=password><input type=hidden name=t value=23><button id=login>Sign in</button></form>"#
+            );
+            let html = match line.trim_end() {
+                "GET /orders HTTP/1.1" => {
+                    token = true;
+                    login
+                }
+                "POST /login HTTP/1.1" => {
+                    n.login.fetch_add(1, Ordering::SeqCst);
+                    signed = std::mem::take(&mut token)
+                        && bytes == format!("u=reader&p={PASSWORD}&t=23").as_bytes();
+                    if signed {
+                        headers = "Set-Cookie: session=ok; HttpOnly; SameSite=Strict\r\n";
+                    }
+                    "<p>Answer</p>".into()
+                }
+                "GET /next HTTP/1.1" if signed && cookie => {
+                    let rows = (1..=20)
+                        .map(|i| {
+                            format!(r#"<tr><td><a id="row{i}" href="/order">{i}</a></td></tr>"#)
+                        })
+                        .collect::<String>();
+                    format!("<table><tr><th>Order</th></tr>{rows}</table>")
+                }
+                "GET /next HTTP/1.1" => format!("<p id=refused>Refused</p>{login}"),
+                "GET /order HTTP/1.1" if signed && cookie => {
+                    n.order.fetch_add(1, Ordering::SeqCst);
+                    format!(
+                        r#"<p id=note>{}</p><a id=edit href="/edit?t=42">Note</a>"#,
+                        if saved { MARK } else { "" }
+                    )
+                }
+                "GET /edit?t=42 HTTP/1.1" if signed && cookie => {
+                    n.edit.fetch_add(1, Ordering::SeqCst);
+                    if mode == Mode::Expired {
+                        signed = false;
+                        login
+                    } else {
+                        let path = if mode == Mode::Foreign {
+                            "https://elsewhere.test/write"
+                        } else {
+                            "/write?t=42"
+                        };
+                        format!(
+                            r#"<form action="{path}" method=post><textarea name=note></textarea><select name=kind><option value=a>A</option><option value=b>B</option></select><button name=cancel value=yes>Cancel</button><button name=modify value=yes>Modify</button></form><input hidden><input disabled><input readonly><input style="visibility:hidden" id=invisible><input maxlength=2 id=short>"#
+                        )
+                    }
+                }
+                "POST /write?t=42 HTTP/1.1" if signed && cookie => {
+                    if bytes.ends_with(b"cancel=yes") {
+                        n.cancel.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        n.modify.fetch_add(1, Ordering::SeqCst);
+                    }
+                    saved = bytes == format!("note={MARK}&kind=b&modify=yes").as_bytes();
+                    if mode == Mode::Slow {
+                        thread::sleep(Duration::from_secs(4));
+                    }
+                    status = if mode == Mode::Redirect {
+                        "307 Temporary Redirect"
+                    } else {
+                        "303 See Other"
+                    };
+                    headers = "Location: /order\r\n";
+                    String::new()
+                }
+                _ => {
+                    n.other.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+            };
+            let _=write!(stream,"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",html.len());
+        }
+    });
+    (site, counts)
+}
+
+fn login(s: &mut Session, password: &str) -> Login {
+    s.go(0, Ready::Complete).unwrap();
+    s.sign_in(
+        (Css("[name=u]"), "reader"),
+        Css("[name=p]"),
+        Css("#login"),
+        Secret::new(password.as_bytes().to_vec()),
+        (1, Css("table"), Css("#refused")),
+        || Ok(()),
+    )
+}
+fn check(page: usize, target: Target) -> Check {
+    Check {
+        page,
+        target,
+        expected: None,
+    }
+}
+fn open_order(s: &mut Session) {
+    assert_eq!(login(s, PASSWORD), Login::SignedIn);
+    assert_eq!(s.read_table(Css("table")).unwrap().rows.len(), 20);
+    assert_eq!(
+        s.press(
+            Css("#row7"),
+            || Ok(()),
+            check(2, Css("#note")),
+            Duration::from_secs(10)
+        ),
+        Effect::Done
+    );
+}
+fn edit(s: &mut Session, expired: bool) {
+    assert_eq!(
+        s.press(
+            Css("#edit"),
+            || Ok(()),
+            check(
+                3,
+                if expired {
+                    Css("#login")
+                } else {
+                    Css("textarea")
+                }
+            ),
+            Duration::from_secs(10)
+        ),
+        Effect::Done
+    );
+}
+fn fill(s: &mut Session) {
+    s.fill(Css("textarea"), MARK).unwrap();
+    s.choose(Css("select"), "b").unwrap();
+}
+fn save(s: &mut Session, timeout: u64) -> Effect {
+    s.press(
+        Css("[name=modify]"),
+        || Ok(()),
+        Check {
+            page: 2,
+            target: Css("#note"),
+            expected: Some(MARK),
+        },
+        Duration::from_secs(timeout),
+    )
+}
+fn flow(site: &Site, n: &Counts) {
+    let mut s = Session::open(Vendor::Edge, true, site).unwrap();
+    open_order(&mut s);
+    for _ in 0..2 {
+        s.go(2, Ready::Complete).unwrap();
+        if s.read_text(Css("#note")).unwrap() != MARK {
+            edit(&mut s, false);
+            fill(&mut s);
+            let before = n.order.load(Ordering::SeqCst);
+            assert_eq!(save(&mut s, 10), Effect::Done);
+            assert_eq!(n.order.load(Ordering::SeqCst), before + 2);
+        }
+    }
+    assert!(s.read_text(Css("#note")).unwrap() == MARK);
+    assert_eq!(n.modify.load(Ordering::SeqCst), 1);
+    assert_eq!(n.cancel.load(Ordering::SeqCst), 0);
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
+    s.close().unwrap();
+}
+
+#[test]
+fn one_note() {
+    if parent("fixture::orders::one_note") {
+        return;
+    }
+    let (site, n) = shop(Mode::Normal);
+    flow(&site, &n);
+}
+
+#[test]
+fn refusals() {
+    if parent("fixture::orders::refusals") {
+        return;
+    }
+    let (site, n) = shop(Mode::Normal);
+    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    assert_eq!(login(&mut s, "wrong"), Login::Refused);
+    assert_eq!(n.login.load(Ordering::SeqCst), 1);
+    s.close().unwrap();
+    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    open_order(&mut s);
+    edit(&mut s, false);
+    for selector in ["[hidden]", "[disabled]", "[readonly]", "#invisible"] {
+        assert_eq!(s.fill(Css(selector), CANARY), Err(Error::Inactive));
+    }
+    assert_eq!(s.fill(Css("#short"), CANARY), Err(Error::Readback));
+    assert_eq!(
+        s.press(
+            Css("button"),
+            || panic!("unexpected intent"),
+            check(2, Css("#note")),
+            Duration::from_secs(5)
+        ),
+        Effect::NotDone(Error::Ambiguous(2))
+    );
+    fill(&mut s);
+    assert_eq!(
+        s.press(
+            Css("[name=modify]"),
+            || Err(Error::Stopped),
+            check(2, Css("#note")),
+            Duration::from_secs(5)
+        ),
+        Effect::NotDone(Error::Stopped)
+    );
+    s.change_action().unwrap();
+    assert_eq!(save(&mut s, 5), Effect::NotDone(Error::Changed));
+    s.close().unwrap();
+    assert_eq!(n.modify.load(Ordering::SeqCst), 0);
+    for mode in [Mode::Expired, Mode::Foreign] {
+        let (site, n) = shop(mode);
+        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        open_order(&mut s);
+        edit(&mut s, mode == Mode::Expired);
+        if mode == Mode::Foreign {
+            fill(&mut s);
+        }
+        assert_eq!(
+            save(&mut s, 5),
+            Effect::NotDone(if mode == Mode::Expired {
+                Error::Missing
+            } else {
+                Error::Navigation("unsafe action")
+            })
+        );
+        s.close().unwrap();
+        assert_eq!(
+            n.modify.load(Ordering::SeqCst) + n.cancel.load(Ordering::SeqCst),
+            0
+        );
+    }
+}
+
+#[test]
+fn uncertain() {
+    if parent("fixture::orders::uncertain") {
+        return;
+    }
+    for (mode, stop) in [
+        (Mode::Slow, false),
+        (Mode::Slow, true),
+        (Mode::Redirect, false),
+    ] {
+        let (site, n) = shop(mode);
+        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        open_order(&mut s);
+        edit(&mut s, false);
+        fill(&mut s);
+        let worker = stop.then(|| {
+            let kill = s.stop.clone();
+            let observed = n.clone();
+            thread::spawn(move || {
+                let end = Instant::now() + Duration::from_secs(8);
+                while observed.modify.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                kill.stop().unwrap();
+            })
+        });
+        assert_eq!(save(&mut s, if stop { 10 } else { 2 }), Effect::Unknown);
+        if let Some(worker) = worker {
+            worker.join().unwrap();
+        }
+        assert!(s.go(2, Ready::Complete).is_err());
+        s.close().unwrap();
+        assert_eq!(n.modify.load(Ordering::SeqCst), 1);
+        assert_eq!(n.other.load(Ordering::SeqCst), 0);
+    }
+}

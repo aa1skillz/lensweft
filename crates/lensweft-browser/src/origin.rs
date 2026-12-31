@@ -80,7 +80,7 @@ impl Origin {
     }
 
     pub fn page(&self, index: usize) -> Result<String> {
-        let route = ["orders", "next"]
+        let route = ["orders", "next", "order", "edit?t=42"]
             .get(index)
             .ok_or(Error::Navigation("unknown page"))?;
         Ok(format!("{}/{route}", self.base()))

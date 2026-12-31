@@ -1408,3 +1408,17 @@ fn reader_cleanup_failure_dominates_pipe_error() {
         assert_eq!(after_stop(Err(Error::Cleanup), error), Error::Cleanup);
     }
 }
+
+#[cfg(windows)]
+impl Session {
+    pub fn change_action(&mut self) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(3);
+        let form = self.resolve(&Target::Css("form"), end, 0)?;
+        self.call(
+            "DOM.setAttributeValue",
+            json!({"nodeId":form["nodeId"],"name":"action","value":"/changed"}),
+            end,
+        )?;
+        Ok(())
+    }
+}
