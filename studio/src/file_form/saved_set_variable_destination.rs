@@ -161,6 +161,7 @@ pub(super) fn row(field: &'static Field, draft: &Draft, cx: &mut Context<Studio>
         focus: cx.focus_handle().tab_stop(true),
         new_local: None,
         web_connection: None,
+        projection: None,
     })
 }
 

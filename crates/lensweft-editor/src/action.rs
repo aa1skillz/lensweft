@@ -1401,18 +1401,26 @@ fn validate_confirm_insert(action: &catalog::Action, bindings: &Bindings) -> Res
 }
 
 pub(crate) fn is_http_get(id: &str, version: u32) -> bool {
-    (id, version) == (catalog::HTTP_REQUEST_ID, catalog::HTTP_GET_VERSION)
+    id == catalog::HTTP_REQUEST_ID && catalog::is_http_get_version(version)
 }
 
 /// Only the shape. Whether the text names a server is for the run and its check.
-fn validate_http_get(bindings: &Bindings) -> Result<(), EditError> {
-    let destination = bindings.outputs.get("text").ok_or(InvalidBinding)?;
+fn validate_http_get(version: u32, bindings: &Bindings) -> Result<(), EditError> {
+    let table = version == catalog::HTTP_TABLE_VERSION;
+    let key = if table { "table" } else { "text" };
+    let destination = bindings.outputs.get(key).ok_or(InvalidBinding)?;
+    if table
+        && crate::web_table::Projection::from_input(bindings.inputs.get("projection")).is_none()
+    {
+        return Err(InvalidBinding);
+    }
     let sound = |(key, input): (&String, &Input)| match (key.as_str(), input) {
         ("host", Input::Text(text)) => bounded_nonblank(text, 260),
         ("path", Input::Text(text)) => bounded_nonblank(text, 8192),
         ("path", Input::Variable(source)) => source != destination,
         ("connection", Input::Text(text)) => bounded_nonblank(text, 128),
         ("timeout", Input::Integer(seconds)) => *seconds > 0,
+        ("projection", Input::Json(_)) => table,
         _ => false,
     };
     let required = ["host", "path"].map(|key| bindings.inputs.contains_key(key));
@@ -2090,7 +2098,7 @@ impl Action {
             })));
         }
         if is_http_get(id, version) {
-            validate_http_get(&bindings)?;
+            validate_http_get(version, &bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,

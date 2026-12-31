@@ -359,7 +359,7 @@ impl<'a> Operation<'a> {
                 Self::Wait(Duration::from_millis(u64::from(millis.millis())))
             }
             Family::Confirm => Self::Confirm(Confirm::admit(node, person)?),
-            Family::Web => Self::Web(WebStep::admit(node)?),
+            Family::Web => Self::Web(WebStep::admit(node, version)?),
             Family::Script if !script => return Err(Failure::NoScripts),
             Family::Script => Self::Script(ScriptStep::admit(
                 node,
@@ -610,7 +610,7 @@ impl<'a> Operation<'a> {
         vec![match self {
             Self::Log(_) | Self::Wait(_) | Self::Business(..) => return Vec::new(),
             Self::Confirm(a) => (a.approved(), Scalar::Boolean),
-            Self::Web(a) => (a.text(), Scalar::Text),
+            Self::Web(a) => a.output(),
             Self::Script(a) => return a.outputs().collect(),
             Self::Read(a) => a.output(),
             Self::Table(a) => return a.outputs().collect(),
@@ -665,7 +665,7 @@ impl<'a> Operation<'a> {
                 let person = budget.person;
                 Value::Boolean(a.evaluate(node, host, values, person, budget)?)
             }
-            Self::Web(a) => return single(a.evaluate(node, host, values, budget)?),
+            Self::Web(_) => return Err(Failure::InvalidBinding),
             Self::Script(a) => return a.evaluate(node, host, values, budget, notes),
             Self::Log(_) | Self::Business(..) => return Err(Failure::InvalidBinding),
             Self::Read(a) => {

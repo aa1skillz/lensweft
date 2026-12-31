@@ -46,6 +46,7 @@ pub mod numeric_draft;
 pub mod recipe;
 pub mod scalar_ops;
 pub mod script;
+pub mod web_table;
 
 pub use extract_subflow::{ExtractedPort, SubflowInterface, SubflowRefusal, SubflowSelection};
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};

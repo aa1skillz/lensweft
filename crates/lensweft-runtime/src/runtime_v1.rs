@@ -383,6 +383,12 @@ pub enum Phase {
     Started,
     Completed,
     Selected(Branch),
+    /// One-based request number, maximum requests, rows read so far.
+    WebPage {
+        number: usize,
+        max: usize,
+        rows: usize,
+    },
     /// One-based position in the loop's entry snapshot. No item payload.
     Iteration {
         number: usize,
@@ -807,6 +813,7 @@ struct Budget<'a> {
     last: bool,
     person: Option<&'a dyn Person>,
     web: Option<&'a dyn WebHost>,
+    web_limits: HashMap<(Vec<Id>, Id), web::TableLimit>,
     script: Option<&'a ScriptRunner>,
     python: Option<&'a python::Session<'a>>,
     stepper: Option<&'a dyn Stepper>,
@@ -1533,7 +1540,7 @@ impl Trace<'_> {
                     Phase::Selected(branch) => branch == arm,
                     Phase::Iteration { .. } => arm == Branch::Body,
                     Phase::Attempt { .. } => arm == Branch::Try,
-                    Phase::Started | Phase::Completed => false,
+                    Phase::Started | Phase::Completed | Phase::WebPage { .. } => false,
                 }
         })
     }
@@ -1642,7 +1649,16 @@ fn execute(
                 }
                 trace.first_rows.clear_duplicate();
                 let mut notes = StepNotes::default();
-                let made = operation.evaluate(id, host, values, files, budget, &mut notes);
+                let made = match operation {
+                    Operation::Web(step) => {
+                        step.evaluate(id, host, values, budget, &mut notes, |phase| {
+                            trace.step(active_loop)?;
+                            trace.emit(id, phase);
+                            Ok(())
+                        })
+                    }
+                    _ => operation.evaluate(id, host, values, files, budget, &mut notes),
+                };
                 let round = iteration.map(|(_, number)| number);
                 trace.log.console(id, round, &notes.logs, notes.logs_cut);
                 let (batch, bytes) = made.inspect_err(|error| {
@@ -2314,6 +2330,7 @@ pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<
         data: 0,
         last: false,
         person: None,
+        web_limits: Default::default(),
         web: None,
         script: None,
         python: None,
@@ -2705,6 +2722,7 @@ fn run_session(
             data: 0,
             last: false,
             person: host.person,
+            web_limits: Default::default(),
             web: host.web,
             script: host.script,
             python,
@@ -2991,6 +3009,7 @@ mod tests {
             data: 0,
             last: false,
             person: None,
+            web_limits: Default::default(),
             web: None,
             script: None,
             python: None,
@@ -3129,6 +3148,7 @@ mod tests {
             data: 0,
             last: false,
             person: None,
+            web_limits: Default::default(),
             web: None,
             script: None,
             python: None,

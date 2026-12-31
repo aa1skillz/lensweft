@@ -616,6 +616,12 @@ fn project_node(
                             && matches!(version, 1 | 2)
                             && key == "value")
                             || (request_input_v2 && key == "schema")
+                            || (action, version, key.as_str())
+                                == (
+                                    lensweft_catalog::HTTP_REQUEST_ID,
+                                    lensweft_catalog::HTTP_TABLE_VERSION,
+                                    "projection",
+                                )
                             || crate::recipe::find(action, version)
                                 .is_some_and(|recipe| recipe.composed().any(|one| one == key))
                             || ((action, version) == crate::formula::FORMULA_STEP
@@ -633,12 +639,7 @@ fn project_node(
                                 .is_some_and(|operation| {
                                     operation.input_type(key) == Some(Scalar::Integer)
                                 })
-                            || (action, version, key.as_str())
-                                == (
-                                    lensweft_catalog::HTTP_REQUEST_ID,
-                                    lensweft_catalog::HTTP_GET_VERSION,
-                                    "timeout",
-                                )
+                            || (crate::action::is_http_get(action, version) && key == "timeout")
                             || (action, version, key.as_str())
                                 == (
                                     "var.set",
