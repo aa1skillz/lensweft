@@ -261,6 +261,9 @@ pub enum Login {
     Unknown,
 }
 
+#[cfg(windows)]
+pub use gate::QueryValue;
+
 pub struct Check<'a> {
     pub page: usize,
     pub target: Target<'a>,
@@ -412,7 +415,7 @@ impl Session {
         intent: impl FnOnce() -> Result<()>,
     ) -> Login {
         let end = Instant::now() + Duration::from_secs(12);
-        let prepare = || -> Result<Packet> {
+        let prepare = || -> Result<(u64, Packet)> {
             let username = self.resolve(&user.0, end, 0)?;
             editable(&username, false)?;
             self.remember_form(&username, end)?;
@@ -428,6 +431,7 @@ impl Session {
                 return Err(Error::WrongControl);
             }
             let submit = self.resolve(&button, end, 0)?;
+            let submit_id = positive(&submit["backendNodeId"])?;
             if self.destination(&submit, end)?.method != "POST" {
                 return Err(Error::WrongControl);
             }
@@ -456,16 +460,28 @@ impl Session {
             editable(&focused, true)?;
             self.remember_form(&focused, end)?;
             self.insert_secret(secret, end)?;
-            Ok(body)
+            Ok((submit_id, body))
         };
-        if let Ok(body) = prepare().inspect_err(|e| eprintln!("sign-in preparation {e}")) {
+        if let Ok((submit_id, body)) =
+            prepare().inspect_err(|e| eprintln!("sign-in preparation {e}"))
+        {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
                 follow: &[],
                 expected: None,
             };
-            match self.submit(button, |_| intent(), check, end, Some((proof.2, body))) {
+            let submit = || -> Result<bool> {
+                // Visibility was checked before filling the password. Avoid a
+                // snapshot of the populated secret field.
+                self.call("DOM.focus", json!({"backendNodeId": submit_id}), end)?;
+                let node = self.resolve(&Target::Css(":focus"), end, 0)?;
+                if node["backendNodeId"] != submit_id {
+                    return Err(Error::Inactive);
+                }
+                self.submit(node, |_| intent(), check, end, Some((proof.2, body)))
+            };
+            match submit() {
                 Ok(true) => return Login::SignedIn,
                 Ok(false) => return Login::Refused,
                 Err(e) => eprintln!("sign-in submission {e}"),
@@ -523,7 +539,10 @@ impl Session {
         timeout: Duration,
     ) -> Effect {
         let end = Instant::now() + timeout.min(Duration::from_secs(30));
-        let result = self.submit(target, intent, check, end, None);
+        let result = self.resolve(&target, end, 0).and_then(|node| {
+            self.focus(&node, end)?;
+            self.submit(node, intent, check, end, None)
+        });
         if let Err(e) = &result {
             let stage = match self.gate {
                 Gate::Idle => "preflight",
@@ -555,31 +574,14 @@ impl Session {
     }
     fn submit(
         &mut self,
-        target: Target,
+        node: Value,
         intent: impl FnOnce(&mut Self) -> Result<()>,
         check: Check,
         end: Instant,
         login: Option<(Target, Packet)>,
     ) -> Result<bool> {
-        let node = self.resolve(&target, end, 0)?;
-        if login.is_some() {
-            // Visibility was checked before filling the password. Avoid a
-            // snapshot of the populated secret field.
-            self.call(
-                "DOM.focus",
-                json!({"backendNodeId":node["backendNodeId"]}),
-                end,
-            )?;
-            if self.resolve(&Target::Css(":focus"), end, 0)?["backendNodeId"]
-                != node["backendNodeId"]
-            {
-                return Err(Error::Inactive);
-            }
-        } else {
-            self.focus(&node, end)?;
-        }
-        let route = self.destination(&node, end)?;
-        if login.is_none() && (route.method == "POST") != check.expected.is_some() {
+        let mut route = self.destination(&node, end)?;
+        if (route.method == "POST") != (login.is_some() || check.expected.is_some()) {
             return Err(Error::WrongControl);
         }
         let (refused, body) = match login {
@@ -587,6 +589,20 @@ impl Session {
             None if node["nodeName"] == "A" => (None, None),
             None => (None, Some(self.entries(&node, None, end)?)),
         };
+        if route.method == "GET" {
+            if let Some(body) = &body {
+                if let Some(query) = route.url.find('?') {
+                    route.url.truncate(query);
+                }
+                route.url.push('?');
+                route
+                    .url
+                    .push_str(std::str::from_utf8(&body.0).map_err(|_| Error::Protocol)?);
+            }
+            if !gate::permitted(&self.origin, &route.url, check.follow) {
+                return Err(Error::WrongControl);
+            }
+        }
         self.verify_document(end)?;
         if Instant::now() >= end {
             return Err(Error::Timeout);

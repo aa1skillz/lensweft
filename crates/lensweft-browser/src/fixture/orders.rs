@@ -16,6 +16,8 @@ enum Mode {
     Unauthorized,
     Chain,
     Empty,
+    LoginSwap,
+    ReadPolicy,
 }
 
 #[derive(Default)]
@@ -26,6 +28,7 @@ struct Counts {
     modify: AtomicUsize,
     cancel: AtomicUsize,
     other: AtomicUsize,
+    allowed_reads: AtomicUsize,
     reused: AtomicBool,
     marked: AtomicBool,
 }
@@ -96,6 +99,13 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             let mut status = "200 OK";
             let mut headers = "";
             let login = |nonce: u64| {
+                if mode == Mode::LoginSwap {
+                    return format!(
+                        r#"<style>body:not(:has(input:placeholder-shown)) #login {{ display: none }}</style>
+                        <a id=replacement href="/next">Continue</a>
+                        <form method=post action="/login"><input name=u><input name=p type=password placeholder="Password"><input type=hidden name=t value={nonce}><button id=login>Sign in</button></form>"#
+                    );
+                }
                 format!(
                     r#"<div>{CANARY}</div><form method=post action="/login"><input name=u><input name=p type=password><input type=hidden name=t value={nonce}><button id=login>Sign in</button></form>"#
                 )
@@ -124,9 +134,33 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                             format!(r#"<tr><td><form method=get action="/order?id={i}"><button id="row{i}" name=id value="{i}">{i}</button></form></td></tr>"#)
                         })
                         .collect::<String>();
-                    format!("<table><tr><th>Order</th></tr>{rows}</table>")
+                    let extra = if mode == Mode::ReadPolicy {
+                        r#"<form action="/order"><input type=hidden name=action value=edit><button id=read name=id value=7>Read</button></form>
+                        <form action="/order?old=1"><input type=hidden name=action value=edit><button id=replace name=id value=7>Read</button></form>
+                        <form action="/order"><input type=hidden name=_Charset_ value=utf-8><button id=charset name=id value=7>Read</button></form>
+                        <a id=denied href="/order?action=delete&amp;id=7">Denied</a>
+                        <a id=redirect href="/read-redirect">Redirect</a>
+                        <a id=redirect-denied href="/read-redirect-denied">Redirect denied</a>"#
+                    } else {
+                        ""
+                    };
+                    format!("<table><tr><th>Order</th></tr>{rows}</table><input id=outside name=outside>{extra}")
                 }
                 "GET /next HTTP/1.1" => format!("<p id=refused>Refused</p>{}", login(0)),
+                "GET /read-redirect HTTP/1.1" if signed && cookie => {
+                    status = "302 Found";
+                    headers = "Location: /order?action=edit&id=7\r\n";
+                    String::new()
+                }
+                "GET /read-redirect-denied HTTP/1.1" if signed && cookie => {
+                    status = "302 Found";
+                    headers = "Location: /order?action=delete&id=7\r\n";
+                    String::new()
+                }
+                "GET /order?action=edit&id=7 HTTP/1.1" if signed && cookie => {
+                    n.allowed_reads.fetch_add(1, Ordering::SeqCst);
+                    "<p>Read answer</p>".into()
+                }
                 "GET /order?id=7 HTTP/1.1" if signed && cookie => {
                     n.order.fetch_add(1, Ordering::SeqCst);
                     if mode == Mode::Chain && saved {
@@ -260,7 +294,10 @@ fn open_order(s: &mut Session) {
         s.press(
             Css("#row7"),
             || Ok(()),
-            check(2, Css("#note")),
+            Check {
+                follow: &[("/order", &[("id", QueryValue::Exact("7"))])],
+                ..check(2, Css("#note"))
+            },
             Duration::from_secs(10)
         ),
         Effect::Done
@@ -271,14 +308,17 @@ fn edit(s: &mut Session, expired: bool) {
         s.press(
             Css("#edit"),
             || Ok(()),
-            check(
-                3,
-                if expired {
-                    Css("#login")
-                } else {
-                    Css("textarea")
-                }
-            ),
+            Check {
+                follow: &[("/edit", &[("t", QueryValue::Exact("42"))])],
+                ..check(
+                    3,
+                    if expired {
+                        Css("#login")
+                    } else {
+                        Css("textarea")
+                    }
+                )
+            },
             Duration::from_secs(10)
         ),
         Effect::Done
@@ -292,7 +332,7 @@ fn note_check() -> Check<'static> {
     Check {
         page: 2,
         target: Css("#note"),
-        follow: &[("/order", &["id"])],
+        follow: &[("/order", &[("id", QueryValue::Exact("7"))])],
         expected: Some(MARK),
     }
 }
@@ -577,4 +617,111 @@ fn unsafe_answers() {
             if mode == Mode::Chain { 2 } else { 0 }
         );
     }
+}
+
+#[test]
+fn outside_edit_stops_form() {
+    if parent("fixture::orders::outside_edit_stops_form") {
+        return;
+    }
+    let (site, n) = shop(Mode::Normal);
+    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    assert_eq!(login(&mut s, PASSWORD), Login::SignedIn);
+    s.fill(Css("#outside"), MARK).unwrap();
+    assert_eq!(
+        s.press(
+            Css("#row7"),
+            || panic!("unexpected intent"),
+            Check {
+                follow: &[("/order", &[("id", QueryValue::Exact("7"))])],
+                ..check(2, Css("#note"))
+            },
+            Duration::from_secs(5),
+        ),
+        Effect::NotDone(Error::Changed)
+    );
+    s.close().unwrap();
+    assert_eq!(n.order.load(Ordering::SeqCst), 0);
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn get_policy_and_form_query() {
+    if parent("fixture::orders::get_policy_and_form_query") {
+        return;
+    }
+    let (site, n) = shop(Mode::ReadPolicy);
+    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    assert_eq!(login(&mut s, PASSWORD), Login::SignedIn);
+    let read = || Check {
+        follow: &[
+            (
+                "/order",
+                &[
+                    ("action", QueryValue::Exact("edit")),
+                    ("id", QueryValue::Plain),
+                ],
+            ),
+            ("/read-redirect", &[]),
+            ("/read-redirect-denied", &[]),
+        ],
+        ..check(2, Css("#note"))
+    };
+    let wait = Duration::from_secs(10);
+    assert_eq!(
+        s.press(
+            Css("#read"),
+            || panic!("unexpected intent"),
+            check(2, Css("#note")),
+            wait
+        ),
+        Effect::NotDone(Error::WrongControl)
+    );
+    for selector in ["#denied", "#charset"] {
+        s.go(1, Ready::Complete).unwrap();
+        assert_eq!(
+            s.press(Css(selector), || panic!("unexpected intent"), read(), wait),
+            Effect::NotDone(Error::WrongControl)
+        );
+    }
+    s.go(1, Ready::Complete).unwrap();
+    for (i, selector) in ["#read", "#replace", "#redirect"].into_iter().enumerate() {
+        assert_eq!(
+            s.press(Css(selector), || Ok(()), read(), wait),
+            Effect::Done
+        );
+        assert_eq!(n.allowed_reads.load(Ordering::SeqCst), i + 1);
+        s.go(1, Ready::Complete).unwrap();
+    }
+    assert_eq!(
+        s.press(Css("#redirect-denied"), || Ok(()), read(), wait),
+        Effect::Unknown
+    );
+    s.close().unwrap();
+    assert_eq!(n.allowed_reads.load(Ordering::SeqCst), 3);
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn login_keeps_original_submitter() {
+    if parent("fixture::orders::login_keeps_original_submitter") {
+        return;
+    }
+    let (site, n) = shop(Mode::LoginSwap);
+    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    s.go(0, Ready::Complete).unwrap();
+    assert_eq!(
+        s.sign_in(
+            (Css("[name=u]"), "reader"),
+            Css("[name=p]"),
+            Css("body:has(input:placeholder-shown) #login, body:not(:has(input:placeholder-shown)) #replacement"),
+            Secret::new(PASSWORD.as_bytes().to_vec()),
+            (1, Css("table"), Css("#refused")),
+            || panic!("unexpected intent"),
+        ),
+        Login::Unknown
+    );
+    s.close().unwrap();
+    assert_eq!(n.login.load(Ordering::SeqCst), 0);
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
 }

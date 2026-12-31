@@ -36,6 +36,7 @@ pub(super) fn validate(n: &Value) -> Result<()> {
 struct Entries<'a> {
     snapshot: &'a Value,
     edits: &'a std::collections::BTreeMap<u64, String>,
+    remaining_edits: std::collections::BTreeSet<u64>,
     button: u64,
     password: Option<(u64, &'a Secret)>,
     out: Packet,
@@ -93,6 +94,9 @@ impl Entries<'_> {
             return Err(Error::Changed);
         }
         let name = attr(n, "name").unwrap_or("");
+        if name.eq_ignore_ascii_case("_charset_") {
+            return Err(Error::WrongControl);
+        }
         if name.is_empty() {
             return if kind == "submit" {
                 Ok(())
@@ -105,7 +109,9 @@ impl Entries<'_> {
         }
         encode(&mut self.out.0, name.as_bytes())?;
         self.out.0.push(b'=');
-        encode(&mut self.out.0, value)
+        encode(&mut self.out.0, value)?;
+        self.remaining_edits.remove(&id);
+        Ok(())
     }
 }
 
@@ -130,12 +136,13 @@ impl Session {
         let mut entries = Entries {
             snapshot: &snapshot,
             edits: &self.edits,
+            remaining_edits: self.edits.keys().copied().collect(),
             button: positive(&button["backendNodeId"])?,
             password,
             out: Packet(Vec::with_capacity(LIMIT)),
         };
         entries.walk(form)?;
-        if entries.password.is_some() {
+        if entries.password.is_some() || !entries.remaining_edits.is_empty() {
             return Err(Error::Changed);
         }
         Ok(entries.out)

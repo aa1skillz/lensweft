@@ -1,6 +1,10 @@
 use super::*;
-pub type Follow = &'static [(&'static str, &'static [&'static str])];
-fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
+pub enum QueryValue {
+    Exact(&'static str),
+    Plain,
+}
+pub type Follow = &'static [(&'static str, &'static [(&'static str, QueryValue)])];
+pub(super) fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
     let Some(tail) = url.strip_prefix(&origin.base()) else {
         return false;
     };
@@ -13,10 +17,16 @@ fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
         query.is_empty()
             || query.split('&').all(|pair| {
                 pair.split_once('=').is_some_and(|(k, v)| {
-                    keys.contains(&k)
-                        && seen.insert(k)
+                    seen.insert(k)
                         && v.bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                        && keys.iter().any(|(key, rule)| {
+                            *key == k
+                                && match rule {
+                                    QueryValue::Exact(expected) => v == *expected,
+                                    QueryValue::Plain => true,
+                                }
+                        })
                 })
             })
     })
@@ -90,6 +100,7 @@ impl Gate {
         let (next, response) = match &*self {
             Self::Armed(r, body)
                 if matches(r)
+                    && (r.method != "GET" || permitted(origin, url, rules))
                     && matches_body(request, body.as_ref())
                     && redirect.is_none()
                     && status.is_none() =>
@@ -304,16 +315,50 @@ fn only_exact_ack_proves_refusal() {
 }
 
 #[test]
-fn only_declared_read_paths_and_keys() {
+fn only_declared_read_paths_keys_and_values() {
     let o = Origin::fixture("127.0.0.1:1234".parse().unwrap());
-    let ok = |tail: &str| permitted(&o, &format!("{}{tail}", o.base()), &[("/order", &["id"])]);
-    assert!(ok("/order?id=7"));
+    let rules: Follow = &[(
+        "/order",
+        &[
+            ("action", QueryValue::Exact("edit")),
+            ("id", QueryValue::Plain),
+        ],
+    )];
+    let ok = |tail: &str| permitted(&o, &format!("{}{tail}", o.base()), rules);
+    assert!(ok("/order?action=edit&id=7"));
     for s in [
         "/write",
         "/order?delete=7",
+        "/order?action=delete&id=7",
         "/order?id=7&id=8",
         "/order?id=7%26x",
     ] {
         assert!(!ok(s))
+    }
+    for (action, expected) in [("edit", true), ("delete", false)] {
+        let route = o
+            .route("GET", &format!("/order?action={action}&id=7"))
+            .unwrap();
+        let mut request = json!({
+            "requestId":"current", "frameId":"f", "resourceType":"Document",
+            "request":{"method":"GET", "url":route.url}
+        });
+        let mut first = Gate::Armed(route, None);
+        assert_eq!(
+            first
+                .continuation(&request, "f", &o, rules)
+                .unwrap()
+                .is_some(),
+            expected
+        );
+        request["redirectedRequestId"] = json!("previous");
+        let mut redirect = Gate::Redirect("previous".into(), 1);
+        assert_eq!(
+            redirect
+                .continuation(&request, "f", &o, rules)
+                .unwrap()
+                .is_some(),
+            expected
+        );
     }
 }

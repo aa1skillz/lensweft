@@ -20,7 +20,8 @@ requires a POST and exactly one of the caller's positive and negative
 markers. Before username entry the fields and submitter must belong to
 one form. After selecting the password field the adapter rechecks the
 document, focus, backend ID, password type and form before insertion.
-It builds the expected body before inserting the secret. The owned secret,
+It builds the expected body before inserting the secret and uses the original
+submitter's backend node ID when arming the POST. The owned secret,
 expected bytes and wire packets are overwritten on drop. The adapter also
 takes and wipes parsed POST text and encoded entries where available.
 This cannot guarantee erasure of serde scratch buffers, earlier allocations,
@@ -29,12 +30,23 @@ queued or unprocessed events, browser memory or the fixture server's copies.
 Only simple root-relative forms are supported. Controls must be inside
 the form, with no explicit form association anywhere. The expected
 urlencoded entries follow tree order, include the chosen submitter and
-hidden values, and must match recorded edits. Unsupported kinds fail
-closed. At the Fetch pause, a GET form must match the complete query.
+hidden values, and must include and match every recorded edit. Unsupported
+controls, including fields named `_charset_` in any case, fail closed. GET
+form entries replace the action query and must match it at the Fetch pause.
 A POST must match the media type and exact body, checked against a single
 binary entry or protocol text (queried by network ID when available).
-Only two linked 301–303 GET hops to declared same-origin paths and query
-keys may follow. Refresh responses and 307/308 are refused.
+The first GET of a press and up to two linked 301–303 GET hops must match
+the caller's same-origin read list. Each query key can occur once and must
+have its declared exact value or an allowed plain value. Refresh responses
+and 307/308 are refused.
+
+The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
+failed in `get_policy_and_form_query`. The test reused a remembered form
+from a prior refusal and hit Changed before reaching the charset check.
+The fixture now reloads the page between attempts on different forms.
+The [second attempt on the corrected source](https://github.com/aa1skillz/lensweft/actions/runs/52972712918/attempts/2)
+passed serially. With default threads, `edge_pipe_orders_and_independent_stop`
+returned Stopped while checking for Ambiguous(400).
 
 Use `begin_set` on a fresh read before opening the editor. An existing
 mark returns AlreadyThere before intent. `press_set` consumes that check.
