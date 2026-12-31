@@ -19,6 +19,8 @@ pub(super) use view::{
 };
 #[path = "results_menu.rs"]
 pub(super) mod results_menu;
+#[path = "results_shown_first.rs"]
+mod shown_first;
 #[path = "results_view.rs"]
 mod view;
 pub(super) use view::INSET;
@@ -77,6 +79,8 @@ pub(super) struct Ended {
     pub(super) export_names: HashMap<Id, String>,
     pub(super) identity: RunIdentity,
     pub(super) report: RunReport,
+    /// The step of a subflow in which it ended. The report names its call.
+    pub(super) inside: Option<Id>,
     pub(super) python: Option<python_run::Outcome>,
     pub(super) unsaved: bool,
     /// The user asked to stop. Results that came all the same are not shown.
@@ -113,6 +117,7 @@ pub(super) struct Results {
     /// What the steps of the workflow read in this run.
     pub(super) files: dropped_run::GivenFiles,
     report: Arc<RunReport>,
+    inside: Option<Id>,
     workbook: result_export::workbook::Run,
     python: Option<python_run::Outcome>,
     unsaved: bool,
@@ -127,7 +132,8 @@ pub(super) struct Results {
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
     /// The table and the key that stopped a comparison.
-    repeated_key: Option<(String, String)>,
+    /// Why a comparison or a join found one key twice.
+    repeated_key: Option<String>,
     pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
     pub(super) item: Option<Item>,
@@ -404,6 +410,7 @@ impl Results {
             utc_offset_seconds,
             export_names,
             mut report,
+            inside,
             python,
             unsaved,
             stopped,
@@ -445,39 +452,7 @@ impl Results {
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
         let kept = previous.iter().flat_map(|old| 0..old.report.outputs.len());
         items.extend(kept.map(Item::Previous));
-        // Use the last writer, even if an earlier step wrote a named Output.
-        // Within a step, prefer a declared Output, then its first table.
-        let explicit: HashSet<_> = draft
-            .document()
-            .variables()
-            .iter()
-            .filter(|variable| variable.scope == lensweft_editor::Scope::Output)
-            .map(|variable| &variable.id)
-            .collect();
-        let mut step_positions = HashMap::new();
-        let mut writers = HashMap::new();
-        for (at, table) in report.tables.iter().enumerate() {
-            if !table.overwritten_in_loop {
-                step_positions.insert(&table.node, at);
-                writers.insert(&table.output, &table.node);
-            }
-        }
-        let final_table = report
-            .outputs
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, value))| matches!(value, Value::Table(_)))
-            .max_by_key(|(at, (id, _))| {
-                let step = writers.get(id).map(|node| step_positions[node]);
-                // Fall back to output order when there is no table provenance.
-                let order = if step.is_some() {
-                    report.outputs.len() - at
-                } else {
-                    *at
-                };
-                (step, explicit.contains(id), order)
-            })
-            .map(|(at, _)| Item::Output(at));
+        let final_table = shown_first::table(draft, &report).map(Item::Output);
         // The user asked for this step.
         let chosen = until.as_ref().and_then(|until| {
             let at = { report.tables.iter() }.rposition(|table| table.node == until.step)?;
@@ -516,7 +491,13 @@ impl Results {
             pin,
             identity,
             until,
-            repeated_key: repeated_key(draft, &report, summary.failed_step(), locale),
+            repeated_key: repeated_key(
+                draft,
+                &report,
+                inside.as_ref().or(summary.failed_step()),
+                locale,
+            ),
+            inside,
             names: names(draft),
             summary,
             rounds: rounds(draft, &report),
@@ -1002,7 +983,10 @@ pub(super) fn all_column_names<'a>(report: &'a RunReport, id: &Id) -> Option<Vec
 /// Names can repeat. Only then the place that a name has in the workflow says
 /// which one it is.
 pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
-    let variables = draft.document().variables();
+    names_of(draft.document().variables())
+}
+
+fn names_of(variables: &[lensweft_editor::Variable]) -> HashMap<Id, String> {
     let counts = file_form::name_counts(variables);
     let named = variables.iter().map(|variable| {
         let name = if variable.name.is_empty() {
@@ -1015,29 +999,54 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
     named.collect()
 }
 
-/// Only for the step that failed. Its tables are named as on the canvas.
+/// Only for the step that failed, also inside a subflow. Its tables are named
+/// as on the canvas.
 fn repeated_key(
     draft: &Draft,
     report: &RunReport,
     step: Option<&Id>,
     locale: Locale,
-) -> Option<(String, String)> {
+) -> Option<String> {
+    use lensweft_editor::workflow::typed_join;
+    if report.terminal != Terminal::Failed(lensweft_runtime::runtime_v1::Failure::DuplicateKey) {
+        return None;
+    }
     let step = step?;
-    let rows = report.first_rows.duplicate_key_rows(step)?;
-    let Node::Action {
-        action: Action::Catalog(node),
-        ..
-    } = draft.node(step)?
-    else {
+    let document = draft.document();
+    let subflows = document.subflows().iter().map(|subflow| &subflow.document);
+    let (document, node) = { std::iter::once(document).chain(subflows) }.find_map(|document| {
+        let mut steps = subflow_steps::all(document.body()).into_iter();
+        Some((document, steps.find(|node| node.id() == step)?))
+    })?;
+    let Node::Action { action, .. } = node else {
         return None;
     };
+    let join = (action.id() == "data.join").then_some(action.version());
+    let Action::Catalog(node) = action else {
+        return None;
+    };
+    let Some(compare) = typed_join::saved_compare(node) else {
+        return match join {
+            Some(1) => Some(run_results::repeated_join_key(true, locale)),
+            Some(2) => Some(run_results::repeated_join_key(false, locale)),
+            _ => None,
+        };
+    };
+    let rows = report.first_rows.duplicate_key_rows(step)?;
     let side = if rows.right { "right" } else { "left" };
     let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
         return None;
     };
-    Some((
-        names(draft).remove(table)?,
-        run_results::duplicate_keys(rows, locale),
+    let columns = compare.pairs.iter().map(|pair| {
+        let column = if rows.right { &pair.right } else { &pair.left };
+        column.saved_name()
+    });
+    let columns: Option<Vec<_>> = columns.collect();
+    Some(run_results::repeated_key_words(
+        &names_of(document.variables()).remove(table)?,
+        &columns.unwrap_or_default(),
+        &run_results::duplicate_keys(rows, locale),
+        locale,
     ))
 }
 
@@ -1255,6 +1264,11 @@ impl Studio {
 
     pub(super) fn last_failed_step(&self) -> Option<&Id> {
         self.current_results()?.failed_step()
+    }
+
+    /// The step of a subflow in which the last run ended.
+    pub(super) fn failed_inside(&self) -> Option<&Id> {
+        self.current_results()?.inside.as_ref()
     }
 
     /// The last run is from before a change of the workflow.
@@ -1489,19 +1503,31 @@ impl Studio {
         draft.is_some_and(|draft| draft.root().locate(step).is_some())
     }
 
-    /// Go to the step in the flowchart or in the list of steps.
     /// Opens the step that a run stopped at, or shows it first where another
     /// one is chosen.
     fn mend_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = { self.document.editable() }.is_some_and(|draft| {
             draft.selected.as_ref() == Some(step) && draft.additional_steps.is_empty()
         });
+        if self.stopped_inside(step).is_some() && !self.blocked(cx) {
+            if let Some(draft) = self.document.editable_mut() {
+                draft.additional_steps.clear();
+                draft.selected = Some(step.clone());
+            }
+            self.open_subflow(subflow_canvas::Origin::Card, window, cx);
+            // An unfinished value holds it back. Then the canvas shows the step.
+            if self.subflow_canvas.is_none() {
+                self.show_run_step(step, window, cx);
+            }
+            return;
+        }
         match chosen && !self.blocked(cx) {
             true => self.edit_step(window, cx),
             false => self.show_run_step(step, window, cx),
         }
     }
 
+    /// Go to the step in the flowchart or in the list of steps.
     pub(super) fn show_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) || !self.step_is_there(step) {
             return;
@@ -1513,9 +1539,12 @@ impl Studio {
         window.focus(&self.focus, cx);
         cx.notify();
         // The step has to be drawn before it can be scrolled to.
+        let step = step.clone();
         cx.on_next_frame(window, |_, window, cx| {
-            cx.on_next_frame(window, |studio, window, cx| {
-                studio.focus_selection(window, cx)
+            cx.on_next_frame(window, move |studio, window, cx| {
+                studio.focus_selection(window, cx);
+                // A value in Data that is not finished keeps the keyboard.
+                studio.show_step_in_view(&step, window);
             });
         });
     }
@@ -1605,6 +1634,7 @@ impl Studio {
             sent_inputs: std::mem::take(&mut old.sent_inputs),
             files: std::mem::take(&mut old.files),
             took: old.took,
+            inside: None,
             until: None,
         };
         self.show_ended_run(ended, None, window, cx);

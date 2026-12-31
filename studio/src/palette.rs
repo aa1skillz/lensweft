@@ -107,6 +107,7 @@ pub(super) enum Command {
     EnterElse,
     MakeBlock,
     TakeApart,
+    MakeSubflow,
     Fold,
     Unfold,
     FoldOthers,
@@ -334,6 +335,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.take-apart",
         Msg::Source("Take the block apart", "Tháo khối"),
         "ungroup dissolve block bỏ nhóm tách khối",
+    ),
+    (
+        MakeSubflow,
+        "edit.make-subflow",
+        Msg::Source("Make a subflow", "Gom thành quy trình con"),
+        "extract group workflow reuse steps tách quy trình con gom bước dùng lại",
     ),
     (
         Fold,
@@ -863,6 +870,7 @@ impl Studio {
                 EditStep => self.can_edit_step(),
                 RenameStep => self.can_rename(),
                 MakeBlock | TakeApart => self.block_reason(*command).is_none(),
+                MakeSubflow => self.subflow_reason().is_none(),
                 // Step by step took its place. Its code goes away on its own.
                 Debugger => cfg!(test),
                 ShowData => self.step_with_data().is_some(),
@@ -1141,6 +1149,7 @@ impl Studio {
                 cx.notify();
             }
             MakeBlock | TakeApart => self.block_command(command, window, cx),
+            MakeSubflow => self.make_subflow(window, cx),
             Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
             AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),

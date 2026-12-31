@@ -2782,17 +2782,21 @@ fn find_node<'a>(nodes: &'a [Node], id: &Id) -> Option<&'a Node> {
 }
 
 /// What a call runs, for its card and its properties.
-pub(crate) fn call_words(draft: &Draft, node: &Node, locale: Locale) -> String {
+/// How many steps the subflow has that this one runs.
+pub(crate) fn called_steps(draft: &Draft, node: &Node) -> usize {
     fn steps(nodes: &[Node]) -> usize {
         let inside = nodes.iter().flat_map(Node::arms);
         nodes.len() + inside.map(|(_, nodes)| steps(nodes)).sum::<usize>()
     }
     let subflow = draft.called(node);
-    let count = subflow.map_or(0, |subflow| steps(subflow.document.body()));
-    match (locale, count) {
+    subflow.map_or(0, |subflow| steps(subflow.document.body()))
+}
+
+pub(crate) fn call_words(draft: &Draft, node: &Node, locale: Locale) -> String {
+    match (locale, called_steps(draft, node)) {
         (Locale::En, 1) => "Subflow · 1 step".into(),
-        (Locale::En, _) => format!("Subflow · {count} steps"),
-        (Locale::Vi, _) => format!("Quy trình con · {count} bước"),
+        (Locale::En, count) => format!("Subflow · {count} steps"),
+        (Locale::Vi, count) => format!("Quy trình con · {count} bước"),
     }
 }
 

@@ -211,6 +211,18 @@ impl Studio {
         self.focus_step_in_view(w, c);
     }
 
+    /// Its card or its row in sight, wherever the keyboard is.
+    pub(super) fn show_step_in_view(&self, step: &Id, w: &mut Window) {
+        let control = { self.canvas_controls.borrow() }
+            .get(&format!("node-{}", step.as_str()))
+            .cloned();
+        if let Some(control) = control
+            && !self.reveal_indexed_steps_row(step, w)
+        {
+            self.reveal(control.bounds.get(), w);
+        }
+    }
+
     /// The chosen step, or the workflow while none is chosen.
     pub(super) fn focus_step_in_view(&self, w: &mut Window, c: &mut Context<Self>) {
         let controls = self.canvas_controls.borrow();
@@ -515,6 +527,9 @@ impl Studio {
         }
         if matches!(cmd, Cmd::MakeBlock | Cmd::TakeApart) {
             return self.block_reason(cmd);
+        }
+        if cmd == Cmd::MakeSubflow {
+            return self.subflow_reason();
         }
         if cmd == Cmd::RunUpTo && self.run_target().is_none() {
             return Some(self.locale.label(CHOOSE_ONE));

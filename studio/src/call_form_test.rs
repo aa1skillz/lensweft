@@ -904,6 +904,53 @@ fn subflow_canvas_keeps_parent_history_selection_zoom_and_hides_values(app: &mut
     assert!(cx.debug_bounds("open-subflow").is_some());
 }
 
+/// The card is the way in and the place to come back to.
+#[gpui::test]
+fn the_card_opens_its_subflow_and_gets_the_keyboard_back(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, canvas_fixture());
+    assert!(cx.debug_bounds("flowchart-inside-call").is_some());
+    studio.update_in(cx, |s, w, c| {
+        s.camera = Camera::Manual(1.35);
+        s.focus_selection(w, c);
+    });
+    draw(cx);
+    let seen = |cx: &mut VisualTestContext| {
+        let card = cx.debug_bounds("flowchart-selection-call").unwrap();
+        studio.read_with(cx, |s, _| (s.camera, s.scroll.offset(), card))
+    };
+    let before = seen(cx);
+    let zooms = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.zoom.is_some());
+    for still in [false, true] {
+        cx.update(|_, c| c.set_reduce_motion(still));
+        cx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        draw(cx);
+        assert_eq!(
+            zooms(cx),
+            !still,
+            "it grows out of the card, or is there at once"
+        );
+        assert!(cx.debug_bounds("subflow-frame").is_some());
+        // The step before it is the start, and the next one stands below.
+        assert!(cx.debug_bounds("subflow-given").is_some(), "what comes in");
+        assert!(cx.debug_bounds("subflow-gives").is_some(), "what goes out");
+        assert!(cx.debug_bounds("call-form").is_none());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(zooms(cx), !still);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+        assert!(!zooms(cx));
+        assert!(seen(cx) == before, "the canvas is as it was");
+        cx.update(|w, c| {
+            let controls = studio.read(c).canvas_controls.borrow();
+            assert!(controls["node-call"].focus.is_focused(w));
+        });
+    }
+}
+
 #[gpui::test]
 fn subflow_canvas_retires_on_same_wire_document_replacement(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, fixture());

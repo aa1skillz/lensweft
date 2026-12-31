@@ -108,9 +108,9 @@ impl Studio {
             .child(
                 div()
                     .absolute()
-                    .right_2()
-                    .top_2()
-                    .child(Icon::Edit.glyph(theme.ink)),
+                    .right(px(30.))
+                    .top(px(5.))
+                    .child(Icon::Edit.glyph(theme.muted).size(px(14.))),
             );
         in_memory_run::pressed(card, cx, move |s, w, c| {
             let Some(visit) = s.subflow_canvas.as_mut() else {
@@ -184,9 +184,8 @@ impl Studio {
             };
             match edit.commit(parent, visit.child.document().id(), self.locale, c) {
                 Ok(true) => {
-                    self.subflow_canvas = None;
+                    self.leave_subflow(w, c);
                     self.set_notice(Msg::ActionUpdated, false);
-                    w.focus(&self.open_subflow_focus, c);
                     c.notify();
                     return;
                 }

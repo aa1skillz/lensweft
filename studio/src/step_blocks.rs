@@ -12,11 +12,12 @@ use lensweft_editor::{Command as Edit, InsertionSlot, workflow::StepBlock};
 use palette::Command as Cmd;
 use std::collections::HashSet;
 
-const NOT_TOGETHER: Msg = Msg::Source(
+pub(super) const NOT_TOGETHER: Msg = Msg::Source(
     "Choose steps that stand directly after each other.",
     "Hãy chọn các bước đứng liền nhau.",
 );
-const TOO_FEW: Msg = Msg::Source("Choose two or more steps.", "Hãy chọn từ hai bước trở lên.");
+pub(super) const TOO_FEW: Msg =
+    Msg::Source("Choose two or more steps.", "Hãy chọn từ hai bước trở lên.");
 const IS_BLOCK: Msg = Msg::Source(
     "These steps are a block already.",
     "Các bước này đã là một khối.",
@@ -136,19 +137,10 @@ impl Draft {
         if self.chosen_block().is_some() {
             return Err(IS_BLOCK);
         }
-        let chosen = self.chosen_steps().ok_or(TOO_FEW)?;
-        let (scope, ids) = chosen?;
-        let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
+        let (_, ids) = self.chosen_run()?;
+        let [first, .., last] = ids.as_slice() else {
             return Err(TOO_FEW);
         };
-        if ids.len() < 2 {
-            return Err(TOO_FEW);
-        }
-        let (sequence, at) = self.root().locate(first).ok_or(NOT_TOGETHER)?;
-        let run = sequence.nodes[at..].iter().map(Node::id);
-        if sequence.scope != scope || !run.take(ids.len()).eq(ids.iter()) {
-            return Err(NOT_TOGETHER);
-        }
         // Steps chosen beside one block go into it.
         let blocks = self.step_blocks();
         let mut inside = blocks
@@ -873,10 +865,23 @@ impl Studio {
         let Some(block) = draft.chosen_block() else {
             let ready = draft.block_plan().is_ok();
             let words = Msg::Source("Put together in a block", "Gom thành khối");
-            return ready.then(|| {
+            let made = self.subflow_offer(draft, theme, cx);
+            return (ready || made.is_some()).then(|| {
                 div()
                     .flex()
-                    .child(press("block-make", Cmd::MakeBlock, words, Icon::Block))
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .when(ready, |row| {
+                                row.child(press("block-make", Cmd::MakeBlock, words, Icon::Block))
+                            })
+                            .children(made),
+                    )
+                    .children(self.subflow_refusal(draft, theme))
             });
         };
         let folded = draft.folded_blocks.contains(&block.id);
@@ -928,8 +933,10 @@ impl Studio {
                             Cmd::TakeApart,
                             Msg::Source("Take apart", "Tháo khối"),
                             Icon::Split,
-                        )),
-                ),
+                        ))
+                        .children(self.subflow_offer(draft, theme, cx)),
+                )
+                .children(self.subflow_refusal(draft, theme)),
         )
     }
 

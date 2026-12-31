@@ -4,7 +4,7 @@ mod run_files_journey {
     use super::*;
     use crate::studio::table_form::{self, presses};
     use gpui::Modifiers;
-    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run, decode};
     use serde_json::{Value as Wire, json};
     use std::path::PathBuf;
 
@@ -85,9 +85,9 @@ mod run_files_journey {
             bind_keys(c);
             crate::input::bind_keys(c);
         });
-        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(wire).unwrap()).unwrap()
-        else {
-            panic!("editable fixture");
+        let flow = match decode_for_run(&serde_json::to_vec(wire).unwrap()).unwrap() {
+            OpenedWorkflow::Editable(flow) => flow,
+            OpenedWorkflow::ReadOnly(flow) => panic!("editable fixture: {:?}", flow.reason()),
         };
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(1024.), px(768.)));

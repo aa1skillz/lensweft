@@ -406,6 +406,7 @@ impl Studio {
         &self,
         draft: &Draft,
         items: &[GraphItem<'_>],
+        uses: &HashMap<&Id, data_page::Uses<'_>>,
         zoom: f32,
         theme: Theme,
         cx: &Context<Self>,
@@ -413,13 +414,10 @@ impl Studio {
         if self.choices.threads == Shown::None || self.threads_reason().is_some() {
             return None;
         }
-        let uses = data_page::uses(draft.document());
-        let chosen = self.chosen_threads(draft, items, &uses, zoom, theme, cx);
+        let chosen = self.chosen_threads(draft, items, uses, zoom, theme, cx);
         let (chosen, lanes) = chosen.unzip();
         let others = (self.choices.threads == Shown::All)
-            .then(|| {
-                self.other_threads(draft, items, &uses, lanes.unwrap_or_default(), zoom, theme)
-            })
+            .then(|| self.other_threads(draft, items, uses, lanes.unwrap_or_default(), zoom, theme))
             .flatten();
         if chosen.is_none() && others.is_none() {
             return None;

@@ -516,7 +516,7 @@ fn review_commas_inside_a_key_of_two_columns(app: &mut TestAppContext) {
         Terminal::Failed(runtime_v1::Failure::DuplicateKey)
     );
     assert!(
-        hears(cx, "One has more than one row with key"),
+        hears(cx, "One has the same shop + month in more than one row"),
         "{:#?}",
         heard(cx)
     );

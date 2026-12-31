@@ -1488,14 +1488,12 @@ fn caught_table_round(jump: &str, nested: bool) {
         Round::Earlier
     );
 }
-#[gpui::test]
-fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestAppContext) {
-    use lensweft_runtime::runtime_v1::StepTable;
-    let (studio, cx) = ran(app, (1280., 720.));
-    let long_name = "Rows with no matching invoice in the ledger";
+const NOT_IN_LEDGER: &str = "Rows with no matching invoice in the ledger";
+
+/// One step reads "raw", the next one joins two other tables into two results.
+fn joined_invoices() -> WorkflowDraft {
     use serde_json::json;
-    let outputs = [id("joined"), id("unmatched")];
-    let step = id("join");
+    let long_name = NOT_IN_LEDGER;
     let column = |table: &str| {
         let text = |value: &str| json!({"type":"Text","value":value});
         json!({"type":"Record","value":{"table_id":text(table),"provider_id":text("prior"),
@@ -1524,10 +1522,20 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
             "outputs":{"table":"joined","unmatched":"unmatched"}}]
     });
     use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
-    let workflow = match decode_for_run(&serde_json::to_vec(&wire).unwrap()).unwrap() {
+    match decode_for_run(&serde_json::to_vec(&wire).unwrap()).unwrap() {
         OpenedWorkflow::Editable(workflow) => workflow,
         OpenedWorkflow::ReadOnly(readonly) => panic!("editable fixture: {:?}", readonly.reason()),
-    };
+    }
+}
+
+#[gpui::test]
+fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestAppContext) {
+    use lensweft_runtime::runtime_v1::StepTable;
+    let (studio, cx) = ran(app, (1280., 720.));
+    let long_name = NOT_IN_LEDGER;
+    let outputs = [id("joined"), id("unmatched")];
+    let step = id("join");
+    let workflow = joined_invoices();
     studio.update_in(cx, |s, w, c| {
         let ended = Ended {
             started: std::time::UNIX_EPOCH,
@@ -1579,6 +1587,7 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
             sent_inputs: Vec::new(),
             files: Default::default(),
             took: Duration::from_millis(40),
+            inside: None,
             until: None,
         };
         s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
@@ -1819,4 +1828,62 @@ fn named(tree: &serde_json::Value, role: &str, found: &mut Vec<String>) {
         serde_json::Value::Array(all) => all.iter().for_each(|value| named(value, role, found)),
         _ => {}
     }
+}
+
+/// The card that runs both steps opens the same table as the steps did.
+#[test]
+fn a_subflow_opens_the_table_that_its_steps_would_open() {
+    use lensweft_editor::{Command, SubflowSelection};
+    let mut draft = Draft::new(joined_invoices());
+    let report = |tables: [(&str, &str); 3]| RunReport {
+        workflow_id: id("flow"),
+        revision: 0,
+        generation: 1,
+        terminal: Terminal::Succeeded,
+        rejected_node: None,
+        refused_file: None,
+        refused_column: None,
+        refused_variable: None,
+        script_problem: None,
+        business_reason: None,
+        log: Default::default(),
+        caught: Vec::new(),
+        cells: Vec::new(),
+        first_rows: Default::default(),
+        events: Vec::new(),
+        tables: tables
+            .map(|(node, output)| StepTable {
+                node: id(node),
+                output: id(output),
+                overwritten_in_loop: false,
+                rows: 1,
+                columns: 2,
+                source_rows: Vec::new(),
+                right_alone: None,
+            })
+            .into(),
+        outputs: ["raw", "joined", "unmatched"]
+            .map(|name| (id(name), table(1, 2)))
+            .into(),
+    };
+    let steps = report([("read", "raw"), ("join", "joined"), ("join", "unmatched")]);
+    assert_eq!(shown_first::table(&draft, &steps), Some(1));
+    let document = draft.document();
+    let selection = SubflowSelection {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        owner: None,
+        scope: Vec::new(),
+        steps: vec![id("read"), id("join")],
+        name: "Join".into(),
+        subflow: id("both"),
+        call: id("run"),
+    };
+    let done = draft.edit_steps(Command::ExtractSubflow(selection));
+    assert!(done.is_ok(), "{done:?}");
+    let card = report([("run", "raw"), ("run", "joined"), ("run", "unmatched")]);
+    assert_eq!(shown_first::table(&draft, &card), Some(1));
+    // Steps that stand the other way round.
+    let card = report([("run", "joined"), ("run", "unmatched"), ("run", "raw")]);
+    assert_eq!(shown_first::table(&draft, &card), Some(0));
 }
