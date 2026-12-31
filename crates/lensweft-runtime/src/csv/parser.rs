@@ -5,7 +5,7 @@ use lensweft_editor::Scalar;
 use std::sync::Arc;
 
 #[cfg_attr(test, derive(Debug))]
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Row {
     pub(crate) line: usize,
     /// Shared by every table that a step only passes the row on to.
