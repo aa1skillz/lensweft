@@ -1,3 +1,5 @@
+mod actions;
+
 #[cfg(windows)]
 use super::windows::{
     watchdog::{parent, phase, Phase},
