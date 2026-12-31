@@ -173,8 +173,16 @@ pub(in crate::studio) fn suggest(
     tables: [&DataTable; 2],
     locale: Locale,
     cancel: &AtomicBool,
+    first: impl FnOnce(&str),
 ) -> Option<Advice> {
-    with_current_rules(tables, &Current::default(), locale, cancel)
+    describe(
+        tables,
+        tables.map(|t| t.rows().len()),
+        &Current::default(),
+        locale,
+        cancel,
+        first,
+    )
 }
 
 pub(super) fn with_current_rules(
@@ -189,6 +197,7 @@ pub(super) fn with_current_rules(
         current,
         locale,
         cancel,
+        |_| {},
     )
 }
 
@@ -237,7 +246,7 @@ pub(super) fn finished(
     }) else {
         return None;
     };
-    describe([left, right], total, current, locale, cancel)
+    describe([left, right], total, current, locale, cancel, |_| {})
 }
 
 fn describe(
@@ -246,6 +255,7 @@ fn describe(
     current: &Current,
     locale: Locale,
     cancel: &AtomicBool,
+    first: impl FnOnce(&str),
 ) -> Option<Advice> {
     let columns = tables.map(|t| t.columns().map(|c| c.name).collect::<Vec<_>>());
     let columns = columns.each_ref().map(Vec::as_slice);
@@ -262,12 +272,10 @@ fn describe(
             .map(|(pair, _)| *pair)
             .collect::<Vec<_>>()
     });
-    let result = suggest::suggest_with(tables, used.as_deref(), cancel).ok()?;
     let complete = tables.map(|table| table.rows().len()) == total;
     let en = locale == Locale::En;
     let count = |n| locale.quantity(n);
-    let [a, b] = result.rows_checked;
-    let scope = match (a < total[0], b < total[1]) {
+    let scope = |[a, b]: [usize; 2]| match (a < total[0], b < total[1]) {
         (false, false) => String::new(),
         (true, true) if a != b => {
             if en {
@@ -288,6 +296,48 @@ fn describe(
             }
         }
     };
+    let names = |p: Pair| [0, 1].map(|s| columns[s][p[s]].to_owned());
+    let display = |s: &str| {
+        let mut text: String = s.chars().take(40).collect();
+        if text.len() != s.len() {
+            text.push('…');
+        }
+        run_results::readable(&text)
+    };
+    let title = |pairs: &[Pair]| {
+        pairs
+            .iter()
+            .map(|&p| {
+                let [l, r] = names(p);
+                if l == r {
+                    display(&l)
+                } else {
+                    format!("{} = {}", display(&l), display(&r))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    let match_line = |title: &str, matched, checked, scope: &str| {
+        if en {
+            format!("Match by {title}: {matched} of {checked} rows match{scope}")
+        } else {
+            format!("Ghép theo {title}: {matched}/{checked} hàng khớp{scope}")
+        }
+    };
+    let result = suggest::suggest_with_first(tables, used.as_deref(), cancel, |rows, key| {
+        if let Some(best) = key.filter(|best| best.duplicates == [0, 0] && best.matched > 0) {
+            first(&match_line(
+                &title(&best.columns),
+                count(best.matched),
+                count(rows[0]),
+                &scope(rows),
+            ));
+        }
+    })
+    .ok()?;
+    let [a, _] = result.rows_checked;
+    let scope = scope(result.rows_checked);
     let mut advice = Advice {
         line: if en {
             format!("No useful key found{scope}.")
@@ -300,35 +350,15 @@ fn describe(
         rule: None,
         rule_base: vec![],
         info: None,
-        values: vec![],
+        values: result
+            .values
+            .into_iter()
+            .map(|(pair, rule)| (names(pair), if complete { rule } else { EXACT }))
+            .collect(),
     };
-    let names = |p: Pair| [0, 1].map(|s| columns[s][p[s]].to_owned());
-    advice.values = result
-        .values
-        .into_iter()
-        .map(|(p, how)| (names(p), if complete { how } else { EXACT }))
-        .collect();
     let best = result.keys.first();
-    let display = |s: &str| {
-        let mut text: String = s.chars().take(40).collect();
-        if text.len() != s.len() {
-            text.push('…');
-        }
-        run_results::readable(&text)
-    };
     let best_columns = best.map_or(&[][..], |best| best.columns.as_slice());
-    let title = best_columns
-        .iter()
-        .map(|&p| {
-            let [l, r] = names(p);
-            if l == r {
-                display(&l)
-            } else {
-                format!("{} = {}", display(&l), display(&r))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" + ");
+    let title = title(best_columns);
     let keys = best_columns.iter().map(|&p| (p, EXACT)).collect::<Vec<_>>();
     if best.is_some_and(|best| best.duplicates == [0, 0] && best.matched > 0) {
         advice.keys = keys.iter().map(|&(p, rule)| (names(p), rule)).collect();
@@ -420,11 +450,7 @@ fn describe(
             format!("Chưa có cột ghép phù hợp — gần nhất: {title} ({matched}/{checked}){scope}.")
         };
     } else {
-        advice.line = if en {
-            format!("Match by {title}: {matched} of {checked} rows match{scope}")
-        } else {
-            format!("Ghép theo {title}: {matched}/{checked} hàng khớp{scope}")
-        };
+        advice.line = match_line(&title, matched, checked, &scope);
     }
     Some(advice)
 }
@@ -440,7 +466,7 @@ mod tests {
 
     fn advice(a: &str, b: &str, locale: Locale) -> Advice {
         let [a, b] = [a, b].map(|text| read_table(text.as_bytes()));
-        suggest([&a, &b], locale, &AtomicBool::new(false)).unwrap()
+        suggest([&a, &b], locale, &AtomicBool::new(false), |_| {}).unwrap()
     }
 
     #[test]
@@ -494,7 +520,7 @@ mod tests {
         let left = read_table(b"ID,Day\nA,01/02/2026\nB,31/01/2026\n");
         let right = read_table(b"ID,Day\nA,2026-02-01\nB,2026-01-31\n");
         let cancel = AtomicBool::new(false);
-        let full = suggest([&left, &right], Locale::En, &cancel).unwrap();
+        let full = suggest([&left, &right], Locale::En, &cancel, |_| {}).unwrap();
         assert!(matches!(full.values[0].1, JoinCompare::Date { .. }));
         let partial = describe(
             [&left, &right],
@@ -502,6 +528,7 @@ mod tests {
             &Current::default(),
             Locale::En,
             &cancel,
+            |_| {},
         )
         .unwrap();
         assert!(matches!(partial.values[0].1, JoinCompare::Text { .. }));
@@ -733,7 +760,7 @@ mod tests {
         let right = read_table(b"id\nA\nB\nc\n");
         let cancel = AtomicBool::new(false);
         assert!(
-            suggest([&left, &right], Locale::En, &cancel)
+            suggest([&left, &right], Locale::En, &cancel, |_| {})
                 .unwrap()
                 .rule
                 .is_some()
@@ -744,6 +771,7 @@ mod tests {
             &Current::default(),
             Locale::En,
             &cancel,
+            |_| {},
         )
         .unwrap();
         assert!(partial.line.contains("first 3 rows"));
@@ -798,13 +826,14 @@ mod tests {
     fn match_suggest_prefix_and_cancellation() {
         let table = read_table(b"id\nA\nB\n");
         let cancel = AtomicBool::new(true);
-        assert!(suggest([&table, &table], Locale::En, &cancel).is_none());
+        assert!(suggest([&table, &table], Locale::En, &cancel, |_| {}).is_none());
         let s = describe(
             [&table, &table],
             [3, 4],
             &Current::default(),
             Locale::En,
             &AtomicBool::new(false),
+            |_| {},
         )
         .unwrap();
         assert!(s.line.contains("first 2 rows"));

@@ -1,5 +1,6 @@
 //! A native file drop and the Home chooser share one cancellable authoring visit.
 use super::*;
+use futures_channel::oneshot;
 use gpui::{AppContext, ExternalPaths};
 use inspect::{Cancel, Outcome, Question, Source, Table, kinds};
 use lensweft_editor::{InsertionSlot, workflow::typed_join::JoinCompare};
@@ -254,12 +255,25 @@ impl Studio {
         let cancel = visit.cancel.clone();
         let token = visit.token.clone();
         let locale = self.locale;
+        let (early, first) = oneshot::channel();
         let task = cx.background_spawn(async move {
-            let outcome = inspect::inspect(&mut sources, locale, &cancel, inspect::Match);
+            let outcome = inspect::inspect(&mut sources, locale, &cancel, |line| {
+                let _ = early.send(line.to_owned());
+            });
             (sources, outcome)
         });
         cx.notify();
         cx.spawn_in(window, async move |studio, cx| {
+            if let Ok(line) = first.await {
+                let _ = studio.update_in(cx, |studio, window, cx| {
+                    if studio.intake_is_current(&token, window, cx) {
+                        let visit = studio.drop_visit.as_mut().unwrap();
+                        visit.page = view::Page::checking_values(line, studio.locale, cx);
+                        visit.page.focus(window, cx);
+                        cx.notify();
+                    }
+                });
+            }
             let (sources, outcome) = task.await;
             studio
                 .update_in(cx, |studio, window, cx| {

@@ -43,6 +43,19 @@ impl Page {
         )
     }
 
+    pub(super) fn checking_values(line: String, locale: Locale, cx: &mut Context<Studio>) -> Self {
+        Self::new(
+            locale.label(Msg::Source(
+                "Checking comparison columns…",
+                "Đang kiểm tra các cột so sánh…",
+            )),
+            line,
+            [],
+            locale,
+            cx,
+        )
+    }
+
     pub(super) fn question(
         question: Question,
         sources: &[Source],
