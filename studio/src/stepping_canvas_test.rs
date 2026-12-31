@@ -372,3 +372,45 @@ fn marks_are_kept_for_the_file_on_this_computer(app: &mut TestAppContext) {
     start(cx);
     assert!(!open(cx, &one));
 }
+
+#[gpui::test]
+fn a_step_that_asks_a_website_says_so_before_it_runs(app: &mut TestAppContext) {
+    let ask = |id: &str| {
+        json!({"id":id,"kind":"action","action":"http.request","version":2,
+            "inputs":{"host":said("Text", json!("shop.example")),"path":said("Text", json!("/one"))},
+            "outputs":{"text":"text"}})
+    };
+    let text = json!({"id":"text","name":"Text","type":"Text","scope":"local"});
+    let wire = json!({
+        "schema_version":1,"workflow_id":"asks","name":"Asks","revision":0,
+        "variables":[{"id":"one","name":"One","type":"Text","scope":"local"}, text.clone()],
+        "resources":[],"layout":{"positions":{}},
+        "subflows":[{"id":"inside","name":"Inside","layout":{"positions":{}},"variables":[
+                {"id":"inner","name":"Inner","type":"Text","scope":"local"}],
+            "body":[{"id":"deep","kind":"action","action":"http.request","version":2,
+                "inputs":{"host":said("Text", json!("shop.example")),
+                    "path":said("Text", json!("/two"))},
+                "outputs":{"text":"inner"}}]}],
+        "body":[trim("first", said("Text", json!(" a ")), "one"), ask("ask"),
+            {"id":"call","kind":"call","version":1,"subflow":"inside","inputs":{},"outputs":{}}]
+    });
+    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let says = |step: &str, locale| {
+            let node = draft.node(&Id::new(step).unwrap()).unwrap();
+            super::super::canvas::effect(draft, node, locale)
+        };
+        assert_eq!(says("first", Locale::En), None);
+        assert_eq!(
+            says("ask", Locale::En).as_deref(),
+            Some("Asks shop.example")
+        );
+        assert_eq!(says("ask", Locale::Vi).as_deref(), Some("Hỏi shop.example"));
+        // A subflow says what the first such step in it does.
+        assert_eq!(
+            says("call", Locale::En).as_deref(),
+            Some("Asks shop.example")
+        );
+    });
+}

@@ -215,8 +215,9 @@ pub(super) fn effect(draft: &Draft, node: &Node, locale: Locale) -> Option<Strin
             };
             return Some(format!("{} {host}", say("Asks", "Hỏi")));
         }
-        if id.starts_with("script.") {
-            return Some(say("Runs your code", "Chạy mã của bạn"));
+        // JavaScript reaches nothing outside of the workflow.
+        if id == lensweft_catalog::SCRIPT_PYTHON_ID {
+            return Some(say("Runs Python", "Chạy Python"));
         }
         let descriptor = lensweft_catalog::resolve(id, Some(action.version())).ok()?;
         let lensweft_catalog::Kind::Action(kind) = &descriptor.kind else {
