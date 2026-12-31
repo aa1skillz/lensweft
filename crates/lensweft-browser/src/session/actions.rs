@@ -87,7 +87,7 @@ impl Session {
         let nodes = &doc["nodes"];
         let layout = &doc["layout"];
         let mut i = index(&nodes["backendNodeId"], id)?;
-        loop {
+        while i > 0 {
             if let Ok(row) = index(&layout["nodeIndex"], i as u64) {
                 let style = &layout["styles"][row];
                 let get = |n: usize| {
@@ -171,6 +171,7 @@ impl Session {
             [i] => *i,
             _ => return Err(Error::Ambiguous(matches.len())),
         };
+        self.remember_form(&node, end)?;
         self.focus(&node, end)?;
         self.key("Home", 36, 0, end)?;
         for _ in 0..chosen {
@@ -391,7 +392,10 @@ impl Session {
             self.verify_document(end)?;
             self.insert_secret(secret, end)
         };
-        if prepare().is_ok() {
+        if prepare()
+            .inspect_err(|e| eprintln!("sign-in preparation {e}"))
+            .is_ok()
+        {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
@@ -400,7 +404,7 @@ impl Session {
             match self.submit(button, intent, check, end, Some(proof.2)) {
                 Ok(true) => return Login::SignedIn,
                 Ok(false) => return Login::Refused,
-                Err(_) => {}
+                Err(e) => eprintln!("sign-in submission {e}"),
             }
         }
         self.terminate();
@@ -414,7 +418,10 @@ impl Session {
         timeout: Duration,
     ) -> Effect {
         let end = Instant::now() + timeout.min(Duration::from_secs(30));
-        match self.submit(target, intent, check, end, None) {
+        match self
+            .submit(target, intent, check, end, None)
+            .inspect_err(|e| eprintln!("press {e}"))
+        {
             Ok(true) => Effect::Done,
             Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(_)) => {
                 if matches!(self.gate, Gate::Armed(_)) {
@@ -486,7 +493,12 @@ impl Session {
             }
             self.receive(end)?;
         }
-        self.go(check.page, Ready::Complete)?;
+        self.navigate_until(
+            check.page,
+            self.origin.page(check.page)?,
+            Ready::Complete,
+            end,
+        )?;
         let verified = match self.resolve(&check.target, end, -1) {
             Ok(n) => check
                 .expected
@@ -494,8 +506,13 @@ impl Session {
             Err(Error::Missing) if refused.is_some() => false,
             Err(e) => return Err(e),
         };
-        if !verified {
-            self.resolve(&refused.ok_or(Error::Readback)?, end, 0)?;
+        if let Some(negative) = refused {
+            match (verified, self.resolve(&negative, end, 0)) {
+                (true, Err(Error::Missing)) | (false, Ok(_)) => {}
+                _ => return Err(Error::Readback),
+            }
+        } else if !verified {
+            return Err(Error::Readback);
         }
         self.gate = Gate::Idle;
         Ok(verified)

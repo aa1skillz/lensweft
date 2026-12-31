@@ -548,11 +548,20 @@ impl Session {
     }
 
     pub(super) fn navigate(&mut self, page: usize, url: String, ready: Ready) -> Result<()> {
+        self.navigate_until(page, url, ready, Instant::now() + Duration::from_secs(12))
+    }
+
+    fn navigate_until(
+        &mut self,
+        page: usize,
+        url: String,
+        ready: Ready,
+        end: Instant,
+    ) -> Result<()> {
         if url != self.origin.page(page)? {
             return Err(Error::Navigation("unapproved URL"));
         }
         self.loaded = None;
-        let end = Instant::now() + Duration::from_secs(12);
         self.lifecycle.clear();
         self.form = None;
         self.pending = Some(url.clone());

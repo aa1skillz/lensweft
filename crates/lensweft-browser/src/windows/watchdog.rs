@@ -34,6 +34,10 @@ pub fn phase(p: Phase) {
 }
 
 pub fn parent(name: &str) -> bool {
+    checked_parent(name, &[])
+}
+
+pub fn checked_parent(name: &str, markers: &[&str]) -> bool {
     let start = Instant::now();
     if let Some(root) = std::env::var_os(ROOT) {
         while !Path::new(&root).join("go").is_file() {
@@ -49,7 +53,13 @@ pub fn parent(name: &str) -> bool {
 
     let root = tempfile::tempdir().unwrap();
     let outer = job().unwrap();
-    let mut worker = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = root.path().join("output");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    if !markers.is_empty() {
+        let file = std::fs::File::create(&output).unwrap();
+        command.stdout(file.try_clone().unwrap()).stderr(file);
+    }
+    let mut worker = command
         .args(["--exact", name, "--nocapture", "--include-ignored"])
         .env(ROOT, root.path())
         .spawn()
@@ -63,6 +73,15 @@ pub fn parent(name: &str) -> bool {
     std::fs::write(root.path().join("go"), []).unwrap();
     loop {
         if let Some(status) = worker.try_wait().unwrap() {
+            if !markers.is_empty() {
+                let bytes = std::fs::read(&output).unwrap();
+                let log = String::from_utf8_lossy(&bytes);
+                assert!(
+                    !markers.iter().any(|m| log.contains(m)),
+                    "private marker in worker output"
+                );
+                eprintln!("{log}");
+            }
             let elapsed = start.elapsed().as_secs_f64();
             eprintln!(
                 "edge-test {name} success={} seconds={elapsed:.2}",

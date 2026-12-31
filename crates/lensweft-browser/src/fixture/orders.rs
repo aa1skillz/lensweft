@@ -19,6 +19,10 @@ struct Counts {
     cancel: AtomicUsize,
     other: AtomicUsize,
 }
+fn parent(name: &str) -> bool {
+    crate::windows::watchdog::checked_parent(name, &[CANARY, PASSWORD, MARK])
+}
+
 const MARK: &str = "probe472";
 const CANARY: &str = "privatePage683";
 const PASSWORD: &str = "opaquePass583";
