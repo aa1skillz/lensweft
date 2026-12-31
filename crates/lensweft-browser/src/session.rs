@@ -23,6 +23,8 @@ pub enum Ready {
     Complete,
 }
 
+const MAX_BUILT_INS: usize = 2;
+
 pub struct Session {
     #[cfg(windows)]
     pub stop: Stop,
@@ -33,6 +35,8 @@ pub struct Session {
     session: String,
     primary: String,
     saw_attachment: bool,
+    startup_background: Option<Vec<String>>,
+    pub built_in_count: usize,
     main: String,
     pending: Option<String>,
     pub blocked: usize,
@@ -167,6 +171,8 @@ impl Session {
             session: String::new(),
             primary: String::new(),
             saw_attachment: false,
+            startup_background: Some(Vec::new()),
+            built_in_count: 0,
             main: String::new(),
             pending: None,
             blocked: 0,
@@ -196,7 +202,15 @@ impl Session {
         if !s.primary.is_empty() && id != s.primary {
             return Err(refusal("discovery identity", target, None, "getTargets"));
         }
+        // Only discovery confirms the provisional page ID. End the exception
+        // before any further event can arrive, even during a detach response.
         s.primary = id.into();
+        let background = s.startup_background.take().ok_or(Error::Protocol)?;
+        s.built_in_count = background.len();
+        for session in background {
+            // This is a browser command, never routed to the extension.
+            s.call("Target.detachFromTarget", json!({"sessionId":session}), end)?;
+        }
         let attach = s.call(
             "Target.attachToTarget",
             json!({"targetId":target["targetId"],"flatten":true}),
@@ -258,8 +272,7 @@ impl Session {
                 _ => return Err(Error::Protocol),
             };
             // Browser and child-session events must precede the session filter.
-            // Nothing ever resumes an extra target. Revoke the entire Job,
-            // including nested frames and workers, on the first attachment.
+            // Never resume another target. Unexpected attachments revoke the Job.
             if msg["method"] == "Target.attachedToTarget" {
                 let p = &msg["params"];
                 let info = &p["targetInfo"];
@@ -271,7 +284,24 @@ impl Session {
                 self.saw_attachment = true;
                 let waiting = p["waitingForDebugger"].as_bool();
                 let id = info["targetId"].as_str().unwrap_or_default();
-                let check = if info["type"] != "page" {
+                // Hosted Edge can report an already-running component extension
+                // before or after the initial page event. Only tolerate it in the
+                // browser's startup inventory, before getTargets claims the page.
+                let component = info["type"] == "background_page"
+                    && waiting == Some(false)
+                    && msg.get("sessionId").is_none()
+                    && !id.is_empty()
+                    && info["url"]
+                        .as_str()
+                        .is_some_and(|url| url.starts_with("chrome-extension://"));
+                let check = if component && self.startup_background.is_some() {
+                    let sessions = self.startup_background.as_mut().ok_or(Error::Protocol)?;
+                    if sessions.len() < MAX_BUILT_INS {
+                        sessions.push(identifier(&p["sessionId"])?.into());
+                        continue;
+                    }
+                    "startup background limit"
+                } else if info["type"] != "page" {
                     "attachment type"
                 } else if id.is_empty() {
                     "missing attachment identity"
@@ -506,12 +536,30 @@ impl Session {
 #[cfg(not(windows))]
 #[test]
 fn synthetic_pipe_transcript() {
+    replay(false);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn background_after_open_revokes_the_job() {
+    replay(true);
+}
+
+#[cfg(not(windows))]
+fn component(index: usize, waiting: bool) -> Value {
+    json!({"method":"Target.attachedToTarget","params":{"sessionId":format!("extension-{index}"),"waitingForDebugger":waiting,
+        "targetInfo":{"type":"background_page","targetId":format!("bg-{index}"),"url":"chrome-extension://synthetic/background.html"}}})
+}
+
+#[cfg(not(windows))]
+fn replay(late: bool) {
     let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(16);
     let (reply, rx) = mpsc::sync_channel(32);
     let cancelled = Arc::new(AtomicBool::new(false));
     let url = "http://127.0.0.1:1234/orders";
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
+        let mut detached = 0;
         let mut guarded = false;
         let mut pending_nav = None;
         let mut blocked = false;
@@ -531,19 +579,34 @@ fn synthetic_pipe_transcript() {
                         params["waitForDebuggerOnStart"] == true && params["autoAttach"] == true
                     );
                     guarded = true;
+                    reply.send(Ok(component(0, false))).unwrap();
                     event(
                         "Target.attachedToTarget",
                         json!({"waitingForDebugger":false,"targetInfo":{"targetId":"t","type":"page","url":"about:blank"}}),
                     );
+                    reply.send(Ok(component(1, false))).unwrap();
+                    json!({})
+                }
+                "Target.detachFromTarget" => {
+                    assert!(cmd.get("sessionId").is_none());
+                    assert!(params["sessionId"] == format!("extension-{detached}"));
+                    detached += 1;
                     json!({})
                 }
                 "Target.getTargets" => {
                     assert!(guarded);
                     json!({"targetInfos":[{"targetId":"t","type":"page","url":"about:blank"}]})
                 }
-                "Target.attachToTarget" => json!({"sessionId":"s"}),
+                "Target.attachToTarget" => {
+                    assert!(detached == 2 && params["targetId"] == "t");
+                    json!({"sessionId":"s"})
+                }
                 "Page.getFrameTree" => {
                     json!({"frameTree":{"frame":{"id":"f","loaderId":loader,"url":url}}})
+                }
+                "Page.navigate" if late => {
+                    reply.send(Ok(component(2, false))).unwrap();
+                    break;
                 }
                 "Page.navigate" => {
                     loader = "new";
@@ -603,6 +666,20 @@ fn synthetic_pipe_transcript() {
         done.send(blocked).unwrap();
     });
     let mut s = Session::configure(tx, rx, [url.into(), url.into()], cancelled.clone()).unwrap();
+    assert_eq!(s.built_in_count, 2);
+    if late {
+        assert!(matches!(
+            s.go(0, Ready::Complete),
+            Err(Error::Target {
+                check: "attachment type",
+                kind: "background_page",
+                ..
+            })
+        ));
+        assert!(cancelled.load(Ordering::Acquire));
+        completed.recv_timeout(Duration::from_secs(3)).unwrap();
+        return;
+    }
     s.go(0, Ready::Complete).unwrap();
     assert_eq!(s.blocked, 1);
     assert_eq!(
@@ -743,4 +820,33 @@ fn refused_first_page_does_not_count_as_an_extra_tab() {
         })
     );
     assert!(cancelled.load(Ordering::Acquire));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
+    let mut worker = component(0, false);
+    worker["params"]["targetInfo"]["type"] = json!("service_worker");
+    let mut wrong = component(0, false);
+    wrong["params"]["targetInfo"]["url"] = json!("https://synthetic.invalid/");
+    for (events, expected) in [
+        (vec![component(0, true)], "attachment type"),
+        (vec![worker], "attachment type"),
+        (vec![wrong], "attachment type"),
+        (
+            (0..=MAX_BUILT_INS).map(|i| component(i, false)).collect(),
+            "startup background limit",
+        ),
+    ] {
+        let (tx, commands) = mpsc::sync_channel(4);
+        let (reply, rx) = mpsc::sync_channel(4);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        for event in events {
+            reply.send(Ok(event)).unwrap();
+        }
+        let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
+        assert!(matches!(result,Err(Error::Target{check,..}) if check==expected));
+        assert!(cancelled.load(Ordering::Acquire));
+        assert_eq!(commands.try_iter().count(), 1);
+    }
 }

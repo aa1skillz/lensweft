@@ -193,7 +193,7 @@ fn launch(
     let mode = if headless { "--headless=new" } else { "" };
     let dir = profile.to_str().ok_or(Error::Launch)?;
     let args = format!(
-        r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding --proxy-server=http://blocked.invalid:80 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --disable-quic about:blank"#,
+        r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding --proxy-server=http://blocked.invalid:80 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --disable-quic about:blank"#,
         remote[0] as usize, remote[1] as usize
     );
     trust::no_override(&vendor)?;

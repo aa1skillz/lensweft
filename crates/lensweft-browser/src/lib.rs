@@ -3,6 +3,9 @@
 //! Offline revocation checks use only cached information, so a revoked
 //! certificate may pass. If the first CreateProcessW hangs, the launcher
 //! can retain a Job handle until that call returns.
+//! A built-in background page can use the network outside the tab's Fetch
+//! interception. Only browser-wide proxy and host-resolver rules constrain
+//! that traffic. B1 does not prove one-origin isolation. Never use it live.
 #![cfg(test)]
 
 use serde_json::Value;

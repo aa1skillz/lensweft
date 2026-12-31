@@ -136,6 +136,12 @@ fn exercise(vendor: Vendor, headless: bool) {
     let start = Instant::now();
     let mut s = Session::open(vendor, headless, &site).unwrap();
     let started = start.elapsed();
+    writeln!(
+        std::io::stderr(),
+        "browser headless={headless} built_in_targets={}",
+        s.built_in_count
+    )
+    .unwrap();
     let profile = s.stop.profile.clone();
     assert!(profile.is_dir());
     let page = Instant::now();
