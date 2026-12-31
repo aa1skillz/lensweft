@@ -1,9 +1,11 @@
 //! Only canonical input goes into browser switches. No URL normalization,
 //! resolver lookup or implicit choice of an address during launch.
 use super::{Error, Result};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
+#[cfg(test)]
+use std::net::SocketAddr;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Origin {
     scheme: &'static str,
     host: String,
@@ -11,6 +13,7 @@ pub struct Origin {
     address: Ipv4Addr,
 }
 
+#[cfg(any(test, feature = "live-note"))]
 fn dns_name(host: &str) -> bool {
     host.len() <= 253
         && host.split('.').all(|label| {
@@ -26,6 +29,7 @@ fn dns_name(host: &str) -> bool {
 impl Origin {
     // The caller must confirm both the exact HTTPS origin and its IPv4 pin.
     // No live caller. Keep the test harness closed to external destinations.
+    #[cfg(any(test, feature = "live-note"))]
     pub fn confirmed(value: &str, address: Ipv4Addr) -> Result<Self> {
         let bad = Error::Navigation("invalid origin");
         let (host, port) = value
@@ -57,6 +61,7 @@ impl Origin {
         })
     }
 
+    #[cfg(test)]
     pub fn fixture(socket: SocketAddr) -> Self {
         assert_eq!(socket.ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(socket.port(), 0);
@@ -68,7 +73,7 @@ impl Origin {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(test, windows))]
     pub fn tls_fixture(port: u16) -> Self {
         assert_ne!(port, 0);
         Self {
@@ -79,11 +84,9 @@ impl Origin {
         }
     }
 
-    pub fn page(&self, index: usize) -> Result<String> {
-        let route = ["orders", "next", "order?id=7", "edit?t=42"]
-            .get(index)
-            .ok_or(Error::Navigation("unknown page"))?;
-        Ok(format!("{}/{route}", self.base()))
+    #[cfg(test)]
+    pub(super) fn is_loopback(&self) -> bool {
+        self.address.is_loopback()
     }
 
     pub(super) fn base(&self) -> String {
@@ -142,7 +145,7 @@ fn canonical_origin_and_pinned_switches() {
     }
     assert!(Origin::confirmed("https://site.test:443", Ipv4Addr::LOCALHOST).is_err());
     let origin = Origin::confirmed("https://site.test:443", pin).unwrap();
-    assert_eq!(origin.page(0).unwrap(), "https://site.test/orders");
+    assert_eq!(origin.base(), "https://site.test");
     let args = origin.switches();
     assert!(args.contains(r#"--proxy-bypass-list="<-loopback>;https://site.test:443""#));
     assert!(
@@ -156,9 +159,7 @@ fn canonical_origin_and_pinned_switches() {
         assert!(args.split_whitespace().any(|arg| arg == flag));
     }
     assert_eq!(
-        Origin::fixture("127.0.0.1:1234".parse().unwrap())
-            .page(1)
-            .unwrap(),
-        "http://localhost:1234/next"
+        Origin::fixture("127.0.0.1:1234".parse().unwrap()).base(),
+        "http://localhost:1234"
     );
 }

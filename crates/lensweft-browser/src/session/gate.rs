@@ -1,37 +1,96 @@
 use super::*;
+#[derive(Clone)]
 pub enum QueryValue {
-    Exact(&'static str),
+    Exact(String),
     Plain,
 }
-pub type Follow = &'static [(&'static str, &'static [(&'static str, QueryValue)])];
-pub(super) fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
-    let Some(tail) = url.strip_prefix(&origin.base()) else {
+pub type Follow = Vec<(String, Vec<(String, QueryValue)>)>;
+fn plain(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+}
+
+fn path_ok(path: &str) -> bool {
+    path == "/"
+        || path.strip_prefix('/').is_some_and(|tail| {
+            tail.split('/')
+                .all(|part| !part.is_empty() && !matches!(part, "." | "..") && plain(part))
+        })
+}
+
+pub(crate) fn query_pairs(route: &str) -> Option<(&str, std::collections::BTreeMap<&str, &str>)> {
+    let (path, query) = route.split_once('?').unwrap_or((route, ""));
+    if !path_ok(path) {
+        return None;
+    }
+    let mut pairs = std::collections::BTreeMap::new();
+    if !query.is_empty() {
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=')?;
+            if key.is_empty() || !plain(key) || !plain(value) || pairs.insert(key, value).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    Some((path, pairs))
+}
+
+pub(super) fn valid_rules(rules: &Follow) -> bool {
+    rules.iter().all(|(path, keys)| {
+        let mut seen = std::collections::BTreeSet::new();
+        path_ok(path)
+            && keys.iter().all(|(key, value)| {
+                !key.is_empty()
+                    && plain(key)
+                    && seen.insert(key)
+                    && match value {
+                        QueryValue::Exact(value) => plain(value),
+                        QueryValue::Plain => true,
+                    }
+            })
+    })
+}
+
+pub(super) fn permitted(origin: &Origin, url: &str, rules: &Follow) -> bool {
+    let Some((path, query)) = url.strip_prefix(&origin.base()).and_then(query_pairs) else {
         return false;
     };
-    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
     rules.iter().any(|(route, keys)| {
-        if path != *route || !path.starts_with('/') || path.contains(['%', '\\', '#']) {
-            return false;
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        let declared = query.is_empty()
-            || query.split('&').all(|pair| {
-                pair.split_once('=').is_some_and(|(k, v)| {
-                    seen.insert(k)
-                        && v.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-                        && keys.iter().any(|(key, rule)| {
-                            *key == k
-                                && match rule {
-                                    QueryValue::Exact(expected) => v == *expected,
-                                    QueryValue::Plain => true,
-                                }
-                        })
+        path == route
+            && query.len() == keys.len()
+            && keys.iter().all(|(key, rule)| {
+                query.get(key.as_str()).is_some_and(|value| match rule {
+                    QueryValue::Exact(expected) => *value == expected,
+                    QueryValue::Plain => true,
                 })
-            });
-        // A missing key could select another action by the server's default.
-        declared && seen.len() == keys.len()
+            })
     })
+}
+
+#[test]
+fn caller_setup_accepts_only_canonical_loopback_routes() {
+    let origin = Origin::fixture("127.0.0.1:1234".parse().unwrap());
+    let setup = Setup::new(origin.clone(), vec!["/a.php?id=7&empty=".into()], vec![]).unwrap();
+    assert_eq!(
+        setup.page(0).unwrap(),
+        "http://localhost:1234/a.php?id=7&empty="
+    );
+    for page in ["//other.test", "/a/../b", "/a?x=1&x=2", "/a?x=%2f", "/a#b"] {
+        assert!(Setup::new(origin.clone(), vec![page.into()], vec![]).is_err());
+    }
+    let rules = vec![(
+        "/a".into(),
+        vec![
+            ("id".into(), QueryValue::Plain),
+            ("id".into(), QueryValue::Exact("7".into())),
+        ],
+    )];
+    assert!(Setup::new(origin, vec!["/a".into()], rules).is_err());
+    let non_loopback =
+        Origin::confirmed("https://site.test:443", "192.0.2.1".parse().unwrap()).unwrap();
+    assert!(Setup::new(non_loopback, vec!["/a".into()], vec![]).is_err());
 }
 
 #[derive(PartialEq, Eq)]
@@ -85,7 +144,7 @@ impl Gate {
         p: &Value,
         main: &str,
         origin: &Origin,
-        rules: Follow,
+        rules: &Follow,
     ) -> Result<Option<Value>> {
         let id = identifier(&p["requestId"])?;
         if p["frameId"] != main || p["resourceType"] != "Document" {
@@ -175,7 +234,7 @@ fn form_exchange_is_single_use() {
             Some(Packet(b"a=x".to_vec())),
         );
         let allow = |g: &mut Gate, p: &Value| {
-            g.continuation(p, "f", &origin, &[("/n", &[])])
+            g.continuation(p, "f", &origin, &vec![("/n".into(), vec![])])
                 .unwrap()
                 .is_some()
         };
@@ -319,14 +378,14 @@ fn only_exact_ack_proves_refusal() {
 #[test]
 fn only_declared_read_paths_keys_and_values() {
     let o = Origin::fixture("127.0.0.1:1234".parse().unwrap());
-    let rules: Follow = &[(
-        "/order",
-        &[
-            ("action", QueryValue::Exact("edit")),
-            ("id", QueryValue::Plain),
+    let rules: Follow = vec![(
+        "/order".into(),
+        vec![
+            ("action".into(), QueryValue::Exact("edit".into())),
+            ("id".into(), QueryValue::Plain),
         ],
     )];
-    let ok = |tail: &str| permitted(&o, &format!("{}{tail}", o.base()), rules);
+    let ok = |tail: &str| permitted(&o, &format!("{}{tail}", o.base()), &rules);
     assert!(ok("/order?action=edit&id=7"));
     for s in [
         "/write",
@@ -351,7 +410,7 @@ fn only_declared_read_paths_keys_and_values() {
         let mut first = Gate::Armed(route, None);
         assert_eq!(
             first
-                .continuation(&request, "f", &o, rules)
+                .continuation(&request, "f", &o, &rules)
                 .unwrap()
                 .is_some(),
             expected
@@ -360,7 +419,7 @@ fn only_declared_read_paths_keys_and_values() {
         let mut redirect = Gate::Redirect("previous".into(), 1);
         assert_eq!(
             redirect
-                .continuation(&request, "f", &o, rules)
+                .continuation(&request, "f", &o, &rules)
                 .unwrap()
                 .is_some(),
             expected

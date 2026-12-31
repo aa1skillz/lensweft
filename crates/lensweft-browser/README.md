@@ -1,16 +1,64 @@
 # BR-B2b · synthetic Edge form harness
 
-**Draft, test only. Do not use live.** No production entry point, workflow,
-live credentials or remote test. Only a fixture bound to IPv4 loopback can open a
-Session. The future HTTPS input grammar requires a canonical lowercase ASCII
-DNS name, explicit nonzero decimal port and separately confirmed unicast IPv4
-pin. It accepts no path, wildcard, user info, IP spelling or IDN. The pin
-avoids a DNS lookup and does not change the browser's TLS server name.
+**Draft browser harness.** The default build exposes no adapter. The
+opt-in Windows `live-note` binary remains outside Studio and workflow actions.
+Hosted verification runs the whole flow against synthetic loopback fixtures
+in the test build, not in the uploaded executable. The workflow runs the
+uploaded executable through four startup refusal checks. Browser TLS stays enabled
+and the HTTPS profile is removed by the Job supervisor.
+
+## First-try program
+
+`cargo build -p lensweft-browser --bin live-note --features live-note --release --locked`
+builds the Windows executable. Run `live-note PLAN.json` in an interactive
+console with a private plan and an authorized test account. The plan is limited
+to 64 KiB and has these fields.
+
+| Field | Value |
+|---|---|
+| `origin`, `pinned_address` | Canonical lowercase HTTPS DNS origin with an explicit port, and the private or shared-range IPv4 pin |
+| `user`, `order_id` | User name and decimal order ID as strings |
+| `pages` | Four root-relative routes in order for login, list, note, and editor |
+| `posts` | Object with exactly two root-relative POST routes, `sign_in` and `save`, each with its exact query |
+| `order_field` | Save field name that must occur once with the exact order ID |
+| `save_fields`, `save_submit` | Zero to eight additional exact save fields, and the save button name |
+| `read_rules` | Objects with `path` and a `query` object. Query values are exact strings or `null` for a plain value |
+| `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
+| `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |
+
+The `order` selector must read the exact ID on both the note and editor
+pages. The editor must be a textarea. The program displays the target and
+mark, asks for the exact host name, and reads the password without echo.
+A local mismatch stops before intent creation. A paused request with a different
+body is refused and the refusal is recorded. After local checks and before
+pressing Enter, the program flushes a new intent under the Windows
+LocalAppData Known Folder in `Lensweft\live-note`. The intent is keyed by
+server host, port and order ID, so copies of the plan share the same intent.
+On restart an unfinished intent triggers read-only reconciliation.
+A completed intent returns its recorded result for that server and order.
+Only `written` and `present` return a success exit code.
+The same folder holds `live-note.log`, with fixed outcome words, timings,
+counts and Edge major.
+
+The note must be empty or contain only complete lines in the mark format.
+The editor value must agree with the before-read. This is a browser-side
+comparison, so an independent writer can still change the server value
+between the editor read and POST. The fixture does not establish that a
+real server's note form is safe or that its updates are conditional.
+
+The [first hosted run](https://github.com/aa1skillz/lensweft/actions/runs/52984226266)
+and the [follow-up run](https://github.com/aa1skillz/lensweft/actions/runs/52985061088)
+passed the release build and both test modes. The trusted HTTPS fixture
+stopped before submitting with a protocol error in both runs. The decoder
+now accepts [Chromium's empty string index](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/inspector/inspector_dom_snapshot_agent.cc#L323)
+(`-1`). A [standalone diagnostic](https://github.com/aa1skillz/lensweft/actions/runs/52985804751)
+with fixed stage markers passed the same fixture.
 
 ## Form protocol and evidence boundary
 
-The test-only caller supplies exact CSS or role/name targets, a synchronous
-intent callback and a fixed fresh GET with a target (optionally exact text).
+The test-only caller supplies a loopback `Setup` with fixed page paths and
+read rules, exact CSS or role/name targets, and a synchronous intent callback.
+The fresh GET uses a page index and a target with optional exact text.
 The callback is the caller's durable-write boundary. The fixture uses a stub
 and tests refusal. It does not implement a durable store. Only the confirmed
 main document may receive input. Scripts remain disabled. DOM focus and
@@ -39,6 +87,11 @@ The first GET of a press and up to two linked 301–303 GET hops must match
 the caller's same-origin read list. Every declared query key must occur
 exactly once, with its exact value or an allowed plain value, and no other. Refresh responses
 and 307/308 are refused.
+
+The caller-pages fixture exercises an unnamed login submit input, empty
+hidden values and decorative descendants. The orders table uses a single
+leading row of named headers and may have an input filter row immediately
+after it. Multiple or mixed header rows return an error.
 
 The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
 failed in `get_policy_and_form_query`. The test reused a remembered form
@@ -162,8 +215,8 @@ is unchanged. No live or independent qualification.
 ## Protocol, profile and trust
 
 Outside an armed press, only one pending top-level GET for a fixed route may continue. Fetch fails
-other requests before recording up to 64 refusals. The next refusal returns
-Limit after queuing the failure. Diagnostics retain only a fixed kind and
+other requests before recording the first 64 refusals and counting the rest.
+Diagnostics retain only a fixed kind and
 same/other origin class. Losing the primary target, renderer or inspector
 revokes the Job. Scripts are disabled, service workers bypassed, extra
 targets paused and refused, and downloads denied. WebSocket creation

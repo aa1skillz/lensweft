@@ -18,10 +18,31 @@ enum Mode {
     Empty,
     LoginSwap,
     ReadPolicy,
+    CallerPages,
+}
+
+#[cfg(feature = "live-note")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveFault {
+    SignInAction,
+    SaveAction,
+    SaveFormAction,
+    WrongOrder,
+    DuplicateOrder,
+    WrongSubmit,
+    PausedBody,
 }
 
 #[derive(Default)]
 struct Counts {
+    #[cfg(feature = "live-note")]
+    foreign_note: AtomicBool,
+    #[cfg(feature = "live-note")]
+    live_mark: std::sync::OnceLock<String>,
+    #[cfg(feature = "live-note")]
+    live_fault: std::sync::Mutex<Option<LiveFault>>,
+    #[cfg(feature = "live-note")]
+    all_posts: AtomicUsize,
     login: AtomicUsize,
     order: AtomicUsize,
     edit: AtomicUsize,
@@ -38,6 +59,8 @@ fn parent(name: &str) -> bool {
 
 const MARK: &str = "probe472";
 const CANARY: &str = "privatePage683";
+#[cfg(feature = "live-note")]
+const FOREIGN_NOTE: &str = "foreign-canary875";
 const PASSWORD: &str = "opaquePass583";
 
 fn shop(mode: Mode) -> (Site, Arc<Counts>) {
@@ -52,6 +75,9 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
         let mut signed = false;
         let mut token = None;
         let mut generation = 0_u64;
+        let mut memo_token = 0_u64;
+        let mut memo_note = "";
+        let mut page_serial = 0_u64;
         let mut saved = false;
         let mut keep = None;
         while !quit.load(Ordering::Acquire) {
@@ -96,6 +122,16 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             if reader.read_exact(&mut bytes).is_err() {
                 continue;
             }
+            #[cfg(feature = "live-note")]
+            let fault = *n.live_fault.lock().unwrap();
+            #[cfg(feature = "live-note")]
+            let fixture_editor = fault.is_some_and(|fault| fault != LiveFault::SignInAction);
+            #[cfg(not(feature = "live-note"))]
+            let fixture_editor = false;
+            #[cfg(feature = "live-note")]
+            if line.starts_with("POST ") {
+                n.all_posts.fetch_add(1, Ordering::SeqCst);
+            }
             let mut status = "200 OK";
             let mut headers = "";
             let login = |nonce: u64| {
@@ -113,6 +149,89 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             let keep_alive =
                 matches!(mode, Mode::Retry408 | Mode::RetryClose) && line.starts_with("GET /edit?");
             let html = match line.trim_end() {
+                "GET /index.php?mainmenu=home HTTP/1.1" if mode == Mode::CallerPages => {
+                    let hidden = (0..16).map(|i| {
+                        let value = if i % 2 == 0 { "sample" } else { "" };
+                        format!(r#"<input type=hidden name=h{i} value="{value}">"#)
+                    }).collect::<String>();
+                    let action = "/index.php?mainmenu=home";
+                    #[cfg(feature = "live-note")]
+                    let action = if fault == Some(LiveFault::SignInAction) { "/other" } else { action };
+                    format!(
+                        r#"<form id=login method=post action="{action}">{hidden}<a href="/help.php">Help</a><img src="/blocked-logo"><br><div><input name=u><span><input name=p type=password></span></div><script>document.title = 'unexpected';</script><input type=submit value="Sign in"></form>"#
+                    )
+                }
+                "POST /index.php?mainmenu=home HTTP/1.1" if mode == Mode::CallerPages => {
+                    n.login.fetch_add(1, Ordering::SeqCst);
+                    let expected = (0..16).map(|i| {
+                        let value = if i % 2 == 0 { "sample" } else { "" };
+                        format!("h{i}={value}&")
+                    }).collect::<String>() + &format!("u=reader&p={PASSWORD}");
+                    signed = bytes == expected.as_bytes();
+                    status = "302 Found";
+                    headers = if signed {
+                        "Location: /list.php\r\nSet-Cookie: session=ok; HttpOnly; SameSite=Strict\r\n"
+                    } else {
+                        "Location: /list.php\r\n"
+                    };
+                    String::new()
+                }
+                "GET /list.php HTTP/1.1" if mode == Mode::CallerPages => {
+                    if signed && cookie {
+                        r#"<p id=signed-in>Signed in</p><form><table id=records><tr><th>Pick</th><th>Order</th></tr>
+                        <tr><td></td><td><input type=search></td></tr>
+                        <tr><td><input type=checkbox name=pick value=7></td><td><a href="/memo/note.php?id=7">Order 7</a></td></tr></table></form>"#.into()
+                    } else {
+                        "<p id=refused>Refused</p>".into()
+                    }
+                }
+                "GET /memo/note.php?id=7 HTTP/1.1" if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) => {
+                    memo_token += 1;
+                    n.order.fetch_add(1, Ordering::SeqCst);
+                    #[cfg(feature = "live-note")]
+                    let note = if n.foreign_note.load(Ordering::SeqCst) { FOREIGN_NOTE } else { memo_note };
+                    #[cfg(not(feature = "live-note"))]
+                    let note = memo_note;
+                    format!(r#"<p id=order>7</p><p id=note>{note}</p><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}">Edit</a>"#)
+                }
+                request if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) &&
+                    (request == "GET /memo/editor.php HTTP/1.1" ||
+                        request == format!("GET /memo/note.php?action=editnote_private&id=7&token={memo_token} HTTP/1.1")) =>
+                {
+                    n.edit.fetch_add(1, Ordering::SeqCst);
+                    let (action, submit) = ("/memo/note.php", "");
+                    #[cfg(feature = "live-note")]
+                    let (action, submit) = match fault {
+                        Some(LiveFault::SaveAction) => ("/other", submit),
+                        Some(LiveFault::SaveFormAction) => (action, r#"formaction="/other""#),
+                        _ => (action, submit),
+                    };
+                    let (id, extra, button) = (7, "", "modify");
+                    #[cfg(feature = "live-note")]
+                    let (id, extra, button) = match fault {
+                        Some(LiveFault::WrongOrder) => (8, extra, button),
+                        Some(LiveFault::DuplicateOrder) => (id, r#"<input type=hidden name=id value=7>"#, button),
+                        Some(LiveFault::WrongSubmit) => (id, extra, "other"),
+                        _ => (id, extra, button),
+                    };
+                    format!(r#"<p id=order>7</p><form method=post action="{action}"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value={id}>{extra}<textarea name=note>{memo_note}</textarea><input type=submit name={button} id=save value=yes {submit}><input type=submit name=cancel value=yes></form>"#)
+                }
+                "POST /memo/note.php HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
+                    n.modify.fetch_add(1, Ordering::SeqCst);
+                    let packet = |mark| format!("action=save&token={memo_token}&id=7&note={mark}&modify=yes");
+                    if bytes == packet(MARK).as_bytes() {
+                        memo_note = MARK;
+                    }
+                    #[cfg(feature = "live-note")]
+                    if let Some(mark) = n.live_mark.get() {
+                        let encoded = mark.replace(' ', "+").replace(':', "%3A");
+                        if bytes == packet(&encoded).as_bytes() {
+                            memo_note = mark;
+                        }
+                    }
+                    n.marked.store(!memo_note.is_empty(), Ordering::SeqCst);
+                    "<p>Answer</p>".into()
+                }
                 "GET /orders HTTP/1.1" => {
                     generation += 1;
                     token = Some(generation);
@@ -254,7 +373,18 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             // Keep unrelated favicon loads out of the interval between the
             // form answer and the independent GET.
             let html = if status == "200 OK" {
-                format!(r#"<link rel="icon" href="data:,">{html}"#)
+                let mut html = format!(r#"<link rel="icon" href="data:,">{html}"#);
+                if mode == Mode::CallerPages {
+                    page_serial += 1;
+                    for i in 0..8 {
+                        html.push_str(&format!(r#"<link rel=stylesheet href="/blocked/{page_serial}/{i}.css"><img src="/blocked/{page_serial}/{i}.png"><script src="/blocked/{page_serial}/{i}.js"></script>"#));
+                    }
+                    let filler = "x".repeat(90);
+                    for _ in 0..860 {
+                        html.push_str(&format!("<span hidden>{filler}</span>"));
+                    }
+                }
+                html
             } else {
                 html
             };
@@ -266,6 +396,115 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
         }
     });
     (site, counts)
+}
+
+#[test]
+fn caller_pages_round_trip() {
+    if parent("fixture::orders::caller_pages_round_trip") {
+        return;
+    }
+    let (site, n) = shop(Mode::CallerPages);
+    let setup = crate::session::Setup::new(
+        site.origin.clone(),
+        [
+            "/index.php?mainmenu=home",
+            "/list.php",
+            "/memo/note.php?id=7",
+            "/memo/editor.php",
+        ]
+        .map(str::to_owned)
+        .into(),
+        vec![
+            ("/list.php".into(), vec![]),
+            (
+                "/memo/note.php".into(),
+                vec![("id".into(), QueryValue::Exact("7".into()))],
+            ),
+            (
+                "/memo/note.php".into(),
+                vec![
+                    (
+                        "action".into(),
+                        QueryValue::Exact("editnote_private".into()),
+                    ),
+                    ("id".into(), QueryValue::Exact("7".into())),
+                    ("token".into(), QueryValue::Plain),
+                ],
+            ),
+        ],
+    )
+    .unwrap();
+    let mut s = Session::open(Vendor::Edge, true, setup).unwrap();
+    s.go(0, Ready::Complete).unwrap();
+    assert_eq!(
+        s.sign_in(
+            (Css("[name=u]"), "reader"),
+            Css("[name=p]"),
+            Css("#login input[type=submit]"),
+            Secret::new(PASSWORD.as_bytes().to_vec()),
+            (1, Css("#records"), Css("#refused")),
+            || Ok(()),
+        ),
+        Login::SignedIn
+    );
+    let table = s.read_table(Css("#records")).unwrap();
+    assert!(table.columns == ["Pick", "Order"]);
+    assert!(table.rows == [vec![String::new(), "Order 7".into()]]);
+    let expected = || Check {
+        page: 2,
+        target: Css("#note"),
+        expected: Some(MARK),
+    };
+    s.begin_set(expected()).unwrap();
+    assert_eq!(
+        s.press(
+            Css("#edit"),
+            || Ok(()),
+            check(3, Css("textarea")),
+            Duration::from_secs(12)
+        ),
+        Effect::Done
+    );
+    s.fill(Css("textarea"), MARK).unwrap();
+    assert_eq!(save(&mut s, 12), Effect::Done);
+    assert!(s.read_text(Css("#note")).unwrap() == MARK);
+    assert_eq!(s.begin_set(expected()), Err(Error::AlreadyThere));
+    assert_eq!(s.blocked.len(), 64);
+    assert!(s.blocked_overflow > 0);
+    s.close().unwrap();
+    assert_eq!(n.login.load(Ordering::SeqCst), 1);
+    assert_eq!(n.modify.load(Ordering::SeqCst), 1);
+    assert!(n.marked.load(Ordering::SeqCst));
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
+}
+
+fn order_setup(site: &Site) -> crate::session::Setup {
+    crate::session::Setup::new(
+        site.origin.clone(),
+        ["/orders", "/next", "/order?id=7", "/edit?t=42"]
+            .map(str::to_owned)
+            .into(),
+        vec![
+            (
+                "/order".into(),
+                vec![("id".into(), QueryValue::Exact("7".into()))],
+            ),
+            (
+                "/edit".into(),
+                vec![("t".into(), QueryValue::Exact("42".into()))],
+            ),
+            (
+                "/order".into(),
+                vec![
+                    ("action".into(), QueryValue::Exact("edit".into())),
+                    ("id".into(), QueryValue::Plain),
+                ],
+            ),
+            ("/read-redirect".into(), vec![]),
+            ("/read-redirect-denied".into(), vec![]),
+        ],
+    )
+    .unwrap()
 }
 
 fn login(s: &mut Session, password: &str) -> Login {
@@ -283,7 +522,6 @@ fn check(page: usize, target: Target) -> Check {
     Check {
         page,
         target,
-        follow: &[],
         expected: None,
     }
 }
@@ -294,10 +532,7 @@ fn open_order(s: &mut Session) {
         s.press(
             Css("#row7"),
             || Ok(()),
-            Check {
-                follow: &[("/order", &[("id", QueryValue::Exact("7"))])],
-                ..check(2, Css("#note"))
-            },
+            check(2, Css("#note")),
             Duration::from_secs(10)
         ),
         Effect::Done
@@ -308,17 +543,14 @@ fn edit(s: &mut Session, expired: bool) {
         s.press(
             Css("#edit"),
             || Ok(()),
-            Check {
-                follow: &[("/edit", &[("t", QueryValue::Exact("42"))])],
-                ..check(
-                    3,
-                    if expired {
-                        Css("#login")
-                    } else {
-                        Css("textarea")
-                    }
-                )
-            },
+            check(
+                3,
+                if expired {
+                    Css("#login")
+                } else {
+                    Css("textarea")
+                }
+            ),
             Duration::from_secs(10)
         ),
         Effect::Done
@@ -332,7 +564,6 @@ fn note_check() -> Check<'static> {
     Check {
         page: 2,
         target: Css("#note"),
-        follow: &[("/order", &[("id", QueryValue::Exact("7"))])],
         expected: Some(MARK),
     }
 }
@@ -344,7 +575,7 @@ fn save(s: &mut Session, timeout: u64) -> Effect {
     )
 }
 fn flow(site: &Site, n: &Counts) {
-    let mut s = Session::open(Vendor::Edge, true, site).unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(site)).unwrap();
     open_order(&mut s);
     s.begin_set(note_check()).unwrap();
     edit(&mut s, false);
@@ -383,16 +614,16 @@ fn refusals() {
         return;
     }
     let (site, n) = shop(Mode::Normal);
-    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
     s.swap_before_secret = true;
     assert_eq!(login(&mut s, PASSWORD), Login::Unknown);
     assert_eq!(n.login.load(Ordering::SeqCst), 0);
     s.close().unwrap();
-    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
     assert_eq!(login(&mut s, "wrong"), Login::Refused);
     assert_eq!(n.login.load(Ordering::SeqCst), 1);
     s.close().unwrap();
-    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
     open_order(&mut s);
     s.begin_set(note_check()).unwrap();
     edit(&mut s, false);
@@ -427,7 +658,7 @@ fn refusals() {
     assert_eq!(n.modify.load(Ordering::SeqCst), 0);
     for mode in [Mode::Expired, Mode::Foreign] {
         let (site, n) = shop(mode);
-        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
         open_order(&mut s);
         s.begin_set(note_check()).unwrap();
         edit(&mut s, mode == Mode::Expired);
@@ -461,7 +692,7 @@ fn uncertain() {
         (Mode::Redirect, false),
     ] {
         let (site, n) = shop(mode);
-        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
         open_order(&mut s);
         s.begin_set(note_check()).unwrap();
         edit(&mut s, false);
@@ -495,7 +726,46 @@ fn trusted_https() {
         return;
     }
     assert!(std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"));
-    let (mut site, n) = shop(Mode::Normal);
+    trusted_shop(Mode::Normal, flow);
+    #[cfg(feature = "live-note")]
+    trusted_shop(Mode::CallerPages, live_note_flow);
+    std::fs::write(std::env::var_os("FIXTURE_DONE").unwrap(), b"complete").unwrap();
+}
+
+#[cfg(feature = "live-note")]
+fn live_note_flow(site: &Site, n: &Counts) {
+    for fault in [
+        LiveFault::SignInAction,
+        LiveFault::SaveAction,
+        LiveFault::SaveFormAction,
+        LiveFault::WrongOrder,
+        LiveFault::DuplicateOrder,
+        LiveFault::WrongSubmit,
+        LiveFault::PausedBody,
+    ] {
+        *n.live_fault.lock().unwrap() = Some(fault);
+        crate::live_note::run::fixture_refusal(
+            site.origin.clone(),
+            PASSWORD,
+            fault == LiveFault::SignInAction,
+            fault == LiveFault::PausedBody,
+        );
+        assert_eq!(n.all_posts.load(Ordering::SeqCst), 0, "{fault:?}");
+    }
+    *n.live_fault.lock().unwrap() = None;
+    crate::live_note::run::fixture(
+        site.origin.clone(),
+        PASSWORD,
+        &n.live_mark,
+        FOREIGN_NOTE,
+        &n.modify,
+        &n.foreign_note,
+    );
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
+}
+
+fn trusted_shop(mode: Mode, check: impl FnOnce(&Site, &Counts)) {
+    let (mut site, n) = shop(mode);
     let root = tempfile::tempdir().unwrap();
     let mut server = std::process::Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
         .args([
@@ -518,7 +788,7 @@ fn trusted_https() {
         thread::sleep(Duration::from_millis(50));
     }
     site.origin = Origin::tls_fixture(std::fs::read_to_string(port).unwrap().parse().unwrap());
-    flow(&site, &n);
+    check(&site, &n);
     assert!(std::fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
     std::fs::write(root.path().join("stop"), []).unwrap();
     let end = Instant::now() + Duration::from_secs(5);
@@ -527,7 +797,6 @@ fn trusted_https() {
         thread::sleep(Duration::from_millis(30));
     }
     site.verify();
-    std::fs::write(std::env::var_os("FIXTURE_DONE").unwrap(), b"complete").unwrap();
 }
 
 #[test]
@@ -537,7 +806,7 @@ fn reused_connection() {
     }
     for mode in [Mode::Retry408, Mode::RetryClose] {
         let (site, n) = shop(mode);
-        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
         open_order(&mut s);
         s.begin_set(note_check()).unwrap();
         edit(&mut s, false);
@@ -571,7 +840,7 @@ fn changed_entries() {
         (Mode::External, false),
     ] {
         let (site, n) = shop(mode);
-        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
         open_order(&mut s);
         s.begin_set(note_check()).unwrap();
         edit(&mut s, false);
@@ -579,7 +848,10 @@ fn changed_entries() {
             assert_eq!(s.fill(Css("textarea"), MARK), Err(Error::WrongControl));
         } else {
             fill(&mut s);
-            assert_eq!(s.swap_in_intent(focus), Effect::NotDone(Error::Changed));
+            assert_eq!(
+                s.swap_in_intent(focus, || Ok(())),
+                Effect::NotDone(Error::Changed)
+            );
         }
         s.close().unwrap();
         assert_eq!(
@@ -602,7 +874,7 @@ fn unsafe_answers() {
         Mode::Empty,
     ] {
         let (site, n) = shop(mode);
-        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
         open_order(&mut s);
         s.begin_set(note_check()).unwrap();
         edit(&mut s, false);
@@ -625,17 +897,14 @@ fn outside_edit_stops_form() {
         return;
     }
     let (site, n) = shop(Mode::Normal);
-    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
     assert_eq!(login(&mut s, PASSWORD), Login::SignedIn);
     s.fill(Css("#outside"), MARK).unwrap();
     assert_eq!(
         s.press(
             Css("#row7"),
             || panic!("unexpected intent"),
-            Check {
-                follow: &[("/order", &[("id", QueryValue::Exact("7"))])],
-                ..check(2, Css("#note"))
-            },
+            check(2, Css("#note")),
             Duration::from_secs(5),
         ),
         Effect::NotDone(Error::Changed)
@@ -651,25 +920,11 @@ fn get_policy_and_form_query() {
         return;
     }
     let (site, n) = shop(Mode::ReadPolicy);
-    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
-    assert_eq!(login(&mut s, PASSWORD), Login::SignedIn);
-    let read = || Check {
-        follow: &[
-            (
-                "/order",
-                &[
-                    ("action", QueryValue::Exact("edit")),
-                    ("id", QueryValue::Plain),
-                ],
-            ),
-            ("/read-redirect", &[]),
-            ("/read-redirect-denied", &[]),
-        ],
-        ..check(2, Css("#note"))
-    };
+    let mut empty = Session::open(Vendor::Edge, true, site.setup()).unwrap();
+    assert_eq!(login(&mut empty, PASSWORD), Login::SignedIn);
     let wait = Duration::from_secs(10);
     assert_eq!(
-        s.press(
+        empty.press(
             Css("#read"),
             || panic!("unexpected intent"),
             check(2, Css("#note")),
@@ -677,6 +932,10 @@ fn get_policy_and_form_query() {
         ),
         Effect::NotDone(Error::WrongControl)
     );
+    empty.close().unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
+    assert_eq!(login(&mut s, PASSWORD), Login::SignedIn);
+    let read = || check(2, Css("#note"));
     for selector in ["#denied", "#charset"] {
         s.go(1, Ready::Complete).unwrap();
         assert_eq!(
@@ -708,7 +967,7 @@ fn login_keeps_original_submitter() {
         return;
     }
     let (site, n) = shop(Mode::LoginSwap);
-    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut s = Session::open(Vendor::Edge, true, order_setup(&site)).unwrap();
     s.go(0, Ready::Complete).unwrap();
     assert_eq!(
         s.sign_in(

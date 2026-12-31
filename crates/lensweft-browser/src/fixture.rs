@@ -38,6 +38,17 @@ impl Site {
         &self.origin
     }
 
+    pub fn setup(&self) -> crate::session::Setup {
+        crate::session::Setup::new(
+            self.origin.clone(),
+            ["/orders", "/next", "/order?id=7", "/edit?t=42"]
+                .map(str::to_owned)
+                .into(),
+            vec![],
+        )
+        .unwrap()
+    }
+
     pub fn new() -> Self {
         Self::serve(Attack::None)
     }
@@ -229,10 +240,14 @@ fn chrome_pipe_orders_and_independent_stop() {
     exercise(Vendor::Chrome, true);
 }
 
+#[expect(
+    clippy::explicit_write,
+    reason = "Send phase timing directly to the outer watchdog"
+)]
 fn exercise(vendor: Vendor, headless: bool) {
     let site = Site::new();
     let start = Instant::now();
-    let mut s = Session::open(vendor, headless, &site).unwrap();
+    let mut s = Session::open(vendor, headless, site.setup()).unwrap();
     let started = start.elapsed();
     writeln!(
         std::io::stderr(),
@@ -308,7 +323,7 @@ fn extra_window_paused_before_loopback_request() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
     let site = Site::new();
-    let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
     let error = session.popup_probe(&site).unwrap_err();
     assert!(
         matches!(
@@ -416,7 +431,7 @@ fn edge_refuses_page_escapes() {
         (Attack::Download, "download"),
     ] {
         let site = Site::serve(attack);
-        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
         let refusal = session.attempt().unwrap_err();
         let expected = match expected {
             "frame attached" | "download" => Error::Navigation(expected),
@@ -437,7 +452,7 @@ fn edge_proxy_without_fetch() {
         return;
     }
     let site = Site::serve(Attack::Plain);
-    let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
     session.proxy_probe(&site).unwrap();
     session.close().unwrap();
     site.verify();
@@ -453,7 +468,7 @@ fn concurrent_edge_sessions_and_recovery() {
         let (done, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             if go.recv_timeout(Duration::from_secs(5)).is_ok() {
-                let session = Session::open(Vendor::Edge, true, &site);
+                let session = Session::open(Vendor::Edge, true, site.setup());
                 let _ = done.send((session, site));
             }
         });
@@ -485,7 +500,7 @@ fn concurrent_edge_sessions_and_recovery() {
     a.close().unwrap();
     assert!(!old.try_exists().unwrap());
     b.go(1, Ready::Complete).unwrap();
-    let mut replacement = Session::open(Vendor::Edge, true, &first).unwrap();
+    let mut replacement = Session::open(Vendor::Edge, true, first.setup()).unwrap();
     assert!(replacement.stop.profile != old && replacement.stop.profile != b.stop.profile);
     replacement.go(0, Ready::Complete).unwrap();
     replacement.stop.audit().unwrap();
@@ -553,7 +568,7 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
     const MODE: &str = "LENSWEFT_SYNTHETIC_COOKIE_CHILD";
     if let Ok(mode) = std::env::var(MODE) {
         let site = Site::serve(Attack::Cookies);
-        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
         session.go(0, Ready::Complete).unwrap();
         session.go(1, Ready::Complete).unwrap();
         assert!(site.cookies.load(Ordering::Acquire));
@@ -668,7 +683,7 @@ fn pinned_sni_and_wrong_certificate() {
             .unwrap();
         let mut site = Site::new();
         site.origin = Origin::tls_fixture(port);
-        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
         let result = session.go(0, Ready::Complete);
         eprintln!(
             "TLS probe result {result:?}, saw hello={}",
@@ -701,7 +716,7 @@ fn scripts_have_four_server_observed_controls() {
     }
     for enabled in [true, false] {
         let site = Site::serve(Attack::Scripts);
-        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
         session.load_probe(enabled).unwrap();
         session.click_probe().unwrap();
         let end = Instant::now() + Duration::from_secs(if enabled { 5 } else { 2 });
@@ -724,7 +739,7 @@ fn post_form_and_307_stop_at_proxy() {
     }
     for attack in [Attack::Form, Attack::Post] {
         let site = Site::serve(attack);
-        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
         session.load_probe(false).unwrap();
         session.click_probe().unwrap();
         assert_eq!(
@@ -751,7 +766,7 @@ fn socket_and_worker_stop_the_job() {
     }
     for attack in [Attack::Socket, Attack::Worker] {
         let site = Site::serve(attack);
-        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
         let error = session
             .load_probe(true)
             .and_then(|_| session.await_probe_refusal())
@@ -788,7 +803,7 @@ fn speculative_links_and_non_network_navigation() {
         return;
     }
     let site = Site::serve(Attack::Hints);
-    let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+    let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
     session.go(0, Ready::Complete).unwrap();
     assert_eq!(site.signals.load(Ordering::SeqCst), 128);
     for url in [

@@ -1,10 +1,13 @@
 //! Each installed-browser test runs in its own process and outer kill-on-close
 //! Job. No hung native call or libtest capture lock can outlive the deadline.
+#[cfg(test)]
 use super::{job, thread, AsRawHandle, AssignProcessToJobObject, Duration, Instant, Path};
 
+#[cfg(test)]
 const ROOT: &str = "LENSWEFT_FIXTURE_WATCH";
 #[derive(Clone, Copy, Debug)]
 pub enum Phase {
+    #[cfg(test)]
     Start,
     Recovery,
     Trust,
@@ -16,27 +19,36 @@ pub enum Phase {
     Read,
     Stop,
     Cleanup,
+    #[cfg(test)]
     Trap,
+    #[cfg(test)]
     Tls,
+    #[cfg(test)]
     Audit,
+    #[cfg(test)]
     Cookie,
 }
+#[cfg(test)]
 use Phase::*;
+#[cfg(test)]
 const PHASES: &[Phase] = &[
     Start, Recovery, Trust, Launch, Profile, Attach, Navigate, Reply, Read, Stop, Cleanup, Trap,
     Tls, Audit, Cookie,
 ];
 
+#[cfg(test)]
 pub fn phase(p: Phase) {
     if let Some(root) = std::env::var_os(ROOT) {
         let _ = std::fs::write(Path::new(&root).join("last"), [p as u8]);
     }
 }
 
+#[cfg(test)]
 pub fn parent(name: &str) -> bool {
     checked_parent(name, &[])
 }
 
+#[cfg(test)]
 pub fn checked_parent(name: &str, markers: &[&str]) -> bool {
     let start = Instant::now();
     if let Some(root) = std::env::var_os(ROOT) {
@@ -105,3 +117,6 @@ pub fn checked_parent(name: &str, markers: &[&str]) -> bool {
         thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[cfg(not(test))]
+pub fn phase(_: Phase) {}

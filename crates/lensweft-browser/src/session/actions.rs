@@ -1,7 +1,7 @@
 mod entries;
 use super::*;
 
-fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
     node["attributes"]
         .as_array()?
         .as_chunks::<2>()
@@ -43,11 +43,34 @@ fn live_value<'a>(snapshot: &'a Value, node: &Value) -> Result<&'a str> {
         "inputValue"
     };
     let slot = index(&nodes[key]["index"], i as u64)?;
-    let string = nodes[key]["value"][slot].as_u64().ok_or(Error::Protocol)?;
+    let string = nodes[key]["value"][slot].as_i64().ok_or(Error::Protocol)?;
+    // Chromium's snapshot string table represents empty strings with -1.
+    if string == -1 {
+        return Ok("");
+    }
+    let string = usize::try_from(string).map_err(|_| Error::Protocol)?;
     snapshot["strings"]
-        .get(string as usize)
+        .get(string)
         .and_then(Value::as_str)
         .ok_or(Error::Protocol)
+}
+
+#[test]
+fn live_value_handles_empty_snapshot_strings() {
+    let node = json!({"backendNodeId": 4, "nodeName": "TEXTAREA"});
+    let mut snapshot = json!({
+        "documents": [{"nodes": {
+            "backendNodeId": [4],
+            "textValue": {"index": [0], "value": [-1]}
+        }}],
+        "strings": ["note"]
+    });
+    assert_eq!(live_value(&snapshot, &node), Ok(""));
+    let slot = &mut snapshot["documents"][0]["nodes"]["textValue"]["value"][0];
+    *slot = json!(-2);
+    assert_eq!(live_value(&snapshot, &node), Err(Error::Protocol));
+    snapshot["documents"][0]["nodes"]["textValue"]["value"][0] = json!(0);
+    assert_eq!(live_value(&snapshot, &node), Ok("note"));
 }
 
 impl Session {
@@ -134,6 +157,23 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(all(windows, feature = "live-note"))]
+    pub fn read_editor(&mut self, target: Target) -> Result<String> {
+        let end = Instant::now() + Duration::from_secs(5);
+        let node = self.resolve(&target, end, 0)?;
+        if node["nodeName"] != "TEXTAREA" {
+            return Err(Error::WrongControl);
+        }
+        editable(&node, false)?;
+        let snapshot = self.call(
+            "DOMSnapshot.captureSnapshot",
+            json!({"computedStyles":[]}),
+            end,
+        )?;
+        self.verify_document(end)?;
+        Ok(live_value(&snapshot, &node)?.to_owned())
+    }
+
     pub fn fill(&mut self, target: Target, text: &str) -> Result<()> {
         let end = Instant::now() + Duration::from_secs(5);
         let node = self.resolve(&target, end, 0)?;
@@ -159,6 +199,7 @@ impl Session {
         self.verify_document(end)
     }
 
+    #[cfg(test)]
     pub fn choose(&mut self, target: Target, option: &str) -> Result<()> {
         let end = Instant::now() + Duration::from_secs(5);
         let node = self.resolve(&target, end, -1)?;
@@ -236,8 +277,27 @@ impl Drop for Packet {
 }
 pub struct Secret(Vec<u8>);
 impl Secret {
+    #[cfg(test)]
     pub fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)
+    }
+    #[cfg(all(windows, feature = "live-note"))]
+    pub fn from_wide(units: &[u16]) -> Result<Self> {
+        let mut secret = Self(Vec::with_capacity(4096));
+        for unit in char::decode_utf16(units.iter().copied()) {
+            let ch = unit.map_err(|_| Error::WrongControl)?;
+            let mut bytes = [0; 4];
+            let needed = ch.encode_utf8(&mut bytes).len();
+            let fits = secret.0.len() + needed <= 4096;
+            if fits {
+                secret.0.extend_from_slice(&bytes[..needed]);
+            }
+            wipe(&mut bytes);
+            if !fits {
+                return Err(Error::Limit);
+            }
+        }
+        Ok(secret)
     }
 }
 impl Drop for Secret {
@@ -261,14 +321,33 @@ pub enum Login {
     Unknown,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "live-note"))]
 pub use gate::QueryValue;
 
 pub struct Check<'a> {
     pub page: usize,
     pub target: Target<'a>,
-    pub follow: gate::Follow,
     pub expected: Option<&'a str>,
+}
+
+pub(super) struct StoredCheck {
+    page: usize,
+    name: String,
+    role: Option<String>,
+    expected: String,
+}
+impl StoredCheck {
+    fn get(&self) -> Check<'_> {
+        let target = match &self.role {
+            Some(role) => Target::Role(role, &self.name),
+            None => Target::Css(&self.name),
+        };
+        Check {
+            page: self.page,
+            target,
+            expected: Some(&self.expected),
+        }
+    }
 }
 
 fn containing_form<'a>(
@@ -343,12 +422,13 @@ impl Session {
         }
         if node["nodeName"] == "A" {
             return self
+                .setup
                 .origin
                 .route("GET", attr(node, "href").ok_or(Error::WrongControl)?);
         }
         if !(node["nodeName"] == "BUTTON" && attr(node, "type").unwrap_or("submit") == "submit"
             || node["nodeName"] == "INPUT" && attr(node, "type") == Some("submit"))
-            || ["formaction", "formmethod", "formtarget", "formenctype"]
+            || ["formmethod", "formtarget", "formenctype"]
                 .iter()
                 .any(|a| attr(node, a).is_some())
         {
@@ -364,9 +444,23 @@ impl Session {
             "post" | "POST" => "POST",
             _ => return Err(Error::WrongControl),
         };
-        let route = self
-            .origin
-            .route(method, attr(form, "action").ok_or(Error::WrongControl)?)?;
+        let action = attr(node, "formaction");
+        if action.is_some() && (method != "POST" || self.setup.posts.is_none()) {
+            return Err(Error::WrongControl);
+        }
+        let action = action
+            .or_else(|| attr(form, "action"))
+            .ok_or(Error::WrongControl)?;
+        let route = self.setup.origin.route(method, action)?;
+        if method == "POST" && self.setup.posts.is_some() {
+            let document = self.call("DOM.getDocument", json!({"depth":0}), end)?;
+            let base = identifier(&document["root"]["baseURL"])?;
+            // A root-relative action resolves against the document base, which
+            // a <base href> can set independently of the frame URL.
+            if self.setup.origin.classify(base) != OriginClass::Same {
+                return Err(Error::WrongControl);
+            }
+        }
         if method == "POST" && self.submitted.contains(&route.url) {
             return Err(Error::Changed);
         }
@@ -432,9 +526,8 @@ impl Session {
             }
             let submit = self.resolve(&button, end, 0)?;
             let submit_id = positive(&submit["backendNodeId"])?;
-            if self.destination(&submit, end)?.method != "POST" {
-                return Err(Error::WrongControl);
-            }
+            let route = self.destination(&submit, end)?;
+            self.setup.check_post(&route, true)?;
             self.focus(&submit, end)?;
             self.fill(user.0, user.1)?;
             let body = self.entries(
@@ -444,7 +537,7 @@ impl Session {
             )?;
             self.focus(&node, end)?;
             self.key("a", 65, 2, end)?;
-            #[cfg(windows)]
+            #[cfg(all(test, windows))]
             if self.swap_before_secret {
                 self.call(
                     "DOM.focus",
@@ -468,7 +561,6 @@ impl Session {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
-                follow: &[],
                 expected: None,
             };
             let submit = || -> Result<bool> {
@@ -494,18 +586,28 @@ impl Session {
     }
     // Read the before-state BEFORE opening the editor. The same owned
     // check is consumed by the next set, even on refusal.
-    pub fn begin_set(&mut self, check: Check<'static>) -> Result<()> {
+    pub fn begin_set(&mut self, check: Check<'_>) -> Result<String> {
         self.before = None;
         let mark = check
             .expected
             .filter(|m| !m.is_empty())
             .ok_or(Error::WrongControl)?;
         self.go(check.page, Ready::Complete)?;
-        if self.read_text(check.target)?.contains(mark) {
+        let before = self.read_text(check.target)?;
+        if before.contains(mark) {
             return Err(Error::AlreadyThere);
         }
-        self.before = Some(check);
-        Ok(())
+        let (name, role) = match check.target {
+            Target::Css(css) => (css, None),
+            Target::Role(role, name) => (name, Some(role.into())),
+        };
+        self.before = Some(StoredCheck {
+            page: check.page,
+            name: name.into(),
+            role,
+            expected: mark.into(),
+        });
+        Ok(before)
     }
     /// Only idempotent assignments. A browser transport retry must leave the same state.
     pub fn press_set(
@@ -517,7 +619,7 @@ impl Session {
         let Some(check) = self.before.take() else {
             return Effect::NotDone(Error::WrongControl);
         };
-        self.dispatch(target, |_| intent(), check, timeout)
+        self.dispatch(target, |_| intent(), check.get(), timeout)
     }
     pub fn press(
         &mut self,
@@ -584,11 +686,22 @@ impl Session {
         if (route.method == "POST") != (login.is_some() || check.expected.is_some()) {
             return Err(Error::WrongControl);
         }
+        if route.method == "POST" {
+            self.setup.check_post(&route, login.is_some())?;
+        }
+        let live_save = route.method == "POST" && login.is_none() && self.setup.save_form.is_some();
         let (refused, body) = match login {
             Some((target, body)) => (Some(target), Some(body)),
             None if node["nodeName"] == "A" => (None, None),
             None => (None, Some(self.entries(&node, None, end)?)),
         };
+        if live_save {
+            entries::check_save(
+                &node,
+                body.as_ref().ok_or(Error::WrongControl)?,
+                self.setup.save_form.as_ref().ok_or(Error::WrongControl)?,
+            )?;
+        }
         if route.method == "GET" {
             if let Some(body) = &body {
                 if let Some(query) = route.url.find('?') {
@@ -599,7 +712,7 @@ impl Session {
                     .url
                     .push_str(std::str::from_utf8(&body.0).map_err(|_| Error::Protocol)?);
             }
-            if !gate::permitted(&self.origin, &route.url, check.follow) {
+            if !gate::permitted(&self.setup.origin, &route.url, &self.setup.follow) {
                 return Err(Error::WrongControl);
             }
         }
@@ -613,7 +726,6 @@ impl Session {
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
-        self.follow = check.follow;
         self.gate = Gate::Armed(route, body);
         self.loaded = None;
         self.call(
@@ -655,7 +767,7 @@ impl Session {
         }
         self.navigate_until(
             check.page,
-            self.origin.page(check.page)?,
+            self.setup.page(check.page)?,
             Ready::Complete,
             end,
         )?;
@@ -679,13 +791,14 @@ impl Session {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 impl Session {
-    pub fn swap_in_intent(&mut self, focus: bool) -> Effect {
+    pub fn swap_in_intent(&mut self, focus: bool, intent: impl FnOnce() -> Result<()>) -> Effect {
         let check = self.before.take().unwrap();
         self.dispatch(
             Target::Css("[name=modify]"),
             |s| {
+                intent()?;
                 let end = Instant::now() + Duration::from_secs(3);
                 if focus {
                     let n = s.resolve(&Target::Css("[name=cancel]"), end, 0)?;
@@ -704,7 +817,7 @@ impl Session {
                 }
                 Ok(())
             },
-            check,
+            check.get(),
             Duration::from_secs(6),
         )
     }

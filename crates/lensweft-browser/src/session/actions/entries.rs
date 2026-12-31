@@ -20,6 +20,28 @@ fn encode(out: &mut Vec<u8>, text: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// The Fetch gate compares the paused body byte for byte with this packet.
+pub(super) fn check_save(button: &Value, body: &Packet, form: &SaveForm) -> Result<()> {
+    let (fields, submit) = form;
+    if attr(button, "name") != Some(submit) {
+        return Err(Error::WrongControl);
+    }
+    for (name, value) in fields {
+        let mut key = Vec::new();
+        encode(&mut key, name.as_bytes())?;
+        let mut expected = Vec::new();
+        encode(&mut expected, value.as_bytes())?;
+        let mut matches = body.0.split(|b| *b == b'&').filter_map(|pair| {
+            let idx = pair.iter().position(|b| *b == b'=')?;
+            (pair[..idx] == key).then_some(&pair[idx + 1..])
+        });
+        if matches.next() != Some(expected.as_slice()) || matches.next().is_some() {
+            return Err(Error::WrongControl);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(n: &Value) -> Result<()> {
     if ["form", "dirname", "contenteditable"]
         .iter()
@@ -47,7 +69,10 @@ impl Entries<'_> {
         if matches!(tag, "#text" | "#comment") {
             return Ok(());
         }
-        if matches!(tag, "FORM" | "LABEL" | "DIV" | "SPAN" | "P" | "BR") {
+        if matches!(
+            tag,
+            "FORM" | "LABEL" | "DIV" | "SPAN" | "P" | "BR" | "A" | "IMG" | "SCRIPT"
+        ) {
             for c in children(n)? {
                 self.walk(c)?
             }
@@ -68,7 +93,8 @@ impl Entries<'_> {
                 }
                 &secret.0
             }
-            ("INPUT", "hidden" | "text" | "search" | "email") | ("TEXTAREA", _) => {
+            ("INPUT", "hidden") => attr(n, "value").unwrap_or("").as_bytes(),
+            ("INPUT", "text" | "search" | "email") | ("TEXTAREA", _) => {
                 live_value(self.snapshot, n)?.as_bytes()
             }
             ("SELECT", _) if attr(n, "multiple").is_none() => {
@@ -158,4 +184,17 @@ fn encoding_and_external_controls() {
         validate(&json!({"attributes":["form","x"]})),
         Err(Error::WrongControl)
     );
+}
+
+#[test]
+fn another_field_cannot_substitute_for_the_order() {
+    let button = json!({"attributes":["name","modify"]});
+    let form = (
+        [("id".into(), "7".into()), ("category".into(), "7".into())].into(),
+        "modify".into(),
+    );
+    let wrong = Packet(b"id=8&category=7&modify=yes".to_vec());
+    assert_eq!(check_save(&button, &wrong, &form), Err(Error::WrongControl));
+    let right = Packet(b"id=7&category=7&modify=yes".to_vec());
+    assert_eq!(check_save(&button, &right, &form), Ok(()));
 }
