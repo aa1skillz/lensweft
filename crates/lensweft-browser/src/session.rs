@@ -34,6 +34,16 @@ pub enum Ready {
 
 const MAX_BUILT_INS: usize = 2;
 
+type Identity = Arc<std::sync::OnceLock<(String, String)>>;
+
+fn after_stop(result: Result<()>, fallback: Error) -> Error {
+    if result.is_err() {
+        Error::Cleanup
+    } else {
+        fallback
+    }
+}
+
 pub struct Session {
     #[cfg(windows)]
     pub stop: Stop,
@@ -164,15 +174,27 @@ impl Session {
                 let revoke = watch.get().is_some_and(|(session, primary)| {
                     msg.as_ref().is_ok_and(|m| lost(m, session, primary))
                 });
+                if failed || revoke {
+                    let error = after_stop(
+                        kill.stop(),
+                        if revoke {
+                            Error::Navigation("primary lost")
+                        } else {
+                            Error::Protocol
+                        },
+                    );
+                    let _ = input.try_send(Err(error));
+                    break;
+                }
                 let delivery = input.try_send(msg);
                 let full = matches!(delivery, Err(mpsc::TrySendError::Full(_)));
-                if delivery.is_err() || failed || revoke {
+                if delivery.is_err() {
                     if !kill.cancelled.load(Ordering::Acquire) {
                         eprintln!(
                             "pipe revoked full={full} read_failed={failed} primary_lost={revoke}"
                         );
                     }
-                    let _ = kill.stop();
+                    let _ = input.try_send(Err(after_stop(kill.stop(), Error::Stopped)));
                     break;
                 }
             }
@@ -185,9 +207,7 @@ impl Session {
             }
         });
         phase(Phase::Attach);
-        let s = Self::configure(tx, rx, origin, stop.cancelled.clone(), stop)?;
-        let _ = identity.set((s.session.clone(), s.primary.clone()));
-        Ok(s)
+        Self::configure(tx, rx, origin, stop.cancelled.clone(), identity, stop)
     }
 
     fn configure(
@@ -195,6 +215,7 @@ impl Session {
         rx: mpsc::Receiver<Result<Value>>,
         origin: Origin,
         cancelled: Arc<AtomicBool>,
+        identity: Identity,
         #[cfg(windows)] stop: Stop,
     ) -> Result<Self> {
         let mut s = Self {
@@ -272,6 +293,9 @@ impl Session {
             end,
         )?;
         s.session = identifier(&attach["sessionId"])?.into();
+        identity
+            .set((s.session.clone(), s.primary.clone()))
+            .map_err(|_| Error::Protocol)?;
         s.call("Target.setAutoAttach", guard, end)?;
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -298,7 +322,7 @@ impl Session {
 
     fn send(&mut self, method: &str, params: Value) -> Result<u64> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(Error::Stopped);
+            return Err(self.stopped());
         }
         self.id += 1;
         let mut msg = json!({"id":self.id,"method":method,"params":params});
@@ -316,6 +340,13 @@ impl Session {
         Ok(self.id)
     }
 
+    fn stopped(&self) -> Error {
+        #[cfg(windows)]
+        return after_stop(self.stop.stop(), Error::Stopped);
+        #[cfg(not(windows))]
+        Error::Stopped
+    }
+
     fn expired(&self) -> Error {
         self.cancelled.store(true, Ordering::Release);
         #[cfg(windows)]
@@ -327,15 +358,16 @@ impl Session {
     fn receive(&mut self, end: Instant) -> Result<Value> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
-                return Err(Error::Stopped);
+                return Err(self.stopped());
             }
             let left = end
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| self.expired())?;
             let msg = match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
                 Ok(Ok(v)) => v,
+                Ok(Err(Error::Cleanup)) => return Err(Error::Cleanup),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ if self.cancelled.load(Ordering::Acquire) => return Err(Error::Stopped),
+                _ if self.cancelled.load(Ordering::Acquire) => return Err(self.stopped()),
                 _ => return Err(Error::Protocol),
             };
             // Browser and child-session events must precede the session filter.
@@ -489,7 +521,7 @@ impl Session {
             return Err(self.expired());
         }
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(Error::Stopped);
+            return Err(self.stopped());
         }
         #[cfg(windows)]
         phase(Phase::Reply);
@@ -704,6 +736,8 @@ fn replay(late: bool) {
     let (tx, commands) = mpsc::sync_channel::<Packet>(16);
     let (reply, rx) = mpsc::sync_channel(32);
     let cancelled = Arc::new(AtomicBool::new(false));
+    let identity = Identity::default();
+    let watch = identity.clone();
     let url = "http://localhost:1234/orders";
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
@@ -724,6 +758,15 @@ fn replay(late: bool) {
                     .unwrap()
             };
             response["result"] = match cmd["method"].as_str().unwrap() {
+                "Page.enable" => {
+                    let (session, primary) = watch.get().unwrap();
+                    assert!(lost(
+                        &json!({"method":"Target.detachedFromTarget","params":{"sessionId":"s"}}),
+                        session,
+                        primary
+                    ));
+                    json!({})
+                }
                 "Target.setAutoAttach" if cmd["sessionId"].is_null() => {
                     assert!(
                         params["waitForDebuggerOnStart"] == true && params["autoAttach"] == true
@@ -843,7 +886,7 @@ fn replay(late: bool) {
         }
         done.send(blocked).unwrap();
     });
-    let mut s = Session::configure(tx, rx, test_origin(), cancelled.clone()).unwrap();
+    let mut s = Session::configure(tx, rx, test_origin(), cancelled.clone(), identity).unwrap();
     assert_eq!(s.built_in_count, 2);
     if late {
         assert!(matches!(
@@ -872,6 +915,23 @@ fn replay(late: bool) {
     );
     assert!(s.read_text(Target::Role("heading", "Đơn")).unwrap() == "Đơn");
     assert_eq!(s.read_table(Target::Css("div")).err(), Some(Error::Shape));
+    use actions::*;
+    let missing = Target::Css("#late");
+    assert_eq!(s.fill(missing, ""), Err(Error::Missing));
+    assert_eq!(s.choose(missing, ""), Err(Error::Missing));
+    assert_eq!(
+        s.press(
+            missing,
+            || panic!("unexpected intent"),
+            Check {
+                page: 0,
+                target: missing,
+                expected: None
+            },
+            Duration::from_secs(1)
+        ),
+        Effect::NotDone(Error::Missing)
+    );
     assert_eq!(
         s.read_text(Target::Css("#stale")).err(),
         Some(Error::Navigation("document changed"))
@@ -885,6 +945,17 @@ fn replay(late: bool) {
     assert_eq!(
         s.wait(Target::Css("#late"), Duration::from_secs(2)),
         Err(Error::Stopped)
+    );
+    assert_eq!(
+        s.sign_in(
+            (missing, ""),
+            missing,
+            missing,
+            Secret::new(vec![1]),
+            (0, missing, missing),
+            || panic!("unexpected intent")
+        ),
+        Login::Unknown
     );
     drop(s);
     assert!(completed.recv_timeout(Duration::from_secs(3)).unwrap());
@@ -911,7 +982,13 @@ fn extra_startup_target_revokes_session_before_discovery() {
     for id in ["first", "extra"] {
         reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":id,"type":"page","url":"about:blank"}}}))).unwrap();
     }
-    let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
+    let result = Session::configure(
+        tx,
+        rx,
+        test_origin(),
+        cancelled.clone(),
+        Identity::default(),
+    );
     assert_second_page(result);
     assert!(cancelled.load(Ordering::Acquire));
     let first = commands.try_recv().unwrap();
@@ -989,7 +1066,13 @@ fn refused_first_page_does_not_count_as_an_extra_tab() {
     let (reply, rx) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":"first","type":"page","url":"edge://private.invalid/"}}}))).unwrap();
-    let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
+    let result = Session::configure(
+        tx,
+        rx,
+        test_origin(),
+        cancelled.clone(),
+        Identity::default(),
+    );
     assert_eq!(
         result.err(),
         Some(Error::Target {
@@ -1025,7 +1108,13 @@ fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
         for event in events {
             reply.send(Ok(event)).unwrap();
         }
-        let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
+        let result = Session::configure(
+            tx,
+            rx,
+            test_origin(),
+            cancelled.clone(),
+            Identity::default(),
+        );
         assert!(matches!(result,Err(Error::Target{check,..}) if check==expected));
         assert!(cancelled.load(Ordering::Acquire));
         assert_eq!(commands.try_iter().count(), 1);
@@ -1114,7 +1203,13 @@ fn pipe_rejects_download_socket_and_each_worker_kind() {
         let (reply, rx) = mpsc::sync_channel(4);
         reply.send(Ok(event)).unwrap();
         drop(reply);
-        let result = Session::configure(tx, rx, test_origin(), Arc::new(AtomicBool::new(false)));
+        let result = Session::configure(
+            tx,
+            rx,
+            test_origin(),
+            Arc::new(AtomicBool::new(false)),
+            Identity::default(),
+        );
         assert_eq!(result.err(), Some(expected));
         assert_eq!(commands.try_iter().count(), 1);
     }
@@ -1305,4 +1400,11 @@ fn navigation_error(nav: &Value) -> Error {
         Some("net::ERR_BLOCKED_BY_CLIENT") => "blocked",
         _ => "navigate error",
     })
+}
+
+#[test]
+fn reader_cleanup_failure_dominates_pipe_error() {
+    for error in [Error::Protocol, Error::Stopped] {
+        assert_eq!(after_stop(Err(Error::Cleanup), error), Error::Cleanup);
+    }
 }

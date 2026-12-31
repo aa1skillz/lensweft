@@ -3,7 +3,9 @@ use super::*;
 fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
     node["attributes"]
         .as_array()?
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .find(|p| p[0] == key)?[1]
         .as_str()
 }
@@ -366,8 +368,7 @@ impl Session {
     }
     pub fn sign_in(
         &mut self,
-        user: Target,
-        name: &str,
+        user: (Target, &str),
         password: Target,
         button: Target,
         secret: Secret,
@@ -376,7 +377,7 @@ impl Session {
     ) -> Login {
         let end = Instant::now() + Duration::from_secs(12);
         let prepare = || -> Result<()> {
-            self.fill(user, name)?;
+            self.fill(user.0, user.1)?;
             let submit = self.resolve(&button, end, 0)?;
             if self.destination(&submit, end)?.method != "POST" {
                 return Err(Error::WrongControl);

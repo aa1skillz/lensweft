@@ -297,6 +297,7 @@ pub struct Stop {
     done: Arc<OnceLock<Result<()>>>,
     pub profile: PathBuf,
     pub cancelled: Arc<AtomicBool>,
+    cleanup_failed: Arc<AtomicBool>,
 }
 impl Stop {
     pub fn stop(&self) -> Result<()> {
@@ -305,10 +306,14 @@ impl Stop {
         let end = Instant::now() + Duration::from_secs(6);
         while Instant::now() < end {
             if let Some(result) = self.done.get() {
+                if self.cleanup_failed.load(Ordering::Acquire) {
+                    return Err(Error::Cleanup);
+                }
                 return result.clone();
             }
             thread::sleep(Duration::from_millis(10));
         }
+        self.cleanup_failed.store(true, Ordering::Release);
         Err(Error::Cleanup)
     }
 }
@@ -345,6 +350,7 @@ fn supervise(
     let done = Arc::new(OnceLock::new());
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Stop {
+        cleanup_failed: Arc::new(AtomicBool::new(false)),
         job: Arc::downgrade(&job),
         cancelled: cancelled.clone(),
         request,

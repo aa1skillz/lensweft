@@ -42,7 +42,6 @@ enum Error {
     Shape,
     #[cfg(windows)]
     Launch,
-    #[cfg(windows)]
     Cleanup,
     Timeout,
     Stopped,
