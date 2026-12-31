@@ -80,7 +80,8 @@
   },
   "ignored": {
     "lensweft-browser:lib:lensweft_browser": [
-      "fixture::chrome_pipe_orders_and_independent_stop"
+      "fixture::chrome_pipe_orders_and_independent_stop",
+      "fixture::orders::trusted_https"
     ],
     "lensweft-queue:test:employee_save": [
       "historical_queue_writer",

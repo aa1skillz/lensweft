@@ -105,21 +105,93 @@ fn recover(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-// Serialize only directory scans and the final marker/root removal across
-// owners. A scan pins directories against deletion, so dropping the lease
-// before taking this lock would race a new owner's recovery.
+// Never log a path or render the OS error string.
+fn retry<T>(
+    stage: &str,
+    end: Instant,
+    mut action: impl FnMut() -> std::io::Result<T>,
+) -> Result<T> {
+    let start = Instant::now();
+    let mut retries = 0;
+    loop {
+        match action() {
+            Ok(value) => {
+                eprintln!(
+                    "cleanup {stage} ok ms={} retries={retries}",
+                    start.elapsed().as_millis()
+                );
+                return Ok(value);
+            }
+            Err(e) => {
+                let expired = Instant::now() >= end;
+                if retries == 0 || expired {
+                    eprintln!(
+                        "cleanup {stage} os error {} ms={} retries={retries}",
+                        e.raw_os_error().unwrap_or(0),
+                        start.elapsed().as_millis()
+                    );
+                }
+                if expired {
+                    return Err(Error::Cleanup);
+                }
+                retries += 1;
+                thread::sleep(
+                    Duration::from_millis(25).min(end.saturating_duration_since(Instant::now())),
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn delete(path: &Path, lease: File, limit: Duration) -> Result<()> {
+    let end = Instant::now() + limit;
+    let data = path.join("data");
+    retry("data delete", end, || match fs::remove_dir_all(&data) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !data.try_exists()? => Ok(()),
+        result => result,
+    })?;
+    let root = path.parent().ok_or(Error::Cleanup)?;
+    let _guard = retry("directory lock", end, || try_lock(root))?;
+    drop(lease);
+    let marker = path.join(MARKER);
+    // Only remove an empty root. Keep the directory lock across marker
+    // removal and restore the marker if the root cannot be removed.
+    retry("profile delete", end, || {
+        fs::remove_file(&marker)?;
+        if let Err(error) = fs::remove_dir(path) {
+            // Re-mark before waiting, including on the last attempt.
+            let _pin = pin_directory(path)?;
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(&marker)?;
+            file.write_all(
+                path.file_name()
+                    .ok_or(std::io::ErrorKind::InvalidInput)?
+                    .as_encoded_bytes(),
+            )?;
+            return Err(error);
+        }
+        Ok(())
+    })
+}
+
+fn try_lock(root: &Path) -> std::io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(0)
+        .open(root.join("lensweft-b1.lock"))
+}
+
 pub(super) fn directory_lock(root: &Path) -> std::io::Result<File> {
     let end = Instant::now() + Duration::from_secs(2);
     loop {
-        match File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(0)
-            .open(root.join("lensweft-b1.lock"))
-        {
+        match try_lock(root) {
             Err(e)
                 if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
                     && Instant::now() < end =>
@@ -194,4 +266,40 @@ fn pinned_folder_cannot_be_swapped_and_a_link_is_never_followed() {
     std::os::windows::fs::symlink_dir(&moved, &path).unwrap();
     let _next = create(root.path()).unwrap();
     assert!(moved.join("data").is_dir() && moved.join(MARKER).is_file());
+}
+
+#[test]
+fn failed_root_delete_remains_recoverable() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = create(root.path()).unwrap();
+    let path = profile.dir.keep();
+    let pin = pin_directory(&path).unwrap();
+    assert_eq!(
+        delete(&path, profile._lease, Duration::from_millis(80)),
+        Err(Error::Cleanup)
+    );
+    assert!(path.join(MARKER).is_file());
+    drop(pin);
+    recover(root.path()).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn transient_data_lock_does_not_require_a_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = create(root.path()).unwrap();
+    let path = profile.dir.keep();
+    let lock = File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(path.join("data/locked"))
+        .unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(lock);
+    });
+    delete(&path, profile._lease, Duration::from_secs(3)).unwrap();
+    release.join().unwrap();
+    assert!(!path.exists());
 }

@@ -147,7 +147,7 @@ impl Stop {
     }
 
     pub fn audit(&self) -> Result<()> {
-        let end = Instant::now() + Duration::from_secs(2);
+        let end = Instant::now() + Duration::from_secs(6);
         loop {
             match self.snapshot() {
                 Err(Error::Missing) if Instant::now() < end => {

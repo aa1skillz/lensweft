@@ -1,3 +1,7 @@
+mod gate;
+use gate::{Gate, Route};
+pub(super) mod actions;
+
 #[cfg(windows)]
 use super::windows::{
     watchdog::{parent, phase, Phase},
@@ -16,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use actions::Packet;
+#[derive(Clone, Copy)]
 pub enum Target<'a> {
     Css(&'a str),
     Role(&'a str, &'a str),
@@ -28,11 +34,23 @@ pub enum Ready {
 
 const MAX_BUILT_INS: usize = 2;
 
+type Identity = Arc<std::sync::OnceLock<(String, String)>>;
+
+fn after_stop(result: Result<()>, fallback: Error) -> Error {
+    if result.is_err() {
+        Error::Cleanup
+    } else {
+        fallback
+    }
+}
+
 pub struct Session {
     #[cfg(windows)]
     pub stop: Stop,
+    #[cfg(windows)]
+    pub swap_before_secret: bool,
     cancelled: Arc<AtomicBool>,
-    tx: mpsc::SyncSender<Vec<u8>>,
+    tx: mpsc::SyncSender<Packet>,
     rx: mpsc::Receiver<Result<Value>>,
     id: u64,
     session: String,
@@ -42,6 +60,14 @@ pub struct Session {
     pub built_in_count: usize,
     main: String,
     pending: Option<String>,
+    gate: Gate,
+    body_query: Option<(u64, Value)>,
+    before: Option<actions::Check<'static>>,
+    follow: gate::Follow,
+    submitted: Vec<String>,
+    form: Option<Value>,
+    edits: std::collections::BTreeMap<u64, String>,
+    arrived: Option<(String, String)>,
     pub blocked: Vec<Error>,
     #[cfg(windows)]
     proxy_refused: bool,
@@ -140,7 +166,7 @@ impl Session {
         (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
         origin: Origin,
     ) -> Result<Self> {
-        let (tx, out) = mpsc::sync_channel::<Vec<u8>>(16);
+        let (tx, out) = mpsc::sync_channel::<Packet>(16);
         let (input, rx) = mpsc::sync_channel(128);
         let identity = Arc::new(std::sync::OnceLock::<(String, String)>::new());
         let watch = identity.clone();
@@ -154,42 +180,58 @@ impl Session {
                 let revoke = watch.get().is_some_and(|(session, primary)| {
                     msg.as_ref().is_ok_and(|m| lost(m, session, primary))
                 });
+                if failed || revoke {
+                    let error = after_stop(
+                        kill.stop(),
+                        if revoke {
+                            Error::Navigation("primary lost")
+                        } else {
+                            Error::Protocol
+                        },
+                    );
+                    let _ = input.try_send(Err(error));
+                    break;
+                }
+                if msg.as_ref().is_ok_and(unread) {
+                    continue;
+                }
                 let delivery = input.try_send(msg);
                 let full = matches!(delivery, Err(mpsc::TrySendError::Full(_)));
-                if delivery.is_err() || failed || revoke {
+                if delivery.is_err() {
                     if !kill.cancelled.load(Ordering::Acquire) {
                         eprintln!(
                             "pipe revoked full={full} read_failed={failed} primary_lost={revoke}"
                         );
                     }
-                    let _ = kill.stop();
+                    let _ = input.try_send(Err(after_stop(kill.stop(), Error::Stopped)));
                     break;
                 }
             }
         });
         thread::spawn(move || {
             while let Ok(bytes) = out.recv_timeout(Duration::from_secs(90)) {
-                if write.write_all(&bytes).is_err() {
+                if write.write_all(&bytes.0).is_err() {
                     break;
                 }
             }
         });
         phase(Phase::Attach);
-        let s = Self::configure(tx, rx, origin, stop.cancelled.clone(), stop)?;
-        let _ = identity.set((s.session.clone(), s.primary.clone()));
-        Ok(s)
+        Self::configure(tx, rx, origin, stop.cancelled.clone(), identity, stop)
     }
 
     fn configure(
-        tx: mpsc::SyncSender<Vec<u8>>,
+        tx: mpsc::SyncSender<Packet>,
         rx: mpsc::Receiver<Result<Value>>,
         origin: Origin,
         cancelled: Arc<AtomicBool>,
+        identity: Identity,
         #[cfg(windows)] stop: Stop,
     ) -> Result<Self> {
         let mut s = Self {
             #[cfg(windows)]
             stop,
+            #[cfg(windows)]
+            swap_before_secret: false,
             cancelled,
             tx,
             rx,
@@ -201,6 +243,14 @@ impl Session {
             built_in_count: 0,
             main: String::new(),
             pending: None,
+            gate: Gate::Idle,
+            body_query: None,
+            before: None,
+            follow: &[],
+            submitted: vec![],
+            form: None,
+            edits: Default::default(),
+            arrived: None,
             blocked: vec![],
             #[cfg(windows)]
             proxy_refused: false,
@@ -258,10 +308,14 @@ impl Session {
             end,
         )?;
         s.session = identifier(&attach["sessionId"])?.into();
+        identity
+            .set((s.session.clone(), s.primary.clone()))
+            .map_err(|_| Error::Protocol)?;
         s.call("Target.setAutoAttach", guard, end)?;
         for (method, params) in [
             ("Page.enable", json!({})),
             ("Network.enable", json!({})),
+            ("Network.setCacheDisabled", json!({"cacheDisabled":true})),
             ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
             (
                 "Emulation.setScriptExecutionDisabled",
@@ -283,7 +337,7 @@ impl Session {
 
     fn send(&mut self, method: &str, params: Value) -> Result<u64> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(Error::Stopped);
+            return Err(self.stopped());
         }
         self.id += 1;
         let mut msg = json!({"id":self.id,"method":method,"params":params});
@@ -295,8 +349,17 @@ impl Session {
             return Err(Error::Limit);
         }
         bytes.push(0);
-        self.tx.try_send(bytes).map_err(|_| Error::Protocol)?;
+        self.tx
+            .try_send(Packet(bytes))
+            .map_err(|_| Error::Protocol)?;
         Ok(self.id)
+    }
+
+    fn stopped(&self) -> Error {
+        #[cfg(windows)]
+        return after_stop(self.stop.stop(), Error::Stopped);
+        #[cfg(not(windows))]
+        Error::Stopped
     }
 
     fn expired(&self) -> Error {
@@ -310,15 +373,16 @@ impl Session {
     fn receive(&mut self, end: Instant) -> Result<Value> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
-                return Err(Error::Stopped);
+                return Err(self.stopped());
             }
             let left = end
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| self.expired())?;
-            let msg = match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
+            let mut msg = match self.rx.recv_timeout(left.min(Duration::from_millis(20))) {
                 Ok(Ok(v)) => v,
+                Ok(Err(Error::Cleanup)) => return Err(Error::Cleanup),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ if self.cancelled.load(Ordering::Acquire) => return Err(Error::Stopped),
+                _ if self.cancelled.load(Ordering::Acquire) => return Err(self.stopped()),
                 _ => return Err(Error::Protocol),
             };
             // Browser and child-session events must precede the session filter.
@@ -382,16 +446,64 @@ impl Session {
             if !self.session.is_empty() && msg["sessionId"] != self.session {
                 continue;
             }
+            // Keep pumping events and Enter acknowledgements while asking
+            // for the exact body. A missing reply never grants admission.
+            if self
+                .body_query
+                .as_ref()
+                .is_some_and(|(id, _)| msg["id"] == *id)
+            {
+                let (_, mut paused) = self.body_query.take().ok_or(Error::Protocol)?;
+                if msg.get("error").is_none() && msg["result"]["postData"].is_string() {
+                    paused["params"]["request"]["postData"] = msg["result"]["postData"].take();
+                }
+                msg = paused;
+            }
             if msg.get("error").is_some() {
                 return Err(Error::Protocol);
+            }
+            if self.gate.acknowledged(&msg) {
+                return Err(Error::Changed);
             }
             if msg.get("id").is_some() {
                 return Ok(msg);
             }
-            let p = &msg["params"];
-            match msg["method"].as_str() {
+            let method = msg["method"].clone();
+            let p = &mut msg["params"];
+            match method.as_str() {
+                Some("Network.requestWillBeSent") => gate::erase_body(&mut p["request"]),
                 Some("Fetch.requestPaused") => {
-                    let id = identifier(&p["requestId"])?;
+                    let id = identifier(&p["requestId"])?.to_owned();
+                    if matches!(self.gate, Gate::Armed(..))
+                        && p["frameId"] == self.main
+                        && p["resourceType"] == "Document"
+                    {
+                        if self.body_query.is_some() {
+                            return Err(Error::Changed);
+                        }
+                        if p["request"]["method"] == "POST"
+                            && p["request"].get("postDataEntries").is_none()
+                            && p.get("networkId").is_some()
+                        {
+                            let network = p["networkId"].take();
+                            p.as_object_mut()
+                                .ok_or(Error::Protocol)?
+                                .remove("networkId");
+                            gate::erase_body(&mut p["request"]);
+                            let query = self
+                                .send("Network.getRequestPostData", json!({"requestId":network}))?;
+                            self.body_query = Some((query, msg));
+                            continue;
+                        }
+                    }
+                    let decision = self
+                        .gate
+                        .continuation(p, &self.main, &self.origin, self.follow);
+                    gate::erase_body(&mut p["request"]);
+                    if let Some(params) = decision? {
+                        self.send("Fetch.continueRequest", params)?;
+                        continue;
+                    }
                     if admit(p, &self.main, &mut self.pending) {
                         self.send("Fetch.continueRequest", json!({"requestId":id}))?;
                     } else {
@@ -408,10 +520,17 @@ impl Session {
                             kind,
                             class: self.origin.classify(identifier(&p["request"]["url"])?),
                         };
-                        self.send(
+                        let refusal_id = self.send(
                             "Fetch.failRequest",
                             json!({"requestId":id,"errorReason":"BlockedByClient"}),
                         )?;
+                        if matches!(self.gate, Gate::Armed(..))
+                            && p["frameId"] == self.main
+                            && p["resourceType"] == "Document"
+                        {
+                            self.gate = Gate::Refusing(refusal_id);
+                            continue;
+                        }
                         if self.blocked.len() >= 64 {
                             return Err(Error::Limit);
                         }
@@ -419,6 +538,25 @@ impl Session {
                         if matches!(kind, "redirect" | "navigation") {
                             return Err(error);
                         }
+                    }
+                }
+                Some("Page.frameNavigated") if p["frame"]["id"] == self.main => {
+                    self.arrived = Some((
+                        identifier(&p["frame"]["url"])?.into(),
+                        identifier(&p["frame"]["loaderId"])?.into(),
+                    ));
+                    return Ok(msg);
+                }
+                Some("Page.frameStoppedLoading")
+                    if p["frameId"] == self.main && matches!(self.gate, Gate::Loaded(_)) =>
+                {
+                    if let Some((_, loader)) = &self.arrived {
+                        if self.lifecycle.len() >= 64 {
+                            return Err(Error::Limit);
+                        }
+                        self.lifecycle
+                            .push((loader.clone(), "frameStoppedLoading".into()));
+                        return Ok(msg);
                     }
                 }
                 Some("Page.lifecycleEvent") if p["frameId"] == self.main => {
@@ -461,11 +599,14 @@ impl Session {
             return Err(self.expired());
         }
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(Error::Stopped);
+            return Err(self.stopped());
         }
         #[cfg(windows)]
         phase(Phase::Reply);
         let id = self.send(method, params)?;
+        self.reply(id, end)
+    }
+    fn reply(&mut self, id: u64, end: Instant) -> Result<Value> {
         loop {
             let mut msg = self.receive(end)?;
             if msg["id"] == id {
@@ -485,12 +626,23 @@ impl Session {
     }
 
     pub(super) fn navigate(&mut self, page: usize, url: String, ready: Ready) -> Result<()> {
+        self.navigate_until(page, url, ready, Instant::now() + Duration::from_secs(12))
+    }
+
+    fn navigate_until(
+        &mut self,
+        page: usize,
+        url: String,
+        ready: Ready,
+        end: Instant,
+    ) -> Result<()> {
         if url != self.origin.page(page)? {
             return Err(Error::Navigation("unapproved URL"));
         }
         self.loaded = None;
-        let end = Instant::now() + Duration::from_secs(12);
         self.lifecycle.clear();
+        self.form = None;
+        self.edits.clear();
         self.pending = Some(url.clone());
         let nav = self.call("Page.navigate", json!({"url":url}), end);
         let allowed = self.pending.take().is_none();
@@ -652,13 +804,13 @@ impl Session {
 #[cfg(not(windows))]
 #[test]
 fn synthetic_pipe_transcript() {
-    replay(false);
+    replay(false, false);
 }
 
 #[cfg(not(windows))]
 #[test]
 fn background_after_open_revokes_the_job() {
-    replay(true);
+    replay(true, false);
 }
 
 #[cfg(not(windows))]
@@ -668,10 +820,18 @@ fn component(index: usize, waiting: bool) -> Value {
 }
 
 #[cfg(not(windows))]
-fn replay(late: bool) {
-    let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(16);
+#[test]
+fn primary_lost_during_configure() {
+    replay(false, true);
+}
+
+#[cfg(not(windows))]
+fn replay(late: bool, detach: bool) {
+    let (tx, commands) = mpsc::sync_channel::<Packet>(16);
     let (reply, rx) = mpsc::sync_channel(32);
     let cancelled = Arc::new(AtomicBool::new(false));
+    let identity = Identity::default();
+    let watch = identity.clone();
     let url = "http://localhost:1234/orders";
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
@@ -683,7 +843,7 @@ fn replay(late: bool) {
         let mut loader = "new";
         let mut current = url.to_owned();
         while let Ok(bytes) = commands.recv_timeout(Duration::from_secs(2)) {
-            let cmd = frame(&mut bytes.as_slice()).unwrap();
+            let cmd = frame(&mut bytes.0.as_slice()).unwrap();
             let mut response = json!({"id":cmd["id"],"sessionId":cmd["sessionId"]});
             let params = &cmd["params"];
             let event = |method: &str, p: Value| {
@@ -692,6 +852,19 @@ fn replay(late: bool) {
                     .unwrap()
             };
             response["result"] = match cmd["method"].as_str().unwrap() {
+                "Page.enable" => {
+                    let (session, primary) = watch.get().unwrap();
+                    assert!(lost(
+                        &json!({"method":"Target.detachedFromTarget","params":{"sessionId":"s"}}),
+                        session,
+                        primary
+                    ));
+                    if detach {
+                        event("Target.detachedFromTarget", json!({"sessionId":"s"}));
+                        break;
+                    }
+                    json!({})
+                }
                 "Target.setAutoAttach" if cmd["sessionId"].is_null() => {
                     assert!(
                         params["waitForDebuggerOnStart"] == true && params["autoAttach"] == true
@@ -811,7 +984,14 @@ fn replay(late: bool) {
         }
         done.send(blocked).unwrap();
     });
-    let mut s = Session::configure(tx, rx, test_origin(), cancelled.clone()).unwrap();
+    let configured = Session::configure(tx, rx, test_origin(), cancelled.clone(), identity);
+    if detach {
+        assert!(matches!(configured, Err(Error::Navigation("primary lost"))));
+        assert!(cancelled.load(Ordering::Acquire));
+        completed.recv_timeout(Duration::from_secs(3)).unwrap();
+        return;
+    }
+    let mut s = configured.unwrap();
     assert_eq!(s.built_in_count, 2);
     if late {
         assert!(matches!(
@@ -840,6 +1020,37 @@ fn replay(late: bool) {
     );
     assert!(s.read_text(Target::Role("heading", "Đơn")).unwrap() == "Đơn");
     assert_eq!(s.read_table(Target::Css("div")).err(), Some(Error::Shape));
+    use actions::*;
+    let missing = Target::Css("#late");
+    assert_eq!(
+        s.begin_set(Check {
+            target: missing,
+            page: 0,
+            follow: &[],
+            expected: None
+        }),
+        Err(Error::WrongControl)
+    );
+    assert_eq!(
+        s.press_set(missing, || panic!(), Duration::from_secs(1)),
+        Effect::NotDone(Error::WrongControl)
+    );
+    assert_eq!(s.fill(missing, ""), Err(Error::Missing));
+    assert_eq!(s.choose(missing, ""), Err(Error::Missing));
+    assert_eq!(
+        s.press(
+            missing,
+            || panic!("unexpected intent"),
+            Check {
+                page: 0,
+                target: missing,
+                follow: &[],
+                expected: None
+            },
+            Duration::from_secs(1)
+        ),
+        Effect::NotDone(Error::Missing)
+    );
     assert_eq!(
         s.read_text(Target::Css("#stale")).err(),
         Some(Error::Navigation("document changed"))
@@ -853,6 +1064,17 @@ fn replay(late: bool) {
     assert_eq!(
         s.wait(Target::Css("#late"), Duration::from_secs(2)),
         Err(Error::Stopped)
+    );
+    assert_eq!(
+        s.sign_in(
+            (missing, ""),
+            missing,
+            missing,
+            Secret::new(vec![1]),
+            (0, missing, missing),
+            || panic!("unexpected intent")
+        ),
+        Login::Unknown
     );
     drop(s);
     assert!(completed.recv_timeout(Duration::from_secs(3)).unwrap());
@@ -873,17 +1095,23 @@ fn malformed_proofs_fail_closed() {
 #[cfg(not(windows))]
 #[test]
 fn extra_startup_target_revokes_session_before_discovery() {
-    let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(4);
+    let (tx, commands) = mpsc::sync_channel::<Packet>(4);
     let (reply, rx) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     for id in ["first", "extra"] {
         reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":id,"type":"page","url":"about:blank"}}}))).unwrap();
     }
-    let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
+    let result = Session::configure(
+        tx,
+        rx,
+        test_origin(),
+        cancelled.clone(),
+        Identity::default(),
+    );
     assert_second_page(result);
     assert!(cancelled.load(Ordering::Acquire));
     let first = commands.try_recv().unwrap();
-    assert!(frame(&mut first.as_slice()).unwrap()["method"] == "Target.setAutoAttach");
+    assert!(frame(&mut first.0.as_slice()).unwrap()["method"] == "Target.setAutoAttach");
     assert!(commands.try_recv().is_err());
 }
 
@@ -957,7 +1185,13 @@ fn refused_first_page_does_not_count_as_an_extra_tab() {
     let (reply, rx) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":"first","type":"page","url":"edge://private.invalid/"}}}))).unwrap();
-    let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
+    let result = Session::configure(
+        tx,
+        rx,
+        test_origin(),
+        cancelled.clone(),
+        Identity::default(),
+    );
     assert_eq!(
         result.err(),
         Some(Error::Target {
@@ -993,7 +1227,13 @@ fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
         for event in events {
             reply.send(Ok(event)).unwrap();
         }
-        let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
+        let result = Session::configure(
+            tx,
+            rx,
+            test_origin(),
+            cancelled.clone(),
+            Identity::default(),
+        );
         assert!(matches!(result,Err(Error::Target{check,..}) if check==expected));
         assert!(cancelled.load(Ordering::Acquire));
         assert_eq!(commands.try_iter().count(), 1);
@@ -1082,7 +1322,13 @@ fn pipe_rejects_download_socket_and_each_worker_kind() {
         let (reply, rx) = mpsc::sync_channel(4);
         reply.send(Ok(event)).unwrap();
         drop(reply);
-        let result = Session::configure(tx, rx, test_origin(), Arc::new(AtomicBool::new(false)));
+        let result = Session::configure(
+            tx,
+            rx,
+            test_origin(),
+            Arc::new(AtomicBool::new(false)),
+            Identity::default(),
+        );
         assert_eq!(result.err(), Some(expected));
         assert_eq!(commands.try_iter().count(), 1);
     }
@@ -1160,6 +1406,31 @@ fn lost(msg: &Value, session: &str, primary: &str) -> bool {
     }
 }
 
+// A query on a page with hundreds of cells brings one DOM event per node. The
+// session reads the tree only through replies, so these events must not fill
+// the bounded queue, which would revoke a healthy browser.
+fn unread(msg: &Value) -> bool {
+    msg.get("id").is_none()
+        && msg["method"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("DOM."))
+}
+
+#[test]
+fn only_document_events_skip_the_queue() {
+    assert!(unread(&json!({"method":"DOM.setChildNodes","params":{}})));
+    for msg in [
+        json!({"id":7,"result":{}}),
+        json!({"id":7,"method":"DOM.setChildNodes"}),
+        json!({"method":"Fetch.requestPaused","params":{}}),
+        json!({"method":"Target.attachedToTarget","params":{}}),
+        json!({"method":"Network.webSocketCreated","params":{}}),
+        json!({"method":"Page.downloadWillBegin","params":{}}),
+    ] {
+        assert!(!unread(&msg));
+    }
+}
+
 #[cfg(not(windows))]
 #[test]
 fn loss_with_paused_request_is_terminal() {
@@ -1183,6 +1454,14 @@ fn loss_with_paused_request_is_terminal() {
             startup_background: None,
             built_in_count: 0,
             pending: None,
+            gate: Gate::Idle,
+            body_query: None,
+            before: None,
+            follow: &[],
+            submitted: vec![],
+            form: None,
+            edits: Default::default(),
+            arrived: None,
             blocked: vec![Error::Protocol; 64],
             lifecycle: vec![],
             origin: test_origin(),
@@ -1193,7 +1472,7 @@ fn loss_with_paused_request_is_terminal() {
         reply.send(Ok(paused.clone())).unwrap();
         assert_eq!(session.receive(end), Err(Error::Limit));
         assert_eq!(
-            frame(&mut commands.try_recv().unwrap().as_slice()).unwrap()["method"],
+            frame(&mut commands.try_recv().unwrap().0.as_slice()).unwrap()["method"],
             "Fetch.failRequest"
         );
         // No response to failRequest yet. A second paused request queued
@@ -1269,4 +1548,25 @@ fn navigation_error(nav: &Value) -> Error {
         Some("net::ERR_BLOCKED_BY_CLIENT") => "blocked",
         _ => "navigate error",
     })
+}
+
+#[test]
+fn reader_cleanup_failure_dominates_pipe_error() {
+    for error in [Error::Protocol, Error::Stopped] {
+        assert_eq!(after_stop(Err(Error::Cleanup), error), Error::Cleanup);
+    }
+}
+
+#[cfg(windows)]
+impl Session {
+    pub fn change_action(&mut self) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(3);
+        let form = self.resolve(&Target::Css("form"), end, 0)?;
+        self.call(
+            "DOM.setAttributeValue",
+            json!({"nodeId":form["nodeId"],"name":"action","value":"/changed"}),
+            end,
+        )?;
+        Ok(())
+    }
 }
