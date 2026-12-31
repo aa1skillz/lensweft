@@ -280,8 +280,13 @@ fn containing_form<'a>(
 // Ignore frontend node IDs reassigned on DOM.getDocument.
 fn normalize(n: &mut Value) {
     if let Some(o) = n.as_object_mut() {
-        o.remove("nodeId");
-        o.remove("parentId");
+        // Ignore browser-created shadow trees and dynamic control state.
+        o.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "nodeName" | "backendNodeId" | "attributes" | "children" | "nodeValue"
+            )
+        });
     }
     if let Some(children) = n.get_mut("children").and_then(Value::as_array_mut) {
         for child in children {
