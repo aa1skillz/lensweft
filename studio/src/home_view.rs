@@ -283,13 +283,14 @@ impl Studio {
         let known = self.known(home, self.home_rows(query));
         let starts = self.home_starts(query);
         let count = known.len();
+        let tab = home.tab_at(known.iter().map(|known| &known.row));
         div()
             .flex()
             .flex_col()
             .gap(px(metrics::SPACE_24))
             .when(count > 0, |found| {
                 let cards = { known.iter().enumerate() }.map(|(at, known)| {
-                    self.flow_card(home, (at, count), known, frame, theme, window, cx)
+                    self.flow_card(home, (at, tab), known, frame, theme, window, cx)
                 });
                 found.child(self.home_list(frame).children(cards))
             })

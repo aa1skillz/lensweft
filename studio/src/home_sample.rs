@@ -99,12 +99,15 @@ impl Sample {
     }
 }
 
-/// The file as it was just written, so its run needs no question.
-fn hold(path: &Path) -> Option<RememberedFile> {
+/// The file with exactly these rows, so its run needs no question. It is held
+/// before it is read, and the run takes only the file that was held and did not
+/// change since.
+fn hold(path: &Path, rows: &[u8]) -> Option<RememberedFile> {
     let control = Arc::new(StopSignal::default().control());
     let deadline = Deadline::after(std::time::Duration::from_secs(5)).ok()?;
     let held = SelectedFile::hold_up_to(path.display().to_string(), 1 << 20, control, deadline);
-    held.ok()?.share().ok()?.remember()
+    let held = held.ok()?.remember()?;
+    (std::fs::read(path).ok()? == rows).then_some(held)
 }
 
 impl Studio {
@@ -116,21 +119,24 @@ impl Studio {
         }
         self.forget_home_problem();
         let sample = Sample::of(self.locale);
-        let path = { self.preferences.as_ref() }
-            .and_then(|store| store.keep_sample(sample.file, sample.rows).ok());
-        let made = path.and_then(|path| {
-            let draft = sample.draft(path.to_str()?)?;
-            let read = draft.document().body().first()?.id().clone();
-            Some((draft, read, hold(&path)?))
-        });
-        let Some((draft, read, file)) = made else {
-            if let Some(home) = &mut self.home {
-                home.problem = Some(self.locale.label(LOST).into());
-            }
-            cx.notify();
-            return;
-        };
+        // Nothing is written before unsaved work was asked about.
         self.before_replacing(window, cx, move |studio, window, cx| {
+            let path = { studio.preferences.as_ref() }
+                .and_then(|store| store.keep_sample(sample.file, sample.rows).ok());
+            let made = path.and_then(|path| {
+                let draft = sample.draft(path.to_str()?)?;
+                let read = draft.document().body().first()?.id().clone();
+                Some((draft, read, hold(&path, sample.rows)?))
+            });
+            let Some((draft, read, file)) = made else {
+                let lost = studio.locale.label(LOST);
+                match &mut studio.home {
+                    Some(home) => home.problem = Some(lost.into()),
+                    None => studio.set_status(lost, true),
+                }
+                cx.notify();
+                return;
+            };
             studio.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
             studio.read_file_choices.insert(read.clone(), file.clone());
             studio.allow_one_run([(read, file)], window, cx);

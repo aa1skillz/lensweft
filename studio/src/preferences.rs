@@ -280,15 +280,46 @@ impl Store {
         Ok(store)
     }
 
-    /// The file of a sample, in a folder of its own beside the preferences.
+    /// The file of a sample, in a folder of its own beside the preferences. One
+    /// that somebody changed is theirs, so nothing is ever replaced: the sample
+    /// then gets the next free name.
     pub(super) fn keep_sample(&self, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        const NAMES: usize = 100;
+        let taken = || std::io::Error::from(ErrorKind::AlreadyExists);
         let folder = self.dir.join("samples");
         fs::create_dir_all(&folder)?;
-        let path = folder.join(name);
-        if fs::read(&path).ok().as_deref() != Some(bytes) {
-            fs::write(&path, bytes)?;
+        if !folder.symlink_metadata()?.is_dir() {
+            return Err(taken());
         }
-        Ok(path)
+        let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
+        for at in 1..=NAMES {
+            let path = folder.join(match at {
+                1 => name.to_owned(),
+                _ => format!("{stem} {at}.{end}"),
+            });
+            if let Err(error) = path.symlink_metadata() {
+                if error.kind() != ErrorKind::NotFound {
+                    return Err(error);
+                }
+                let mut stage = NamedTempFile::new_in(&folder)?;
+                stage.write_all(bytes)?;
+                match publish(stage, &path, Mode::CreateNew) {
+                    Ok(()) | Err(PublicationError::VisibleDurabilityUncertain(_)) => {
+                        return Ok(path);
+                    }
+                    // Another window was faster. Its file may do.
+                    Err(PublicationError::BeforePublication(error))
+                        if error.kind() == ErrorKind::AlreadyExists => {}
+                    Err(PublicationError::BeforePublication(error)) => return Err(error),
+                }
+            }
+            let own = { path.symlink_metadata() }
+                .is_ok_and(|file| file.is_file() && file.len() == bytes.len() as u64);
+            if own && fs::read(&path).is_ok_and(|there| there == bytes) {
+                return Ok(path);
+            }
+        }
+        Err(taken())
     }
 
     pub(super) fn load(dir: PathBuf) -> Result<Self, ()> {

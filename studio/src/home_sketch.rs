@@ -97,18 +97,17 @@ fn columns_of(node: &Node) -> Vec<String> {
     names.map(|(_, name)| name).collect()
 }
 
-/// The step in this body that has this place, from 1.
-pub(super) fn step_at(body: &[Node], number: u32) -> Option<Id> {
-    fn walk(body: &[Node], left: &mut u32) -> Option<Id> {
-        body.iter().find_map(|node| {
-            *left = left.checked_sub(1)?;
-            if *left == 0 {
-                return Some(node.id().clone());
-            }
-            node.arms().find_map(|(_, body)| walk(body, left))
-        })
+/// The steps of this body and those inside them, in the order of their numbers.
+pub(super) fn steps_of(body: &[Node]) -> Vec<Id> {
+    fn walk(body: &[Node], all: &mut Vec<Id>) {
+        for node in body {
+            all.push(node.id().clone());
+            node.arms().for_each(|(_, body)| walk(body, all));
+        }
     }
-    walk(body, &mut { number })
+    let mut all = Vec::new();
+    walk(body, &mut all);
+    all
 }
 
 /// How the last run went, for the line.

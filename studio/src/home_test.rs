@@ -52,6 +52,13 @@ fn keep(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path) {
     know(studio, cx, path);
 }
 
+/// A list of runs that is empty, so that "Not run yet" can be said.
+fn keep_runs(studio: &Entity<Studio>, cx: &mut VisualTestContext, dir: &Path) {
+    let log = crate::run_log::Keeper::open(dir.join("log"));
+    assert!(log.flush(Duration::from_secs(10)));
+    studio.update(cx, |s, _| s.run_log = Some(log.into()));
+}
+
 fn know(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path) {
     studio.update(cx, |s, _| {
         s.change_recents(RecentEdit::Visit(path, preferences::now(), None));
@@ -181,6 +188,7 @@ fn a_row_opens_and_its_button_also_runs(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("December orders.lwflow");
     let (studio, cx) = mount(app, (1440., 900.));
+    keep_runs(&studio, cx, dir.path());
     keep(&studio, cx, &path);
     click(cx, "designer-home");
     let text = tree(cx);
@@ -267,10 +275,14 @@ fn a_file_that_is_gone_says_so_and_can_be_found_or_forgotten(app: &mut TestAppCo
 /// What has the keyboard on Home.
 fn at(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
     cx.update(|w, c| {
-        let home = studio.read(c).home.as_ref().unwrap();
+        let studio = studio.read(c);
+        let home = studio.home.as_ref().unwrap();
         let find = |all: &[FocusHandle]| all.iter().position(|focus| focus.is_focused(w));
-        let row =
-            |of: fn(&Stop) -> &FocusHandle| home.rows.iter().position(|row| of(row).is_focused(w));
+        let rows = studio.home_rows(&studio.home_query(c));
+        let row = |of: fn(&Stop) -> &FocusHandle| {
+            let held = |row: &Row| of(&home.stop(row, c)).is_focused(w);
+            rows.iter().position(held)
+        };
         if home.search.focus_handle(c).is_focused(w) {
             "search".to_owned()
         } else if let Some(at) = find(&home.places) {
@@ -350,6 +362,7 @@ fn the_arrows_go_to_what_is_drawn_there(app: &mut TestAppContext) {
 fn the_search_looks_in_workflows_and_templates(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (studio, cx) = mount(app, (1440., 900.));
+    keep_runs(&studio, cx, dir.path());
     keep(&studio, cx, &dir.path().join("Đơn hàng.lwflow"));
     click(cx, "designer-home");
     keys(cx, "ctrl-k");
@@ -531,9 +544,10 @@ fn escape_and_tab_keep_the_keyboard_after_a_search(app: &mut TestAppContext) {
     settle(cx);
     let row = |cx: &mut VisualTestContext| {
         cx.update(|w, c| {
-            studio.read(c).home.as_ref().unwrap().rows[0]
-                .row
-                .is_focused(w)
+            let studio = studio.read(c);
+            let row = studio.home_rows(&studio.home_query(c)).remove(0);
+            let home = studio.home.as_ref().unwrap();
+            home.stop(&row, c).row.is_focused(w)
         })
     };
     for _ in 0..8 {
@@ -572,9 +586,9 @@ fn files_that_do_not_open_say_so_and_offer_no_run(app: &mut TestAppContext) {
     assert!(text.contains("Newer, Can only be viewed"), "{text}");
     for index in [1, 2] {
         let row = cx.update(|_, c| {
-            studio.read(c).home.as_ref().unwrap().rows[index]
-                .row
-                .clone()
+            let studio = studio.read(c);
+            let row = studio.home_rows("").remove(index);
+            studio.home.as_ref().unwrap().stop(&row, c).row.clone()
         });
         cx.update(|w, c| w.focus(&row, c));
         settle(cx);
@@ -732,7 +746,9 @@ fn a_run_from_home_needs_the_workflow_that_was_asked_for(app: &mut TestAppContex
     studio.update_in(cx, |s, w, c| s.execute(palette::Command::Duplicate, w, c));
     know(&studio, cx, &gone);
     click(cx, "designer-home");
-    studio.update_in(cx, |s, w, c| s.open_from_home(gone.clone(), true, w, c));
+    studio.update_in(cx, |s, w, c| {
+        s.open_from_home(gone.clone(), Act::Run(Seen::default()), w, c);
+    });
     settle(cx);
     assert!(cx.has_pending_prompt());
     // The question is still there when Home is left.
