@@ -38,6 +38,12 @@ pub enum Ready {
 
 const MAX_BUILT_INS: usize = 2;
 const MAX_PENDING_BLOCK_REPLIES: usize = 64;
+#[cfg(any(test, windows))]
+const INCOMING: usize = 128;
+// The browser can pause a burst of its own requests at once and each needs an
+// answer before the writer thread runs. Hold a full incoming queue twice over.
+#[cfg(any(test, windows))]
+const OUTGOING: usize = 2 * INCOMING;
 
 type Identity = Arc<std::sync::OnceLock<(String, String)>>;
 
@@ -250,8 +256,8 @@ impl Session {
         (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
         setup: Setup,
     ) -> Result<Self> {
-        let (tx, out) = mpsc::sync_channel::<Packet>(16);
-        let (input, rx) = mpsc::sync_channel(128);
+        let (tx, out) = mpsc::sync_channel::<Packet>(OUTGOING);
+        let (input, rx) = mpsc::sync_channel(INCOMING);
         let identity = Arc::new(std::sync::OnceLock::<(String, String)>::new());
         let watch = identity.clone();
         let kill = stop.clone();
@@ -1529,8 +1535,8 @@ fn scripted_session() -> (
     mpsc::Receiver<Packet>,
     mpsc::SyncSender<Result<Value>>,
 ) {
-    let (tx, commands) = mpsc::sync_channel(8);
-    let (reply, rx) = mpsc::sync_channel(8);
+    let (tx, commands) = mpsc::sync_channel(OUTGOING);
+    let (reply, rx) = mpsc::sync_channel(INCOMING);
     let session = Session {
         tx,
         rx,
@@ -1615,6 +1621,29 @@ fn late_block_reply_during_go() {
             kind: "image",
             class: OriginClass::Other
         }]
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn burst_of_paused_requests_is_refused_before_the_writer_runs() {
+    let (mut session, commands, reply) = scripted_session();
+    for _ in 1..INCOMING {
+        reply
+            .try_send(Ok(paused_request("Image", "https://other.test/image")))
+            .unwrap();
+    }
+    reply.try_send(Ok(cdp_result(1, json!({})))).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    session.call("Page.getFrameTree", json!({}), end).unwrap();
+    assert_command(&commands, 1, "Page.getFrameTree");
+    for id in 2..=INCOMING as u64 {
+        assert_command(&commands, id, "Fetch.failRequest");
+    }
+    assert!(commands.try_recv().is_err());
+    assert_eq!(
+        session.blocked.len() + session.blocked_overflow,
+        INCOMING - 1
     );
 }
 
