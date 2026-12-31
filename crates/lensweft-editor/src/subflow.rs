@@ -75,6 +75,7 @@ struct SubflowOutput {
     /// and `if_v2` can tell. They follow different kinds of steps.
     read: bool,
     condition: bool,
+    definite: bool,
 }
 
 /// Which of the two walks over the steps asks.
@@ -82,12 +83,14 @@ struct SubflowOutput {
 pub(crate) enum Walk {
     Reads,
     Conditions,
+    Values,
 }
 
 impl Signature {
     pub(crate) fn of(document: &WorkflowDocument) -> Result<Self, EditError> {
         let reads = prior_text::facts_at_end(document)?;
         let conditions = if_v2::facts_at_end(document)?;
+        let definite = Walk::Values.at_end(document)?;
         let of = |scope| {
             let variables = document.variables().iter();
             variables.filter(move |v| v.scope == scope).cloned()
@@ -111,6 +114,7 @@ impl Signature {
                 .map(|variable| SubflowOutput {
                     read: reads.contains(&variable.id),
                     condition: conditions.contains(&variable.id),
+                    definite: definite.contains(&variable.id),
                     variable,
                 })
                 .collect(),
@@ -389,6 +393,7 @@ pub(crate) fn publish_call<'a>(
         let always = made.is_some_and(|made| match walk {
             Walk::Reads => made.read,
             Walk::Conditions => made.condition,
+            Walk::Values => made.definite,
         });
         if always {
             available.insert(destination);

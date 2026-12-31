@@ -440,7 +440,7 @@ impl EditorSession {
         self.record_document(self.document.clone())
     }
 
-    fn record_document(&mut self, changed: WorkflowDocument) -> Result<(), EditError> {
+    pub(super) fn record_document(&mut self, changed: WorkflowDocument) -> Result<(), EditError> {
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
         let before = std::mem::replace(&mut self.document, changed);
