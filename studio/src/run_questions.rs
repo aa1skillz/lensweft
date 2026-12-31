@@ -587,7 +587,8 @@ impl Studio {
         let first = panel.inputs.len();
         let files = self.run_file_rows(&panel.files, theme, c);
         let files = files.into_iter().enumerate();
-        let files_note = || self.run_file_heading(&panel.files, theme);
+        let files_note =
+            || self.run_file_heading(&panel.files, self.starts_by_itself(panel), theme);
         let files = files.map(|(row, file)| {
             // The note stands by the files, not above a question about a value.
             let body = div().flex().flex_col().gap_2().child(file);

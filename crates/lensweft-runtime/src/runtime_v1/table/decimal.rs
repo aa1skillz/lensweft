@@ -3,6 +3,21 @@
 use lensweft_editor::workflow::typed_table::{ExactNumber, NumberFormat, Separator};
 use std::cmp::Ordering;
 
+/// The canonical decimal text of a comparison operand.
+pub(crate) fn number_text(number: &ExactNumber<'_>) -> String {
+    let exact = Decimal::read(number);
+    exact.text(exact.places(), '.')
+}
+
+/// Subtract the first source from the second with no binary conversion.
+pub(crate) fn difference(a: &ExactNumber<'_>, b: &ExactNumber<'_>) -> String {
+    let mut sum = Sum::default();
+    sum.add(a, true);
+    sum.add(b, false);
+    let exact = sum.total().trimmed();
+    exact.text(exact.places(), '.')
+}
+
 /// A sum of numbers without a sign, one place for each digit. The places are
 /// carried only at the end, so that adding costs no more than reading. There
 /// are far fewer cells than would fill a place.

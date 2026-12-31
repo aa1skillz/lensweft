@@ -144,6 +144,8 @@ pub(super) struct Panel {
     /// Not asked: the workflow has a value for each of these.
     saved: Vec<(Id, String)>,
     files: files::Files,
+    /// Run was pressed while a file was still being opened.
+    starts: bool,
     validate_inputs: bool,
     unsupported_inputs: bool,
     /// When it opened. The second of two quick presses on Run was not for what
@@ -300,6 +302,15 @@ impl Panel {
     /// Its own Run. No other setup has the same one.
     pub(super) fn launch(&self) -> &FocusHandle {
         &self.launch
+    }
+
+    /// Run was pressed, and it starts when the files are open.
+    pub(super) fn is_pressed(&self) -> bool {
+        self.starts
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.active.is_some()
     }
 
     pub(super) fn opens_files(&self) -> bool {
@@ -920,6 +931,7 @@ impl Studio {
             inputs,
             saved,
             files,
+            starts: false,
             validate_inputs: false,
             unsupported_inputs,
             opened: c.background_executor().now(),
@@ -1140,6 +1152,27 @@ impl Studio {
         self.start_confirmed_in_memory(None, w, c);
     }
 
+    /// A press on Run waits for the files that were being opened then. It is
+    /// used up by them, whether they are what was chosen or not.
+    pub(super) fn settle_pressed_run(&mut self, w: &mut Window, c: &mut Context<Self>) -> bool {
+        let waits = self.in_memory.as_mut().filter(|panel| panel.starts);
+        let Some(panel) = waits else {
+            return false;
+        };
+        if panel.opens_files() {
+            return true;
+        }
+        panel.starts = false;
+        if panel.can_start() {
+            self.start_in_memory(w, c);
+        } else if let Some((row, focus)) = panel.files.missing() {
+            panel.setup_scroll.scroll_to_item(panel.inputs.len() + row);
+            w.focus(&focus, c);
+        }
+        c.notify();
+        true
+    }
+
     fn start_confirmed_in_memory(
         &mut self,
         consent: Option<Consent>,
@@ -1181,6 +1214,12 @@ impl Studio {
                 input.field.read(c).value(),
             ));
             inputs.insert(input.id.clone(), value);
+        }
+        if panel.files.only_opens() {
+            panel.starts = true;
+            self.in_memory = Some(panel);
+            c.notify();
+            return;
         }
         if let Some((row, focus)) = panel.files.missing() {
             panel.setup_scroll.scroll_to_item(panel.inputs.len() + row);
@@ -1899,6 +1938,9 @@ impl Studio {
             );
             let ended = results::Ended {
                 identity: active.identity,
+                started: active.entry.started(),
+                utc_offset_seconds: active.entry.utc_offset_seconds(),
+                export_names: active.entry.take_export_names(),
                 report: finished,
                 python,
                 unsaved,

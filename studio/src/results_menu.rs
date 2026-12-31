@@ -171,6 +171,16 @@ impl Studio {
     }
 
     fn export_entries(&self, results: &Results) -> Vec<Entry> {
+        if self.result_export.active.is_some() {
+            return vec![
+                Entry::new(
+                    "run-export-cancel",
+                    self.locale.label(self.result_export.cancel_label()),
+                    |s, _, c| s.cancel_result_save(c),
+                )
+                .icon(Icon::Close),
+            ];
+        }
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
         let mut entries = Vec::new();
         let table = results.open_table().is_some();
@@ -181,6 +191,14 @@ impl Studio {
                 |s, w, c| s.save_open_result(w, c),
             );
             entries.push(save.icon(Icon::Save));
+        }
+        if results.export_source().is_some() {
+            let workbook = Entry::new(
+                "run-export-workbook",
+                say("Excel workbook (.xlsx)", "Sổ làm việc Excel (.xlsx)"),
+                |s, w, c| s.save_open_workbook(w, c),
+            );
+            entries.push(workbook.icon(Icon::Save));
         }
         let few = matches!(results.item, Some(Item::Rows(_) | Item::Previous(_)));
         if !few {

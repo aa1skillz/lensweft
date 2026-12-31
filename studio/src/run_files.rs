@@ -3,6 +3,7 @@
 //! that step in the open workflow, and issues grants for this run alone.
 use super::*;
 use crate::studio::dropped_run::{GivenFile, GivenFiles};
+use gpui::FutureExt as _;
 use lensweft_editor::WorkflowDocument;
 use lensweft_runtime::{
     ReadError, RememberedFile, SelectedFile,
@@ -10,7 +11,7 @@ use lensweft_runtime::{
     folder::SelectedFolder,
     runtime_v1::{Access, NeededPath, ReadPlace, RunKey, file_needs},
 };
-use lensweft_wait::StopSignal;
+use lensweft_wait::{StopSignal, WaitError};
 use std::{collections::HashSet, sync::Arc};
 
 const NOT_CHOSEN: Msg = Msg::Source(
@@ -47,6 +48,14 @@ const OUT_OF_REACH: Msg = Msg::Source(
     "The results that are shown come from this file, but it cannot be opened now. Choose a file.",
     "Kết quả đang hiện lấy từ tệp này, nhưng hiện không mở được. Hãy chọn một tệp.",
 );
+
+const NOT_CHECKED: Msg = Msg::Source(
+    "The results that are shown come from this file, but it could not be checked: the disk does not answer. Choose a file.",
+    "Kết quả đang hiện lấy từ tệp này, nhưng không kiểm tra được vì ổ đĩa không trả lời. Hãy chọn một tệp.",
+);
+/// A drive of the network can keep a single question for minutes, and nothing
+/// can take that question back. The row does not wait for it any longer.
+const ANSWER: Duration = Duration::from_secs(5);
 
 enum Choice {
     Empty,
@@ -271,14 +280,16 @@ pub(super) enum Known<'a> {
 }
 
 impl Known<'_> {
-    fn file(self, step: &Id, path: &str) -> Option<GivenFile> {
-        match self {
-            Self::Nothing => None,
-            Self::Chosen(files) => {
+    fn file(self, step: &Id, path: &NeededPath) -> Option<GivenFile> {
+        match (self, path) {
+            (Self::Chosen(files), NeededPath::Literal(path)) => {
                 let file = files.get(step).filter(|file| file.scope() == path);
                 file.cloned().map(GivenFile::Known)
             }
-            Self::Given(files) => files.get(step).cloned(),
+            (Self::Given(files), NeededPath::Literal(_) | NeededPath::Input(_)) => {
+                files.get(step).cloned()
+            }
+            _ => None,
         }
     }
 }
@@ -296,14 +307,26 @@ impl GivenFile {
         let path = self.path().to_owned();
         let control = Arc::new(StopSignal::default().control());
         let deadline = Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
+        let presence = stays.is_some_and(|want| want.presence);
+        let opened = |known: &RememberedFile| {
+            let file = known.reopen(control.clone(), deadline)?;
+            // Another step asks whether the same file is there.
+            let parent = if presence {
+                let (folder, name) = SelectedFolder::hold_parent(&path, &control, deadline)?;
+                Some((folder, name.to_owned()))
+            } else {
+                None
+            };
+            Ok((file, parent))
+        };
         let news = match self {
-            Self::Known(known) => match known.reopen(control, deadline) {
-                Ok(file) => {
+            Self::Known(known) => match opened(&known) {
+                Ok((file, parent)) => {
                     return Some(Ok(Selection {
                         path,
                         known: Some(known),
                         file: Some(file),
-                        parent: None,
+                        parent,
                         folder: None,
                         news: None,
                     }));
@@ -356,7 +379,8 @@ impl Files {
     ) -> (Self, Vec<Restore>) {
         let names = file_form::name_counts(document.variables());
         let mut rows: Vec<Row> = Vec::new();
-        let mut restore = Vec::new();
+        // The file that each row had in the results that are shown.
+        let mut before: Vec<Option<GivenFile>> = Vec::new();
         for need in file_needs(document) {
             let title = |node: &Id| {
                 draft
@@ -396,12 +420,12 @@ impl Files {
                 let label = locale.label(Msg::Source("Read by", "Được đọc bởi"));
                 format!("{label} {title}")
             };
-            let picked = match (&need.path, need.access) {
-                (NeededPath::Literal(path), Access::Content { .. })
+            let picked = match need.access {
+                Access::Content { .. }
                     if matches!(need.action, "csv.read" | "excel.read_file")
                         && need.calls.is_empty() =>
                 {
-                    known.file(&need.node, path)
+                    known.file(&need.node, &need.path)
                 }
                 _ => None,
             };
@@ -416,18 +440,21 @@ impl Files {
                 access: need.access,
             };
             // What two calls work out has one name, and need not be one folder.
-            let alike = |row: &&mut Row| {
+            // An Input has one value in a run, whatever a step had before.
+            let one_value = matches!(need.path, NeededPath::Input(_));
+            let alike = |(row, before): &(&mut Row, &mut Option<GivenFile>)| {
                 // A remembered choice belongs to one step even when two
                 // steps ask for the same path.
-                picked.is_none()
-                    && !matches!(row.choice, Choice::Opening(..))
+                (one_value || picked.is_none() && before.is_none())
                     && row.path == need.path
                     && row.want.folder == folder
                     && (!computed || row.steps[0].place.calls == reading.place.calls)
             };
-            if let Some(row) = rows.iter_mut().find(alike) {
+            let mut rows_before = rows.iter_mut().zip(&mut before);
+            if let Some((row, before)) = rows_before.find(alike) {
                 row.want.add(need.access, computed);
                 row.steps.push(reading);
+                *before = before.take().or(picked);
                 continue;
             }
             let variable = |id: &Id| {
@@ -454,27 +481,29 @@ impl Files {
             };
             let mut want = Want::default();
             want.add(need.access, computed);
-            let choice = picked.map_or(Choice::Empty, |file| {
-                let ticket = Rc::new(());
-                let path = file.path().to_owned();
-                restore.push(Restore {
-                    ticket: ticket.clone(),
-                    file,
-                    stays: matches!(known, Known::Given(_)).then_some(want),
-                });
-                Choice::Opening(ticket, Some(path))
-            });
+            before.push(picked);
             rows.push(Row {
                 path: need.path,
                 want,
                 caption,
                 steps: vec![reading],
-                choice,
+                choice: Choice::Empty,
                 confirm: c.focus_handle().tab_stop(true),
                 browse: c.focus_handle().tab_stop(true),
                 kept: false,
             });
         }
+        let restore = { rows.iter_mut().zip(before) }.filter_map(|(row, file)| {
+            let file = file?;
+            let ticket = Rc::new(());
+            row.choice = Choice::Opening(ticket.clone(), Some(file.path().to_owned()));
+            Some(Restore {
+                ticket,
+                file,
+                stays: matches!(known, Known::Given(_)).then_some(row.want),
+            })
+        });
+        let restore = restore.collect();
         (
             Self {
                 rows,
@@ -591,6 +620,13 @@ impl Files {
         rows.map(|row| row.browse.clone())
     }
 
+    /// Every file is there or on its way: nothing is left to choose.
+    pub(in crate::studio) fn only_opens(&self) -> bool {
+        let there =
+            |row: &Row| matches!(row.choice, Choice::Ready(_) | Choice::Opening(_, Some(_)));
+        !self.all_chosen() && self.rows.iter().all(there)
+    }
+
     /// The first row without a file, marked for the user.
     pub(in crate::studio) fn missing(&mut self) -> Option<(usize, FocusHandle)> {
         let index = self
@@ -609,6 +645,33 @@ impl Files {
             _ => None,
         });
         chosen.collect()
+    }
+
+    /// Basenames for direct readers of a chosen file in this run.
+    pub(in crate::studio) fn export_names(&self) -> HashMap<Id, String> {
+        let mut names = HashMap::new();
+        for row in &self.rows {
+            let Choice::Ready(chosen) = &row.choice else {
+                continue;
+            };
+            let Some(name) = chosen
+                .path
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            for step in &row.steps {
+                if step.place.calls.is_empty()
+                    && matches!(step.access, Access::Content { .. })
+                    && !row.want.folder
+                {
+                    names.insert(step.place.node.clone(), name.to_owned());
+                }
+            }
+        }
+        names
     }
 
     pub(in crate::studio) fn any_folder(&self) -> bool {
@@ -691,9 +754,10 @@ impl Studio {
             stays,
         } in choices
         {
-            let check = c.background_spawn(async move { file.open(stays) });
+            let unchecked = stays.map(|_| Err((file.path().to_owned(), NOT_CHECKED)));
+            let check = self.ask_disk(c, move || file.open(stays));
             c.spawn_in(w, async move |this, cx| {
-                let choice = match check.await {
+                let choice = match check.await.unwrap_or(unchecked) {
                     None => Choice::Empty,
                     Some(Ok(chosen)) => Choice::Ready(Box::new(chosen)),
                     Some(Err((path, why))) => Choice::Lost { path, why },
@@ -704,6 +768,24 @@ impl Studio {
             })
             .detach();
         }
+    }
+
+    /// Asks it in the background. None: there was no answer in time.
+    fn ask_disk<T: Send + 'static>(
+        &self,
+        c: &App,
+        ask: impl FnOnce() -> T + Send + 'static,
+    ) -> gpui::Task<Option<T>> {
+        let executor = c.background_executor();
+        #[cfg(test)]
+        let slow = executor.timer(self.fake_slow_disk);
+        let answer = executor.spawn(async move {
+            #[cfg(test)]
+            slow.await;
+            ask()
+        });
+        let answer = answer.with_timeout(ANSWER, executor);
+        executor.spawn(async move { answer.await.ok() })
     }
 
     fn choosable_files(&mut self) -> Option<&mut Files> {
@@ -748,6 +830,10 @@ impl Studio {
         let path = row.literal().filter(|_| confirms).map(str::to_owned);
         let opening = Choice::Opening(ticket.clone(), path.clone());
         let before = std::mem::replace(&mut row.choice, opening);
+        // Another choice, so another press on Run.
+        if let Some(panel) = &mut self.in_memory {
+            panel.starts = false;
+        }
         let prompt = path.is_none().then(|| {
             c.stop_active_drag(w);
             c.prompt_for_paths(PathPromptOptions {
@@ -766,7 +852,6 @@ impl Studio {
             })
         });
         c.notify();
-        let executor = c.background_executor().clone();
         c.spawn_in(w, async move |this, cx| {
             let picked = match (path, prompt) {
                 (Some(path), _) => Ok(path),
@@ -786,14 +871,39 @@ impl Studio {
             };
             let (choice, kept) = match picked {
                 Err(choice) => choice,
-                Ok(path) => match executor.spawn(async move { want.hold(path) }).await {
-                    Ok(chosen) => (Choice::Ready(Box::new(chosen)), false),
-                    Err(error) => (Choice::Refused(error), false),
-                },
+                Ok(path) => {
+                    let named = path.clone();
+                    let held = this.update(cx, |s, c| {
+                        s.name_run_file(&ticket, named, c);
+                        s.ask_disk(c, move || want.hold(path))
+                    });
+                    let Ok(held) = held else {
+                        return;
+                    };
+                    let no_answer = Err(ReadError::Wait(WaitError::TimedOut));
+                    match held.await.unwrap_or(no_answer) {
+                        Ok(chosen) => (Choice::Ready(Box::new(chosen)), false),
+                        Err(error) => (Choice::Refused(error), false),
+                    }
+                }
             };
             let _ = this.update_in(cx, |s, w, c| s.settle_run_file(&ticket, choice, kept, w, c));
         })
         .detach();
+    }
+
+    /// It is chosen, and it takes a slow disk a while to open it.
+    fn name_run_file(&mut self, ticket: &Rc<()>, path: String, c: &mut Context<Self>) {
+        let rows = self.choosable_files().map(|files| files.rows.iter_mut());
+        for row in rows.into_iter().flatten() {
+            if let Choice::Opening(open, named) = &mut row.choice
+                && Rc::ptr_eq(open, ticket)
+            {
+                *named = Some(path);
+                c.notify();
+                return;
+            }
+        }
     }
 
     /// Only the setup that asked can take the answer.
@@ -847,7 +957,12 @@ impl Studio {
         c.notify();
     }
 
-    pub(in crate::studio) fn run_file_heading(&self, files: &Files, theme: Theme) -> Stateful<Div> {
+    pub(in crate::studio) fn run_file_heading(
+        &self,
+        files: &Files,
+        waits: bool,
+        theme: Theme,
+    ) -> Stateful<Div> {
         let (title, note) = if files.rows.iter().any(|row| row.want.folder) {
             (
                 Msg::Source(
@@ -867,6 +982,13 @@ impl Studio {
                     "Kiểm tra các tệp rồi nhấn Chạy.",
                 ),
             )
+        };
+        let note = match waits {
+            true => Msg::Source(
+                "The run starts when the files are open.",
+                "Lượt chạy bắt đầu ngay khi các tệp mở xong.",
+            ),
+            false => note,
         };
         let (title, note) = (self.locale.label(title), self.locale.label(note));
         div()

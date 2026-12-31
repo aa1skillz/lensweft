@@ -11,7 +11,7 @@ use run_results::SentInput;
 use std::{
     collections::HashSet,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(super) use view::{
@@ -62,6 +62,8 @@ pub(super) enum Item {
 /// What the last run that ended well gave.
 struct Previous {
     report: Arc<RunReport>,
+    identity: RunIdentity,
+    workbook: result_export::workbook::Run,
     /// It ended after a step that the user chose.
     part: bool,
     names: HashMap<Id, String>,
@@ -70,6 +72,9 @@ struct Previous {
 /// What the run hands over when it ends.
 pub(super) struct Ended {
     pub(super) pin: DraftPin,
+    pub(super) started: SystemTime,
+    pub(super) utc_offset_seconds: Option<i32>,
+    pub(super) export_names: HashMap<Id, String>,
     pub(super) identity: RunIdentity,
     pub(super) report: RunReport,
     pub(super) python: Option<python_run::Outcome>,
@@ -108,6 +113,7 @@ pub(super) struct Results {
     /// What the steps of the workflow read in this run.
     pub(super) files: dropped_run::GivenFiles,
     report: Arc<RunReport>,
+    workbook: result_export::workbook::Run,
     python: Option<python_run::Outcome>,
     unsaved: bool,
     stopped: bool,
@@ -394,6 +400,9 @@ impl Results {
         let Ended {
             pin,
             identity,
+            started,
+            utc_offset_seconds,
+            export_names,
             mut report,
             python,
             unsaved,
@@ -493,6 +502,14 @@ impl Results {
         {
             items[..=at].rotate_right(1);
         }
+        let workbook = result_export::workbook::Run::capture(
+            draft,
+            &report,
+            &export_names,
+            started,
+            utc_offset_seconds,
+            until.is_some() || failed,
+        );
         let stop = || cx.focus_handle().tab_stop(true);
         let caught = report.caught.iter().map(|_| stop()).collect();
         Self {
@@ -508,6 +525,7 @@ impl Results {
             rule_asked: Default::default(),
             files,
             report: Arc::new(report),
+            workbook,
             python,
             unsaved,
             stopped,
@@ -565,6 +583,8 @@ impl Results {
         }
         Some(Previous {
             report: self.report,
+            identity: self.identity,
+            workbook: self.workbook,
             part: self.until.is_some(),
             names: self.names,
         })
@@ -729,6 +749,17 @@ impl Results {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn export_source(&self) -> Option<result_export::Source> {
+        if let Some(at) = self.open_table() {
+            return Some((self.identity, at));
+        }
+        let Item::Previous(at) = self.item? else {
+            return None;
+        };
+        let old = self.previous.as_ref()?;
+        old.workbook.is_comparison(at).then_some((old.identity, at))
     }
 
     pub(super) fn differences(&self) -> Option<&results_differences::Differences> {
@@ -1495,8 +1526,37 @@ impl Studio {
         };
         if let Some(table) = results.open_table() {
             let source = (results.identity, table);
-            self.save_result(Arc::clone(&results.report), source, window, cx);
+            self.save_result(
+                Arc::clone(&results.report),
+                source,
+                result_export::SaveAs::Csv(self.choices.separator.delimiter()),
+                window,
+                cx,
+            );
         }
+    }
+
+    pub(super) fn save_open_workbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
+            return;
+        };
+        let Some(source) = results.export_source() else {
+            return;
+        };
+        let (report, workbook, earlier) = match results.item {
+            Some(Item::Previous(_)) => {
+                let Some(old) = &results.previous else { return };
+                (&old.report, &old.workbook, true)
+            }
+            _ => (
+                &results.report,
+                &results.workbook,
+                results.older || self.last_run_is_old(),
+            ),
+        };
+        let format =
+            result_export::SaveAs::Workbook(workbook.select(source.1, earlier, self.locale));
+        self.save_result(Arc::clone(report), source, format, window, cx);
     }
 
     fn copy_open_result(&mut self, cx: &mut Context<Self>) {
@@ -1535,6 +1595,9 @@ impl Studio {
         let ended = Ended {
             pin: old.pin.clone(),
             identity: old.identity,
+            started: old.workbook.started(),
+            utc_offset_seconds: old.workbook.utc_offset_seconds(),
+            export_names: HashMap::new(),
             report,
             python: None,
             unsaved: false,

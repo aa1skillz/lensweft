@@ -19,7 +19,11 @@ pub(super) use view::Hint;
 #[path = "drop_files/tests.rs"]
 mod tests;
 
-pub(super) const COMPARE: Msg = Msg::Source("Compare two files", "So sánh hai tệp");
+pub(super) const AFTER_THE_RUN: Msg = Msg::Source(
+    "Drop the files again when the run has ended.",
+    "Hãy thả lại các tệp khi lượt chạy kết thúc.",
+);
+const COMPARE: Msg = Msg::Source("Compare two files", "So sánh hai tệp");
 const COUNT: Msg = Msg::Source(
     "Choose one or two files for a drop, or exactly two to compare.",
     "Thả một hoặc hai tệp, hoặc chọn đúng hai tệp để so sánh.",
@@ -230,6 +234,8 @@ impl Studio {
         }
         if let Some(destination) = self.intake_destination(gap, cx) {
             self.start_intake(paths.paths().to_vec(), false, destination, window, cx);
+        } else if { self.in_memory.as_ref() }.is_some_and(in_memory_run::Panel::is_running) {
+            self.intake_notice(AFTER_THE_RUN, cx);
         }
     }
 

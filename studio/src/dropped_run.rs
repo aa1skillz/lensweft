@@ -4,6 +4,7 @@
 use super::{in_memory_run::Reach, *};
 use lensweft_editor::{Action, Input, workflow::typed_join::saved_compare};
 use lensweft_runtime::RememberedFile;
+use std::time::Duration;
 
 /// The file of each step that reads one.
 pub(super) type GivenFiles = HashMap<Id, GivenFile>;
@@ -40,7 +41,12 @@ pub(super) struct Unasked {
     /// The Run of the setup that opened for it. A setup that came another way
     /// asks as always.
     setup: Option<FocusHandle>,
+    /// A disk takes its time, so the setup shows what it waits for.
+    slow: bool,
 }
+
+/// Longer than a disk of this computer needs to open two files.
+const SOON: Duration = Duration::from_millis(500);
 
 impl Studio {
     /// Two reads and the comparison of what they give, and nothing else.
@@ -59,7 +65,15 @@ impl Studio {
         let reads = [first, second].map(|node| {
             let action = action(node)?;
             let bindings = action.bindings();
-            table_form::holds_read(&Action::Catalog(action.clone()))
+            // Nothing but the file has to be given to it.
+            let asked = |(name, input): (&String, &Input)| {
+                name != "path" && matches!(input, Input::Variable(_))
+            };
+            let reads = matches!(
+                Action::Catalog(action.clone()).id(),
+                "csv.read" | "excel.read_file"
+            );
+            (reads && !bindings.inputs.iter().any(asked))
                 .then(|| bindings.outputs.get("table").cloned())?
         });
         let ([Some(left), Some(right)], Some(compare)) = (reads, action(last)) else {
@@ -84,6 +98,7 @@ impl Studio {
                 .map(|(step, file)| (step, file.into()))
                 .collect(),
             setup: None,
+            slow: false,
         });
         if self.unasked.is_some() {
             c.on_next_frame(w, Self::settle_one_run);
@@ -107,7 +122,7 @@ impl Studio {
     /// front: one that was opened just now is not there yet, and nothing runs
     /// behind another one.
     pub(super) fn settle_one_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if !w.is_window_active() {
+        if !w.is_window_active() || self.settle_pressed_run(w, c) {
             return;
         }
         let Some(mut allowed) = self.unasked.take().filter(|one| one.pin.same_steps(self)) else {
@@ -119,6 +134,19 @@ impl Studio {
             }
             self.run_with(Reach::All, None, Some(&allowed.files), w, c);
             allowed.setup = self.in_memory.as_ref().map(|panel| panel.launch().clone());
+            let setup = allowed.setup.clone();
+            let soon = c.background_executor().timer(SOON);
+            c.spawn(async move |studio, cx| {
+                soon.await;
+                let _ = studio.update(cx, |studio, cx| {
+                    let waits = studio.unasked.as_mut().filter(|one| one.setup == setup);
+                    if let Some(one) = waits {
+                        one.slow = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         let Some(panel) = { self.in_memory.as_ref() }
             .filter(|panel| allowed.setup.as_ref() == Some(panel.launch()))
@@ -134,6 +162,14 @@ impl Studio {
 
     /// The setup that is open now asks nothing, so it is not shown.
     pub(super) fn asks_nothing(&self, panel: &in_memory_run::Panel) -> bool {
-        { self.unasked.as_ref() }.is_some_and(|one| one.setup.as_ref() == Some(panel.launch()))
+        { self.unasked_for(panel) }.is_some_and(|one| !one.slow)
+    }
+
+    pub(super) fn starts_by_itself(&self, panel: &in_memory_run::Panel) -> bool {
+        panel.is_pressed() || self.unasked_for(panel).is_some()
+    }
+
+    fn unasked_for(&self, panel: &in_memory_run::Panel) -> Option<&Unasked> {
+        { self.unasked.as_ref() }.filter(|one| one.setup.as_ref() == Some(panel.launch()))
     }
 }
