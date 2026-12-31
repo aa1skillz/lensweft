@@ -124,11 +124,11 @@ fn excel_session_transitions_and_unclosed_save_open_keep_one_local_identity() {
     };
     assert_eq!(d.dispatch(add), Err(EditError::InvalidScope));
     assert_eq!(snap(&d), initial);
-    let create = Command::InsertActionWithLocal {
+    let create = Command::InsertActionWithLocals {
         slot: slot(&d, None, None),
         node_id: id("create"),
         action: create(),
-        variable: workbook(),
+        variables: vec![workbook()],
     };
     d.dispatch(create).unwrap();
     assert_eq!(d.editor().undo_depth(), 1);
@@ -226,11 +226,11 @@ fn excel_session_transitions_and_unclosed_save_open_keep_one_local_identity() {
 #[test]
 fn excel_session_forward_cross_workflow_and_delete_keep_atomic_order() {
     let mut d = draft();
-    let init = Command::InsertActionWithLocal {
+    let init = Command::InsertActionWithLocals {
         slot: slot(&d, None, None),
         node_id: id("create"),
         action: create(),
-        variable: workbook(),
+        variables: vec![workbook()],
     };
     d.dispatch(init).unwrap();
     let only_create = snap(&d);
@@ -372,7 +372,7 @@ fn excel_open_reference_creates_symbolic_local_and_list_sheets_retires_atomicall
     ] {
         assert!(open(Input::Variable(id("path")), readonly).is_err());
     }
-    let wrong_scope = Command::InsertActionWithLocal {
+    let wrong_scope = Command::InsertActionWithLocals {
         slot: slot(&d, None, None),
         node_id: id("open"),
         action: open(
@@ -380,15 +380,15 @@ fn excel_open_reference_creates_symbolic_local_and_list_sheets_retires_atomicall
             Some(Input::Boolean(true)),
         )
         .unwrap(),
-        variable: workbook(),
+        variables: vec![workbook()],
     };
     assert_eq!(d.dispatch(wrong_scope), Err(EditError::InvalidScope));
     assert_eq!(snap(&d), initial);
-    d.dispatch(Command::InsertActionWithLocal {
+    d.dispatch(Command::InsertActionWithLocals {
         slot: slot(&d, None, None),
         node_id: id("open"),
         action: open(Input::Variable(id("path")), Some(Input::Boolean(true))).unwrap(),
-        variable: workbook(),
+        variables: vec![workbook()],
     })
     .unwrap();
     assert_eq!(d.editor().undo_depth(), 1);

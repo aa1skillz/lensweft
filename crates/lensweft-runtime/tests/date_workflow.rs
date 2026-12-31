@@ -28,7 +28,7 @@ fn draft(value: &str, which: MonthBoundary) -> WorkflowDraft {
         EditorSession::new(WorkflowDocument::new(id("draft"), 0, vec![]).unwrap()),
     );
     draft
-        .dispatch(Command::InsertActionWithLocal {
+        .dispatch(Command::InsertActionWithLocals {
             slot: InsertionSlot {
                 workflow: id("draft"),
                 revision: 0,
@@ -50,12 +50,12 @@ fn draft(value: &str, which: MonthBoundary) -> WorkflowDraft {
                 },
             )
             .unwrap(),
-            variable: Variable {
+            variables: vec![Variable {
                 id: id("result"),
                 name: "Calendar boundary".into(),
                 ty: Scalar::Date,
                 scope: Scope::Local,
-            },
+            }],
         })
         .unwrap();
     draft

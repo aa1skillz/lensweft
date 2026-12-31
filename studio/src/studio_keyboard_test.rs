@@ -1786,7 +1786,8 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
     press(
         window,
         cx,
-        &["enter", "space", "space", "tab", "tab", "enter"],
+        // The button that makes a new value stands between the choice and Cancel.
+        &["enter", "space", "space", "tab", "tab", "tab", "enter"],
     );
     let Node::Action {
         action: Action::Catalog(node),
@@ -1947,12 +1948,19 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     assert_eq!(stage(cx, "local_rows"), controls);
     // This form now includes Search. Verify each owner rather than sending
     // Enter to the previous ordinal (which would reach Cancel).
+    let mut others = 0;
     for focus in &controls[1..] {
         press(window, cx, &["tab"]);
         window.refresh();
         window.draw(cx).clear(cx);
+        if !focus.is_focused(window) {
+            // The button that makes a new value for the table.
+            others += 1;
+            press(window, cx, &["tab"]);
+        }
         assert!(focus.is_rendered(window) && focus.is_focused(window));
     }
+    assert_eq!(others, 1);
     assert_eq!(stage(cx, "local_rows"), controls);
     press(window, cx, &["enter"]);
     assert!(studio.read(cx).picker.is_none());

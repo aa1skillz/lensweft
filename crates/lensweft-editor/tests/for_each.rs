@@ -274,26 +274,12 @@ fn boolean_written_in_body_is_available_to_if_only_inside_loop() {
         },
     )
     .unwrap();
-    // Text Compare requires an existing destination, even inside a loop.
-    assert_eq!(
-        d.dispatch(Command::InsertActionWithLocal {
-            slot: slot(&d, &scope, None),
-            node_id: id("compare"),
-            action: compare.clone(),
-            variable: var("flag", Scalar::Boolean),
-        }),
-        Err(EditError::InvalidScope)
-    );
-    d.dispatch(Command::AddVariable {
-        workflow: id("flow"),
-        revision: d.editor().document().revision(),
-        variable: var("flag", Scalar::Boolean),
-    })
-    .unwrap();
-    d.dispatch(Command::InsertAction {
+    // Inside a loop too, a step makes its own value.
+    d.dispatch(Command::InsertActionWithLocals {
         slot: slot(&d, &scope, None),
         node_id: id("compare"),
         action: compare,
+        variables: vec![var("flag", Scalar::Boolean)],
     })
     .unwrap();
     let inside = slot(&d, &scope, Some("compare"));

@@ -12,6 +12,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const ACTION: &str = "excel.create_file";
 const PATH: &str = "  opaque/Đơn hàng.xlsx  ";
 const SHEET: &str = "  'Ba\u{301}o cáo'  ";
@@ -271,7 +273,7 @@ fn create_file_rejects_missing_wrong_directed_or_unapproved_modes() {
 }
 
 #[test]
-fn create_file_scope_alias_stale_and_inline_local_leave_exact_original_state() {
+fn create_file_scope_alias_and_stale_leave_exact_original_state() {
     let mut draft = draft();
     let before = draft.to_bytes().unwrap();
     let history = draft.editor().history_state();
@@ -339,14 +341,17 @@ fn create_file_scope_alias_stale_and_inline_local_leave_exact_original_state() {
     );
     let prospective = "unused_local";
     let action = Action::catalog(ACTION, 1, exact(literal_path(), SHEET, prospective)).unwrap();
-    assert_eq!(
-        draft.dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(7),
             node_id: id("emit"),
             action,
-            variable: variable(prospective, Scalar::FilePath, Scope::Local),
-        }),
-        Err(EditError::InvalidBinding)
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..variable(prospective, Scalar::FilePath, Scope::Local)
+            }],
+        },
     );
     assert_eq!(draft.to_bytes().unwrap(), before);
     assert_eq!(draft.editor().history_state(), history);

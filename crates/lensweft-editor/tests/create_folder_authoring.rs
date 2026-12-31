@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const MKDIR: &str = "file.mkdir";
 const FOLDER: &str = "  synthetic/Đo\u{301}t\tA\n  ";
 const REV: u64 = 7;
@@ -161,7 +163,7 @@ fn literal_and_reference_round_trip_without_collision_or_runtime() {
 }
 
 #[test]
-fn wrong_direction_type_extra_policy_and_new_declarations_fail_closed() {
+fn wrong_direction_type_and_extra_policy_fail_closed() {
     let _ = exact();
     let mut draft = seed();
     for (input, output) in [
@@ -203,6 +205,20 @@ fn wrong_direction_type_extra_policy_and_new_declarations_fail_closed() {
         ty: folder_type,
         scope,
     };
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
+            slot: slot(REV),
+            node_id: id("mkdir"),
+            variables: vec![variable(Scope::Local)],
+            action: Action::catalog(
+                MKDIR,
+                1,
+                bindings(Input::FolderPath(FOLDER.into()), "new_folder"),
+            )
+            .unwrap(),
+        },
+    );
     for command in [
         Command::DeclareWorkflowInput {
             workflow: id("create_folder_inert"),
@@ -213,17 +229,6 @@ fn wrong_direction_type_extra_policy_and_new_declarations_fail_closed() {
             workflow: id("create_folder_inert"),
             revision: REV,
             variable: variable(Scope::Local),
-        },
-        Command::InsertActionWithLocal {
-            slot: slot(REV),
-            node_id: id("mkdir"),
-            variable: variable(Scope::Local),
-            action: Action::catalog(
-                MKDIR,
-                1,
-                bindings(Input::FolderPath(FOLDER.into()), "new_folder"),
-            )
-            .unwrap(),
         },
         insert(exact(), REV + 1),
     ] {

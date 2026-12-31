@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 fn id(value: &str) -> Id {
     Id::new(value).unwrap()
 }
@@ -187,7 +189,7 @@ fn file_write_text_refuses_noncanonical_value_modes_and_source_alias() {
 }
 
 #[test]
-fn file_write_text_refuses_wrong_declaration_types_scopes_and_atomic_local() {
+fn file_write_text_refuses_wrong_declaration_types_and_scopes() {
     let mut draft = WorkflowDraft::new("Synthetic", editor());
     let before = draft.to_bytes().unwrap();
     for (key, value, expected) in [
@@ -214,14 +216,17 @@ fn file_write_text_refuses_wrong_declaration_types_scopes_and_atomic_local() {
     }
     let mut bindings = inputs();
     bindings.outputs.insert("file".into(), id("new_out"));
-    assert_eq!(
-        draft.dispatch_with_diagnostic(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slots(7),
             node_id: id("write"),
             action: author(bindings).unwrap(),
-            variable: var("new_out", Scalar::FilePath, Scope::Local),
-        }),
-        Err(DraftEditError::Edit(EditError::InvalidBinding))
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..var("new_out", Scalar::FilePath, Scope::Local)
+            }],
+        },
     );
     assert_eq!(draft.to_bytes().unwrap(), before);
     assert_eq!(draft.editor().undo_depth(), 0);

@@ -11,6 +11,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const REV: u64 = 7;
 const NAME: &str = "  e\u{301} Đ  ";
 
@@ -252,13 +254,16 @@ fn rename_insert_refuses_wrong_shape_policy_alias_scope_or_saved_mutation() {
         bindings(Input::Variable(id("source_path")), NAME, "new_path"),
     )
     .unwrap();
-    rejected(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id("renamed"),
             action: staged,
-            variable: variable("new_path", Scalar::FilePath, Scope::Local),
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..variable("new_path", Scalar::FilePath, Scope::Local)
+            }],
         },
     );
     draft.dispatch(insert(rename(), REV)).unwrap();

@@ -9,6 +9,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const ZIP: &str = "file.zip";
 const REV: u64 = 7;
 const TARGET: &str = "synthetic target";
@@ -194,13 +196,16 @@ fn zip_insert_refuses_alias_policy_wrong_destination_and_saved_edits() {
         rejected(&mut draft, insert(configured(wrong), REV));
     }
     rejected(&mut draft, insert(configured("local_file"), REV - 1));
-    rejected(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id("zip"),
             action: configured("inline"),
-            variable: variable("inline", Scalar::FilePath, Scope::Local),
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..variable("inline", Scalar::FilePath, Scope::Local)
+            }],
         },
     );
     draft

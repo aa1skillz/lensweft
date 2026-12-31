@@ -80,7 +80,7 @@ fn parse_json_atomic_local_checks_capacity_before_either_half_is_published() {
     .unwrap();
     refuses(
         full(draft()),
-        Command::InsertActionWithLocal {
+        Command::InsertActionWithLocals {
             slot: InsertionSlot {
                 workflow: id("structured"),
                 revision: 0,
@@ -90,12 +90,12 @@ fn parse_json_atomic_local_checks_capacity_before_either_half_is_published() {
             },
             node_id: id("parse"),
             action,
-            variable: Variable {
+            variables: vec![Variable {
                 id: id("local"),
                 name: "Parsed".into(),
                 scope: Scope::Local,
                 ty: Scalar::Json,
-            },
+            }],
         },
     );
 }

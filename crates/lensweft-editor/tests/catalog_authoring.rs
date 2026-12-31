@@ -1224,11 +1224,11 @@ fn insert_with_local(operation: Action, variable: Variable) -> Command {
     else {
         unreachable!()
     };
-    Command::InsertActionWithLocal {
+    Command::InsertActionWithLocals {
         slot,
         node_id,
         action,
-        variable,
+        variables: vec![variable],
     }
 }
 
@@ -1362,7 +1362,7 @@ fn invalid_local_insertions_leave_no_dangling_declaration_or_action() {
         assert_eq!(d.editor().undo_depth(), 0);
     }
     let mut invalid_gap = insert_with_local(good(), new_local());
-    let Command::InsertActionWithLocal { slot, .. } = &mut invalid_gap else {
+    let Command::InsertActionWithLocals { slot, .. } = &mut invalid_gap else {
         unreachable!()
     };
     slot.left = Some(id("missing"));
@@ -2125,7 +2125,7 @@ fn replace_with_new_local(revision: u64, name: &str) -> Command {
             ty: Scalar::Text,
         },
     );
-    let Command::InsertActionWithLocal { slot, .. } = &mut command else {
+    let Command::InsertActionWithLocals { slot, .. } = &mut command else {
         unreachable!();
     };
     slot.revision = revision;

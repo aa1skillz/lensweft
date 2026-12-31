@@ -9,6 +9,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const PDF: &str = "pdf.split";
 const REV: u64 = 7;
 const PATH: &str = "  Synthetic Đ e\u{301}\r\n  ";
@@ -198,13 +200,16 @@ fn pdf_split_refuses_wrong_modes_inputs_destinations_and_edits_atomically() {
         refuse(&mut draft, insert(configured(result), REV));
     }
     refuse(&mut draft, insert(configured("list_output"), REV - 1));
-    refuse(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id("split_it"),
             action: configured("inline"),
-            variable: var("inline", Scalar::List, Scope::Local),
+            variables: vec![Variable {
+                name: "New result".into(),
+                ..var("inline", Scalar::List, Scope::Local)
+            }],
         },
     );
     draft

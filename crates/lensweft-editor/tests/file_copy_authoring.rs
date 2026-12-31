@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const COPY: &str = "file.copy";
 const SOURCE: &str = "  inert/Đo\u{301}t\tA\n  ";
 const DESTINATION: &str = "  inert/Đo\u{301}t\tB\n  ";
@@ -216,18 +218,18 @@ fn copy_v1_rejects_implicit_collision_aliases_and_noncanonical_scope() {
             refuse(&mut draft, insert(exact(binding)));
         }
     }
-    refuse(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(7),
             node_id: id("copy"),
             action: exact(literal("future")),
-            variable: Variable {
+            variables: vec![Variable {
                 id: id("future"),
                 name: "Future".into(),
                 ty: Scalar::FilePath,
                 scope: Scope::Local,
-            },
+            }],
         },
     );
     let mut stale = slot(6);

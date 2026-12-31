@@ -10,6 +10,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const ACTION: &str = "csv.write";
 
 fn id(raw: &str) -> Id {
@@ -208,7 +210,7 @@ fn csv_write_roundtrips_exact_authoring_only_literal_and_reference_profiles() {
 }
 
 #[test]
-fn csv_write_refuses_forged_modes_aliases_and_stale_or_prospective_destinations() {
+fn csv_write_refuses_forged_modes_aliases_and_stale_destinations() {
     let mut draft = draft();
     let before = draft.to_bytes().unwrap();
     let canonical = exact(selected_path(), "path_out");
@@ -313,19 +315,19 @@ fn csv_write_refuses_forged_modes_aliases_and_stale_or_prospective_destinations(
     assert_unmodified(&draft, &before);
     let prospective = "prospective_destination";
     let action = Action::catalog(ACTION, 1, exact(selected_path(), prospective)).unwrap();
-    assert_eq!(
-        draft.dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(7),
             node_id: id("export_step"),
             action,
-            variable: Variable {
+            variables: vec![Variable {
                 id: id(prospective),
                 name: "Prospective".into(),
                 ty: Scalar::FilePath,
                 scope: Scope::Local,
-            },
-        }),
-        Err(EditError::InvalidBinding)
+            }],
+        },
     );
     assert_unmodified(&draft, &before);
 

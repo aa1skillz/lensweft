@@ -7,6 +7,8 @@ use lensweft_editor::{
     WorkflowDocument,
 };
 
+mod own_result;
+
 fn id(s: &str) -> Id {
     Id::new(s).unwrap()
 }
@@ -189,18 +191,17 @@ fn exact_text_compare_fields_and_bounds_remain_inert() {
         );
     }
     let here = slot(&draft, vec![], None, None);
-    assert_no_change(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: here,
             node_id: id("compare"),
             action: exact_compare("unborn"),
-            variable: Variable {
+            variables: vec![Variable {
                 name: "Fresh inline Boolean fixture".into(),
                 ..declaration("unborn", Scalar::Boolean, Scope::Local)
-            },
+            }],
         },
-        EditError::InvalidScope,
     );
 }
 

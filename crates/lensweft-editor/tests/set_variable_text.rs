@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 fn id(value: &str) -> Id {
     Id::new(value).unwrap()
 }
@@ -147,7 +149,7 @@ fn text_set_variable_refuses_other_literals_references_and_ineligible_outputs() 
         assert_eq!(draft.editor().document().revision(), 7);
         assert_eq!(draft.editor().undo_depth(), 0);
     }
-    let mut draft = editable(&seed());
+    let draft = editable(&seed());
     let action = candidate(Input::Text("0007".into()), "text_local").unwrap();
     let Command::InsertAction { slot, node_id, .. } = insert(action) else {
         unreachable!()
@@ -157,14 +159,15 @@ fn text_set_variable_refuses_other_literals_references_and_ineligible_outputs() 
     new_local.name = "Fresh".into();
     let fresh_action = candidate(Input::Text("0007".into()), "fresh").unwrap();
     let before = draft.to_bytes().unwrap();
-    assert!(draft
-        .dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot,
             node_id,
             action: fresh_action,
-            variable: new_local,
-        })
-        .is_err());
+            variables: vec![new_local],
+        },
+    );
     assert!(draft.to_bytes().unwrap() == before);
     assert_eq!(draft.editor().undo_depth(), 0);
 }

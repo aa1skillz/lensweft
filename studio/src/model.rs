@@ -945,11 +945,11 @@ impl Draft {
         let node_id = self.fresh_authored_id(prefix, self.document().revision());
         let slot = slot.clone();
         let command = if let Some(variable) = variable {
-            Command::InsertActionWithLocal {
+            Command::InsertActionWithLocals {
                 slot,
                 node_id: node_id.clone(),
                 action,
-                variable,
+                variables: vec![variable],
             }
         } else {
             Command::InsertAction {
@@ -1145,12 +1145,7 @@ impl Draft {
             || !entry
                 .fields()
                 .any(|canonical| std::ptr::eq(canonical, field))
-            || lensweft_editor::saved_local_output_type(
-                entry.id,
-                entry.version,
-                &field.role,
-                field.key,
-            ) != Some(variable.ty)
+            || self.new_result_type(field) != Some(variable.ty)
         {
             return Err(DraftEditError::Edit(EditError::InvalidBinding));
         }
@@ -2675,6 +2670,18 @@ impl Draft {
 
     pub fn selected_node(&self) -> Option<&Node> {
         find_node(self.document().body(), self.selected.as_ref()?)
+    }
+
+    /// The type of a new value that this result of the selected step can go to.
+    pub(super) fn new_result_type(&self, field: &lensweft_catalog::Field) -> Option<Scalar> {
+        // An input can have the same key as the result.
+        if field.role != lensweft_catalog::Role::Output {
+            return None;
+        }
+        match self.selected_node()? {
+            Node::Action { action, .. } => action.new_result_type(field.key),
+            _ => None,
+        }
     }
 
     pub fn node(&self, id: &Id) -> Option<&Node> {

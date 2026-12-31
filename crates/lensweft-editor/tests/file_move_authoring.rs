@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const MOVE: &str = "file.move";
 const SOURCE: &str = "  mock/đÂ\u{301}\tA\n  ";
 const TARGET: &str = "  mock/đÂ\u{301}\tB\n  ";
@@ -166,7 +168,7 @@ fn move_v1_retains_exact_inert_payload_scope_and_undo() {
 }
 
 #[test]
-fn move_v1_refuses_nonexplicit_collision_alias_new_local_and_wrong_version() {
+fn move_v1_refuses_nonexplicit_collision_alias_and_wrong_version() {
     let base = literal("result");
     let _ = exact(base.clone());
     for (key, wrong) in [
@@ -204,18 +206,18 @@ fn move_v1_refuses_nonexplicit_collision_alias_new_local_and_wrong_version() {
             ))),
         );
     }
-    refuse(
-        &mut draft,
-        Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(),
             node_id: id("move_step"),
             action: exact(literal("future")),
-            variable: Variable {
+            variables: vec![Variable {
                 id: id("future"),
                 name: "Future".into(),
                 ty: Scalar::FilePath,
                 scope: Scope::Local,
-            },
+            }],
         },
     );
 }

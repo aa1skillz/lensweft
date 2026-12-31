@@ -2484,96 +2484,38 @@ impl Action {
         })))
     }
 
-    pub(super) fn validate_scope(&self, variables: &crate::Variables) -> Result<(), EditError> {
-        self.validate_scope_with_local(variables, None)
+    /// Only the commands of the table forms write these: they know the columns.
+    pub(super) fn is_table_step(&self) -> bool {
+        self.id() == crate::workflow::sort_binding::SORT_ID
+            || crate::workflow::tabular_successor_requires_active_route(self.id(), self.version())
     }
 
-    pub(super) fn validate_scope_with_local(
-        &self,
-        variables: &crate::Variables,
-        local: Option<&Variable>,
-    ) -> Result<(), EditError> {
+    pub(super) fn validate_scope(&self, variables: &crate::Variables) -> Result<(), EditError> {
         let Self::Catalog(node) = self else {
             return Ok(());
         };
         if crate::workflow::excel_session::is_profile(node.id, node.version) {
-            // Only Create/Open may atomically introduce the exact symbolic Local.
-            // Open can still reference an existing Workflow Input FilePath;
-            // never let a prospective Local stand in for a prior consumer input.
-            let prospective;
-            let available = match local {
-                Some(local)
-                    if matches!(node.id, "excel.create" | "excel.open")
-                        && !variables.by_id.contains_key(&local.id) =>
-                {
-                    prospective = variables
-                        .ordered
-                        .iter()
-                        .cloned()
-                        .chain([local.clone()])
-                        .collect::<Vec<_>>();
-                    prospective.as_slice()
-                }
-                Some(_) => return Err(EditError::InvalidScope),
-                None => &variables.ordered,
-            };
             return crate::workflow::excel_session::validate_bindings(
                 node.id,
                 node.version,
                 &node.bindings,
-                available,
+                &variables.ordered,
             );
         }
         if crate::workflow::word_session::is_profile(node.id, node.version) {
-            let prospective;
-            let available = match local {
-                Some(local)
-                    if node.id == crate::workflow::word_session::OPEN_ID
-                        && local.ty == Scalar::WordSession
-                        && !variables.by_id.contains_key(&local.id) =>
-                {
-                    prospective = variables
-                        .ordered
-                        .iter()
-                        .cloned()
-                        .chain([local.clone()])
-                        .collect::<Vec<_>>();
-                    prospective.as_slice()
-                }
-                Some(_) => return Err(EditError::InvalidScope),
-                None => &variables.ordered,
-            };
             return crate::workflow::word_session::validate_bindings(
                 node.id,
                 node.version,
                 &node.bindings,
-                available,
+                &variables.ordered,
             );
         }
         if crate::workflow::browser::is_profile(node.id, node.version) {
-            let prospective;
-            let available = match local {
-                Some(local)
-                    if node.id == crate::workflow::browser::LAUNCH_ID
-                        && local.ty == Scalar::BrowserSession
-                        && !variables.by_id.contains_key(&local.id) =>
-                {
-                    prospective = variables
-                        .ordered
-                        .iter()
-                        .cloned()
-                        .chain([local.clone()])
-                        .collect::<Vec<_>>();
-                    prospective.as_slice()
-                }
-                Some(_) => return Err(EditError::InvalidScope),
-                None => &variables.ordered,
-            };
             return crate::workflow::browser::validate_bindings(
                 node.id,
                 node.version,
                 &node.bindings,
-                available,
+                &variables.ordered,
             );
         }
         if (node.id, node.version) == crate::formula::FORMULA_STEP {
@@ -2584,7 +2526,7 @@ impl Action {
                 Ok::<_, EditError>(&variables.ordered[*index])
             };
             let target = declared(destination)?;
-            if local.is_some() || !matches!(target.scope, Scope::Local | Scope::Output) {
+            if !matches!(target.scope, Scope::Local | Scope::Output) {
                 return Err(EditError::InvalidScope);
             }
             for (id, ty) in formula.variables() {
@@ -2605,7 +2547,7 @@ impl Action {
             };
             for (result, destination) in script.destinations(&node.bindings) {
                 let target = declared(destination)?;
-                if local.is_some() || !matches!(target.scope, Scope::Local | Scope::Output) {
+                if !matches!(target.scope, Scope::Local | Scope::Output) {
                     return Err(EditError::InvalidScope);
                 }
                 if target.ty != result.ty {
@@ -2620,9 +2562,6 @@ impl Action {
             return Ok(());
         }
         if (node.id, node.version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) {
-            if local.is_some() {
-                return Err(EditError::InvalidScope);
-            }
             return set_variable_scalar_type(&node.bindings, &variables.ordered).map(|_| ());
         }
         if (node.id, node.version) == (SET_VARIABLE_ID, 1) {
@@ -2632,51 +2571,13 @@ impl Action {
                 .outputs
                 .get(output.key)
                 .ok_or(InvalidBinding)?;
-            // Set variable requires an existing declaration, never an inline
-            // prospective Local or an Input/other scalar with the same name.
+            // Never an Input or another scalar with the same name.
             let variable = variables
                 .by_id
                 .get(id)
                 .map(|index| &variables.ordered[*index])
                 .ok_or(EditError::InvalidScope)?;
             return variable.validate_set_variable_text_destination(output);
-        }
-        // These exact authoring profiles require an existing writable destination.
-        if matches!(
-            (node.id, node.version),
-            (
-                "system.session" | SYSTEM_CHOOSE_FILE_ID | SYSTEM_CHOOSE_FOLDER_ID,
-                1
-            )
-        ) && local.is_some()
-        {
-            return Err(EditError::InvalidScope);
-        }
-        // Date Add and Text Compare target already declared writable variables.
-        if matches!(
-            (node.id, node.version),
-            (
-                "date.add" | catalog::TEXT_COMPARE_ID | "text.length" | "text.case",
-                1
-            )
-        ) && local.is_some()
-        {
-            return Err(EditError::InvalidScope);
-        }
-        if local.is_some()
-            && (is_rename_insert_profile(node.id, node.version)
-                || PdfPagesInsert::for_action(node.id, node.version).is_some()
-                || FileCollectionInsert::for_action(node.id, node.version).is_some()
-                || is_csv_write_insert_profile(node.id, node.version)
-                || is_file_copy_insert_profile(node.id, node.version)
-                || is_file_move_insert_profile(node.id, node.version)
-                || is_excel_create_file_insert_profile(node.id, node.version)
-                || is_request_input_v2_profile(node.id, node.version)
-                || is_file_mkdir_insert_profile(node.id, node.version)
-                || is_file_list_insert_profile(node.id, node.version)
-                || is_file_unzip_insert_profile(node.id, node.version))
-        {
-            return Err(InvalidBinding);
         }
         let (_, action) = descriptor(node.id, node.version)?;
         for field in action.fields {
@@ -2689,14 +2590,10 @@ impl Action {
                 None
             };
             if let Some(id) = reference {
-                let variable = local
-                    .filter(|local| &local.id == id)
-                    .or_else(|| {
-                        variables
-                            .by_id
-                            .get(id)
-                            .map(|index| &variables.ordered[*index])
-                    })
+                let variable = variables
+                    .by_id
+                    .get(id)
+                    .map(|index| &variables.ordered[*index])
                     .ok_or(EditError::InvalidScope)?;
                 // Context-free shape only: the enclosing document/transaction
                 // proves definite assignment before admitting a produced
@@ -2734,9 +2631,7 @@ impl Action {
     }
 
     pub(crate) fn edited(&self, binding: Binding) -> Result<Self, EditError> {
-        if self.id() == crate::workflow::sort_binding::SORT_ID
-            || crate::workflow::tabular_successor_requires_active_route(self.id(), self.version())
-        {
+        if self.is_table_step() {
             return Err(InvalidBinding);
         }
         if is_request_input_v2_profile(self.id(), self.version())

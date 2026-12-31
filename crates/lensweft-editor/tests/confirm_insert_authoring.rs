@@ -208,14 +208,14 @@ fn a_confirm_can_make_its_variable_and_be_changed_in_one_edit_each() {
     let before = as_value(&draft);
     let new = binding(Input::Text("new".into()), timeout(1), "new_local");
     draft
-        .dispatch(Command::InsertActionWithLocal {
+        .dispatch(Command::InsertActionWithLocals {
             slot: slot(REV),
             node_id: id("confirmed"),
             action: Action::catalog(CONFIRM, V2, new).unwrap(),
-            variable: Variable {
+            variables: vec![Variable {
                 name: "Approved".into(),
                 ..variable("new_local", Scalar::Boolean, Scope::Local)
-            },
+            }],
         })
         .unwrap();
     assert_eq!(draft.editor().undo_depth(), 1);
