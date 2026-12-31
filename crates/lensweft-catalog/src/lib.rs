@@ -362,19 +362,23 @@ pub const HTTP_TABLE_VERSION: u32 = 3;
 pub const fn is_http_get_version(version: u32) -> bool {
     matches!(version, HTTP_GET_VERSION | HTTP_TABLE_VERSION)
 }
-const HTTP_GET_FIELDS: [Field; 5] = [
-    typed_field("host", Role::Input, FieldType::Text),
-    typed_field("path", Role::Input, FieldType::Text),
-    // The ID of a connection. Its secret is never in a workflow.
-    Field {
-        required: false,
-        ..typed_field("connection", Role::Input, FieldType::Text)
-    },
-    // Whole seconds.
-    Field {
-        required: false,
-        ..typed_field("timeout", Role::Input, FieldType::Integer)
-    },
+const WEB_HOST: Field = typed_field("host", Role::Input, FieldType::Text);
+const WEB_PATH: Field = typed_field("path", Role::Input, FieldType::Text);
+// The ID of a connection. Its secret is never in a workflow.
+const WEB_CONNECTION: Field = Field {
+    required: false,
+    ..typed_field("connection", Role::Input, FieldType::Text)
+};
+// Whole seconds.
+const WEB_TIMEOUT: Field = Field {
+    required: false,
+    ..typed_field("timeout", Role::Input, FieldType::Integer)
+};
+static HTTP_GET_FIELDS: [Field; 5] = [
+    WEB_HOST,
+    WEB_PATH,
+    WEB_CONNECTION,
+    WEB_TIMEOUT,
     typed_field("text", Role::Output, FieldType::Text),
 ];
 static HTTP_GET: LazyLock<Entry> = LazyLock::new(|| Entry {
@@ -401,10 +405,10 @@ static HTTP_GET: LazyLock<Entry> = LazyLock::new(|| Entry {
 });
 
 static HTTP_TABLE_FIELDS: [Field; 6] = [
-    HTTP_GET_FIELDS[0],
-    HTTP_GET_FIELDS[1],
-    HTTP_GET_FIELDS[2],
-    HTTP_GET_FIELDS[3],
+    WEB_HOST,
+    WEB_PATH,
+    WEB_CONNECTION,
+    WEB_TIMEOUT,
     typed_field("projection", Role::Input, FieldType::JSON),
     typed_field("table", Role::Output, FieldType::DataTable),
 ];
