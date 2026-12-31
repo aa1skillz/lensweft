@@ -676,6 +676,9 @@ pub struct Studio {
     fake_python: Option<python_run::LocalHost>,
     #[cfg(test)]
     fake_web: Option<web_run::FakeWeb>,
+    /// How long the disk takes to answer about a file.
+    #[cfg(test)]
+    fake_slow_disk: std::time::Duration,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
@@ -1152,6 +1155,8 @@ impl Studio {
             fake_python: None,
             #[cfg(test)]
             fake_web: None,
+            #[cfg(test)]
+            fake_slow_disk: std::time::Duration::ZERO,
             results: None,
             in_memory_generation: 0,
             python_trial: false,

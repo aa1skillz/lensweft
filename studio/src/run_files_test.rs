@@ -278,6 +278,61 @@ mod run_files_journey {
         })
     }
 
+    /// A slow disk: Run is pressed while the file is still being opened. The
+    /// press waits for that file and for nothing else.
+    #[gpui::test]
+    fn run_pressed_while_a_file_opens_waits_for_it(app: &mut TestAppContext) {
+        let folder = folder();
+        let path = folder.path().join("orders.csv");
+        std::fs::write(&path, ROWS).unwrap();
+        let read = json!({"id":"read","kind":"action","action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
+            "outputs":{"table":"raw"}});
+        let flow = flow(json!([table("raw", "local")]), json!([read]));
+        let (studio, cx) = mount(app, &flow, Locale::En, false);
+        setup(cx);
+        let press = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            studio.update_in(cx, |s, w, c| {
+                let file = s.in_memory.as_ref().unwrap().files.first_focus().unwrap();
+                s.open_run_file(&file, w, c);
+                assert!(s.in_memory.as_ref().unwrap().opens_files());
+                s.start_in_memory(w, c);
+                let panel = s.in_memory.as_ref().unwrap();
+                assert!(panel.starts && !panel.is_running());
+            });
+            // Drawn before the disk has answered.
+            cx.update(|w, c| w.draw(c).clear(c));
+            assert!(says(cx, "The run starts when the files are open."));
+        };
+        // The file is gone: the press is used up, and the setup says why.
+        let away = folder.path().join("away.csv");
+        std::fs::rename(&path, &away).unwrap();
+        press(cx);
+        settle(cx);
+        let runs = |s: &Studio, _: &App| s.in_memory_generation;
+        studio.read_with(cx, |s, _| {
+            let panel = s.in_memory.as_ref().unwrap();
+            assert!(!panel.starts && !panel.is_running());
+            assert_eq!(s.in_memory_generation, 0);
+        });
+        assert!(says(
+            cx,
+            &run_results::file_message(lensweft_runtime::ReadError::UnverifiedPath, Locale::En)
+        ));
+        std::fs::rename(&away, &path).unwrap();
+        // Closed while it waits, it never runs.
+        press(cx);
+        studio.update_in(cx, |s, w, c| s.leave_run(w, c));
+        settle(cx);
+        assert_eq!(studio.read_with(cx, runs), 0);
+        // Open now, it runs with this one press.
+        setup(cx);
+        press(cx);
+        settle(cx);
+        assert_eq!(studio.read_with(cx, runs), 1);
+    }
+
     #[gpui::test]
     fn read_filter_sort_group_runs_on_a_file_chosen_once(app: &mut TestAppContext) {
         let folder = folder();

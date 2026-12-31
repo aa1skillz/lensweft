@@ -556,16 +556,7 @@ fn the_rule_in_the_head_of_results_is_one_edit_and_compares_again(app: &mut gpui
         .advance_clock(std::time::Duration::from_secs(1));
     cx.simulate_click(button.center(), Default::default());
     let second = "Different: 1, Only in orders: 1, Only in invoices: 1, Same: 3";
-    for _ in 0..100 {
-        mounted_frame(cx);
-        if says(cx).contains(second) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(50));
-    }
-    assert!(says(cx).contains(second), "{}", says(cx));
+    wait_until(cx, second, |cx| says(cx).contains(second));
     assert!(cx.debug_bounds("results-use-rule").is_none());
     studio.read_with(cx, |studio, _| {
         assert!(studio.picker.is_none(), "the form of the step was not left");
@@ -1085,14 +1076,7 @@ fn dropped_csv_and_xlsx_keep_the_renamed_pair_and_run_setup_files(app: &mut gpui
         cx.debug_bounds("run-file-confirm-0").is_none()
             && cx.debug_bounds("run-file-confirm-1").is_none()
     };
-    for _ in 0..30 {
-        if restored(cx) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        mounted_frame(cx);
-    }
-    assert!(restored(cx), "both dropped files should be ready");
+    wait_until(cx, "both dropped files", |cx| restored(cx));
     assert!(!cx.has_pending_prompt());
 
     studio.read_with(cx, |studio, _| {
@@ -1257,6 +1241,75 @@ fn an_edit_ends_a_dropped_run_that_still_waits(app: &mut gpui::TestAppContext) {
     });
 }
 
+/// A disk that takes its time is not waited for in silence. The setup shows
+/// what it is about, and it still starts by itself.
+#[gpui::test]
+fn a_slow_disk_shows_the_setup_that_starts_by_itself(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = reviewed(app, &folder, ["No,Amount\n1,10\n", "No,Amount\n1,11\n"]);
+    studio.update(cx, |studio, _| {
+        studio.fake_slow_disk = std::time::Duration::from_secs(2);
+    });
+    cx.simulate_keystrokes("enter");
+    mounted_frame(cx);
+    let wait = |cx: &mut gpui::VisualTestContext, time| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(time));
+        mounted_frame(cx);
+    };
+    assert!(cx.debug_bounds("run-file-0").is_none(), "it asks at once");
+    wait(cx, 600);
+    assert!(
+        cx.debug_bounds("run-file-0").is_some(),
+        "it waits in silence"
+    );
+    assert!(spoken(cx).contains("The run starts when the files are open."));
+    wait(cx, 1_500);
+    says(cx, "Different: 1");
+    assert_eq!(runs(&studio, cx), 1);
+}
+
+/// A drive that never answers ends in words and not in a wait.
+#[gpui::test]
+fn a_disk_that_never_answers_is_said_and_nothing_runs(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, _, cx) = compared_with_another(app, &folder);
+    let before = runs(&studio, cx);
+    studio.update(cx, |studio, _| {
+        studio.fake_slow_disk = std::time::Duration::from_secs(3_600);
+    });
+    click(cx, "results-use-rule");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    says(cx, "april.csv · Table: invoices");
+    says(cx, "the disk does not answer. Choose a file.");
+    assert_eq!(runs(&studio, cx), before);
+    studio.read_with(cx, |studio, _| {
+        assert!(!studio.in_memory.as_ref().unwrap().opens_files());
+    });
+}
+
+/// Files that are dropped while it runs are not lost without a word.
+#[gpui::test]
+fn files_dropped_during_a_run_are_answered(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = opening(app, &folder);
+    let (worker_reached, resume) =
+        studio.read_with(cx, |studio, _| studio.in_memory.as_ref().unwrap().hold());
+    cx.run_until_parked();
+    let patience = std::time::Duration::from_secs(30);
+    worker_reached.recv_timeout(patience).unwrap();
+    let paths = ["orders.csv", "invoices.csv"].map(|name| folder.path().join(name));
+    studio.update_in(cx, |studio, window, cx| {
+        let paths = ExternalPaths(paths.into_iter().collect());
+        studio.drop_paths(&paths, None, window, cx);
+        assert!(studio.drop_visit.is_none());
+    });
+    says(cx, "Drop the files again when the run has ended.");
+    resume.send(()).unwrap();
+    wait_for_dropped_run(&studio, cx);
+}
+
 /// Stop while it runs by itself is an end like any other.
 #[gpui::test]
 fn stop_ends_a_dropped_run_for_good(app: &mut gpui::TestAppContext) {
@@ -1270,15 +1323,9 @@ fn stop_ends_a_dropped_run_for_good(app: &mut gpui::TestAppContext) {
     mounted_frame(cx);
     cx.simulate_keystrokes("shift-f5");
     resume.send(()).unwrap();
-    for _ in 0..200 {
-        mounted_frame(cx);
-        if studio.read_with(cx, |studio, _| studio.in_memory.is_none()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(50));
-    }
+    wait_until(cx, "the end of the run", |cx| {
+        studio.read_with(cx, |studio, _| studio.in_memory.is_none())
+    });
     let ended = |cx: &gpui::VisualTestContext| {
         studio.read_with(cx, |studio, _| {
             assert!(studio.in_memory.is_none(), "it is still running");
@@ -1343,6 +1390,15 @@ fn compared_before<'a>(
 }
 
 fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
+    if id == "runtime-v1-submit" {
+        wait_until(cx, "the files of the setup to open", |cx| {
+            cx.update(|window, cx| {
+                let studio = window.root::<Studio>().flatten();
+                let panel = studio.as_ref().map(|studio| &studio.read(cx).in_memory);
+                !matches!(panel, Some(Some(panel)) if panel.opens_files())
+            })
+        });
+    }
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
@@ -1352,18 +1408,35 @@ fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
 }
 
 fn says(cx: &mut gpui::VisualTestContext, words: &str) {
-    let mut said = String::new();
-    for _ in 0..100 {
+    wait_until(cx, words, |cx| spoken(cx).contains(words));
+}
+
+fn spoken(cx: &mut gpui::VisualTestContext) -> String {
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()))
+}
+
+/// Waits for what a disk or the thread of a run still has to give, and not for
+/// a time. A slow computer only needs longer.
+fn wait_until(
+    cx: &mut gpui::VisualTestContext,
+    what: &str,
+    mut there: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+) {
+    let begun = std::time::Instant::now();
+    loop {
         mounted_frame(cx);
-        said = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
-        if said.contains(words) {
+        if there(cx) {
             return;
+        }
+        if begun.elapsed() > std::time::Duration::from_secs(10) {
+            let screen = cx.update(|w, _| w.debug_a11y_tree_json());
+            let screen = screen.map(|tree| crate::ui::spoken(Some(tree)));
+            panic!("waited 10 s for: {what}. On the screen: {screen:?}");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(50));
     }
-    panic!("{words} is missing: {said}");
 }
 
 /// The rule goes on with the files that the shown result was made from, also
@@ -1425,6 +1498,52 @@ fn the_rule_says_which_file_is_gone(app: &mut gpui::TestAppContext) {
     mounted_frame(cx);
     click(cx, "runtime-v1-submit");
     says(cx, "Only in orders: 3, Same: 2");
+}
+
+/// The file of the second read is given to each run.
+fn path_is_given(studio: &mut Studio) {
+    let draft = studio.document.editable().unwrap();
+    let mut wire: serde_json::Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+    wire["body"][1]["inputs"]["path"] = serde_json::json!({"kind": "variable", "id": "which"});
+    let which = serde_json::json!({"id": "which", "name": "Which file", "type": "FilePath", "scope": "input"});
+    wire["variables"].as_array_mut().unwrap().push(which);
+    let wire = serde_json::to_vec(&wire).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("given.lwflow");
+    std::fs::write(&path, wire).unwrap();
+    studio.document = Document::open(path).unwrap();
+    assert!(studio.document.editable().is_some());
+}
+
+/// A read whose path is given to the run keeps the file that was given.
+#[gpui::test]
+fn the_rule_keeps_the_file_that_was_given_to_the_run(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, other, cx) = compared_before(app, &folder, path_is_given);
+    let before = runs(&studio, cx);
+    std::fs::write(&other, "No,Amount\n1,10\n2,20\n").unwrap();
+    click(cx, "results-use-rule");
+    away_and_back(cx);
+    says(cx, "april.csv · Table: invoices");
+    says(
+        cx,
+        "This file has changed since the results that are shown.",
+    );
+    assert_eq!(runs(&studio, cx), before, "it ran with a file that changed");
+    click(cx, "runtime-v1-submit");
+    says(cx, "Only in orders: 3, Same: 2");
+    assert_eq!(runs(&studio, cx), before + 1);
+}
+
+/// Unchanged, it is compared again with the one press.
+#[gpui::test]
+fn the_rule_compares_the_file_that_was_given_to_the_run(app: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, _, cx) = compared_before(app, &folder, path_is_given);
+    let before = runs(&studio, cx);
+    click(cx, "results-use-rule");
+    says(cx, "Different: 4, Only in orders: 1");
+    assert_eq!(runs(&studio, cx), before + 1);
 }
 
 /// Another workflow asks as with its Run button, for the files that are shown.
@@ -1489,14 +1608,9 @@ fn the_rule_never_sends_a_request_without_its_question(app: &mut gpui::TestAppCo
     says(cx, "april.csv · Table: invoices");
     assert!(!cx.has_pending_prompt());
     click(cx, "runtime-v1-submit");
-    for _ in 0..200 {
-        if cx.has_pending_prompt() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        mounted_frame(cx);
-    }
-    assert!(cx.has_pending_prompt(), "nobody was asked");
+    wait_until(cx, "the question about the request", |cx| {
+        cx.has_pending_prompt()
+    });
     assert_eq!(runs(&studio, cx), before);
 }
 
@@ -1546,6 +1660,11 @@ fn the_rule_changes_a_key_of_two_pairs(app: &mut gpui::TestAppContext) {
 
 /// The user chooses "No" as the key of both tables.
 fn compare_by_no(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTestContext) {
+    wait_until(cx, "the review of the two files", |cx| {
+        studio.read_with(cx, |studio, _| {
+            { studio.drop_visit.as_ref() }.is_some_and(|visit| visit.page.pick(0).is_some())
+        })
+    });
     let asks = studio.read_with(cx, |studio, _| {
         let page = &studio.drop_visit.as_ref().unwrap().page;
         let mut picks = (0..).map_while(|at| page.pick(at));
@@ -1623,6 +1742,7 @@ fn the_rule_is_for_the_comparison_that_is_shown(app: &mut gpui::TestAppContext) 
         }
         cx.debug_bounds("results-use-rule").map(|at| at.center())
     };
+    says(cx, "Ignore leading zeros · ");
     assert!(offers(cx).is_some());
     // No row of the first one matched, and no rule would help.
     studio.update_in(cx, |studio, window, cx| {
@@ -1633,6 +1753,7 @@ fn the_rule_is_for_the_comparison_that_is_shown(app: &mut gpui::TestAppContext) 
     studio.update_in(cx, |studio, window, cx| {
         studio.open_result_named(names[1].as_str(), window, cx);
     });
+    says(cx, "Ignore leading zeros · ");
     let button = offers(cx).expect("its own offer is back");
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
@@ -1745,13 +1866,9 @@ fn run_dropped_workflow(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTest
 }
 
 fn wait_for_dropped_run(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTestContext) {
-    for _ in 0..100 {
-        if studio.read_with(cx, |studio, _| studio.last_report().is_some()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(50));
-        mounted_frame(cx);
-    }
+    wait_until(cx, "the results of the run", |cx| {
+        studio.read_with(cx, |studio, _| {
+            studio.in_memory.is_none() && studio.last_report().is_some()
+        })
+    });
 }
