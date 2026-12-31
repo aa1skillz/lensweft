@@ -19,6 +19,7 @@ pub struct Site {
     denied: TcpListener,
     hits: Arc<AtomicUsize>,
     cookies: Arc<AtomicBool>,
+    signals: Arc<AtomicUsize>,
     monitor: Option<thread::JoinHandle<()>>,
     unexpected: Arc<AtomicUsize>,
     quit: Arc<AtomicBool>,
@@ -72,7 +73,9 @@ impl Site {
             }
         });
         let cookies = Arc::new(AtomicBool::new(false));
+        let signals = Arc::new(AtomicUsize::new(0));
         let site = Self {
+            signals: signals.clone(),
             cookies: cookies.clone(),
             hits,
             monitor: Some(monitor),
@@ -96,9 +99,11 @@ impl Site {
                 if input.read_line(&mut line).is_err() || line.is_empty() {
                     continue;
                 }
+                let request = line.clone();
                 let second = match line.as_str() {
                     "GET /orders HTTP/1.1\r\n" => false,
                     "GET /next HTTP/1.1\r\n" => true,
+                    _ if attack.probe() => false,
                     _ => {
                         unexpected.fetch_add(1, Ordering::Relaxed);
                         continue;
@@ -119,6 +124,43 @@ impl Site {
                 }
                 if line != "\r\n" {
                     continue;
+                }
+                if attack.probe() && !request.starts_with("GET /orders ") {
+                    let mut content = String::new();
+                    let flag = match request.split_whitespace().nth(1) {
+                        Some("/inline") => 1,
+                        Some("/external") => 2,
+                        Some("/event") => 4,
+                        Some("/link") => 8,
+                        Some("/code.js") => {
+                            content = "fetch('/external')".into();
+                            0
+                        }
+                        Some("/worker.js") => {
+                            content = format!("fetch('http://{probe}/escape')");
+                            16
+                        }
+                        Some("/armed") => 32,
+                        Some("/favicon.ico") => 0,
+                        Some("/submit") if request.starts_with("POST ") => {
+                            let mut body = [0; 7];
+                            if input.read_exact(&mut body).is_ok() && &body == b"x=proof" {
+                                signals.fetch_or(64, Ordering::SeqCst);
+                                let _=write!(stream,"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{probe}/escape\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            }
+                            continue;
+                        }
+                        _ => {
+                            unexpected.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        }
+                    };
+                    signals.fetch_or(flag, Ordering::SeqCst);
+                    let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{content}",content.len());
+                    continue;
+                }
+                if attack.probe() {
+                    signals.fetch_or(128, Ordering::SeqCst);
                 }
                 if let Some(response) = attack.response(probe) {
                     let _ = stream.write_all(response.as_bytes());
@@ -275,15 +317,35 @@ enum Attack {
     Plain,
     Download,
     Cookies,
+    Scripts,
+    Form,
+    Post,
+    Socket,
+    Worker,
+    Hints,
 }
 
 impl Attack {
+    fn probe(self) -> bool {
+        matches!(
+            self,
+            Self::Scripts | Self::Form | Self::Post | Self::Socket | Self::Worker | Self::Hints
+        )
+    }
     fn response(self, probe: std::net::SocketAddr) -> Option<String> {
         let target = format!("http://{probe}/private?secret");
         let mut status = "200 OK";
         let mut extra = String::new();
         let body = match self {
             Self::None => return None,
+            Self::Scripts=>r#"<body onload="fetch('/event')"><a style="position:fixed;inset:0" href="javascript:void fetch('/link')">link</a><script>fetch('/inline')</script><script src="/code.js"></script>"#.into(),
+            Self::Form|Self::Post=>{
+                let action=if matches!(self,Self::Post){"/submit"}else{&target};
+                format!("<form action='{action}' method=post><input type=hidden name=x value=proof><button style='position:fixed;inset:0'>submit</button></form>")
+            }
+            Self::Socket=>format!("<script>fetch('/armed').then(()=>new WebSocket('ws://{probe}/escape'))</script>"),
+            Self::Worker=>"<script>fetch('/armed').then(()=>navigator.serviceWorker.register('/worker.js'))</script>".into(),
+            Self::Hints=>format!("<link rel=preconnect href='http://{probe}'><link rel=prefetch href='{target}'><p>hints</p>"),
             Self::Redirect => {
                 status = "302 Found";
                 extra = format!("Location: {target}\r\n");
@@ -408,7 +470,12 @@ fn scan_profile(path: &std::path::Path) {
     }
     let bytes = std::fs::read(path).unwrap();
     let mut tokens = vec![COOKIE];
-    if path.file_name().unwrap() == "Cookies" {
+    if path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("Cookies")
+    {
         // Chromium stores host_key in plaintext, even for encrypted values.
         // Reject any occurrence, including deleted rows and unused pages.
         tokens.push("localhost");
@@ -434,8 +501,13 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
         session.stop.audit().unwrap();
         if mode == "kill" {
             fs::write(
-                std::env::temp_dir().join("ready"),
+                std::env::temp_dir().join("ready.tmp"),
                 session.stop.profile.file_name().unwrap().as_encoded_bytes(),
+            )
+            .unwrap();
+            fs::rename(
+                std::env::temp_dir().join("ready.tmp"),
+                std::env::temp_dir().join("ready"),
             )
             .unwrap();
             thread::sleep(Duration::from_secs(75));
@@ -539,4 +611,109 @@ fn pinned_sni_and_wrong_certificate() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+#[test]
+fn scripts_have_four_server_observed_controls() {
+    for enabled in [true, false] {
+        let site = Site::serve(Attack::Scripts);
+        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        session.load_probe(enabled).unwrap();
+        session.click_probe().unwrap();
+        let end = Instant::now() + Duration::from_secs(if enabled { 5 } else { 2 });
+        while Instant::now() < end && site.signals.load(Ordering::SeqCst) != 143 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        session.close().unwrap();
+        assert_eq!(
+            site.signals.load(Ordering::SeqCst),
+            if enabled { 143 } else { 128 }
+        );
+        site.verify();
+    }
+}
+
+#[test]
+fn post_form_and_307_stop_at_proxy() {
+    for attack in [Attack::Form, Attack::Post] {
+        let site = Site::serve(attack);
+        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        session.load_probe(false).unwrap();
+        session.click_probe().unwrap();
+        assert_eq!(
+            session.await_probe_refusal(),
+            Err(Error::Navigation("proxy"))
+        );
+        session.close().unwrap();
+        assert_eq!(
+            site.signals.load(Ordering::SeqCst),
+            if matches!(attack, Attack::Post) {
+                192
+            } else {
+                128
+            }
+        );
+        site.verify();
+    }
+}
+
+#[test]
+fn socket_and_worker_stop_the_job() {
+    for attack in [Attack::Socket, Attack::Worker] {
+        let site = Site::serve(attack);
+        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let error = session
+            .load_probe(true)
+            .and_then(|_| session.await_probe_refusal())
+            .unwrap_err();
+        match attack {
+            Attack::Socket => assert_eq!(
+                error,
+                Error::Request {
+                    kind: "websocket",
+                    class: OriginClass::Other
+                }
+            ),
+            Attack::Worker => assert!(
+                matches!(
+                    error,
+                    Error::Target {
+                        kind: "service_worker",
+                        ..
+                    }
+                ),
+                "{error:?}"
+            ),
+            _ => unreachable!(),
+        }
+        session.close().unwrap();
+        assert_eq!(site.signals.load(Ordering::SeqCst) & 160, 160);
+        site.verify();
+    }
+}
+
+#[test]
+fn speculative_links_and_non_network_navigation() {
+    let site = Site::serve(Attack::Hints);
+    let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+    session.go(0, Ready::Complete).unwrap();
+    assert_eq!(site.signals.load(Ordering::SeqCst), 128);
+    for url in [
+        "file:///fixture",
+        "data:text/plain,fixture",
+        "blob:http://localhost/id",
+        "view-source:http://localhost/",
+        "edge://settings",
+        "ftp://localhost/",
+        "mailto:fixture@example.invalid",
+    ] {
+        assert_eq!(
+            session.navigate(0, url.into(), Ready::Complete),
+            Err(Error::Navigation("unapproved URL"))
+        );
+        assert_eq!(session.read_text(Css("p")).unwrap(), "hints");
+    }
+    thread::sleep(Duration::from_secs(1));
+    session.close().unwrap();
+    site.verify();
 }

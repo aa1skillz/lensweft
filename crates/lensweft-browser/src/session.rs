@@ -40,6 +40,8 @@ pub struct Session {
     main: String,
     pending: Option<String>,
     pub blocked: Vec<Error>,
+    #[cfg(windows)]
+    proxy_refused: bool,
     lifecycle: Vec<(String, String)>,
     origin: Origin,
     loaded: Option<(usize, String)>,
@@ -189,6 +191,8 @@ impl Session {
             main: String::new(),
             pending: None,
             blocked: vec![],
+            #[cfg(windows)]
+            proxy_refused: false,
             lifecycle: vec![],
             origin,
             loaded: None,
@@ -418,6 +422,14 @@ impl Session {
                     });
                 }
                 Some("Page.downloadWillBegin") => return Err(Error::Navigation("download")),
+                #[cfg(windows)]
+                Some("Network.loadingFailed")
+                    if p["type"] == "Document"
+                        && p["errorText"] == "net::ERR_PROXY_CONNECTION_FAILED" =>
+                {
+                    self.proxy_refused = true;
+                    return Ok(msg);
+                }
                 Some("Page.frameAttached") => return Err(Error::Navigation("frame attached")),
                 Some("Page.windowOpen") => return Err(Error::Navigation("window open")),
                 _ => {}
@@ -446,9 +458,15 @@ impl Session {
     }
 
     pub fn go(&mut self, page: usize, ready: Ready) -> Result<()> {
+        self.navigate(page, self.origin.page(page)?, ready)
+    }
+
+    pub(super) fn navigate(&mut self, page: usize, url: String, ready: Ready) -> Result<()> {
+        if url != self.origin.page(page)? {
+            return Err(Error::Navigation("unapproved URL"));
+        }
         self.loaded = None;
         let end = Instant::now() + Duration::from_secs(12);
-        let url = self.origin.page(page)?;
         self.lifecycle.clear();
         self.pending = Some(url.clone());
         let nav = self.call("Page.navigate", json!({"url":url}), end);
@@ -1152,10 +1170,60 @@ fn loss_with_paused_request_is_terminal() {
             frame(&mut commands.try_recv().unwrap().as_slice()).unwrap()["method"],
             "Fetch.failRequest"
         );
+        // No response to failRequest yet. A second paused request queued
+        // behind the loss must never receive a continuation.
         reply.send(Ok(event)).unwrap();
         reply.send(Ok(paused)).unwrap();
         assert_eq!(session.receive(end), Err(Error::Navigation("primary lost")));
         assert_eq!(session.go(0, Ready::Complete), Err(Error::Stopped));
         assert!(commands.try_recv().is_err());
+    }
+}
+
+#[cfg(windows)]
+impl Session {
+    // Synthetic controls only. Remove Fetch to isolate script suppression
+    // or the process-level proxy from the normal one-shot GET restriction.
+    pub fn load_probe(&mut self, scripts: bool) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(10);
+        self.call("Fetch.disable", json!({}), end)?;
+        if scripts {
+            self.call(
+                "Emulation.setScriptExecutionDisabled",
+                json!({"value":false}),
+                end,
+            )?;
+        }
+        self.lifecycle.clear();
+        let nav = self.call("Page.navigate", json!({"url":self.origin.page(0)?}), end)?;
+        let loader = identifier(&nav["loaderId"])?;
+        while !self
+            .lifecycle
+            .iter()
+            .any(|(l, e)| l == loader && e == "load")
+        {
+            self.receive(end)?;
+        }
+        Ok(())
+    }
+
+    pub fn click_probe(&mut self) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(5);
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":kind,"x":20,"y":20,"button":"left","clickCount":1}),
+                end,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn await_probe_refusal(&mut self) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !self.proxy_refused {
+            self.receive(end)?;
+        }
+        Err(Error::Navigation("proxy"))
     }
 }
