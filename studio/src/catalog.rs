@@ -3086,6 +3086,7 @@ mod tests {
             lensweft_catalog::SCRIPT_PYTHON_ID,
             "data.join",
             lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_REQUEST_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
