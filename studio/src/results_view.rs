@@ -993,6 +993,39 @@ impl Studio {
                 ))
                 .into_any_element(),
         };
+        let web_cells = match item {
+            Item::Rows(at) => results.report.tables.get(at),
+            Item::Output(at) => results
+                .report
+                .outputs
+                .get(at)
+                .and_then(|(id, _)| current_table(&results.report, id)),
+            _ => None,
+        }
+        .filter(|table| {
+            results.report.events.iter().any(|event| {
+                event.node == table.node
+                    && matches!(
+                        event.phase,
+                        lensweft_runtime::runtime_v1::Phase::WebPage { .. }
+                    )
+            })
+        })
+        .and_then(|table| {
+            results
+                .report
+                .cells
+                .iter()
+                .find(|cells| cells.node == table.node)
+        })
+        .and_then(|cells| {
+            let missing: u64 = cells.keys.iter().map(|column| column.empty).sum();
+            let bad: u64 = cells.keys.iter().map(|column| column.unfit).sum();
+            (missing != 0 || bad != 0).then(|| match locale {
+                Locale::En => format!("Missing cells: {missing} · Invalid cells: {bad}"),
+                Locale::Vi => format!("Ô thiếu: {missing} · Ô không hợp lệ: {bad}"),
+            })
+        });
         let compared = pairs.map(|pairs| {
             let notice = self.differences_notice(pairs, theme, cx);
             let since = cx.background_executor().now().duration_since(results.ended);
@@ -1014,6 +1047,9 @@ impl Studio {
             .flex()
             .flex_col()
             .children(compared)
+            .children(
+                web_cells.map(|words| Parts::new(theme, Density::Compact).caption(words).px_4()),
+            )
             .child(body)
     }
 

@@ -845,7 +845,11 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
         (catalog::SYSTEM_CONFIRM_ID, catalog::SYSTEM_CONFIRM_AUTHORING_VERSION, "message")
-        | (catalog::HTTP_REQUEST_ID, catalog::HTTP_GET_VERSION, "path")
+        | (
+            catalog::HTTP_REQUEST_ID,
+            catalog::HTTP_GET_VERSION | catalog::HTTP_TABLE_VERSION,
+            "path",
+        )
         | ("system.log", 1, "message")
         | ("queue.raise_business", 1, "code" | "message") => Some(Scalar::Text),
         // A computed path is Text. The run refuses it outside a granted folder.

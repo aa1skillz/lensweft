@@ -45,6 +45,7 @@ pub mod numeric_draft;
 pub mod recipe;
 pub mod scalar_ops;
 pub mod script;
+pub mod web_table;
 
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
