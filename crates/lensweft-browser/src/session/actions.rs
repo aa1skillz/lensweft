@@ -448,12 +448,19 @@ impl Session {
         if action.is_some() && (method != "POST" || self.setup.posts.is_none()) {
             return Err(Error::WrongControl);
         }
-        let route = self.setup.origin.route(
-            method,
-            action
-                .or_else(|| attr(form, "action"))
-                .ok_or(Error::WrongControl)?,
-        )?;
+        let action = action
+            .or_else(|| attr(form, "action"))
+            .ok_or(Error::WrongControl)?;
+        let route = self.setup.origin.route(method, action)?;
+        if method == "POST" && self.setup.posts.is_some() {
+            let document = self.call("DOM.getDocument", json!({"depth":0}), end)?;
+            let base = identifier(&document["root"]["baseURL"])?;
+            // A root-relative action resolves against the document base, which
+            // a <base href> can set independently of the frame URL.
+            if self.setup.origin.classify(base) != OriginClass::Same {
+                return Err(Error::WrongControl);
+            }
+        }
         if method == "POST" && self.submitted.contains(&route.url) {
             return Err(Error::Changed);
         }

@@ -2,6 +2,11 @@ name: Live note harness
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/lensweft-browser/**'
+      - '.github/workflows/live-note.yml'
+      - 'Cargo.lock'
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: cargo build -p lensweft-browser --bin live-note --features live-note --release --locked
       - name: Record SHA-256
         run: |
@@ -109,6 +115,7 @@ jobs:
             throw 'Release checksum changed after build'
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: live-note
           path: |
