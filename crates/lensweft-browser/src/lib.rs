@@ -4,22 +4,35 @@
 //! Browser TLS verification stays enabled without overrides.
 //! A hung first CreateProcessW can retain a Job handle. Browser switches
 //! are not an OS firewall. See README.md for evidence limits.
-#![cfg(test)]
+#![cfg(any(test, feature = "live-note"))]
 
+#[cfg(any(test, windows))]
 use serde_json::Value;
+#[cfg(any(test, windows))]
 use std::io::{BufRead, Read};
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 mod fixture;
+#[cfg(any(test, windows))]
 mod origin;
+#[cfg(any(test, windows))]
 use origin::Origin;
+#[cfg(feature = "live-note")]
+#[cfg(any(windows, test))]
+mod live_note;
+#[cfg(any(test, windows))]
 mod revocation;
+#[cfg(any(test, windows))]
 mod session;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(feature = "live-note", windows))]
+pub use live_note::main as live_note_main;
 
+#[cfg(any(test, windows))]
 type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(any(test, windows))]
 #[derive(Clone, Debug, PartialEq)]
 enum Error {
     Request {
@@ -56,20 +69,24 @@ enum Error {
     },
 }
 
+#[cfg(any(test, windows))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum OriginClass {
     Same,
     Other,
 }
 
+#[cfg(any(test, windows))]
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
     }
 }
 
+#[cfg(any(test, windows))]
 const MAX_FRAME: u64 = 4 << 20;
 
+#[cfg(any(test, windows))]
 fn frame(reader: &mut impl BufRead) -> Result<Value> {
     let mut wire = session::actions::Packet(Vec::new());
     let bytes = &mut wire.0;
@@ -88,6 +105,7 @@ fn frame(reader: &mut impl BufRead) -> Result<Value> {
 
 // One pending top-level GET, consumed once. Even the other fixture page,
 // redirects and subresources at the approved origin need separate admission.
+#[cfg(any(test, windows))]
 fn admit(p: &Value, main: &str, pending: &mut Option<String>) -> bool {
     let allowed = pending.as_ref().is_some_and(|url| {
         p["frameId"] == main
@@ -102,6 +120,7 @@ fn admit(p: &Value, main: &str, pending: &mut Option<String>) -> bool {
     allowed
 }
 
+#[cfg(any(test, windows))]
 fn one(nodes: &Value) -> Result<&Value> {
     match nodes.as_array().ok_or(Error::Protocol)?.as_slice() {
         [] => Err(Error::Missing),
@@ -110,6 +129,7 @@ fn one(nodes: &Value) -> Result<&Value> {
     }
 }
 
+#[cfg(any(test, windows))]
 fn children(node: &Value) -> Result<&[Value]> {
     let list = match node.get("children") {
         Some(v) => v.as_array().ok_or(Error::Protocol)?.as_slice(),
@@ -121,6 +141,7 @@ fn children(node: &Value) -> Result<&[Value]> {
     Ok(list)
 }
 
+#[cfg(any(test, windows))]
 fn text(node: &Value) -> Result<String> {
     fn collect(node: &Value, out: &mut String) -> Result<()> {
         if node["nodeName"] == "#text" {
@@ -139,12 +160,14 @@ fn text(node: &Value) -> Result<String> {
     Ok(out.trim().to_owned())
 }
 
+#[cfg(any(test, windows))]
 struct Table {
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
 }
 
 // A leading TH row, an optional input filter row, then rectangular TD rows.
+#[cfg(any(test, windows))]
 fn table(node: &Value) -> Result<Table> {
     if node["nodeName"] != "TABLE" {
         return Err(Error::Shape);

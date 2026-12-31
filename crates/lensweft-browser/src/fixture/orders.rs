@@ -23,6 +23,10 @@ enum Mode {
 
 #[derive(Default)]
 struct Counts {
+    #[cfg(feature = "live-note")]
+    foreign_note: AtomicBool,
+    #[cfg(feature = "live-note")]
+    live_mark: std::sync::OnceLock<String>,
     login: AtomicUsize,
     order: AtomicUsize,
     edit: AtomicUsize,
@@ -39,6 +43,8 @@ fn parent(name: &str) -> bool {
 
 const MARK: &str = "probe472";
 const CANARY: &str = "privatePage683";
+#[cfg(feature = "live-note")]
+const FOREIGN_NOTE: &str = "foreign-canary875";
 const PASSWORD: &str = "opaquePass583";
 
 fn shop(mode: Mode) -> (Site, Arc<Counts>) {
@@ -54,6 +60,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
         let mut token = None;
         let mut generation = 0_u64;
         let mut memo_token = 0_u64;
+        let mut memo_note = "";
         let mut page_serial = 0_u64;
         let mut saved = false;
         let mut keep = None;
@@ -142,7 +149,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                 }
                 "GET /list.php HTTP/1.1" if mode == Mode::CallerPages => {
                     if signed && cookie {
-                        r#"<form><table id=records><tr><th>Pick</th><th>Order</th></tr>
+                        r#"<p id=signed-in>Signed in</p><form><table id=records><tr><th>Pick</th><th>Order</th></tr>
                         <tr><td></td><td><input type=search></td></tr>
                         <tr><td><input type=checkbox name=pick value=7></td><td><a href="/memo/note.php?id=7">Order 7</a></td></tr></table></form>"#.into()
                     } else {
@@ -152,20 +159,33 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                 "GET /memo/note.php?id=7 HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
                     memo_token += 1;
                     n.order.fetch_add(1, Ordering::SeqCst);
-                    let note = if saved { MARK } else { "" };
-                    format!(r#"<p id=note>{note}</p><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}">Edit</a>"#)
+                    #[cfg(feature = "live-note")]
+                    let note = if n.foreign_note.load(Ordering::SeqCst) { FOREIGN_NOTE } else { memo_note };
+                    #[cfg(not(feature = "live-note"))]
+                    let note = memo_note;
+                    format!(r#"<p id=order>7</p><p id=note>{note}</p><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}">Edit</a>"#)
                 }
                 request if mode == Mode::CallerPages && signed && cookie &&
                     (request == "GET /memo/editor.php HTTP/1.1" ||
                         request == format!("GET /memo/note.php?action=editnote_private&id=7&token={memo_token} HTTP/1.1")) =>
                 {
                     n.edit.fetch_add(1, Ordering::SeqCst);
-                    format!(r#"<form method=post action="/memo/note.php"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value=7><textarea name=note></textarea><input type=submit name=modify value=yes><input type=submit name=cancel value=yes></form>"#)
+                    format!(r#"<p id=order>7</p><form method=post action="/memo/note.php"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value=7><textarea name=note>{memo_note}</textarea><input type=submit name=modify value=yes><input type=submit name=cancel value=yes></form>"#)
                 }
                 "POST /memo/note.php HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
                     n.modify.fetch_add(1, Ordering::SeqCst);
-                    saved = bytes == format!("action=save&token={memo_token}&id=7&note={MARK}&modify=yes").as_bytes();
-                    n.marked.store(saved, Ordering::SeqCst);
+                    let packet = |mark| format!("action=save&token={memo_token}&id=7&note={mark}&modify=yes");
+                    if bytes == packet(MARK).as_bytes() {
+                        memo_note = MARK;
+                    }
+                    #[cfg(feature = "live-note")]
+                    if let Some(mark) = n.live_mark.get() {
+                        let encoded = mark.replace(' ', "+").replace(':', "%3A");
+                        if bytes == packet(&encoded).as_bytes() {
+                            memo_note = mark;
+                        }
+                    }
+                    n.marked.store(!memo_note.is_empty(), Ordering::SeqCst);
                     "<p>Answer</p>".into()
                 }
                 "GET /orders HTTP/1.1" => {
@@ -662,7 +682,27 @@ fn trusted_https() {
         return;
     }
     assert!(std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"));
-    let (mut site, n) = shop(Mode::Normal);
+    trusted_shop(Mode::Normal, flow);
+    #[cfg(feature = "live-note")]
+    trusted_shop(Mode::CallerPages, live_note_flow);
+    std::fs::write(std::env::var_os("FIXTURE_DONE").unwrap(), b"complete").unwrap();
+}
+
+#[cfg(feature = "live-note")]
+fn live_note_flow(site: &Site, n: &Counts) {
+    crate::live_note::run::fixture(
+        site.origin.clone(),
+        PASSWORD,
+        &n.live_mark,
+        FOREIGN_NOTE,
+        &n.modify,
+        &n.foreign_note,
+    );
+    assert_eq!(n.other.load(Ordering::SeqCst), 0);
+}
+
+fn trusted_shop(mode: Mode, check: impl FnOnce(&Site, &Counts)) {
+    let (mut site, n) = shop(mode);
     let root = tempfile::tempdir().unwrap();
     let mut server = std::process::Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
         .args([
@@ -685,7 +725,7 @@ fn trusted_https() {
         thread::sleep(Duration::from_millis(50));
     }
     site.origin = Origin::tls_fixture(std::fs::read_to_string(port).unwrap().parse().unwrap());
-    flow(&site, &n);
+    check(&site, &n);
     assert!(std::fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
     std::fs::write(root.path().join("stop"), []).unwrap();
     let end = Instant::now() + Duration::from_secs(5);
@@ -694,7 +734,6 @@ fn trusted_https() {
         thread::sleep(Duration::from_millis(30));
     }
     site.verify();
-    std::fs::write(std::env::var_os("FIXTURE_DONE").unwrap(), b"complete").unwrap();
 }
 
 #[test]

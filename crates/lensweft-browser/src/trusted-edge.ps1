@@ -1,4 +1,5 @@
 # Run only on an isolated hosted Windows runner. Trust lasts for one test.
+param([switch]$LiveNote)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Hosted Windows required'
@@ -18,7 +19,8 @@ try {
     Import-Certificate -FilePath $file -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
     $env:FIXTURE_LEAF = $leaf.Thumbprint
     $env:FIXTURE_DONE = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
-    cargo test -p lensweft-browser --locked -- --ignored --exact fixture::orders::trusted_https --nocapture
+    $features = if ($LiveNote) { @('--features', 'live-note') } else { @() }
+    cargo test -p lensweft-browser --locked @features -- --ignored --exact fixture::orders::trusted_https --nocapture
     if ($LASTEXITCODE -ne 0 -or !(Test-Path $env:FIXTURE_DONE) -or (Get-Content -Raw $env:FIXTURE_DONE) -ne 'complete') { throw 'Trusted flow failed' }
 } finally {
     if (Test-Path $trusted) { Remove-Item $trusted -Force }

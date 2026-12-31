@@ -1,4 +1,5 @@
 use super::*;
+#[derive(Clone)]
 pub enum QueryValue {
     Exact(String),
     Plain,

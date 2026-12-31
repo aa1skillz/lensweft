@@ -240,6 +240,10 @@ fn chrome_pipe_orders_and_independent_stop() {
     exercise(Vendor::Chrome, true);
 }
 
+#[expect(
+    clippy::explicit_write,
+    reason = "Send phase timing directly to the outer watchdog"
+)]
 fn exercise(vendor: Vendor, headless: bool) {
     let site = Site::new();
     let start = Instant::now();

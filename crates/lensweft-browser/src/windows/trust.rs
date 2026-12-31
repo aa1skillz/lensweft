@@ -12,6 +12,7 @@ use windows_sys::{
 fn policy(v: &Vendor, mut query: impl FnMut(HKEY, *const u16, u32) -> u32) -> Result<()> {
     let key = match v {
         Vendor::Edge => w!("SOFTWARE\\Policies\\Microsoft\\Edge"),
+        #[cfg(test)]
         Vendor::Chrome => w!("SOFTWARE\\Policies\\Google\\Chrome"),
     };
     for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
@@ -57,11 +58,12 @@ fn accepted(v: &Vendor, org: &str, major: u32) -> bool {
         && org
             == match v {
                 Vendor::Edge => "Microsoft Corporation",
+                #[cfg(test)]
                 Vendor::Chrome => "Google LLC",
             }
 }
 
-pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
+pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<(Vec<File>, u32)> {
     let mut files = Vec::new();
     for path in exe
         .ancestors()
@@ -105,6 +107,7 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let mut revocation = Err(Error::Launch);
+    let major;
     let mut org = [0u16; 128];
     // SAFETY: all WinTrust pointers are borrowed only until STATEACTION_CLOSE.
     unsafe {
@@ -165,13 +168,12 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
             return Err(Error::Launch);
         }
         let version = info.cast::<VS_FIXEDFILEINFO>().read_unaligned();
-        if version.dwSignature != 0xfeef04bd
-            || !accepted(v, &publisher, version.dwFileVersionMS >> 16)
-        {
+        major = version.dwFileVersionMS >> 16;
+        if version.dwSignature != 0xfeef04bd || !accepted(v, &publisher, major) {
             return Err(Error::Launch);
         }
     }
-    Ok(files)
+    Ok((files, major))
 }
 
 fn same_process(entry: &RM_UNIQUE_PROCESS, pid: u32, created: FILETIME) -> bool {

@@ -1,11 +1,47 @@
 # BR-B2b · synthetic Edge form harness
 
-**Draft, test only. Do not use live.** No production entry point, workflow,
-live credentials or remote test. Only a fixture bound to IPv4 loopback can open a
-Session. The future HTTPS input grammar requires a canonical lowercase ASCII
-DNS name, explicit nonzero decimal port and separately confirmed unicast IPv4
-pin. It accepts no path, wildcard, user info, IP spelling or IDN. The pin
-avoids a DNS lookup and does not change the browser's TLS server name.
+**Draft browser harness.** The default build exposes no adapter. The
+opt-in Windows `live-note` binary remains outside Studio and workflow actions.
+Hosted verification uses synthetic loopback fixtures. Browser TLS stays enabled
+and the HTTPS profile is removed by the Job supervisor.
+
+## First-try program
+
+`cargo build -p lensweft-browser --bin live-note --features live-note --release --locked`
+builds the Windows executable. Run `live-note PLAN.json` in an interactive
+console with a private plan and an authorized test account. The plan is limited
+to 64 KiB and has these fields.
+
+| Field | Value |
+|---|---|
+| `origin`, `pinned_address` | Canonical lowercase HTTPS DNS origin with an explicit port, and the private or shared-range IPv4 pin |
+| `user`, `order_id` | User name and decimal order ID as strings |
+| `pages` | Four root-relative routes in order for login, list, note, and editor |
+| `read_rules` | Objects with `path` and a `query` object. Query values are exact strings or `null` for a plain value |
+| `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
+| `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |
+
+The `order` selector must read the exact ID on both the note and editor
+pages. The editor must be a textarea. The program displays the target and
+mark, asks for the exact host name, and reads the password without echo.
+Before Enter, it flushes a create-new `live-note.intent` next to the plan.
+Keep the plan and intent together. On restart an unfinished intent triggers
+read-only reconciliation. A completed intent ends that plan directory's run.
+`live-note.log` contains fixed outcome words, timings, counts and Edge major.
+
+The note must be empty or contain only complete lines in the mark format.
+The editor value must agree with the before-read. This is a browser-side
+comparison, so an independent writer can still change the server value
+between the editor read and POST. The fixture does not establish that a
+real server's note form is safe or that its updates are conditional.
+
+The [first hosted run](https://github.com/aa1skillz/lensweft/actions/runs/52984226266)
+and the [follow-up run](https://github.com/aa1skillz/lensweft/actions/runs/52985061088)
+passed the release build and both test modes. The trusted HTTPS fixture
+stopped before submitting with a protocol error in both runs. The decoder
+now accepts [Chromium's empty string index](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/inspector/inspector_dom_snapshot_agent.cc#L323)
+(`-1`). A [standalone diagnostic](https://github.com/aa1skillz/lensweft/actions/runs/52985804751)
+with fixed stage markers passed the same fixture.
 
 ## Form protocol and evidence boundary
 

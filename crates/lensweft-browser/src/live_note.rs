@@ -1,0 +1,257 @@
+//! Owner-confirmed, single-intent note probe. Browser data never enters diagnostics.
+use crate::{origin::Origin, session::actions::QueryValue, Error, Result};
+use serde_json::{Map, Value};
+use std::{io::Read, net::Ipv4Addr};
+
+#[cfg(windows)]
+pub(crate) mod run;
+#[cfg(windows)]
+pub use run::main;
+
+#[cfg(windows)]
+use {
+    crate::session::Setup,
+    std::{fs::File, path::Path},
+};
+
+const PLAN_LIMIT: u64 = 64 * 1024;
+const BAD_PLAN: Error = Error::Navigation("invalid plan");
+const BAD_CONFIRMATION: Error = Error::Navigation("confirmation refused");
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) struct Plan {
+    server: String,
+    address: Ipv4Addr,
+    user: String,
+    pages: Vec<String>,
+    rules: Vec<(String, Vec<(String, QueryValue)>)>,
+    order: String,
+    selectors: Selectors,
+    signed_in: String,
+    refused: String,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Selectors {
+    user: String,
+    secret_input: String,
+    sign_in: String,
+    signed_in: String,
+    refused: String,
+    list: String,
+    open_note: String,
+    order: String,
+    note: String,
+    edit: String,
+    editor: String,
+    save: String,
+}
+
+fn object(value: Value) -> Result<Map<String, Value>> {
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(BAD_PLAN),
+    }
+}
+
+fn string(value: Option<Value>) -> Result<String> {
+    match value {
+        Some(Value::String(s)) if !s.is_empty() && !s.chars().any(char::is_control) => Ok(s),
+        _ => Err(BAD_PLAN),
+    }
+}
+
+fn private_address(address: Ipv4Addr) -> bool {
+    matches!(
+        address.octets(),
+        [10, ..] | [172, 16..=31, ..] | [192, 168, ..] | [100, 64..=127, ..]
+    )
+}
+
+impl Plan {
+    #[cfg(windows)]
+    fn load(path: &Path) -> Result<Self> {
+        Self::parse(File::open(path).map_err(|_| BAD_PLAN)?)
+    }
+
+    fn parse(input: impl Read) -> Result<Self> {
+        let mut data = Vec::new();
+        input
+            .take(PLAN_LIMIT + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| BAD_PLAN)?;
+        if data.len() as u64 > PLAN_LIMIT {
+            return Err(BAD_PLAN);
+        }
+        let mut plan = object(serde_json::from_slice(&data).map_err(|_| BAD_PLAN)?)?;
+        let server = string(plan.remove("origin"))?;
+        let address = string(plan.remove("pinned_address"))?
+            .parse()
+            .map_err(|_| BAD_PLAN)?;
+        let user = string(plan.remove("user"))?;
+        let order = string(plan.remove("order_id"))?;
+        let signed_in = string(plan.remove("signed_in_text"))?;
+        let refused = string(plan.remove("refused_text"))?;
+        let Some(Value::Array(pages)) = plan.remove("pages") else {
+            return Err(BAD_PLAN);
+        };
+        let pages = pages
+            .into_iter()
+            .map(|page| string(Some(page)))
+            .collect::<Result<Vec<_>>>()?;
+        // Sign-in, order list, independently readable note, and editor in that order.
+        if pages.len() != 4 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
+            return Err(BAD_PLAN);
+        }
+        let Some(Value::Array(rules)) = plan.remove("read_rules") else {
+            return Err(BAD_PLAN);
+        };
+        let rules = rules
+            .into_iter()
+            .map(|rule| {
+                let mut rule = object(rule)?;
+                let path = string(rule.remove("path"))?;
+                let keys = object(rule.remove("query").ok_or(BAD_PLAN)?)?
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let value = match value {
+                            Value::Null => QueryValue::Plain,
+                            Value::String(s) => QueryValue::Exact(s),
+                            _ => return Err(BAD_PLAN),
+                        };
+                        if key.to_ascii_lowercase().contains("password") {
+                            return Err(BAD_PLAN);
+                        }
+                        Ok((key, value))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if !rule.is_empty() {
+                    return Err(BAD_PLAN);
+                }
+                Ok((path, keys))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut selectors = object(plan.remove("selectors").ok_or(BAD_PLAN)?)?;
+        let target = Selectors {
+            user: string(selectors.remove("user"))?,
+            secret_input: string(selectors.remove("secret_input"))?,
+            sign_in: string(selectors.remove("sign_in"))?,
+            signed_in: string(selectors.remove("signed_in"))?,
+            refused: string(selectors.remove("refused"))?,
+            list: string(selectors.remove("list"))?,
+            open_note: string(selectors.remove("open_note"))?,
+            order: string(selectors.remove("order"))?,
+            note: string(selectors.remove("note"))?,
+            edit: string(selectors.remove("edit"))?,
+            editor: string(selectors.remove("editor"))?,
+            save: string(selectors.remove("save"))?,
+        };
+        if !plan.is_empty()
+            || !selectors.is_empty()
+            || signed_in == refused
+            || !private_address(address)
+        {
+            return Err(BAD_PLAN);
+        }
+        Origin::confirmed(&server, address).map_err(|_| BAD_PLAN)?;
+        Ok(Self {
+            server,
+            address,
+            user,
+            pages,
+            rules,
+            order,
+            selectors: target,
+            signed_in,
+            refused,
+        })
+    }
+
+    fn confirm(&self, typed: &str) -> Result<Confirmed> {
+        self.check_name(typed)?;
+        Ok(Confirmed(Origin::confirmed(&self.server, self.address)?))
+    }
+
+    fn check_name(&self, typed: &str) -> Result<()> {
+        let host = self
+            .server
+            .strip_prefix("https://")
+            .and_then(|s| s.split_once(':'))
+            .ok_or(BAD_PLAN)?
+            .0;
+        if typed != host {
+            return Err(BAD_CONFIRMATION);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, windows))]
+    fn confirm_fixture(&self, typed: &str, origin: Origin) -> Result<Confirmed> {
+        self.check_name(typed)?;
+        if !origin.is_loopback() || origin.base() != self.server {
+            return Err(BAD_CONFIRMATION);
+        }
+        Ok(Confirmed(origin))
+    }
+}
+
+pub(crate) struct Confirmed(Origin);
+impl Confirmed {
+    #[cfg(windows)]
+    pub(crate) fn matches(&self, origin: &Origin) -> bool {
+        self.0 == *origin
+    }
+
+    #[cfg(windows)]
+    fn setup(&self, plan: &Plan) -> Result<Setup> {
+        Setup::confirmed(self.0.clone(), plan.pages.clone(), plan.rules.clone(), self)
+    }
+}
+
+#[cfg(test)]
+fn fixture_plan(port: u16) -> Value {
+    use serde_json::json;
+    json!({
+        "origin": format!("https://pinned.test:{port}"),
+        "pinned_address": "192.168.0.1",
+        "user": "reader",
+        "order_id": "7",
+        "pages": ["/index.php?mainmenu=home", "/list.php", "/memo/note.php?id=7", "/memo/editor.php"],
+        "read_rules": [
+            {"path":"/list.php","query":{}},
+            {"path":"/memo/note.php","query":{"id":"7"}},
+            {"path":"/memo/note.php","query":{"action":"editnote_private","id":"7","token":null}}
+        ],
+        "selectors": {
+            "user":"[name=u]", "secret_input":"[name=p]", "sign_in":"#login input[type=submit]",
+            "signed_in":"#signed-in", "refused":"#refused", "list":"#records", "open_note":"#records a",
+            "order":"#order", "note":"#note", "edit":"#edit", "editor":"textarea", "save":"[name=modify]"
+        },
+        "signed_in_text":"Signed in", "refused_text":"Refused"
+    })
+}
+
+#[test]
+fn strict_plan_and_typed_confirmation() {
+    let good = fixture_plan(8443);
+    let parse = |v: &Value| Plan::parse(v.to_string().as_bytes());
+    let plan = parse(&good).unwrap();
+    let _ = plan.confirm("pinned.test").unwrap().0;
+    for wrong in ["Pinned.test", "pinned.test ", "https://pinned.test:8443"] {
+        assert!(plan.confirm(wrong).is_err());
+    }
+    for key in ["extra", "password", "PasswordToken"] {
+        let mut value = good.clone();
+        value[key] = Value::String("unused".into());
+        assert!(parse(&value).is_err());
+    }
+    let mut value = good.clone();
+    value["selectors"]["password"] = Value::String("unused".into());
+    assert!(parse(&value).is_err());
+    for address in ["8.8.8.8", "127.0.0.1", "100.128.0.1", "172.32.0.1"] {
+        let mut value = good.clone();
+        value["pinned_address"] = Value::String(address.into());
+        assert!(parse(&value).is_err());
+    }
+    assert!(Plan::parse(&vec![b' '; PLAN_LIMIT as usize + 1][..]).is_err());
+}

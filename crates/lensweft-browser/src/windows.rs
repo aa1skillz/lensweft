@@ -22,6 +22,7 @@ use windows_sys::Win32::{
     System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
+#[cfg(test)]
 mod audit;
 mod profile;
 mod trust;
@@ -31,6 +32,7 @@ use watchdog::{phase, Phase};
 #[derive(Clone, Copy)]
 pub enum Vendor {
     Edge,
+    #[cfg(test)]
     Chrome,
 }
 
@@ -38,6 +40,7 @@ impl Vendor {
     pub fn installed(&self) -> Option<PathBuf> {
         let suffix = match self {
             Self::Edge => r"Microsoft\Edge\Application\msedge.exe",
+            #[cfg(test)]
             Self::Chrome => r"Google\Chrome\Application\chrome.exe",
         };
         [r"C:\Program Files", r"C:\Program Files (x86)"]
@@ -166,9 +169,9 @@ fn launch(
     headless: bool,
     origin: &Origin,
     cancelled: &AtomicBool,
-) -> Result<(File, File)> {
+) -> Result<(File, File, u32)> {
     phase(Phase::Trust);
-    let _pins = trust::pin(&vendor, exe)?;
+    let (_pins, major) = trust::pin(&vendor, exe)?;
     trust::no_override(&vendor)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Stopped);
@@ -199,6 +202,7 @@ fn launch(
     let mode = if headless { "--headless=new" } else { "" };
     let privacy = match vendor {
         Vendor::Edge => "--inprivate",
+        #[cfg(test)]
         Vendor::Chrome => "--incognito",
     };
     let dir = profile.to_str().ok_or(Error::Launch)?;
@@ -253,7 +257,7 @@ fn launch(
     let end = Instant::now() + Duration::from_secs(10);
     while !cancelled.load(Ordering::Acquire) && Instant::now() < end {
         if pid != 0 && trust::owns_history(profile, pid, created) {
-            return Ok((reader, writer));
+            return Ok((reader, writer, major));
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -311,10 +315,14 @@ fn stop_job(job: &OwnedHandle) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Stop {
+    #[cfg(test)]
     job: std::sync::Weak<OwnedHandle>,
     request: mpsc::Sender<()>,
     done: Arc<OnceLock<Result<()>>>,
+    #[cfg(test)]
     pub profile: PathBuf,
+    #[cfg(feature = "live-note")]
+    pub major: u32,
     pub cancelled: Arc<AtomicBool>,
     cleanup_failed: Arc<AtomicBool>,
 }
@@ -347,7 +355,7 @@ pub fn start(vendor: Vendor, headless: bool, origin: &Origin) -> Result<(Stop, F
 
 fn supervise(
     timeout: Duration,
-    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Arc<AtomicBool>) -> Result<(File, File)>
+    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Arc<AtomicBool>) -> Result<(File, File, u32)>
         + Send
         + 'static,
 ) -> Result<(Stop, File, File)> {
@@ -370,11 +378,15 @@ fn supervise(
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Stop {
         cleanup_failed: Arc::new(AtomicBool::new(false)),
+        #[cfg(test)]
         job: Arc::downgrade(&job),
         cancelled: cancelled.clone(),
         request,
         done: done.clone(),
+        #[cfg(test)]
         profile: dir.path().to_owned(),
+        #[cfg(feature = "live-note")]
+        major: 0,
     };
     let child_job = Arc::downgrade(&job);
     let flag = cancelled.clone();
@@ -396,7 +408,14 @@ fn supervise(
         let _ = done.set(closed);
     });
     match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(Ok((r, w))) => Ok((stop, r, w)),
+        Ok(Ok((r, w, _major))) => {
+            #[cfg(feature = "live-note")]
+            let stop = Stop {
+                major: _major,
+                ..stop
+            };
+            Ok((stop, r, w))
+        }
         failure => {
             stop.stop()?;
             Err(match failure {
