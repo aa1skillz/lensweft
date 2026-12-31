@@ -108,6 +108,8 @@ pub(super) enum Command {
     MakeBlock,
     TakeApart,
     MakeSubflow,
+    StopBefore,
+    NoStopBefore,
     Fold,
     Unfold,
     FoldOthers,
@@ -341,6 +343,18 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.make-subflow",
         Msg::Source("Make a subflow", "Gom thành quy trình con"),
         "extract group workflow reuse steps tách quy trình con gom bước dùng lại",
+    ),
+    (
+        StopBefore,
+        "run.stop-before",
+        super::stop_marks::STOP,
+        "breakpoint mark pause debug điểm dừng đánh dấu gỡ lỗi f9",
+    ),
+    (
+        NoStopBefore,
+        "run.no-stop-before",
+        super::stop_marks::NO_STOP,
+        "breakpoint mark remove clear debug bỏ điểm dừng gỡ lỗi f9",
     ),
     (
         Fold,
@@ -625,6 +639,7 @@ impl Command {
             Horizontal => "Alt+2",
             OneLine => "Alt+4",
             Fold | Unfold => "Ctrl+.",
+            StopBefore | NoStopBefore => "F9",
             MakeBlock => "Ctrl+G",
             TakeApart => "Ctrl+Shift+G",
             Fit => "F",
@@ -871,6 +886,7 @@ impl Studio {
                 RenameStep => self.can_rename(),
                 MakeBlock | TakeApart => self.block_reason(*command).is_none(),
                 MakeSubflow => self.subflow_reason().is_none(),
+                StopBefore | NoStopBefore => self.can_mark(*command == StopBefore),
                 // Step by step took its place. Its code goes away on its own.
                 Debugger => cfg!(test),
                 ShowData => self.step_with_data().is_some(),
@@ -1150,6 +1166,7 @@ impl Studio {
             }
             MakeBlock | TakeApart => self.block_command(command, window, cx),
             MakeSubflow => self.make_subflow(window, cx),
+            StopBefore | NoStopBefore => self.mark_chosen(command == StopBefore, cx),
             Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
             AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),

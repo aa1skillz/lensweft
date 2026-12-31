@@ -4,7 +4,7 @@
 mod tables;
 
 use lensweft_editor::Id;
-use lensweft_runtime::runtime_v1::*;
+use lensweft_runtime::{runtime_v1::*, ReadError};
 use lensweft_wait::{Deadline, StopSignal};
 use serde_json::{json, Value as Json};
 use std::{
@@ -286,4 +286,66 @@ fn external_cancellation_at_stop_takes_priority() {
     });
     assert_eq!(report.terminal, Terminal::Cancelled);
     assert!(report.outputs.is_empty());
+}
+
+/// Every table stays whole and to look at, at each stop.
+#[test]
+fn a_whole_table_is_there_to_look_at_while_the_run_waits() {
+    struct Rows;
+    impl FileHost for Rows {
+        fn grants(&self, _: &RunKey, _: FileClaim<'_>) -> bool {
+            true
+        }
+
+        fn content(
+            &self,
+            _: FileRead<'_>,
+            _: usize,
+            _: &ReadCheck<'_>,
+        ) -> Result<Vec<u8>, ReadError> {
+            let rows: String = (1..=500).map(|row| format!("{row}\n")).collect();
+            Ok(format!("Number\n{rows}").into_bytes())
+        }
+    }
+
+    #[derive(Default)]
+    struct Eye(RefCell<Vec<(usize, Option<String>, bool)>>);
+    impl Stepper for Eye {
+        fn before(&self, halt: Halt<'_>) -> Option<Box<dyn Held>> {
+            let table = halt.table(&id("raw"));
+            let last = { table.as_ref() }.and_then(|table| table.rows().last());
+            let last = last.map(|row| row.cells()[0].clone());
+            let rows = table.map_or(0, |table| table.rows().len());
+            // A text is no table.
+            let other = halt.table(&id("one")).is_none();
+            self.0.borrow_mut().push((rows, last, other));
+            None
+        }
+    }
+
+    let bytes = wire(
+        &[("raw", "DataTable", "output"), ("one", "Text", "output")],
+        vec![read("file", "a.csv", "raw"), trim("last", said("x"), "one")],
+    );
+    let key = run_key(&bytes);
+    let eye = Eye::default();
+    let request = Request {
+        workflow: &bytes,
+        workflow_id: &key.workflow_id,
+        revision: key.revision,
+        revision_hash: key.revision_hash,
+        generation: key.generation,
+        inputs: &HashMap::new(),
+        control: &StopSignal::default().control(),
+        deadline: Deadline::after(Duration::from_secs(20)).unwrap(),
+    };
+    let host = Host {
+        files: &Rows,
+        stepper: Some(&eye),
+        ..Host::default()
+    };
+    let report = run_with_waits(request, host, &|_| {});
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let seen = eye.0.into_inner();
+    assert_eq!(seen, [(0, None, true), (500, Some("500".into()), true)]);
 }

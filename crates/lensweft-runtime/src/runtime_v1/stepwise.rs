@@ -1,6 +1,7 @@
 //! A run that waits before its steps, so that a person can look at what is there
 //! and then let it go on. Nothing is run twice and nothing is changed by looking.
 use super::{ask::LOOK_AGAIN, first_rows::ROWS, Budget, Failure, StepRows, Value, MAX_RUN_TIME};
+use crate::csv::DataTable;
 use lensweft_editor::Id;
 use std::collections::HashMap;
 
@@ -26,6 +27,15 @@ impl Halt<'_> {
     pub fn first_rows(&self, variable: &Id) -> Option<StepRows> {
         match self.values.get(variable)? {
             Value::Table(table) => Some(StepRows::new(self.node, variable, table, ROWS)),
+            _ => None,
+        }
+    }
+
+    /// The whole table, to look at while the run waits. The rows are shared with
+    /// the run, so this copies no cell.
+    pub fn table(&self, variable: &Id) -> Option<DataTable> {
+        match self.values.get(variable)?.copy() {
+            Value::Table(table) => Some(table),
             _ => None,
         }
     }

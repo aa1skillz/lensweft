@@ -81,7 +81,10 @@ pub(crate) struct Store {
 
 #[path = "preferences_recents.rs"]
 mod history;
+#[path = "preferences_marks.rs"]
+mod marks;
 pub(super) use history::{PendingEdit, RecentEdit, RecentStore, Recents, now};
+pub(super) use marks::MarkStore;
 
 fn lock_error(error: fs::TryLockError) -> Access {
     match error {
@@ -775,6 +778,7 @@ impl Studio {
 
     fn load_history_from(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.run_log = Some(Keeper::open(dir.clone()).into());
+        self.load_marks(dir.clone(), cx);
         self.begin_recent_history_load();
         let history = self.read_disk(&self.disk_readers.startup, cx, move || {
             RecentStore::load(dir)
@@ -863,6 +867,7 @@ impl Studio {
         let directory = source.as_ref().ok().map(|store| store.dir.clone());
         if let Some(dir) = directory {
             self.run_log = Some(Keeper::open(dir.clone()).into());
+            self.attach_marks(dir.clone());
             self.attach_recents(RecentStore::load(dir));
         }
         self.preferences = source

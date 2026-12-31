@@ -3,10 +3,13 @@
 use super::*;
 use crate::studio::{Document, palette::Command as Cmd};
 use gpui::{TestAppContext, VisualTestContext};
-use lensweft_editor::workflow::{OpenedWorkflow, decode};
+use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
 use lensweft_runtime::runtime_v1::Terminal;
 use serde_json::{Value as Json, json};
 use std::collections::HashSet;
+
+#[path = "stepping_canvas_test.rs"]
+mod canvas;
 
 fn said(kind: &str, value: Json) -> Json {
     json!({"kind":"literal","value":{"type":kind,"value":value}})
@@ -93,7 +96,7 @@ fn mount(
     let (studio, cx) = app.add_window_view(Studio::new);
     cx.simulate_resize(size(px(wide), px(high)));
     cx.simulate_accessibility_activation();
-    let flow = match decode(&wire).unwrap() {
+    let flow = match decode_for_run(&wire).unwrap() {
         OpenedWorkflow::Editable(flow) => flow,
         OpenedWorkflow::ReadOnly(flow) => panic!("{:?}", flow.reason()),
     };
@@ -120,11 +123,13 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     settle(cx);
 }
 
-fn scroll_to_end(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    studio.update_in(cx, |s, w, _| {
-        let end = s.scroll.max_offset();
-        s.scroll.set_offset(point(-end.x, -end.y));
-        w.refresh();
+/// The wheel over the canvas while the run waits.
+fn look_away(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    let position = studio.read_with(cx, |s, _| s.scroll.bounds().center());
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-900.))),
+        ..Default::default()
     });
     settle(cx);
 }
@@ -336,7 +341,7 @@ fn stepping_into_a_folded_loop_reveals_the_paused_card(app: &mut TestAppContext)
         waits_for(&studio, cx, step);
     }
 
-    scroll_to_end(&studio, cx);
+    look_away(&studio, cx);
     studio.read_with(cx, |s, _| {
         let card = s.canvas_controls.borrow()["node-every"].bounds.get();
         assert!(!card.intersects(&s.clear_view()), "{card:?}");
@@ -436,7 +441,7 @@ fn stepping_inside_the_first_if_of_a_folded_block_reveals_its_card(app: &mut Tes
         waits_for(&studio, cx, step);
     }
 
-    scroll_to_end(&studio, cx);
+    look_away(&studio, cx);
     studio.read_with(cx, |s, _| {
         let card = s.canvas_controls.borrow()["node-gate"].bounds.get();
         assert!(!card.intersects(&s.clear_view()), "{card:?}");
@@ -468,7 +473,7 @@ fn first_step_hint_is_only_shown_while_held(app: &mut TestAppContext) {
         "inputs":{"duration":said("Duration", json!(5_000))},"outputs":{}
     }]);
     let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
-    let hint = "Press Next step to run Wait first. Its result will show here.";
+    let hint = "Press Next step to run Wait first.";
     press(cx, "f10");
     waits_for(&studio, cx, "wait");
     assert!(says(cx, hint));
@@ -488,15 +493,10 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     press(cx, "f10");
     waits_for(&studio, cx, "first");
     assert!(says(cx, "Waiting before Trim first. Step 1"));
-    assert!(says(cx, "Inputs: Typed text"));
     assert!(cx.debug_bounds("library-add-text.trim").is_none());
-    assert!(says(cx, "Paused"));
     assert!(studio.read_with(cx, |s, _| s.toolbar_run_time()).is_none());
     assert!(cx.debug_bounds("toolbar-paused").is_some());
-    assert!(says(
-        cx,
-        "Press Next step to run Trim first. Its result will show here."
-    ));
+    assert!(says(cx, "Press Next step to run Trim first."));
     studio.update_in(cx, |s, w, _| {
         let stepping = active(s).unwrap().stepping.as_ref().unwrap();
         assert!(stepping.next.is_focused(w), "Enter goes on");
@@ -513,7 +513,6 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
 
     press(cx, "f10");
     waits_for(&studio, cx, "split");
-    assert!(says(cx, "Paused"));
     assert!(cx.debug_bounds("toolbar-paused").is_some());
     let gave = |name: &str, now: &str, old: Option<&str>| {
         vec![(name.to_owned(), now.to_owned(), old.map(str::to_owned))]

@@ -13,7 +13,19 @@ pub struct Folds {
     pub holders: HashSet<Id>,
     /// Each block, and whether it is folded.
     pub blocks: Vec<(StepBlock, bool)>,
+    /// What stands before and after a card while a run waits there.
+    pub rooms: Vec<Room>,
     starts: HashMap<Id, usize>,
+}
+
+/// More of the line at one card of a flowchart that goes down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Room {
+    pub card: Id,
+    pub before: f32,
+    pub after: f32,
+    /// What comes in stands on both sides, so the line itself is quiet.
+    pub forked: bool,
 }
 
 impl Folds {
@@ -25,12 +37,27 @@ impl Folds {
         Self {
             holders,
             blocks,
+            rooms: Vec::new(),
             starts,
         }
     }
 
     pub fn holds(&self, node: &Node) -> bool {
         self.holders.contains(node.id())
+    }
+
+    /// The rooms of this card, one after the other: one can still be closing
+    /// while the other opens.
+    fn room(&self, node: &Node) -> Option<(f32, f32, bool)> {
+        let rooms = self.rooms.iter().filter(|room| room.card == *node.id());
+        rooms.fold(None, |all, room| {
+            let (before, after, forked) = all.unwrap_or_default();
+            Some((
+                before + room.before,
+                after + room.after,
+                forked || room.forked,
+            ))
+        })
     }
 
     /// The block that starts with this step: its place, its length, folded.
@@ -150,6 +177,40 @@ impl<'a> Graph<'a> {
             until,
         };
         (open, card)
+    }
+
+    /// The way into a card where the run waits, past what goes into it.
+    pub(super) fn way_in(&mut self, node: &Node, p: f32, c: f32) -> f32 {
+        let Some((before, _, forked)) = self.room(node) else {
+            return p;
+        };
+        if before <= 0. {
+            return p;
+        }
+        if forked {
+            // The threads of the two tables go in, not the line.
+            self.arrows.pop();
+        }
+        self.line(p, c, p + before, c);
+        if let Some(line) = self.segments.last_mut() {
+            line.quiet = forked;
+        }
+        if !forked {
+            self.arrow(p + before, c);
+        }
+        p + before
+    }
+
+    pub(super) fn way_out(&mut self, node: &Node, p: f32, c: f32) -> f32 {
+        let after = self.room(node).map_or(0., |(_, after, _)| after);
+        if after > 0. {
+            self.line(p, c, p + after, c);
+        }
+        p + after
+    }
+
+    fn room(&self, node: &Node) -> Option<(f32, f32, bool)> {
+        self.folds.room(node)
     }
 
     /// Ends the frame of a block a little after its last card. Gives the place
