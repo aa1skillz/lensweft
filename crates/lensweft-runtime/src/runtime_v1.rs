@@ -1508,7 +1508,9 @@ fn execute(
                 let made = match operation {
                     Operation::Web(step) => {
                         step.evaluate(id, host, values, budget, &mut notes, |phase| {
+                            trace.step(active_loop)?;
                             trace.emit(id, phase);
+                            Ok(())
                         })
                     }
                     _ => operation.evaluate(id, host, values, files, budget, &mut notes),

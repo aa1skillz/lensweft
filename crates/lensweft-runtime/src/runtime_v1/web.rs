@@ -257,7 +257,7 @@ impl<'a> WebStep<'a> {
         values: &HashMap<Id, Value>,
         budget: &mut Budget<'_>,
         notes: &mut StepNotes,
-        mut progress: impl FnMut(Phase),
+        mut progress: impl FnMut(Phase) -> Result<(), Failure>,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let path = self.path.resolve(host, values)?;
         if let Some(projection) = &self.projection {
@@ -279,7 +279,7 @@ impl<'a> WebStep<'a> {
                     number: index + 1,
                     max,
                     rows: table.len(),
-                });
+                })?;
                 let answer = self.get(
                     node,
                     &target,
