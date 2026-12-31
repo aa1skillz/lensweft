@@ -8,6 +8,8 @@ enum Mode {
     Redirect,
     Expired,
     Foreign,
+    Retry408,
+    RetryClose,
 }
 
 #[derive(Default)]
@@ -18,6 +20,8 @@ struct Counts {
     modify: AtomicUsize,
     cancel: AtomicUsize,
     other: AtomicUsize,
+    reused: AtomicBool,
+    marked: AtomicBool,
 }
 fn parent(name: &str) -> bool {
     crate::windows::watchdog::checked_parent(name, &[CANARY, PASSWORD, MARK])
@@ -40,10 +44,17 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
         let mut token = None;
         let mut generation = 0_u64;
         let mut saved = false;
+        let mut keep = None;
         while !quit.load(Ordering::Acquire) {
-            let Ok((mut stream, _)) = server.accept() else {
-                thread::sleep(Duration::from_millis(2));
-                continue;
+            let reused = keep.is_some();
+            let mut stream = if let Some(stream) = keep.take() {
+                stream
+            } else {
+                let Ok((stream, _)) = server.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream
             };
             stream.set_nonblocking(false).unwrap();
             stream
@@ -83,6 +94,8 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     r#"<div>{CANARY}</div><form method=post action="/login"><input name=u><input name=p type=password><input type=hidden name=t value={nonce}><button id=login>Sign in</button></form>"#
                 )
             };
+            let keep_alive =
+                matches!(mode, Mode::Retry408 | Mode::RetryClose) && line.starts_with("GET /edit?");
             let html = match line.trim_end() {
                 "GET /orders HTTP/1.1" => {
                     generation += 1;
@@ -142,6 +155,16 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         n.modify.fetch_add(1, Ordering::SeqCst);
                     }
                     saved = bytes == format!("note={MARK}&kind=b&modify=yes").as_bytes();
+                    n.marked.store(saved, Ordering::SeqCst);
+                    if matches!(mode, Mode::Retry408 | Mode::RetryClose)
+                        && n.modify.load(Ordering::SeqCst) == 1
+                    {
+                        n.reused.store(reused, Ordering::SeqCst);
+                        if mode == Mode::Retry408 {
+                            let _=stream.write_all(b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                        continue;
+                    }
                     if mode == Mode::Slow {
                         thread::sleep(Duration::from_secs(4));
                     }
@@ -165,7 +188,11 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             } else {
                 html
             };
-            let _=write!(stream,"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",html.len());
+            let connection = if keep_alive { "keep-alive" } else { "close" };
+            let _=write!(stream,"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n{html}",html.len());
+            if keep_alive {
+                keep = Some(stream)
+            }
         }
     });
     (site, counts)
@@ -419,4 +446,34 @@ fn trusted_https() {
         thread::sleep(Duration::from_millis(30));
     }
     site.verify();
+}
+
+#[test]
+fn reused_connection() {
+    if parent("fixture::orders::reused_connection") {
+        return;
+    }
+    for mode in [Mode::Retry408, Mode::RetryClose] {
+        let (site, n) = shop(mode);
+        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        open_order(&mut s);
+        s.begin_set(note_check()).unwrap();
+        edit(&mut s, false);
+        fill(&mut s);
+        let outcome = save(&mut s, 6);
+        s.close().unwrap();
+        let count = n.modify.load(Ordering::SeqCst);
+        let reused = n.reused.load(Ordering::SeqCst);
+        eprintln!(
+            "retry probe {} reused={reused} posts={count} {outcome:?}",
+            if mode == Mode::Retry408 {
+                "408"
+            } else {
+                "close"
+            }
+        );
+        assert!(reused && count >= 1 && n.marked.load(Ordering::SeqCst));
+        assert!(matches!(outcome, Effect::Unknown | Effect::Done));
+        assert_eq!(n.cancel.load(Ordering::SeqCst), 0);
+    }
 }

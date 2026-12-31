@@ -460,6 +460,7 @@ impl Session {
         self.before = Some(check);
         Ok(())
     }
+    /// Only idempotent assignments. A browser transport retry must leave the same state.
     pub fn press_set(
         &mut self,
         target: Target,
