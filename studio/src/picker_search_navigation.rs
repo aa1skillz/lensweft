@@ -22,8 +22,9 @@ impl ConfigurationReturn {
             && picker.target.slot == self.target.slot
             && picker.action_preview.is_none()
             && match &picker.phase {
-                Phase::Bindings(form) => !form.editing(),
+                Phase::Bindings(form) => !form.of_step(),
                 Phase::Loop(form) => !form.editing(),
+                Phase::Configure(_, form) => !form.changes_step(),
                 _ => false,
             }
             && !picker.is_composing(cx)
@@ -116,7 +117,7 @@ impl Studio {
             )
         } else {
             (
-                Msg::Source("Back to results", "Về kết quả"),
+                Msg::Source("Search again", "Tìm lại"),
                 Msg::Source(
                     "Discard this unadded configuration and return to the same search.",
                     "Bỏ cấu hình chưa thêm này và trở về cùng nội dung tìm kiếm.",
@@ -134,10 +135,12 @@ impl Studio {
             .debug_selector(|| "picker-configuration-back".into())
             .track_focus(&back.button)
             .key_context("ActivateChoice")
-            .px_1()
+            .size(px(adaptive::TOGGLE))
+            .justify_center()
             .aria_label(label)
             .aria_description(reason)
-            .child(label)
+            .tooltip(commands::tip(theme, label))
+            .child(Icon::Search.glyph(theme.muted))
             .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                 s.back_from_configuration(&key, w, c);
             }))

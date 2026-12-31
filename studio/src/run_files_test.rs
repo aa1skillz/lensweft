@@ -178,7 +178,7 @@ mod run_files_journey {
         presses::choose(studio, cx, table_form::Open::Result(0), 0);
         assert_eq!(presses::apply(studio, cx), None);
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none(), "Read CSV is added");
+            assert!(s.no_open_form(), "Read CSV is added");
             assert_eq!(s.document.editable().unwrap().document().body().len(), 1);
         });
     }
@@ -238,7 +238,7 @@ mod run_files_journey {
         presses::first_rule(studio, cx, (0, 1), "South");
         presses::choose(studio, cx, table_form::Open::Result(0), 0);
         assert_eq!(presses::apply(studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
 
         offer(cx, "data.sort", "picker-sort-authorized");
         // The second table that is free.

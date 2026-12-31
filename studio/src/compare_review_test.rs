@@ -940,7 +940,7 @@ fn a_lost_column_keeps_its_name_in_view(app: &mut TestAppContext) {
     assert!(!cx.debug_bounds("table-form").unwrap().contains(&at));
     cx.simulate_click(at, gpui::Modifiers::default());
     settle(cx);
-    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    assert!(cx.debug_bounds("form-leave-question").is_none());
     assert!(cx.debug_bounds("read-path").is_some());
 }
 

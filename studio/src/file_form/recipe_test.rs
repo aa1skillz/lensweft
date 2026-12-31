@@ -17,6 +17,8 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.run_until_parked();
     (studio, cx)
@@ -67,7 +69,12 @@ fn form(studio: &Studio) -> &BindingForm {
 }
 
 /// Go through the picker, fill every field and put the step in.
-fn insert(studio: &Entity<Studio>, cx: &mut VisualTestContext, recipe: &Recipe) -> Json {
+fn insert(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    recipe: &Recipe,
+    declared: bool,
+) -> Json {
     let name = format!("{}@{}", recipe.id, recipe.version);
     let sample = recipe.samples.iter().find(|one| one.gives.is_ok()).unwrap();
     cx.simulate_keystrokes("a");
@@ -120,20 +127,24 @@ fn insert(studio: &Entity<Studio>, cx: &mut VisualTestContext, recipe: &Recipe) 
         });
         cx.run_until_parked();
     }
+    // The result is a value of its own with a ready name.
     studio.update_in(cx, |s, w, app| {
         let form = form(s);
-        w.focus(&form.rows[rows - 1].focus, app);
+        let own = form.rows[rows - 1].active_local().expect("a new value");
+        assert!(!own.name.read(app).value().is_empty());
+        w.focus(&own.name.focus_handle(app), app);
         form.reveal_focus(w, app);
         app.notify();
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("space");
-    cx.run_until_parked();
-    // Without a variable the form makes one and asks for its name.
-    if studio.read_with(cx, |s, _| form(s).rows[rows - 1].active_local().is_some()) {
+    if declared {
+        // The value that is there is one press away.
+        cx.simulate_keystrokes("tab space");
+    } else {
+        cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("Answer");
-        cx.run_until_parked();
     }
+    cx.run_until_parked();
     let commit = cx.debug_bounds("commit-insert").expect("the insert button");
     cx.simulate_click(commit.center(), Default::default());
     cx.run_until_parked();
@@ -161,7 +172,7 @@ fn every_offered_recipe_goes_from_the_picker_into_the_workflow(cx: &mut TestAppC
     for ((at, recipe), declared) in cases.flat_map(|case| both.map(|declared| (case, declared))) {
         let locale = [Locale::En, Locale::Vi][at % 2];
         open(&studio, cx, recipe, locale, declared);
-        let wire = insert(&studio, cx, recipe);
+        let wire = insert(&studio, cx, recipe, declared);
         let step = &wire["body"][0];
         assert_eq!(step["action"], recipe.id);
         assert_eq!(step["version"], recipe.version);
@@ -198,7 +209,7 @@ fn todays_date_is_the_day_of_the_run(cx: &mut TestAppContext) {
     assert!(matches!(recipe.samples[0].gives, Ok(Given::Date(..))));
     let (studio, cx) = setup(cx);
     open(&studio, cx, recipe, Locale::En, true);
-    insert(&studio, cx, recipe);
+    insert(&studio, cx, recipe, true);
     // The test can run over midnight.
     let before = crate::today::today().expect("a time zone");
     cx.simulate_keystrokes("ctrl-f5");

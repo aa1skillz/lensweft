@@ -694,7 +694,7 @@ impl Studio {
         if self.library_search.is_composing(cx)
             || self.file_busy
             || !self.leave_inline(window, cx)
-            || self.picker.is_some()
+            || self.form_waits(cx)
             || self.palette.is_some()
         {
             return;
@@ -1064,6 +1064,9 @@ impl Studio {
         }
         // Undo in an open field must not reach past it into the document.
         if self.editing_inline() && (command == Undo || !self.leave_inline(window, cx)) {
+            return;
+        }
+        if command == Undo && self.step_form_changed(cx) || !self.leave_inline(window, cx) {
             return;
         }
         if self.blocked(cx) {

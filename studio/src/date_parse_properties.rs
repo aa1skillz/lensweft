@@ -93,6 +93,7 @@ mod tests {
         ] {
             let (studio, test) =
                 cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             test.simulate_resize(viewport);
             test.simulate_accessibility_activation();
             let wire = serde_json::to_vec(&json!({

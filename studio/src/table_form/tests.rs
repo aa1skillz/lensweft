@@ -171,7 +171,7 @@ fn a_filter_with_two_rules_is_one_edit(cx: &mut TestAppContext) {
             ]
         );
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.editor().undo_depth(), before.2 + 1);
             assert_eq!(
@@ -425,7 +425,7 @@ fn the_result_gets_its_own_table_in_the_same_edit(cx: &mut TestAppContext) {
     }
     name_result(&studio, cx, "Rows from the north");
     click(cx, APPLY);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     let after = tables(&studio, cx);
     assert_eq!(after.len(), before.0.len() + 1);
     assert_eq!(after.last().unwrap(), "Rows from the north");
@@ -531,7 +531,7 @@ fn the_form_stays_in_the_window_and_keeps_edits_until_decided(cx: &mut TestAppCo
         assert!(sheet.left() >= px(0.) && sheet.right() <= px(width));
         assert!(sheet.top() >= px(0.) && sheet.bottom() <= px(height));
         let settings = cx.debug_bounds("table-form-settings").unwrap();
-        for button in [APPLY, "cancel-insert", "table-form-close"] {
+        for button in [APPLY, "cancel-insert", "form-close"] {
             let button = cx.debug_bounds(button).unwrap();
             assert!(sheet.contains(&button.center()) && !settings.contains(&button.center()));
         }
@@ -554,12 +554,12 @@ fn the_form_stays_in_the_window_and_keeps_edits_until_decided(cx: &mut TestAppCo
         cx.debug_bounds("table-form").is_some(),
         "a press beside it keeps the work"
     );
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    assert!(cx.debug_bounds("form-leave-question").is_some());
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    assert!(cx.debug_bounds("form-leave-question").is_none());
     click(cx, "cancel-insert");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
 
@@ -613,7 +613,7 @@ fn apply_does_nothing_once_the_columns_or_the_draft_are_others(cx: &mut TestAppC
         let after = studio.read_with(cx, |s, _| snapshot(s));
         assert_eq!((&after.0, after.2), (&before.0, before.2));
         if other_draft {
-            assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+            assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         } else {
             let stale = Locale::En.label(STALE);
             assert_eq!(problem(&studio, cx), Some((None, stale)));
@@ -820,7 +820,7 @@ fn the_rows_beside_the_form_follow_the_rules_and_the_file(cx: &mut TestAppContex
 
     // The whole tables go with the form.
     exit(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
 
@@ -895,7 +895,7 @@ fn escape_closes_the_open_list_before_the_form(cx: &mut TestAppContext) {
     cx.update(|w, _| assert!(field.is_focused(w)));
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
 }
 
 /// The button of the file goes away with the choice. The keyboard goes on in
@@ -1013,19 +1013,19 @@ fn form_switch_filter_keeps_invalid_text_until_discard(app: &mut TestAppContext)
     let before = body(&studio, cx);
     open(cx);
     finish(cx);
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     open(cx);
     write(&studio, cx, 0, 0, "South");
     finish(cx);
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    assert!(cx.debug_bounds("form-leave-question").is_some());
     click(cx, APPLY);
     let field = form(&studio, cx, |f, _| {
         f.field_focus(part(0, Part::Column)).unwrap()
     });
     assert!(cx.update(|w, _| field.is_focused(w)));
     assert!(form(&studio, cx, |f, _| f.problem.is_some()));
-    click(cx, "table-form-discard");
-    assert!(cx.debug_bounds("table-form").is_none());
+    click(cx, "form-discard");
+    assert!(presses::closed(cx));
     assert_eq!(body(&studio, cx), before);
 }
 
@@ -1058,6 +1058,6 @@ fn form_switch_filter_closes_after_restoring_incomplete_defaults(app: &mut TestA
     });
     cx.simulate_click(blank, Modifiers::default());
     settle(cx);
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }

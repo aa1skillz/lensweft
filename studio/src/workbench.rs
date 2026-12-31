@@ -43,7 +43,7 @@ impl Side {
     pub fn range(self) -> (i32, i32, i32) {
         match self {
             Side::Left => (200, 360, 248),
-            Side::Right => (260, 440, 310),
+            Side::Right => (300, 480, 360),
             Side::Bottom => (100, 300, 180),
         }
     }

@@ -295,9 +295,8 @@ fn opening_a_set_value_finding_leaves_data_beside_properties(app: &mut TestAppCo
         assert!(cx.debug_bounds("data-page").is_some());
         cx.update(|w, c| {
             let s = studio.read(c);
-            let field = &s.file_focus[1];
             assert!(!s.check_open());
-            assert!(field.is_rendered(w) && field.is_focused(w));
+            assert!(s.at_field(1, w, c));
         });
     }
 }

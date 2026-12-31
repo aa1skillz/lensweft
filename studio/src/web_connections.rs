@@ -467,8 +467,8 @@ impl Edit {
             })
         else {
             return Err(Msg::Source(
-                "Enter a server name such as service.example.invalid.",
-                "Nhập tên máy chủ, ví dụ service.example.invalid.",
+                "Enter a server name such as api.example.com.",
+                "Nhập tên máy chủ, ví dụ api.example.com.",
             ));
         };
         if self.operation == Operation::Remove {

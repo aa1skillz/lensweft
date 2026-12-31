@@ -148,8 +148,8 @@ fn add_split(cx: &mut VisualTestContext, text: &str, list: &str) {
     cx.simulate_input(text);
     keys(cx, "tab");
     cx.simulate_input(",");
-    // Apply without a destination leads to the List choice.
-    keys(cx, "enter space");
+    // The list has a ready name, which the keyboard comes to next.
+    keys(cx, "tab ctrl-a");
     cx.simulate_input(list);
     keys(cx, "enter");
 }
@@ -206,7 +206,7 @@ fn add_trim(studio: &Entity<Studio>, cx: &mut VisualTestContext, source: &str, o
     keys(cx, "enter");
     studio.read_with(cx, |s, _| {
         assert!(
-            s.picker.is_none(),
+            s.no_open_form(),
             "Trim refused: {:?}",
             s.picker.as_ref().unwrap().error
         )
@@ -324,7 +324,7 @@ fn loop_form_without_a_list_names_a_step_that_makes_one(app: &mut TestAppContext
             Some(picker.cancel.clone())
         });
         keys(cx, "enter");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(bytes(&studio, cx), before);
     }
 }
@@ -417,6 +417,13 @@ fn every_line_of_a_loop_names_the_step_it_leaves() {
     assert_eq!(names(&graph.returns), ["inner", "outer"]);
 }
 
+fn part_count(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
+    studio.read_with(cx, |s, c| match &s.picker.as_ref().unwrap().phase {
+        Phase::Loop(form) => form.controls(c).len(),
+        _ => 0,
+    })
+}
+
 #[gpui::test]
 fn loop_properties_change_list_and_rename_item(app: &mut TestAppContext) {
     for (locale, extent) in [(Locale::En, SIZES[0]), (Locale::Vi, SIZES[2])] {
@@ -424,45 +431,50 @@ fn loop_properties_change_list_and_rename_item(app: &mut TestAppContext) {
         tab_to_canvas(&studio, cx, "node-outer");
         keys(cx, "enter");
         let saved = bytes(&studio, cx);
-        let focus = |row: usize| move |s: &Studio, _: &App| Some(s.loop_focus[row].clone());
-        tab_to(&studio, cx, "List", focus(0));
-        keys(cx, "enter");
-        assert!(cx.debug_bounds("insert-picker").is_none(), "in its own row");
+        // The lists that can be gone through, then the name of the item.
+        let part = |at: usize| {
+            move |s: &Studio, c: &App| match &s.picker.as_ref()?.phase {
+                Phase::Loop(form) => form.controls(c).get(at).cloned(),
+                _ => None,
+            }
+        };
+        tab_to(&studio, cx, "the other list", part(1));
         assert!(
-            cx.debug_bounds("field-inline-choice-0-1").is_some(),
-            "both lists offered"
+            part_count(&studio, cx) == 3,
+            "both lists offered, and a name"
         );
-        assert!(cx.debug_bounds("field-inline-choice-0-2").is_none());
-        // Leaving without a choice is no edit, and Escape drops a staged one.
+        // Choosing is no edit yet, and Escape drops it.
         keys(cx, "enter");
         assert_eq!(undo_depth(&studio, cx), 0);
-        keys(cx, "enter down escape");
-        assert_eq!(undo_depth(&studio, cx), 0);
-        keys(cx, "enter down enter");
-        assert_eq!(body(&studio, cx)[2]["items"], "lines");
-        assert_eq!(undo_depth(&studio, cx), 1);
+        assert!(studio.read_with(cx, |s, c| s.step_form_changed(c)));
+        keys(cx, "escape");
+        assert!(studio.read_with(cx, |s, c| !s.step_form_changed(c)));
+        assert_eq!(bytes(&studio, cx), saved);
 
-        tab_to(&studio, cx, "Item name", focus(1));
-        keys(cx, "enter ctrl-a");
+        tab_to(&studio, cx, "the other list", part(1));
+        keys(cx, "enter");
+        tab_to(&studio, cx, "Item name", part(2));
         // A name in use is refused in place, and the draft is unchanged.
+        keys(cx, "ctrl-a");
         cx.simulate_input("line");
         keys(cx, "enter");
         assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
-        assert_eq!(undo_depth(&studio, cx), 1);
+        assert_eq!(undo_depth(&studio, cx), 0);
         keys(cx, "ctrl-a");
         cx.simulate_input("Document");
         keys(cx, "enter");
+        // Each of the two is an edit of its own, as every plain field.
         assert!(names(&studio, cx).contains(&"Document".to_owned()));
+        assert_eq!(body(&studio, cx)[2]["items"], "lines");
         assert_eq!(undo_depth(&studio, cx), 2);
         assert_eq!(
             body(&studio, cx)[2]["body"][0]["inputs"]["text"]["id"],
             "file"
         );
 
-        keys(cx, "ctrl-z");
+        studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+        keys(cx, "ctrl-z ctrl-z");
         assert!(names(&studio, cx).contains(&"File".to_owned()));
-        assert_eq!(body(&studio, cx)[2]["items"], "lines");
-        keys(cx, "ctrl-z");
         let strip = |raw: &[u8]| {
             let mut value: Value = serde_json::from_slice(raw).unwrap();
             value["revision"] = json!(0);

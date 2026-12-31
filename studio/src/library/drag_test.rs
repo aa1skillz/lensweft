@@ -112,7 +112,7 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
             cx.simulate_keystrokes(keys);
         }
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none(), "{action}");
+            assert!(s.no_open_form(), "{action}");
             let d = s.document.editable().unwrap();
             assert_eq!(d.editor().undo_depth(), 1);
             let Node::If { else_body, .. } = &d.document().body()[1] else {
@@ -234,7 +234,7 @@ fn control_leaf_library_drag_checks_the_drop_slot_and_inserts_stop_once(cx: &mut
         cx.run_until_parked();
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert_eq!(draft.editor().undo_depth(), 0);
             assert_eq!(draft.workflow_bytes(), before);
         });
@@ -244,7 +244,7 @@ fn control_leaf_library_drag_checks_the_drop_slot_and_inserts_stop_once(cx: &mut
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         assert_eq!(draft.editor().undo_depth(), 1);
         let next = draft.target_after_selection();
         assert_eq!(next.slot.left, draft.selected);

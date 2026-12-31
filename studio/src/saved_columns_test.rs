@@ -326,7 +326,7 @@ fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppConte
             }
             assert_eq!(presses::apply(&studio, cx), None);
             studio.read_with(cx, |s, _| {
-                assert!(s.picker.is_none(), "Sort is added");
+                assert!(s.no_open_form(), "Sort is added");
                 assert_eq!(s.document.editable().unwrap().document().body().len(), 2);
             });
             let told = Msg::Source("without its column names", "không có tên cột");

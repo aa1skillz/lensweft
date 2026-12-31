@@ -10,6 +10,7 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     (studio, cx)
 }
@@ -67,6 +68,7 @@ fn properties_scrollbar_reaches_compact_typed_fields_without_stealing_focus(
             panic!("existing synthetic typed authoring fixture");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(352.), px(320.)));
         let (history, source, pin) = studio.update_in(cx, |s, w, c| {
             let mut d = Draft::new(workflow);
@@ -159,7 +161,7 @@ fn properties_scrollbar_reaches_compact_typed_fields_without_stealing_focus(
             assert!(source.is_focused(w));
             let s = studio.read(app);
             assert!(pin.matches(s));
-            assert!(s.picker.is_none() && s.property.is_none());
+            assert!(s.no_open_form() && s.property.is_none());
             assert_eq!(
                 s.document.editable().unwrap().editor().history_state(),
                 history
@@ -229,6 +231,7 @@ fn setup_insert_footer_witness(
     });
     // Same sample draft and geometry as setup, without the preferences TempDir.
     let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     (studio, cx)
 }
@@ -321,7 +324,7 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
             };
             assert_eq!(picker.error, Some(expected));
             assert!(form.controls(app)[control].is_focused(w), "field {index}");
-            let row = form.scroll.bounds_for_item(index + 2).unwrap();
+            let row = form.scroll.bounds_for_item(index + 1).unwrap();
             let offset = form.scroll.offset().y;
             assert!(row.top() + offset >= form.scroll.bounds().top());
             assert!(row.bottom() + offset <= form.scroll.bounds().bottom());
@@ -392,7 +395,7 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
             assert!(input.is_rendered(w) && input.is_focused(w));
         });
         cx.simulate_keystrokes("escape");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
     }
 }
@@ -422,6 +425,7 @@ fn compact_date_parse_reveals_unavailable_output_without_stealing_focus(cx: &mut
         )
         .unwrap();
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(352.), px(320.)));
         let (before, history, pin, caller) = studio.update_in(cx, |s, w, c| {
             s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
@@ -493,7 +497,7 @@ fn compact_date_parse_reveals_unavailable_output_without_stealing_focus(cx: &mut
                 let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
                     panic!("same pending form")
                 };
-                let output = form.scroll.bounds_for_item(5).unwrap();
+                let output = form.scroll.bounds_for_item(4).unwrap();
                 output.bottom() + form.scroll.offset().y > form.scroll.bounds().bottom()
             });
             if clipped {
@@ -518,7 +522,7 @@ fn compact_date_parse_reveals_unavailable_output_without_stealing_focus(cx: &mut
             );
             assert!(submit.is_focused(w) && submit.is_rendered(w));
             assert!(!form.rows[3].focus.is_rendered(w) && !form.rows[3].focus.is_focused(w));
-            let row = form.scroll.bounds_for_item(5).unwrap();
+            let row = form.scroll.bounds_for_item(4).unwrap();
             let mask = form.scroll.bounds();
             let offset = form.scroll.offset();
             assert_eq!(offset.x, px(0.));
@@ -537,7 +541,7 @@ fn compact_date_parse_reveals_unavailable_output_without_stealing_focus(cx: &mut
         draw(cx);
         cx.update(|w, app| {
             let s = studio.read(app);
-            assert!(s.picker.is_none() && caller.is_focused(w) && pin.matches(s));
+            assert!(s.no_open_form() && caller.is_focused(w) && pin.matches(s));
             let d = s.document.editable().unwrap();
             assert_eq!(d.workflow_bytes(), before);
             assert_eq!(d.editor().history_state(), history);
@@ -569,7 +573,7 @@ fn list_without_writable_destination(
 
 fn stage_list_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     let before = snapshot(studio, cx);
-    cx.simulate_keystrokes("a t e x t . s p l i t enter x tab y enter");
+    cx.simulate_keystrokes("a t e x t . s p l i t enter x tab y tab");
     cx.update(|w, app| {
         let s = studio.read(app);
         let picker = s.picker.as_ref().unwrap();
@@ -584,67 +588,47 @@ fn stage_list_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) 
             output.choices.is_empty(),
             "reject Input scope and wrong type"
         );
-        assert!(output.new_local.is_some() && output.active_local().is_none());
-        assert!(output.focus.is_rendered(w) && output.focus.is_focused(w));
-        assert_eq!(picker.error, Some(s.locale.label(Msg::SelectList)));
-    });
-    assert_eq!(snapshot(studio, cx), before);
-    cx.simulate_keystrokes("space");
-    cx.update(|w, app| {
-        let s = studio.read(app);
-        let picker = s.picker.as_ref().unwrap();
-        let Phase::Bindings(form) = &picker.phase else {
-            panic!("expected Split bindings after choosing Create");
-        };
         assert_eq!(picker.error, None);
         let local = form.rows[2].active_local().unwrap();
         assert_eq!(local.declaration.ty, Scalar::List);
         assert_eq!(local.declaration.scope, Scope::Local);
         let focus = local.name.focus_handle(app);
         assert!(focus.is_rendered(w) && focus.is_focused(w));
-        let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-        let caption = match s.locale {
-            Locale::En => "· Create local List data item",
-            Locale::Vi => "· Tạo mục dữ liệu List cục bộ",
-        };
-        assert!(
-            tree["nodes"].as_object().unwrap().values().any(|node| {
-                let label = node["aria"]["label"].as_str();
-                node["aria"]["role"] == "Button" && label.is_some_and(|l| l.ends_with(caption))
-            }),
-            "localized List choice: {caption}"
+        assert_eq!(
+            local.name.read(app).value(),
+            s.locale.label(Msg::Source("parts", "các phần"))
         );
     });
     assert_eq!(snapshot(studio, cx), before);
+    cx.simulate_keystrokes("ctrl-a backspace");
 }
 
 #[gpui::test]
 fn list_opt_in_local_destination_is_atomic_and_reopens(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_accessibility_activation();
     for (locale, invalid_name) in [
-        (
-            Locale::En,
-            "Enter a unique local data item name without control characters.",
-        ),
-        (
-            Locale::Vi,
-            "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
-        ),
+        (Locale::En, "Give the result a name."),
+        (Locale::Vi, "Hãy đặt tên cho kết quả."),
     ] {
         list_without_writable_destination(&studio, cx, locale);
         let before = snapshot(&studio, cx);
         stage_list_create_local(&studio, cx);
-        for keys in ["enter", "t a k e n enter"] {
+        let taken = locale.label(Msg::Source(
+            "Another value has this name. Choose a different one.",
+            "Đã có giá trị khác mang tên này. Hãy chọn tên khác.",
+        ));
+        for (keys, wrong) in [("enter", invalid_name), ("t a k e n enter", taken)] {
             cx.simulate_keystrokes(keys);
             assert_eq!(
                 studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error),
-                Some(invalid_name)
+                Some(wrong)
             );
             assert_eq!(snapshot(&studio, cx), before);
         }
         cx.simulate_keystrokes("escape");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
 
         stage_list_create_local(&studio, cx);
@@ -695,6 +679,7 @@ fn list_opt_in_local_destination_is_atomic_and_reopens(cx: &mut TestAppContext) 
 #[gpui::test]
 fn list_staged_local_refuses_a_stale_insertion_without_a_declaration(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_accessibility_activation();
     list_without_writable_destination(&studio, cx, Locale::En);
     stage_list_create_local(&studio, cx);
@@ -720,28 +705,21 @@ fn list_staged_local_refuses_a_stale_insertion_without_a_declaration(cx: &mut Te
         Some(Locale::En.label(Msg::FormStale))
     );
     cx.simulate_keystrokes("escape");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
 }
 
 #[gpui::test]
-fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppContext) {
+fn validation_reveals_the_name_of_the_value_that_the_step_makes(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_resize(size(px(352.), px(320.)));
     cx.simulate_accessibility_activation();
     let mut doc: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
     doc["variables"] = json!([]);
-    for (locale, message, choice) in [
-        (
-            Locale::En,
-            "Choose a Text destination.",
-            "Text result · No destination · activate to create one",
-        ),
-        (
-            Locale::Vi,
-            "Chọn mục dữ liệu đích kiểu Text.",
-            "Văn bản kết quả · Chưa có mục dữ liệu đích · chọn để tạo mục dữ liệu",
-        ),
+    for (locale, message) in [
+        (Locale::En, "Give the result a name."),
+        (Locale::Vi, "Hãy đặt tên cho kết quả."),
     ] {
         let OpenedWorkflow::Editable(workflow) =
             decode(&serde_json::to_vec(&doc).unwrap()).unwrap()
@@ -754,32 +732,29 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
             cx.notify();
         });
         let before = snapshot(&studio, cx);
-        cx.simulate_keystrokes("a r e p l a c e enter x tab y enter");
+        cx.simulate_keystrokes("a r e p l a c e enter x tab y tab z tab ctrl-a backspace enter");
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
             let Phase::Bindings(form) = &picker.phase else {
                 panic!("expected Replace bindings");
             };
             let output = &form.rows[3];
-            assert!(output.focus.is_rendered(w) && output.focus.is_focused(w));
+            let name = output.active_local().unwrap().name.focus_handle(app);
+            assert!(name.is_rendered(w) && name.is_focused(w));
             assert_eq!(picker.error, Some(message));
-            let bounds = form.scroll.bounds_for_item(5).unwrap();
+            let bounds = form.scroll.bounds_for_item(4).unwrap();
             let offset = form.scroll.offset().y;
             assert!(bounds.top() + offset >= form.scroll.bounds().top());
             assert!(bounds.bottom() + offset <= form.scroll.bounds().bottom());
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             let nodes = tree["nodes"].as_object().unwrap();
-            for (role, label) in [("Button", choice), ("Alert", message)] {
-                assert!(
-                    nodes.values().any(|node| {
-                        node["aria"]["role"] == role && node["aria"]["label"] == label
-                    }),
-                    "{role}: {label}"
-                );
-            }
+            let alert =
+                |node: &Value| node["aria"]["role"] == "Alert" && node["aria"]["label"] == message;
+            assert!(nodes.values().any(alert), "{message}");
         });
         assert_eq!(snapshot(&studio, cx), before);
-        cx.simulate_keystrokes("space");
+        // Typing a name takes the reason away.
+        cx.simulate_keystrokes("n");
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
             let Phase::Bindings(form) = &picker.phase else {
@@ -789,10 +764,10 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
             let name = form.rows[3].active_local().unwrap().name.focus_handle(app);
             assert!(name.is_rendered(w) && name.is_focused(w));
         });
-        cx.simulate_keystrokes("n escape");
+        cx.simulate_keystrokes("escape");
         cx.update(|w, app| {
             let s = studio.read(app);
-            assert!(s.picker.is_none() && s.focus.is_focused(w));
+            assert!(s.no_open_form() && s.focus.is_focused(w));
         });
         assert_eq!(snapshot(&studio, cx), before);
     }
@@ -819,7 +794,7 @@ fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestA
     let before = snapshot(&studio, cx);
     open_encoding(cx);
     cx.simulate_keystrokes("enter");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
     open_encoding(cx);
     studio.update(cx, |s, _| {
@@ -956,6 +931,7 @@ fn setup_replace_focus_witness(
     });
     // Same sample draft and window as setup, without a real preferences TempDir.
     let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     (studio, cx)
 }
@@ -1332,6 +1308,7 @@ fn the_menu_of_the_step_comes_into_view_and_cancel_goes_back_to_it(cx: &mut Test
             panic!("existing admitted Text Replace fixture")
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(viewport);
         let (pin, first, menu, history) = studio.update_in(cx, |s, w, c| {
             let mut draft = Draft::new(workflow);
@@ -1408,7 +1385,7 @@ fn the_menu_of_the_step_comes_into_view_and_cancel_goes_back_to_it(cx: &mut Test
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(menu.is_rendered(w) && menu.is_focused(w));
-            assert!(s.picker.is_none() && pin.matches(s));
+            assert!(s.no_open_form() && pin.matches(s));
             let after = s.binding_scroll.scroll.offset();
             eprintln!("STEP_MENU_FOCUS {locale:?} {viewport:?}: clip={aperture:?} control={bulk:?} offset={offset:?}->{after:?}");
             if !compact {
@@ -1436,7 +1413,7 @@ fn the_menu_of_the_step_comes_into_view_and_cancel_goes_back_to_it(cx: &mut Test
         let bulk = cx.debug_bounds("properties-menu").unwrap();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.picker.is_none() && menu.is_focused(w) && menu.is_rendered(w));
+            assert!(s.no_open_form() && menu.is_focused(w) && menu.is_rendered(w));
             assert!(pin.matches(s));
             assert_eq!(
                 s.document.editable().unwrap().editor().history_state(),
@@ -1478,6 +1455,7 @@ fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_me
             panic!("existing exact authored Log path");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_accessibility_activation();
         cx.simulate_resize(viewport);
         let (trigger, history) = studio.update_in(cx, |s, w, c| {
@@ -1738,6 +1716,7 @@ fn same_key_output_never_inherits_input_literal() {
 #[gpui::test]
 fn author_text_without_predeclared_destination_and_undo_one_edit(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     let mut original: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
     original["variables"] = json!([]);
     let OpenedWorkflow::Editable(workflow) =
@@ -1751,9 +1730,9 @@ fn author_text_without_predeclared_destination_and_undo_one_edit(cx: &mut TestAp
     });
     cx.simulate_resize(size(px(640.), px(430.)));
     let before = snapshot(&studio, cx);
-    cx.simulate_keystrokes("a t r i m enter x tab space escape");
+    cx.simulate_keystrokes("a t r i m enter x tab z escape");
     assert_eq!(snapshot(&studio, cx), before);
-    cx.simulate_keystrokes("a t r i m enter x tab space enter");
+    cx.simulate_keystrokes("a t r i m enter x tab ctrl-a backspace enter");
     assert_eq!(snapshot(&studio, cx), before);
     assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
     cx.simulate_input("Clean result");
@@ -2549,6 +2528,7 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
             panic!("exact admitted Text Replace references and literals");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_accessibility_activation();
         cx.simulate_resize(size(px(width), px(height)));
         let (wire, history, input) = studio.update_in(cx, |s, w, c| {
@@ -2785,7 +2765,7 @@ fn dv21_trim_absent_variable_refuses_with_binding_target_unchanged(cx: &mut Test
             assert_eq!(snapshot(&studio, cx), before);
         } else {
             studio.read_with(cx, |s, _| {
-                assert!(s.picker.is_none(), "same-ID control must apply");
+                assert!(s.no_open_form(), "same-ID control must apply");
                 let draft = s.document.editable().unwrap();
                 let Some(Node::Action {
                     action: Action::Catalog(node),
@@ -3282,7 +3262,7 @@ fn replace_edit_all_reports_wire_capacity_and_keeps_retryable_draft(cx: &mut Tes
         cx.simulate_keystrokes("space space");
         assert_eq!(selected(cx).as_deref(), Some("dest"));
         dv21_click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert!(
             snapshot(&studio, cx) == before,
             "the document and Undo must remain unchanged"
@@ -3419,7 +3399,7 @@ fn replace_single_capacity_keeps_value_and_reference_drafts(cx: &mut TestAppCont
             );
         });
         dv21_click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert!(
             snapshot(&studio, cx) == before,
             "unchanged Value is a no-op"
@@ -3561,7 +3541,7 @@ fn replace_insert_capacity_keeps_existing_destination_and_staged_text(cx: &mut T
         let ordinary = snapshot(&studio, cx);
         stage(cx);
         dv21_click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         let (bytes, depth, _) = snapshot(&studio, cx);
         assert_eq!(depth, 1);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -3611,6 +3591,7 @@ fn long_bound_caption_wraps_without_replacing_the_existing_typed_editor(cx: &mut
             panic!("supported authored Text Replace with one declaration");
         };
         let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         test.simulate_resize(size(px(width), px(height)));
         test.simulate_accessibility_activation();
         studio.update_in(test, |s, w, app| {
@@ -3693,6 +3674,7 @@ fn single_field_cancel_after_dock_collapses_reopens_only_exact_properties_caller
             panic!("exact authored Text Replace fixture");
         };
         let (studio, cx) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let field = studio.update_in(cx, |s, w, app| {
             let mut draft = Draft::new(workflow);
@@ -3747,7 +3729,7 @@ fn single_field_cancel_after_dock_collapses_reopens_only_exact_properties_caller
         settle(cx);
         cx.update(|w, app| {
             let s = studio.read(app);
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert!(
                 field.is_rendered(w) && field.is_focused(w),
                 "CANCEL_COLLAPSED_PROPERTIES_CALLER: compact Cancel must restore the exact field"
@@ -3966,7 +3948,7 @@ fn file_read_text_imported_empty_encoding_survives_supported_single_field_edits(
         assert_eq!(row.literal().unwrap().read(app).value(), "");
     });
     dv21_click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before, "unchanged Apply is a no-op");
 
     dv21_click(cx, "file-edit-1");
@@ -3998,7 +3980,7 @@ fn file_read_text_imported_empty_encoding_survives_supported_single_field_edits(
         );
     });
     dv21_click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     let (bytes, depth, _) = snapshot(&studio, cx);
     assert_eq!(depth, before.1 + 1);
     let mut expected: Value = serde_json::from_slice(&before.0).unwrap();
@@ -4053,6 +4035,7 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
     ] {
         for retired in [false, true] {
             let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             cx.simulate_resize(size(px(1280.), px(800.)));
             let (pin, edit_all, field, history) = studio.update_in(cx, |s, w, c| {
                 s.replace_document(decode_fixture(), "", w, c);
@@ -4130,7 +4113,7 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
             frame(cx);
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 if retired {
                     assert!(!pin.matches(s));
                     assert!(s.workbench.drawer.is_none() && !s.show_panel(Panel::Properties, w));
@@ -4191,6 +4174,7 @@ fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying
         (Locale::Vi, size(px(640.), px(430.))),
     ] {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size_px);
         cx.simulate_accessibility_activation();
         studio.update_in(cx, |s, w, c| {
@@ -4299,7 +4283,7 @@ fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying
         dv21_click(cx, "commit-insert");
         frame(cx);
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Some(Node::Action {
                 action: Action::Catalog(node),
@@ -4347,6 +4331,7 @@ fn edit_all_marks_each_changed_field_and_resets_only_that_field(app: &mut TestAp
         (Locale::Vi, size(px(352.), px(420.))),
     ] {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(viewport);
         cx.simulate_accessibility_activation();
         studio.update_in(cx, |s, w, c| {
@@ -4488,6 +4473,7 @@ fn saved_edit_all_sections_keep_typed_inputs_and_outputs_reachable_without_apply
         (Locale::Vi, size(px(352.), px(420.))),
     ] {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(viewport);
         cx.simulate_accessibility_activation();
         let before_pin = studio.update_in(cx, |s, w, c| {
@@ -4665,7 +4651,7 @@ fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
         dv21_click(cx, "ea-text-variable-0");
         dv21_click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Node::Action {
                 action: Action::Catalog(node),
@@ -4759,9 +4745,11 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
                 ],
             ][index];
             let heading = cx.debug_bounds(selectors[0]).unwrap();
+            assert!(heading.size.width > px(0.));
+            // The usual case needs no mark, and nobody has to know the type:
+            // the words for a screen reader still have both.
             for selector in &selectors[1..] {
-                let child = cx.debug_bounds(selector).unwrap();
-                assert!(heading.contains(&child.center()));
+                assert!(cx.debug_bounds(selector).is_none(), "{selector}");
             }
             let role = locale.label(role);
             let requirement = locale.label(Msg::Source("Required", "Bắt buộc"));
@@ -4798,7 +4786,7 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
         assert!(aperture.contains(&cx.debug_bounds("properties-menu").unwrap().center()));
         crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         frame(cx);
-        assert!(cx.debug_bounds("r4-edit-all-sheet").is_some());
+        assert!(cx.debug_bounds("insert-picker").is_some());
         studio.read_with(cx, |s, _| {
             let form = dv21_form(s);
             assert_eq!(form.entry.id, "text.trim");
@@ -4834,7 +4822,7 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
         dv21_click(cx, "ea-text-variable-0");
         dv21_click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Node::Action {
                 action: Action::Catalog(node),

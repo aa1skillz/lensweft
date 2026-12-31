@@ -61,23 +61,15 @@ pub(super) fn outputs<'a>(
     if !source(entry, field) {
         return Err(EditError::InvalidBinding);
     }
-    let mut sources = draft.editor().prior_produced_text_sources(
+    // What a step makes is a value of the workflow by itself, so it is offered
+    // the same way as a result that the workflow gives.
+    draft.editor().prior_produced_text_sources(
         PriorTextTarget::Insert(&target.slot),
         entry.id,
         entry.version,
         field,
         destination,
-    )?;
-    // The first native journey offers only explicitly declared earlier Text outputs.
-    sources.retain(|id| {
-        draft
-            .document()
-            .variables()
-            .iter()
-            .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
-            || loop_item(draft, id)
-    });
-    Ok(sources)
+    )
 }
 
 /// Text outputs proven at every target of the saved form.
@@ -90,13 +82,8 @@ pub(super) fn saved_outputs<'a>(
     if !source(entry, field) {
         return Err(EditError::InvalidBinding);
     }
-    common_saved_sources(draft, entry, field, batch, |id| {
-        draft
-            .document()
-            .variables()
-            .iter()
-            .any(|variable| &variable.id == id && variable.scope == Scope::Output)
-    })
+    // The item of a loop comes in a list of its own.
+    common_saved_sources(draft, entry, field, batch, |id| !loop_item(draft, id))
 }
 
 fn common_saved_sources<'a>(
@@ -192,7 +179,6 @@ impl Row {
         }
         let document = draft.document();
         let read_text = read_text(entry);
-        let excel_read = excel_read_path(entry, self.field);
         let exists_or_info = exists_or_info_path(entry, self.field);
         let earlier: HashSet<_> = match (current, draft.selected.as_ref()) {
             (None, _) => draft
@@ -243,10 +229,8 @@ impl Row {
                 continue;
             } else if loop_item(draft, &variable.id) {
                 LOOP_ITEM
-            } else if read_text || excel_read || exists_or_info || variable.scope == Scope::Output {
-                RESULT
             } else {
-                continue;
+                RESULT
             };
             let caption = format!(
                 "{} · {}",

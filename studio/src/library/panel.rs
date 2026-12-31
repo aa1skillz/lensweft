@@ -46,7 +46,7 @@ impl Studio {
         // Where an add would be refused, or another screen lies in front, the
         // rows do not show their plus and a place on the canvas would be a lie.
         let shown =
-            !self.blocked(cx) && !self.is_covered() && self.show_panel(Panel::Actions, window);
+            !self.list_waits(cx) && !self.is_covered() && self.show_panel(Panel::Actions, window);
         let focused = self
             .library_rows
             .iter()

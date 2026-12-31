@@ -803,7 +803,7 @@ fn python_try_apply_preserves_the_real_table_schema(app: &mut TestAppContext) {
         });
         press(test, "table-form-apply");
         studio.read_with(test, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Node::Action {
                 action: Action::Catalog(node),

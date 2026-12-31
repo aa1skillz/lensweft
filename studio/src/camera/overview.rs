@@ -284,9 +284,6 @@ fn overview_element(
 
 #[derive(Clone, Copy)]
 struct OverviewGeometry {
-    /// What Properties take above the controls, so that the map stands beside
-    /// them.
-    beside: f32,
     bar_height: Pixels,
     map_width: f32,
     map_height: f32,
@@ -333,7 +330,6 @@ fn inset_with_selection(
     theme: Theme,
 ) -> Stateful<Div> {
     let OverviewGeometry {
-        beside,
         bar_height,
         map_width,
         map_height,
@@ -375,10 +371,8 @@ fn inset_with_selection(
             inset
                 .debug_selector(|| "flowchart-overview-inset".into())
                 .absolute()
-                .map(|inset| match beside > 0. {
-                    true => inset.right(px(beside)).bottom_0(),
-                    false => inset.right_0().bottom(bar_height + px(10.)),
-                })
+                .right_0()
+                .bottom(bar_height + px(10.))
                 .w(px(map_width + 2.))
                 .h(px(HEAD + map_height + 2.))
                 .flex()
@@ -520,11 +514,7 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
-                beside: 0.,
-                bar_height: px(match shell.corner > 0. {
-                    true => 0.,
-                    false => shell.canvas_bar(),
-                }),
+                bar_height: px(shell.canvas_bar()),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
                 placement: OverviewPlacement::Bottom,
@@ -1171,7 +1161,7 @@ impl Studio {
         &self,
         flow: bool,
         (width, height): (f32, f32),
-        (beside, bar_height, cell): (f32, Pixels, f32),
+        (bar_height, cell): (Pixels, f32),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
@@ -1298,7 +1288,6 @@ impl Studio {
                     v,
                     label,
                     OverviewGeometry {
-                        beside,
                         bar_height,
                         map_width,
                         map_height,

@@ -76,9 +76,9 @@ fn review5_run_shortcut_refuses_an_invalid_value(cx: &mut TestAppContext) {
     click_row(&studio, cx, 1);
     replace(cx, "12x");
     keys(cx, "ctrl-f5");
-    assert!(!running(&studio, cx) && open_at(cx, 1));
+    assert!(!running(&studio, cx) && open_at(&studio, cx, 1));
     press(cx, "runtime-v1-run");
-    assert!(!running(&studio, cx) && open_at(cx, 1));
+    assert!(!running(&studio, cx) && open_at(&studio, cx, 1));
     assert_eq!(snapshot(&studio, cx), start);
 }
 
@@ -135,21 +135,16 @@ fn review5_one_click_on_another_step_commits_and_selects_it(cx: &mut TestAppCont
 fn review5_one_click_below_an_open_choice_reaches_its_control(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     mount(&studio, cx, Locale::En, false, SIZES[0], "not");
-    let shut = cx.debug_bounds("file-edit-1").unwrap();
+    let before = control(cx, 1);
+    let depth_before = depth(&studio, cx);
     click_row(&studio, cx, 0);
-    let open = cx.debug_bounds("file-edit-1").unwrap();
-    assert!(!shut.contains(&open.center()), "the open choice moves it");
-    press(cx, "file-edit-1");
-    studio.read_with(cx, |s, _| {
-        let Some(Picker {
-            phase: Phase::Bindings(form),
-            ..
-        }) = &s.picker
-        else {
-            panic!("closing the choice moved the control from under the click");
-        };
-        assert_eq!(form.rows[0].field.role, FieldRole::Output);
-    });
+    assert_eq!(control(cx, 1), before, "a choice moves nothing under it");
+    let result = cx.debug_bounds("r4-config-field-row-1").unwrap();
+    let below = gpui::point(result.left() + px(24.), result.top() + px(40.));
+    cx.simulate_click(below, Default::default());
+    settle(cx);
+    assert!(open_at(&studio, cx, 1), "the press reaches the result");
+    assert_eq!(depth(&studio, cx), depth_before + 1, "and keeps the choice");
 }
 
 #[gpui::test]
@@ -158,7 +153,8 @@ fn review5_releasing_enter_does_not_reopen_the_field(cx: &mut TestAppContext) {
     for (step, slot) in [("trim", 0), ("not", 0)] {
         mount(&studio, cx, Locale::En, false, SIZES[0], step);
         reach(&studio, cx, slot);
-        for expect_open in [true, false] {
+        let before = snapshot(&studio, cx);
+        for _ in 0..2 {
             let keystroke = gpui::Keystroke::parse("enter").unwrap();
             cx.simulate_event(gpui::KeyDownEvent {
                 keystroke: keystroke.clone(),
@@ -168,7 +164,9 @@ fn review5_releasing_enter_does_not_reopen_the_field(cx: &mut TestAppContext) {
             settle(cx);
             cx.simulate_event(gpui::KeyUpEvent { keystroke });
             settle(cx);
-            assert_eq!(open_at(cx, slot), expect_open, "{step}");
+            // The keyboard stays, and letting go does nothing more.
+            assert!(open_at(&studio, cx, slot), "{step}");
+            assert_eq!(snapshot(&studio, cx), before, "{step}");
         }
     }
 }
@@ -249,7 +247,7 @@ fn one_click_adds(cx: &mut TestAppContext, library: bool) {
             assert_eq!(typed(&studio, cx), json!("typed"));
         }
         assert!(
-            studio.read_with(cx, |s, _| s.picker.is_some()) && !open_at(cx, 0),
+            studio.read_with(cx, |s, _| s.picker.is_some()) && !open_at(&studio, cx, 0),
             "library: {library}, field open: {open}"
         );
     }
@@ -299,27 +297,35 @@ fn review5_a_loop_name_is_saved_once_by_a_press_elsewhere(cx: &mut TestAppContex
         let wire: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
         wire["variables"][1]["name"].clone()
     };
-    press(cx, "loop-item-name");
+    studio.update_in(cx, |s, w, c| {
+        let Phase::Loop(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("the form of the loop")
+        };
+        let name = form.first_focus(c);
+        w.focus(&name, c);
+    });
+    settle(cx);
     // A name in use is refused and changes nothing.
     replace(cx, "Parts");
     keys(cx, "enter");
     assert_eq!(snapshot(&studio, cx), start);
-    assert!(cx.debug_bounds("field-inline-error-1").is_some());
+    assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
     replace(cx, "Piece");
-    press(cx, "loop-items");
+    press_empty_canvas(&studio, cx);
     settle(cx);
+    assert!(cx.debug_bounds("form-leave-question").is_none());
     assert_eq!(name(cx), json!("Piece"));
     assert_eq!(depth(&studio, cx), start.1 + 1);
-    assert!(cx.debug_bounds("field-inline-0").is_some());
-    keys(cx, "escape ctrl-z");
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    keys(cx, "ctrl-z");
     assert_eq!(name(cx), json!("Part"));
     assert_eq!(depth(&studio, cx), start.1);
 }
 
 /// The painted reason lies inside what Properties shows.
 fn reason_visible(cx: &mut VisualTestContext, slot: usize) -> bool {
-    let clip = cx.debug_bounds("properties-scroll").unwrap();
-    let reason = cx.debug_bounds(key("field-inline-error", slot)).unwrap();
+    let clip = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+    let reason = cx.debug_bounds(key("configuration-refusal", slot)).unwrap();
     reason.top() >= clip.top() - px(1.) && reason.bottom() <= clip.bottom() + px(1.)
 }
 
@@ -347,7 +353,7 @@ fn review5_a_refused_save_brings_a_scrolled_field_back(cx: &mut TestAppContext) 
     keys(cx, "ctrl-s");
     settle(cx);
     assert!(reason_visible(cx, 1), "control: visible before scrolling");
-    let clip = cx.debug_bounds("properties-scroll").unwrap();
+    let clip = cx.debug_bounds("r4-config-fields-aperture").unwrap();
     for distance in [-2000., 2000.] {
         cx.simulate_event(gpui::ScrollEvent {
             position: clip.center(),
@@ -386,7 +392,7 @@ fn review5_another_window_in_front_keeps_the_field_and_its_text(cx: &mut TestApp
     assert_eq!(snapshot(&studio, cx), start);
     cx.update(|w, _| w.activate_window());
     settle(cx);
-    assert!(open_at(cx, 0));
+    assert!(open_at(&studio, cx, 0));
     cx.simulate_input("!");
     keys(cx, "enter");
     assert_eq!(typed(&studio, cx), json!("half typed!"));
@@ -496,7 +502,10 @@ fn review5_a_change_on_disk_never_drops_the_open_field(cx: &mut TestAppContext) 
     std::fs::write(&path, &theirs).unwrap();
     cx.update(|w, _| w.activate_window());
     settle(cx);
-    assert!(open_at(cx, 0), "looking at the disk leaves the field alone");
+    assert!(
+        open_at(&studio, cx, 0),
+        "looking at the disk leaves the field alone"
+    );
     keys(cx, "enter");
     assert_eq!(typed(&studio, cx), json!("mine"));
     keys(cx, "ctrl-s");

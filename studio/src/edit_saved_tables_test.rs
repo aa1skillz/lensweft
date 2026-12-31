@@ -342,7 +342,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         }
         keys(cx, "escape");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none() && !s.document.editable().unwrap().is_dirty());
+            assert!(s.no_open_form() && !s.document.editable().unwrap().is_dirty());
             assert_eq!(undo(s), 0);
         });
         assert_eq!(bytes(&studio, cx), opened);
@@ -388,7 +388,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
             assert_eq!(bytes(&studio, cx), before, "nothing changes before Apply");
             submit(cx);
             studio.read_with(cx, |s, _| {
-                assert!(s.picker.is_none(), "Apply closes the form");
+                assert!(s.no_open_form(), "Apply closes the form");
                 assert_eq!(undo(s), 1, "one Apply is one Undo");
             });
             let applied = bytes(&studio, cx);
@@ -573,7 +573,7 @@ fn names_can_be_added_to_those_of_the_workflow(app: &mut TestAppContext) {
         presses::choose(&studio, cx, column, 2);
         assert_eq!(presses::columns(&studio, cx), ["Region", "Price"]);
         assert_eq!(presses::apply(&studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         // The step is saved with the live columns now. More names change
         // nothing for it either.
         open_columns(&studio, cx, "define-columns-raw");
@@ -709,7 +709,7 @@ fn a_dropped_key_of_a_join_result_can_be_chosen_again(app: &mut TestAppContext) 
     let before = zip(cx);
     presses::press(cx, "sort-1-remove");
     assert_eq!(presses::apply(&studio, cx), None);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()), "applied");
     open_form(&studio, cx, true);
     let after = zip(cx);
     for (column, _) in &after {

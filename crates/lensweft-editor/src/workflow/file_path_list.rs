@@ -44,6 +44,10 @@ impl FilePathList {
         (typed_bytes <= MAX_TYPED_BYTES).then_some(Self { paths, typed_bytes })
     }
 
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
     pub(super) fn from_projected(payload: &Value) -> Option<Self> {
         let items = payload.as_array()?;
         if !(1..=MAX_COUNT).contains(&items.len()) {

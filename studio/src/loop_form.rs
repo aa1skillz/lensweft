@@ -26,6 +26,8 @@ enum Mode {
     Insert,
     List(Id),
     Name(Id),
+    /// Both of a saved loop, in the form that a new one has.
+    Both(Id),
 }
 
 pub(super) struct LoopForm {
@@ -64,6 +66,19 @@ pub(super) fn caption<'a>(
 }
 
 impl LoopForm {
+    pub(super) fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub(super) fn answers(&self, cx: &App) -> Vec<String> {
+        let list = self.selected.as_ref().map(|id| id.as_str().to_owned());
+        let name = self
+            .name
+            .as_ref()
+            .map(|name| name.read(cx).value().to_owned());
+        list.into_iter().chain(name).collect()
+    }
+
     fn new(
         draft: &Draft,
         pin: DraftPin,
@@ -100,6 +115,20 @@ impl LoopForm {
                 None,
                 Some(draft.variable_name(&saved(id)?.1)?.to_owned()),
             ),
+            Mode::Both(id) => {
+                let (items, item) = saved(id)?;
+                (
+                    editor
+                        .saved_for_each_sources(
+                            draft.document().id(),
+                            draft.document().revision(),
+                            id,
+                        )
+                        .ok()?,
+                    Some(items),
+                    Some(draft.variable_name(&item)?.to_owned()),
+                )
+            }
         };
         let variables = draft.document().variables();
         let counts = file_form::name_counts(variables);
@@ -113,12 +142,12 @@ impl LoopForm {
             .collect();
         let held = (current.clone(), name.clone());
         let selected = match lists.as_slice() {
-            [(only, ..)] => Some(only.clone()),
+            [(only, ..)] if current.is_none() => Some(only.clone()),
             _ => current,
         };
         // Without a list there is nothing to name yet.
         let name = name
-            .filter(|_| !lists.is_empty() || matches!(mode, Mode::Name(_)))
+            .filter(|_| !lists.is_empty() || matches!(mode, Mode::Name(_) | Mode::Both(_)))
             .map(|value| {
                 cx.new(|cx| TextInput::single_line(theme, &value, locale.label(ITEM_NAME), cx))
             });
@@ -211,7 +240,49 @@ impl LoopForm {
         }
     }
 
+    /// The form shows a saved loop as a whole.
+    pub(super) fn of_step(&self) -> bool {
+        matches!(self.mode, Mode::Both(_))
+    }
+
+    /// The name first: it is the one that can be refused.
+    fn apply_both(&self, id: &Id, draft: &mut Draft, cx: &App) -> Result<bool, Msg> {
+        let before = draft.document().revision();
+        let workflow = draft.document().id().clone();
+        let name = self.name.as_ref().map(|name| name.read(cx).value().trim());
+        if let Some(name) = name.filter(|name| Some(*name) != self.held.1.as_deref()) {
+            let command = Command::RenameForEachItem {
+                workflow: workflow.clone(),
+                revision: before,
+                node_id: id.clone(),
+                name: name.to_owned(),
+            };
+            Self::dispatch(command, draft)?;
+        }
+        if self.selected != self.held.0 {
+            let command = Command::SetForEachItems {
+                workflow,
+                revision: draft.document().revision(),
+                node_id: id.clone(),
+                items: self.selected.clone().ok_or(CHOOSE)?,
+            };
+            Self::dispatch(command, draft)?;
+        }
+        Ok(draft.document().revision() != before)
+    }
+
+    fn dispatch(command: Command, draft: &mut Draft) -> Result<(), Msg> {
+        let edited = draft.workflow_draft_mut().dispatch(command);
+        edited.map_err(|error| match error {
+            EditError::InvalidVariableName => NAME_TAKEN,
+            _ => Msg::FormStale,
+        })
+    }
+
     fn apply(&self, draft: &mut Draft, target: &Target, cx: &App) -> Result<bool, Msg> {
+        if let Mode::Both(id) = &self.mode {
+            return self.apply_both(id, draft, cx);
+        }
         let name = self
             .name
             .as_ref()
@@ -247,13 +318,7 @@ impl LoopForm {
             },
             _ => return Err(NO_LIST),
         };
-        draft
-            .workflow_draft_mut()
-            .dispatch(command)
-            .map_err(|error| match error {
-                EditError::InvalidVariableName => NAME_TAKEN,
-                _ => Msg::FormStale,
-            })?;
+        Self::dispatch(command, draft)?;
         if let Some(id) = inserted {
             draft.selected = Some(id);
             draft.additional_steps.clear();
@@ -296,6 +361,26 @@ impl Studio {
             None => picker.error = Some(locale.label(Msg::FormStale)),
         }
         cx.notify();
+    }
+
+    /// The form of the chosen loop over a list.
+    pub(super) fn open_loop_step(
+        &mut self,
+        card: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let (Some(id), target) = (draft.selected.clone(), draft.target_after_selection()) else {
+            return;
+        };
+        self.open_picker(target, Some(card), true, window, cx);
+        self.show_loop_form(Mode::Both(id), window, cx);
+        if self.picker.as_ref().is_some_and(Picker::searching) {
+            self.close_picker(window, cx);
+        }
     }
 
     fn edit_loop(
@@ -450,27 +535,10 @@ impl Studio {
         let locale = picker.filter.locale;
         let heading = |label: Msg| {
             div()
-                .text_size(px(metrics::CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(format!(
-                    "{} · {}",
-                    locale.label(label),
-                    locale.label(Msg::Required)
-                ))
+                .font_weight(FontWeight::MEDIUM)
+                .child(locale.label(label))
         };
-        let mut body = div().flex().flex_col().min_h_0().gap_2().p_3().child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .child(library::library_icon(&crate::catalog::LOOP).glyph(theme.ink))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(locale.label(crate::catalog::LOOP_TITLE)),
-                ),
-        );
+        let mut body = div().flex().flex_col().min_h_0().gap_1().px_4().py_2();
         if !form.ready() {
             let message = locale.label(NO_LIST);
             return body.child(

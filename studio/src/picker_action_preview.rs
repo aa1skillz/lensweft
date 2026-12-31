@@ -46,6 +46,10 @@ pub(super) struct ActionPreview {
 }
 
 impl ActionPreview {
+    pub(super) fn entry(&self) -> &'static Entry {
+        self.entry
+    }
+
     pub(super) fn supports(entry: &Entry) -> bool {
         entry.can_insert()
             && entry.uses_binding_form()
@@ -155,6 +159,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_step_form(window, cx);
         if self.picker.is_some() {
             return;
         }
@@ -408,7 +413,7 @@ impl Studio {
         self.choose_entry(offer.entry, window, cx);
         if let Some(returning) = returning
             && let Some(picker) = self.picker.as_mut()
-            && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+            && matches!(&picker.phase, Phase::Bindings(form) if !form.of_step())
         {
             picker.configuration_return = Some(returning);
         }

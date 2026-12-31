@@ -276,7 +276,7 @@ fn a_double_click_or_enter_opens_the_form_of_the_step(app: &mut TestAppContext) 
         assert_eq!(form, count == 2, "one click only chooses");
     }
     keys(cx, "escape");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     // A card takes Enter like any button: when the key comes up again.
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
     cx.simulate_event(gpui::KeyDownEvent {

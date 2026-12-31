@@ -23,6 +23,14 @@ pub(in crate::studio) fn step_tile(id: &str, theme: Theme) -> Div {
         .child(icons::glyph(id).unwrap_or(Icon::Actions).glyph(family.ink))
 }
 
+/// The same drawing for an action of the catalog.
+pub(in crate::studio) fn entry_tile(entry: &Entry, theme: Theme) -> Div {
+    let family = theme.tone(icons::family(entry.id));
+    tile_ground()
+        .bg(rgb(family.fill))
+        .child(library_icon(entry).glyph(family.ink))
+}
+
 /// The square behind the icon of an action, a step or a workflow.
 pub(in crate::studio) fn tile_ground() -> Div {
     div()
@@ -39,6 +47,23 @@ pub(in crate::studio) fn runs(entry: &Entry) -> bool {
     entry.can_insert() && RunSupport::of(entry).runs()
 }
 
+/// An older version of an action that does nothing the newest one does not. The
+/// two other versions of Set data item and of the web request have a job, and a
+/// name, of their own.
+fn outdated(entry: &Entry) -> bool {
+    #[cfg(test)]
+    if step_shown::one_field_at_a_time::is_on() {
+        return false;
+    }
+    entry.version == 1
+        && matches!(
+            entry.id,
+            crate::catalog::SET_VARIABLE_ID
+                | crate::catalog::FORMAT_ID
+                | crate::catalog::EXTRACT_JSON_ID
+        )
+}
+
 /// What a list of actions shows, in the Actions panel and in the Add popup:
 /// those that run, the everyday ones first while there is nothing to look for,
 /// and those with the words in their name first when there is.
@@ -49,7 +74,13 @@ pub(in crate::studio) fn listed(
     query: &str,
     locale: Locale,
 ) -> Vec<&'static Entry> {
-    entries.retain(|entry| show_all || runs(entry));
+    // What cannot be added is no choice, so no list has it.
+    entries.retain(|entry| entry.can_insert() && (show_all || runs(entry)));
+    let newer: Vec<_> = { entries.iter() }
+        .filter(|entry| entry.version > 1)
+        .map(|entry| entry.id)
+        .collect();
+    entries.retain(|entry| !(outdated(entry) && newer.contains(&entry.id)));
     let words = fold_search(query.trim());
     if words.is_empty() {
         if whole && !show_all {

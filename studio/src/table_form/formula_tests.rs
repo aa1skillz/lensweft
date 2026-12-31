@@ -118,7 +118,7 @@ fn a_formula_is_one_step_that_comes_back_as_it_was(app: &mut TestAppContext) {
     assert_eq!(revision(&studio, cx), before + 1);
 
     // The same step again, and Apply changes nothing in it.
-    assert!(cx.debug_bounds("saved-formula").is_some());
+    assert!(presses::closed(cx));
     click(cx, "saved-formula-edit");
     assert!(line(&studio, cx).contains("[Customer]"));
     assert_eq!(presses::apply(&studio, cx), None);
@@ -273,7 +273,7 @@ fn form_switch_formula_ignores_parse_refresh(app: &mut TestAppContext) {
     settle(cx);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     press_step_for_switch(&studio, cx, "finish");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(Id::new("finish").unwrap()));

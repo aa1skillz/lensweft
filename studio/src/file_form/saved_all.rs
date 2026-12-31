@@ -191,6 +191,13 @@ pub(super) fn seed(
         return;
     }
     let input = saved.inputs.get(key);
+    if month_boundary_field(row.field) {
+        let way = MONTH_BOUNDARIES.iter().position(
+            |boundary| matches!(input, Some(Input::Text(text)) if text == boundary.wire()),
+        );
+        row.index = way.map_or(0, |way| way + 1);
+        return;
+    }
     if row.collision.is_some() || saved_file_write_text_path::is_encoding_field(row.field) {
         row.index = usize::from(input.is_some());
         return;
@@ -227,11 +234,17 @@ fn position(choices: &[(Id, String)], id: Option<&Id>) -> usize {
 
 fn literal(input: &Input) -> Option<String> {
     Some(match input {
-        Input::Text(text) | Input::FilePath(text) => text.clone(),
+        Input::Text(text) | Input::FilePath(text) | Input::FolderPath(text) => text.clone(),
         Input::Date(date) => date.to_string(),
         Input::Integer(value) => value.to_string(),
         Input::Json(value) => value.as_value().to_string(),
-        Input::Duration(value) => value.milliseconds()?.millis().to_string(),
+        Input::Boolean(value) => value.to_string(),
+        Input::Duration(value) => value.as_wire().to_owned(),
+        Input::PdfPageList(list) => {
+            let pages: Vec<_> = list.pages().iter().map(u32::to_string).collect();
+            pages.join("\n")
+        }
+        Input::FilePathList(list) => serde_json::to_string(list.paths()).ok()?,
         _ => return None,
     })
 }
@@ -365,6 +378,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_step_form(window, cx);
         if self.picker.is_some() {
             return;
         }

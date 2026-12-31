@@ -1230,7 +1230,11 @@ impl Studio {
     }
 
     /// Make the rows again, a moment after the last change.
-    pub(super) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::studio) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        // Looking at a step reads no file.
+        if self.opens_quietly() || !self.step_form_entered() {
+            return;
+        }
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };

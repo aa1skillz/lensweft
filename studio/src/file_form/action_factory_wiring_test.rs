@@ -92,6 +92,7 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     // These tests author actions, also those that cannot run yet.
     studio.update(cx, |s, _| s.library_show_all = true);
     cx.simulate_resize(size(px(1320.), px(820.)));
@@ -366,7 +367,7 @@ fn factory_wiring_mounted_replace_preserves_validation_transaction_undo_and_wire
         click(cx, "file-edit-2");
         cx.simulate_input("  0017  ");
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     };
     update_to(cx);
     assert_eq!(snapshot(&studio, cx).1, 1);
@@ -882,7 +883,7 @@ fn factory_split_mounted_properties_preserve_list_destination_and_undo(cx: &mut 
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input(" ");
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         let (actual, undo) = snapshot(&studio, cx);
         assert_eq!(undo, 1);
         let mut expected = before.clone();
@@ -1228,7 +1229,7 @@ fn factory_parse_json_picker_inserts_opaque_text_and_keeps_specialized_propertie
     assert_eq!(step["inputs"]["text"]["value"]["value"], literal);
     assert_eq!(step["outputs"]["value"], "json_output");
     studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let draft = s.document.editable().unwrap();
         let wire = draft.workflow_bytes();
         let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
@@ -1255,24 +1256,60 @@ fn factory_parse_json_picker_inserts_opaque_text_and_keeps_specialized_propertie
     assert_eq!((undone, depth), (expected, 0));
 }
 
+/// Nothing in the workflow can take the result, so the new step makes a value
+/// for it: the form says its name, and the workflow has neither before Add.
+#[cfg(debug_assertions)]
+fn makes_a_value_for(studio: &Entity<Studio>, cx: &mut VisualTestContext, before: &(Value, usize)) {
+    assert!(cx.debug_bounds("commit-insert").is_some());
+    studio.read_with(cx, |s, app| {
+        let picker = s.picker.as_ref().unwrap();
+        assert!(!picker.searching());
+        assert_eq!(picker.error, None);
+        let form = binding_form(s);
+        let mut rows = form.rows.iter();
+        let row = rows.find(|row| row.field.role == FieldRole::Output);
+        let own = row.unwrap().active_local().expect("a value of its own");
+        assert!(!own.name.read(app).value().is_empty(), "with a ready name");
+        assert!(own.declaration.scope == Scope::Local);
+    });
+    assert_eq!(&snapshot(studio, cx), before);
+}
+
+/// Give the new value for this result another name.
+#[cfg(debug_assertions)]
+fn name_result(studio: &Entity<Studio>, cx: &mut VisualTestContext, row: usize, name: &str) {
+    studio.update_in(cx, |s, w, app| {
+        let form = binding_form(s);
+        let own = form.rows[row].active_local().expect("a value of its own");
+        w.focus(&own.name.focus_handle(app), app);
+        form.reveal_focus(w, app);
+        app.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(name);
+    cx.run_until_parked();
+}
+
+/// The way that the results of a new step start in the app.
+#[cfg(debug_assertions)]
+fn with_ready_results(cx: &mut VisualTestContext, open: impl FnOnce(&mut VisualTestContext)) {
+    use crate::studio::step_shown::one_field_at_a_time;
+    one_field_at_a_time::turn_off();
+    open(cx);
+    one_field_at_a_time::turn_on();
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn factory_parse_json_refuses_missing_and_stale_destination_without_editing(
+fn factory_parse_json_makes_a_missing_and_refuses_a_stale_destination_without_editing(
     cx: &mut TestAppContext,
 ) {
     let (studio, cx) = setup(cx);
     seed_parse_factory(&studio, cx, false, Locale::Vi);
     let missing_seed = snapshot(&studio, cx);
-    parse_factory_picker(cx);
-    assert!(cx.debug_bounds("parse-json-destination").is_some());
-    assert!(cx.debug_bounds("parse-json-first-local-name").is_none());
-    click(cx, "commit-insert");
-    studio.read_with(cx, |s, _| {
-        assert_eq!(
-            s.picker.as_ref().unwrap().error,
-            Some(Locale::Vi.label(NO_JSON_DESTINATION))
-        );
-    });
+    with_ready_results(cx, parse_factory_picker);
+    makes_a_value_for(&studio, cx, &missing_seed);
     assert_eq!(snapshot(&studio, cx), missing_seed);
     click(cx, "cancel-insert");
     assert_eq!(snapshot(&studio, cx), missing_seed);
@@ -1296,7 +1333,7 @@ fn factory_parse_json_refuses_missing_and_stale_destination_without_editing(
     });
     assert_eq!(snapshot(&studio, cx), stale_seed);
     click(cx, "cancel-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), stale_seed);
 }
 
@@ -1306,28 +1343,15 @@ fn parse_json_factory_discloses_first_local_staging_and_cancel_leaves_no_orphan(
     cx: &mut TestAppContext,
 ) {
     let (studio, cx) = setup(cx);
-    let note = "parse-json-first-local-commit-note";
-    let name = "parse-json-first-local-name";
     let literal = "  { unresolved authoring input  ";
     for locale in [Locale::En, Locale::Vi] {
         seed_parse_factory(&studio, cx, false, locale);
         let before = snapshot(&studio, cx);
-        parse_factory_picker(cx);
-        assert!(
-            cx.debug_bounds(note).is_some(),
-            "first Local needs an explicit commit boundary"
-        );
-        assert!(cx.debug_bounds(name).is_none());
+        with_ready_results(cx, parse_factory_picker);
         cx.simulate_input(literal);
-        click(cx, "parse-json-destination");
-        assert!(cx.debug_bounds(note).is_some());
-        assert!(cx.debug_bounds(name).is_some());
-        cx.update(|w, c| {
-            let s = studio.read(c);
-            let form = binding_form(s);
-            let local = form.rows[1].active_local().expect("existing Local mode");
-            assert!(local.name.focus_handle(c).is_focused(w));
-            assert!(local.name.read(c).value().is_empty());
+        studio.read_with(cx, |s, c| {
+            let local = binding_form(s).rows[1].active_local().unwrap();
+            assert!(!local.name.read(c).value().is_empty(), "a ready name");
             assert_eq!(local.declaration.ty, Scalar::Json);
             assert_eq!(local.declaration.scope, Scope::Local);
         });
@@ -1335,11 +1359,11 @@ fn parse_json_factory_discloses_first_local_staging_and_cancel_leaves_no_orphan(
 
         // Already-declared “Same” names are carried by unrelated Text
         // declarations; even a differently cased claim must not create an ID.
-        cx.simulate_input("sAmE");
+        name_result(&studio, cx, 1, "sAmE");
         click(cx, "commit-insert");
         let refused = Msg::Source(
-            "Enter a unique local data item name without control characters.",
-            "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
+            "Another value has this name. Choose a different one.",
+            "Đã có giá trị khác mang tên này. Hãy chọn tên khác.",
         );
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -1355,15 +1379,13 @@ fn parse_json_factory_discloses_first_local_staging_and_cancel_leaves_no_orphan(
         });
         assert_eq!(snapshot(&studio, cx), before);
         click(cx, "cancel-insert");
-        assert!(cx.debug_bounds(note).is_none());
         assert_eq!(snapshot(&studio, cx), before);
 
         // Equal wire and revision do not keep a prospective declaration alive
         // after the mounted document session has been replaced.
-        parse_factory_picker(cx);
+        with_ready_results(cx, parse_factory_picker);
         cx.simulate_input(literal);
-        click(cx, "parse-json-destination");
-        cx.simulate_input("Retired Local");
+        name_result(&studio, cx, 1, "Retired Local");
         seed_parse_factory(&studio, cx, false, locale);
         assert_eq!(snapshot(&studio, cx), before);
         click(cx, "commit-insert");
@@ -1381,15 +1403,13 @@ fn parse_json_factory_discloses_first_local_staging_and_cancel_leaves_no_orphan(
         assert_eq!(snapshot(&studio, cx), before);
         click(cx, "cancel-insert");
 
-        parse_factory_picker(cx);
+        with_ready_results(cx, parse_factory_picker);
         cx.simulate_input(literal);
-        click(cx, "parse-json-destination");
-        let destination = studio.read_with(cx, |s, c| {
+        let destination = studio.read_with(cx, |s, _| {
             let local = binding_form(s).rows[1].active_local().unwrap();
-            assert!(local.name.read(c).value().is_empty());
             local.declaration.id.as_str().to_owned()
         });
-        cx.simulate_input("Parsed payload");
+        name_result(&studio, cx, 1, "Parsed payload");
         assert_eq!(snapshot(&studio, cx), before);
         click(cx, "commit-insert");
         let (created, depth) = snapshot(&studio, cx);
@@ -1430,8 +1450,6 @@ fn parse_json_factory_discloses_first_local_staging_and_cancel_leaves_no_orphan(
         let populated = snapshot(&studio, cx);
         parse_factory_picker(cx);
         assert!(cx.debug_bounds("parse-json-destination").is_some());
-        assert!(cx.debug_bounds(note).is_none());
-        assert!(cx.debug_bounds(name).is_none());
         click(cx, "cancel-insert");
         assert_eq!(snapshot(&studio, cx), populated);
     }
@@ -1566,7 +1584,7 @@ fn factory_parse_json_existing_destination_reports_encoded_capacity_and_retries(
         cx.simulate_input(FIT);
         click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.editor().undo_depth(), 1);
             let encoded = draft.workflow_bytes();
@@ -2010,7 +2028,7 @@ fn legacy_read_text_single_preserves_only_the_exact_live_imported_blank(cx: &mut
     open(cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     cx.update(|w, app| assert!(studio.read(app).file_focus[0].is_focused(w)));
     assert_eq!(snapshot(&studio, cx), before);
     assert_eq!(bytes_and_dirty(cx), original);
@@ -3029,7 +3047,7 @@ fn factory_map_columns_insert_keeps_same_key_rows_and_has_no_saved_authority(
     assert_eq!(snapshot(&studio, cx), original);
     click(cx, "map-insert-table-input");
     click(cx, "cancel-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), original);
     open_form(cx);
     for (index, selector) in [
@@ -5795,7 +5813,7 @@ fn replace_insert_named_local_retries_at_wire_limit_then_reopens_for_saved_edit(
     let open_local = |cx: &mut VisualTestContext, name: &str| {
         cx.simulate_keystrokes("a");
         cx.simulate_input("text.replace");
-        cx.simulate_keystrokes("enter");
+        with_ready_results(cx, |cx| cx.simulate_keystrokes("enter"));
         cx.run_until_parked();
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -5815,14 +5833,7 @@ fn replace_insert_named_local_retries_at_wire_limit_then_reopens_for_saved_edit(
         cx.simulate_input(SOURCE);
         cx.simulate_keystrokes("tab");
         cx.simulate_input("00");
-        cx.simulate_keystrokes("tab tab space");
-        cx.run_until_parked();
-        studio.read_with(cx, |s, _| {
-            let output = &binding_form(s).rows[3];
-            assert_eq!(output.selected().unwrap().0.as_str(), "dest");
-            assert!(output.active_local().is_none());
-        });
-        cx.simulate_keystrokes("space");
+        cx.simulate_keystrokes("tab tab");
         cx.run_until_parked();
         cx.update(|w, app| {
             let form = binding_form(studio.read(app));
@@ -5833,6 +5844,7 @@ fn replace_insert_named_local_retries_at_wire_limit_then_reopens_for_saved_edit(
             );
             assert!(local.name.focus_handle(app).is_focused(w));
         });
+        cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input(name);
         cx.run_until_parked();
     };
@@ -5863,7 +5875,7 @@ fn replace_insert_named_local_retries_at_wire_limit_then_reopens_for_saved_edit(
         assert!(local.name.focus_handle(app).is_focused(w));
         assert_eq!(
             s.picker.as_ref().unwrap().error,
-            Some("Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.")
+            Some("Đã có giá trị khác mang tên này. Hãy chọn tên khác.")
         );
     });
     edit_name(cx, LONG_NAME);
@@ -7582,7 +7594,7 @@ fn saved_format_template_opens_with_passive_output_and_rejects_a_retired_mode(
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(snapshot(&studio, cx), before);
-    studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+    studio.read_with(cx, |s, _| assert!(s.no_open_form()));
     cx.update(|w, app| assert!(studio.read(app).file_focus[1].is_focused(w)));
 
     click(cx, trigger);
@@ -9804,7 +9816,7 @@ fn saved_parse_json_destination_singleton_and_replaced_session_are_nonmutating(
         )
     });
     cx.simulate_keystrokes("escape");
-    studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+    studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 }
 
 #[cfg(debug_assertions)]
@@ -9993,7 +10005,7 @@ fn saved_parse_json_filters_exclusively_existing_destinations_before_explicit_ap
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 
         click(cx, opener);
         query(cx, "final_json");
@@ -10319,7 +10331,7 @@ fn csv_write_factory_round_trip(cx: &mut TestAppContext, locale: Locale) {
     mount_csv_write_seed(&studio, cx, locale, &seed);
     let before = snapshot(&studio, cx);
     open_csv_write_authoring(&studio, cx, locale);
-    assert!(cx.debug_bounds("csv-write-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         assert_eq!((form.entry.id, form.entry.version), ("csv.write", 1));
@@ -10434,7 +10446,7 @@ fn csv_write_factory_round_trip(cx: &mut TestAppContext, locale: Locale) {
     studio.read_with(cx, |s, _| assert_eq!(binding_form(s).rows[2].index, 1));
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert!(!cx.did_prompt_for_paths());
     let (wire, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
@@ -10498,13 +10510,10 @@ fn c75_csv_write_vi_picker_uses_existing_typed_input_and_output_ids(cx: &mut Tes
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn c75_csv_write_refuses_wrong_declaration_type_or_scope_in_search(cx: &mut TestAppContext) {
+fn c75_csv_write_says_what_it_needs_beside_a_wrong_type_or_scope(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
-    for (has_table, has_path, expected) in [
-        (false, true, "No DataTable workflow input"),
-        (true, false, "No writable FilePath destination"),
-    ] {
+    for (has_table, has_path) in [(false, true), (true, false)] {
         mount_csv_write_seed(
             &studio,
             cx,
@@ -10512,32 +10521,25 @@ fn c75_csv_write_refuses_wrong_declaration_type_or_scope_in_search(cx: &mut Test
             &csv_write_seed(has_table, has_path),
         );
         let before = snapshot(&studio, cx);
-        open_csv_write_authoring(&studio, cx, Locale::En);
-        assert!(cx.debug_bounds("csv-write-authoring-only").is_none());
-        assert!(cx.debug_bounds("csv-write-destination").is_none());
-        assert!(cx.debug_bounds("commit-insert").is_none());
-        cx.update(|w, _| {
-            let tree: serde_json::Value =
-                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let alert_id = format!("{:?}", gpui::ElementId::from("picker-error"));
-            assert!(
-                tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["element_id"].as_str() == Some(alert_id.as_str())
-                        && node["aria"]["role"] == "Alert"
-                        && node["aria"]["label"] == expected
-                }),
-                "the real mounted CSV declaration refusal must be exposed: {expected}"
-            );
-        });
-        studio.read_with(cx, |s, _| {
-            let picker = s.picker.as_ref().unwrap();
-            assert!(picker.searching());
-            assert_eq!(picker.error, Some(expected));
-        });
-        assert_eq!(snapshot(&studio, cx), before);
+        with_ready_results(cx, |cx| open_csv_write_authoring(&studio, cx, Locale::En));
+        if has_table {
+            makes_a_value_for(&studio, cx, &before);
+        } else {
+            // Nothing here is a table: one line says what is needed. This step
+            // takes no table of an earlier step, so none is offered, and Add
+            // changes nothing.
+            assert!(cx.debug_bounds("needed-first-0").is_some());
+            assert!(cx.debug_bounds("add-first-0").is_none());
+            click(cx, "commit-insert");
+            studio.read_with(cx, |s, _| {
+                assert!(s.picker.as_ref().unwrap().error.is_some());
+            });
+            assert_eq!(snapshot(&studio, cx), before);
+        }
         assert!(!cx.did_prompt_for_paths());
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), before);
     }
 }
 
@@ -10764,7 +10766,7 @@ fn saved_extract_json_destination_capacity_journey(cx: &mut TestAppContext, loca
     unchanged(cx);
     click_form(cx, "commit-insert");
     let raw = studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let d = s.document.editable().unwrap();
         assert_eq!((d.document().revision(), d.editor().undo_depth()), (8, 1));
         d.workflow_bytes()
@@ -10926,7 +10928,7 @@ fn saved_extract_json_destination_rebind_preserves_opaque_inputs_and_one_undo(
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 
         click(cx, opener);
         click(cx, choice);
@@ -11824,7 +11826,7 @@ fn saved_set_variable_text_output_rebind_keeps_its_same_key_literal_and_one_undo
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 
         click(cx, opener);
         click(cx, choice);
@@ -12671,7 +12673,7 @@ fn saved_csv_required_table_never_cycles_to_an_unset_destination(cx: &mut TestAp
             choose(cx, "table_local");
         }
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         if multiple {
             let (edited, count) = snapshot(&studio, cx);
             let mut expected = unchanged.0.clone();
@@ -14806,7 +14808,7 @@ fn saved_date_parse_destination_opener_waits_for_one_physical_release_in_memory(
         });
         cx.run_until_parked();
         assert!(
-            studio.read_with(cx, |s, _| s.picker.is_none()),
+            studio.read_with(cx, |s, _| s.no_open_form()),
             "press/repeat must not open the saved Date destination"
         );
         assert_eq!(snapshot(&studio, cx), before);
@@ -14833,7 +14835,7 @@ fn saved_date_parse_destination_opener_waits_for_one_physical_release_in_memory(
         cx.update(|w, app| assert!(studio.read(app).file_focus[2].is_focused(w)));
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.run_until_parked();
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
         assert_eq!(current_bytes(cx), before_bytes);
     }
@@ -14853,7 +14855,7 @@ fn saved_date_parse_destination_opener_waits_for_one_physical_release_in_memory(
     assert_eq!(current_bytes(cx), before_bytes);
     cx.simulate_event(gpui::KeyUpEvent { keystroke: retired });
     cx.run_until_parked();
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert!(cx.debug_bounds(chooser).is_none());
     assert_eq!(snapshot(&studio, cx), before);
     assert_eq!(current_bytes(cx), before_bytes);
@@ -15542,7 +15544,7 @@ fn file_write_text_saved_output_shows_singleton_and_refuses_overflow_without_mut
                 .is_none()
         );
         click(cx, "file-write-saved-result-passive");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
 
         let raw = saved_file_write_text_fixture(true, true);
@@ -15610,7 +15612,7 @@ fn file_write_text_saved_output_shows_singleton_and_refuses_overflow_without_mut
         click(cx, "file-write-saved-destination-choice");
         studio.read_with(cx, |s, _| file_write_saved_row(s, "local_file"));
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
     }
 }
@@ -15688,7 +15690,7 @@ fn date_parse_saved_input_release(cx: &mut TestAppContext, source: bool) {
         });
     };
     let assert_preserved = |cx: &mut VisualTestContext| {
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
         assert_eq!(bytes(cx), before_bytes);
     };
@@ -15700,7 +15702,7 @@ fn date_parse_saved_input_release(cx: &mut TestAppContext, source: bool) {
         });
         cx.run_until_parked();
         assert!(
-            studio.read_with(cx, |s, _| s.picker.is_none()),
+            studio.read_with(cx, |s, _| s.no_open_form()),
             "press/repeat opened saved Date Parse Input {field_key} before release"
         );
         assert_preserved(cx);
@@ -17887,10 +17889,7 @@ fn excel_create_file_initial(cx: &mut TestAppContext, locale: Locale) {
     mount_excel_create_seed(&studio, cx, locale, &excel_create_file_seed(true, true));
     let before = snapshot(&studio, cx);
     excel_create_open(&studio, cx, locale);
-    assert!(
-        cx.debug_bounds("excel-create-file-authoring-only")
-            .is_some()
-    );
+    says_only_that_it_cannot_run(&studio, cx);
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         assert_eq!(
@@ -17990,7 +17989,7 @@ fn excel_create_file_initial(cx: &mut TestAppContext, locale: Locale) {
     }
     excel_create_set(&studio, cx, 2, name);
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     let (wire, depth) = snapshot(&studio, cx);
     assert_eq!((wire["revision"].as_u64(), depth), (Some(8), before.1 + 1));
     assert_eq!(wire["variables"], before.0["variables"]);
@@ -18040,56 +18039,36 @@ fn excel_create_file_v1_vi_picker_keeps_typed_source_and_explicit_fail(cx: &mut 
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn excel_create_file_v1_missing_prerequisites_stays_in_search(cx: &mut TestAppContext) {
+fn excel_create_file_v1_says_what_it_needs(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
-    for (has_table, has_output, reason) in [
-        (false, true, "No DataTable workflow input"),
-        (true, false, "No writable FilePath destination"),
-    ] {
+    for (has_table, has_output) in [(false, true), (true, false)] {
         mount_excel_create_seed(
             &studio,
             cx,
             Locale::En,
             &excel_create_file_seed(has_table, has_output),
         );
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         let before = snapshot(&studio, cx);
-        excel_create_open(&studio, cx, Locale::En);
-        studio.read_with(cx, |s, _| {
-            let picker = s
-                .picker
-                .as_ref()
-                .unwrap_or_else(|| panic!("Library click did not open search for: {reason}"));
-            assert!(picker.searching());
-            assert_eq!(picker.error, Some(reason));
-        });
-        cx.update(|window, _| {
-            let tree: Value =
-                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-            let alert_id = format!("{:?}", gpui::ElementId::from("picker-error"));
-            assert!(
-                tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["element_id"].as_str() == Some(alert_id.as_str())
-                        && node["aria"]["role"] == "Alert"
-                        && node["aria"]["label"] == reason
-                }),
-                "the mounted Picker must expose the exact declaration refusal: {reason}"
-            );
-        });
-        assert!(
-            cx.debug_bounds("excel-create-file-authoring-only")
-                .is_none()
-        );
-        assert!(cx.debug_bounds("commit-insert").is_none());
-        assert_eq!(snapshot(&studio, cx), before);
+        with_ready_results(cx, |cx| excel_create_open(&studio, cx, Locale::En));
+        if has_table {
+            makes_a_value_for(&studio, cx, &before);
+        } else {
+            // Nothing here is a table: one line says what is needed. This step
+            // takes no table of an earlier step, so none is offered, and Add
+            // changes nothing.
+            assert!(cx.debug_bounds("needed-first-0").is_some());
+            assert!(cx.debug_bounds("add-first-0").is_none());
+            click(cx, "commit-insert");
+            studio.read_with(cx, |s, _| {
+                assert!(s.picker.as_ref().unwrap().error.is_some());
+            });
+            assert_eq!(snapshot(&studio, cx), before);
+        }
         assert!(!cx.did_prompt_for_paths());
-
-        // A refused insertion keeps search open. Dismiss that visit before
-        // loading the next fixture, or the Library cannot open another picker.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
         assert_eq!(snapshot(&studio, cx), before);
     }
 }
@@ -18275,7 +18254,7 @@ fn factory_excel_read_v1_saved_table_rebinds_only_an_existing_directed_destinati
         };
         open(cx);
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
 
         open(cx);
@@ -18326,7 +18305,7 @@ fn factory_excel_read_v1_saved_table_rebinds_only_an_existing_directed_destinati
             expected["body"][0]["outputs"]["table"] = json!(other);
             assert_eq!((updated, edits), (expected, 1));
             studio.read_with(cx, |s, _| {
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 let wire = s.document.editable().unwrap().workflow_bytes();
                 let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
                     panic!("saved Single must reopen")
@@ -18804,7 +18783,7 @@ fn factory_excel_read_v1_mounts_in_library_and_picker_with_exact_four_inert_fiel
             );
             click(cx, "picker-excel.read_file");
         }
-        assert!(cx.debug_bounds("excel-read-file-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
             assert_eq!((form.entry.id, form.entry.version), (EXCEL_READ_FILE_ID, 1));
@@ -18934,7 +18913,7 @@ fn factory_excel_read_v1_mounts_in_library_and_picker_with_exact_four_inert_fiel
         );
         assert_eq!(step["outputs"]["table"], "table_output");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let d = s.document.editable().unwrap();
             let bytes = d.workflow_bytes();
             let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
@@ -19005,9 +18984,7 @@ fn factory_excel_read_v1_preserves_the_existing_exact_csv_leaf() {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn factory_excel_read_v1_missing_destination_has_real_alert_and_no_inline_local(
-    cx: &mut TestAppContext,
-) {
+fn factory_excel_read_v1_missing_destination_makes_its_own_table(cx: &mut TestAppContext) {
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
@@ -19038,25 +19015,8 @@ fn factory_excel_read_v1_missing_destination_has_real_alert_and_no_inline_local(
     cx.simulate_keystrokes("a");
     cx.simulate_input("excel.read_file@1");
     cx.run_until_parked();
-    click(cx, "picker-excel.read_file");
-    let expected = "No writable DataTable destination";
-    studio.read_with(cx, |s, _| {
-        let picker = s.picker.as_ref().unwrap();
-        assert!(picker.searching());
-        assert_eq!(picker.error, Some(expected));
-    });
-    cx.update(|window, _| {
-        let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-        let alert_id = format!("{:?}", gpui::ElementId::from("picker-error"));
-        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-            node["element_id"].as_str() == Some(alert_id.as_str())
-                && node["aria"]["role"] == "Alert"
-                && node["aria"]["label"] == expected
-        }));
-    });
-    assert!(cx.debug_bounds("commit-insert").is_none());
-    assert!(cx.debug_bounds("excel-read-file-authoring-only").is_none());
-    assert_eq!(snapshot(&studio, cx), before);
+    with_ready_results(cx, |cx| click(cx, "picker-excel.read_file"));
+    makes_a_value_for(&studio, cx, &before);
     assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
 }
 
@@ -19558,7 +19518,7 @@ fn saved_excel_worksheet_result_enter_stages_before_explicit_apply(cx: &mut Test
         stage(cx);
         cx.simulate_keystrokes("escape");
         draw(cx);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(bytes(cx), before_wire);
         assert_eq!(snapshot(&studio, cx), before);
 
@@ -19796,7 +19756,7 @@ fn excel_read_add_accepts_an_earlier_workbook_result(cx: &mut TestAppContext) {
     click(cx, "commit-insert");
     studio.read_with(cx, |s, _| {
         assert!(
-            s.picker.is_none(),
+            s.no_open_form(),
             "Add rejected the staged earlier Text result: {:?}",
             s.picker.as_ref().and_then(|picker| picker.error)
         );
@@ -19839,7 +19799,7 @@ fn saved_excel_read_accepts_and_reopens_an_earlier_workbook_result(cx: &mut Test
     }
     studio.read_with(cx, |s, _| {
         assert!(
-            s.picker.is_none(),
+            s.no_open_form(),
             "Apply rejected the staged earlier Text result: {:?}",
             s.picker.as_ref().and_then(|picker| picker.error)
         );
@@ -20685,7 +20645,7 @@ fn saved_csv_read_optional_presence_fixture(
         );
         click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none(), "actual saved option Apply must succeed");
+            assert!(s.no_open_form(), "actual saved option Apply must succeed");
         });
 
         let (after, depth) = snapshot(&studio, cx);
@@ -21536,7 +21496,7 @@ fn factory_wait_v2_authors_literal_milliseconds_without_running_during_edit(
         };
         launch(cx);
         assert!(cx.debug_bounds("wait-v2-duration").is_some());
-        assert!(cx.debug_bounds("wait-v2-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         studio.read_with(cx, |s, c| {
             let form = binding_form(s);
             assert_eq!(
@@ -21556,11 +21516,8 @@ fn factory_wait_v2_authors_literal_milliseconds_without_running_during_edit(
             assert!(form_fields(form.entry, FormMode::All).is_none());
             assert_eq!(
                 notice(form.entry, locale),
-                if compact {
-                    "Không có gì chạy khi bạn chỉnh sửa."
-                } else {
-                    "Nothing runs while you edit."
-                }
+                None,
+                "a wait runs, so there is no word"
             );
         });
         cx.update(|w, _| {
@@ -21716,7 +21673,7 @@ fn clipboard_write_memory_journey(cx: &mut TestAppContext, locale: Locale) {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
         }
-        assert!(cx.debug_bounds("clipboard-write-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
     };
 
     let before = snapshot(&studio, cx);
@@ -21772,7 +21729,7 @@ fn clipboard_write_memory_journey(cx: &mut TestAppContext, locale: Locale) {
     };
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     let (written, undo) = snapshot(&studio, cx);
     assert_eq!((written["revision"].as_u64(), undo), (Some(8), 1));
     assert_eq!(written["variables"], before.0["variables"]);
@@ -21914,7 +21871,7 @@ fn factory_file_write_text_authors_existing_destination_without_opening_files(
                 cx.run_until_parked();
             }
             assert!(
-                cx.debug_bounds("file-write-text-authoring-only").is_some(),
+                cx.debug_bounds("r4-config-fields-aperture").is_some(),
                 "exact File Write form not mounted; picker controlled: {:?}",
                 studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|picker| picker.error))
             );
@@ -22661,7 +22618,7 @@ fn system_session_round_trip(cx: &mut TestAppContext, locale: Locale) {
     load_system_session_seed(&studio, cx, locale, &seed);
     let before = snapshot(&studio, cx);
     open_system_session_authoring(&studio, cx, locale);
-    assert!(cx.debug_bounds("system-session-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         assert_eq!(
@@ -22691,7 +22648,7 @@ fn system_session_round_trip(cx: &mut TestAppContext, locale: Locale) {
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "system-session-destination");
     click(cx, "cancel-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
     open_system_session_authoring(&studio, cx, locale);
 
@@ -22743,7 +22700,7 @@ fn system_session_round_trip(cx: &mut TestAppContext, locale: Locale) {
         "the chosen ID is still staged"
     );
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
 
     let (wire, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
@@ -22804,41 +22761,21 @@ fn native_system_session_authors_only_existing_record_output_via_picker(cx: &mut
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn native_system_session_refuses_wrong_scope_and_type_without_creating_local(
-    cx: &mut TestAppContext,
-) {
+fn native_system_session_makes_a_value_beside_wrong_scope_and_type(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
     cx.update(|w, _| w.activate_window());
     let seed = system_session_seed(false);
     load_system_session_seed(&studio, cx, Locale::En, &seed);
     let before = snapshot(&studio, cx);
-    open_system_session_authoring(&studio, cx, Locale::En);
-    assert!(cx.debug_bounds("system-session-authoring-only").is_none());
-    assert!(cx.debug_bounds("system-session-destination").is_none());
-    assert!(cx.debug_bounds("commit-insert").is_none());
-    let expected = "No writable Record destination";
-    cx.update(|window, _| {
-        let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-        let alert_id = format!("{:?}", gpui::ElementId::from("picker-error"));
-        assert!(
-            tree["nodes"].as_object().unwrap().values().any(|node| {
-                node["element_id"].as_str() == Some(alert_id.as_str())
-                    && node["aria"]["role"] == "Alert"
-                    && node["aria"]["label"] == expected
-            }),
-            "the mounted Session refusal must be exposed as the exact Picker alert"
-        );
+    with_ready_results(cx, |cx| {
+        open_system_session_authoring(&studio, cx, Locale::En)
     });
-    studio.read_with(cx, |s, _| {
-        let picker = s.picker.as_ref().unwrap();
-        assert!(picker.searching());
-        assert_eq!(picker.error, Some(expected));
-    });
+    makes_a_value_for(&studio, cx, &before);
     assert_eq!(snapshot(&studio, cx), before);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
 }
 
@@ -23068,11 +23005,11 @@ fn split_insert_named_list_local_retries_at_wire_limit_without_an_orphan(cx: &mu
     let open_local = |cx: &mut VisualTestContext| {
         cx.simulate_keystrokes("a");
         cx.simulate_input("text.split");
-        cx.simulate_keystrokes("enter");
+        with_ready_results(cx, |cx| cx.simulate_keystrokes("enter"));
         cx.run_until_parked();
         type_row(cx, 0, SOURCE);
         type_row(cx, 1, DELIMITER);
-        studio.update_in(cx, |s, w, app| {
+        studio.read_with(cx, |s, _| {
             let form = binding_form(s);
             assert!(!form.editing() && !form.entry.factory_insert_only());
             assert_eq!((form.entry.id, form.entry.version), ("text.split", 1));
@@ -23090,21 +23027,8 @@ fn split_insert_named_list_local_retries_at_wire_limit_without_an_orphan(cx: &mu
             assert_eq!(output.field.ty, FieldType::List);
             let choices: Vec<_> = output.choices.iter().map(|(id, _)| id.as_str()).collect();
             assert_eq!(choices, ["existing_list"]);
-            assert!(output.selected().is_none() && output.active_local().is_none());
-            w.focus(&output.focus, app);
-            form.reveal_focus(w, app);
-            app.notify();
+            assert!(output.active_local().is_some());
         });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("space");
-        cx.run_until_parked();
-        studio.read_with(cx, |s, _| {
-            let output = &binding_form(s).rows[2];
-            assert_eq!(output.selected().unwrap().0.as_str(), "existing_list");
-            assert!(output.active_local().is_none());
-        });
-        cx.simulate_keystrokes("space");
-        cx.run_until_parked();
         type_name(cx, LONG);
     };
     let staged = |cx: &mut VisualTestContext, name: &str| {
@@ -23205,13 +23129,13 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
             Locale::En,
             "Read clipboard",
             "clipboard-en.lwflow",
-            "Editing only · Clipboard access is unavailable",
+            library::RunSupport::EditOnly.sentence(),
         ),
         (
             Locale::Vi,
             "doc clipboard",
             "clipboard-vi.lwflow",
-            "Chỉ chỉnh sửa · Không thể truy cập clipboard",
+            library::RunSupport::EditOnly.sentence(),
         ),
     ] {
         if locale == Locale::Vi {
@@ -23280,7 +23204,10 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
             let form = binding_form(s);
             assert_eq!((form.entry.id, form.entry.version), ("clipboard.read", 1));
             assert!(form.entry.factory_insert_only() && !form.editing());
-            assert_eq!(notice(form.entry, locale), expected_notice);
+            assert_eq!(
+                notice(form.entry, locale),
+                Some(locale.label(expected_notice))
+            );
             let [row] = form.rows.as_slice() else {
                 panic!("one directed Text destination");
             };
@@ -23304,7 +23231,7 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
                 3
             );
         });
-        assert!(cx.debug_bounds("clipboard-read-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         click(cx, "clipboard-read-destination");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -23472,7 +23399,7 @@ fn authored_clipboard_read_is_exact_and_never_enters_studio_run_routes() {
             .prepare_clipboard_read_insertion(output, wrong_key, &vars)
             .is_none()
     );
-    assert!(local_destination(entry, output, &[]).is_none());
+    assert_eq!(own_result::value_type(entry, output), Some(Scalar::Text));
     for key in ["boolean", "input", "missing"] {
         assert!(
             projected
@@ -23576,7 +23503,7 @@ fn file_copy_factory_explicit_fail_round_trips_without_copying(app: &mut TestApp
             click(cx, "library-file.copy");
         }
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-copy-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         let before = snapshot(&studio, cx);
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -24160,7 +24087,7 @@ fn file_move_factory_explicit_fail_retains_distinct_scope_without_moving(app: &m
             click(cx, "library-file.move");
         }
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-move-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         let before = snapshot(&studio, cx);
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -24556,7 +24483,7 @@ fn request_input_v2_insert_journey(cx: &mut TestAppContext, locale: Locale) {
         );
         click(cx, "library-system.request_input");
     }
-    assert!(cx.debug_bounds("request-input-v2-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     studio.read_with(cx, |s, c| {
         let form = binding_form(s);
         assert_eq!(
@@ -24904,7 +24831,7 @@ fn request_input_v2_saved_single_journey(cx: &mut TestAppContext, locale: Locale
     });
     click(cx, "commit-insert");
     studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none(), "same schema is a closing no-op")
+        assert!(s.no_open_form(), "same schema is a closing no-op")
     });
     assert_eq!(snapshot(&studio, cx), savepoint);
 
@@ -25219,7 +25146,7 @@ fn file_list_factory_authors_opaque_folder_and_exact_list_without_enabling_execu
             click(cx, "library-file.list");
         }
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-list-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
             let [folder, pattern, files] = form.rows.as_slice() else {
@@ -25572,7 +25499,7 @@ fn file_info_insert_journey(cx: &mut TestAppContext, locale: Locale) {
             click(cx, "library-file.info");
         }
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-info-insert-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
     };
     open_form(cx);
     studio.read_with(cx, |s, _| {
@@ -26115,10 +26042,8 @@ fn inert_choose_file_preserves_omission_empty_opaque_text_and_exact_filter_refer
     let no_output = resource_choice_seed(false);
     load_system_session_seed(&studio, cx, Locale::En, &no_output);
     let unchanged = snapshot(&studio, cx);
-    open_inert_choose_file(&studio, cx);
-    assert!(cx.debug_bounds("resource-choice-authoring-only").is_none());
-    assert_choose_file_picker_alert(&studio, cx, "No writable FilePath destination");
-    assert_eq!(snapshot(&studio, cx), unchanged);
+    with_ready_results(cx, |cx| open_inert_choose_file(&studio, cx));
+    makes_a_value_for(&studio, cx, &unchanged);
     assert!(!cx.did_prompt_for_paths());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -26140,7 +26065,7 @@ fn inert_choose_file_preserves_omission_empty_opaque_text_and_exact_filter_refer
         load_system_session_seed(&studio, cx, Locale::En, &seed);
         let before = snapshot(&studio, cx);
         open_inert_choose_file(&studio, cx);
-        assert!(cx.debug_bounds("resource-choice-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
             let [filter, output] = form.rows.as_slice() else {
@@ -26191,7 +26116,7 @@ fn inert_choose_file_preserves_omission_empty_opaque_text_and_exact_filter_refer
         }
         assert_eq!(snapshot(&studio, cx), before);
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert!(!cx.did_prompt_for_paths());
         let (wire, undo) = snapshot(&studio, cx);
         assert_eq!(undo, 1);
@@ -26237,7 +26162,7 @@ fn inert_choose_file_english_library_saves_and_reopens_without_launching_chooser
         cx.simulate_input("Choose file");
         cx.run_until_parked();
         click(cx, "library-system.choose_file");
-        assert!(cx.debug_bounds("resource-choice-authoring-only").is_some());
+        says_only_that_it_cannot_run(&studio, cx);
         assert!(
             !cx.did_prompt_for_paths(),
             "authoring must not open a chooser"
@@ -26275,7 +26200,7 @@ fn inert_choose_file_english_library_saves_and_reopens_without_launching_chooser
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "resource-choice-destination");
     click(cx, "cancel-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
 
     library(cx);
@@ -26302,7 +26227,7 @@ fn inert_choose_file_english_library_saves_and_reopens_without_launching_chooser
     });
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert!(
         !cx.did_prompt_for_paths(),
         "Apply inserts a draft node, not a chooser"
@@ -26576,7 +26501,7 @@ fn format_insert_record_review_restores_exact_staged_fields_and_refuses_stale_se
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| {
-            assert!(s.variables.is_none() && s.picker.is_none())
+            assert!(s.variables.is_none() && s.no_open_form())
         });
         assert_eq!(snapshot(&studio, cx), before);
     }
@@ -26656,7 +26581,7 @@ fn factory_file_unzip_authors_inert_directed_bindings_and_reopens(cx: &mut TestA
                 click(cx, "library-file.unzip");
             }
             cx.run_until_parked();
-            assert!(cx.debug_bounds("file-unzip-authoring-only").is_some());
+            says_only_that_it_cannot_run(&studio, cx);
             studio.read_with(cx, |s, _| {
                 let form = binding_form(s);
                 assert_eq!((form.entry.id, form.entry.version), (FILE_UNZIP_ID, 1));
@@ -26667,10 +26592,7 @@ fn factory_file_unzip_authors_inert_directed_bindings_and_reopens(cx: &mut TestA
                 );
                 assert_eq!(
                     notice(form.entry, locale),
-                    locale.label(Msg::Source(
-                        "Editing only · Archives cannot be opened or extracted",
-                        "Chỉ chỉnh sửa · Không mở hoặc giải nén tệp",
-                    ))
+                    Some(locale.label(library::RunSupport::EditOnly.sentence()))
                 );
                 assert_eq!(
                     directed(&form.rows.iter().map(|row| row.field).collect::<Vec<_>>()),
@@ -27057,7 +26979,7 @@ fn mkdir_witness_roundtrip(cx: &mut TestAppContext, locale: Locale) {
     mount_csv_write_seed(&studio, cx, locale, &seed);
     let before = snapshot(&studio, cx);
     mkdir_witness_launch(&studio, cx, locale);
-    assert!(cx.debug_bounds("file-mkdir-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     assert!(cx.debug_bounds("file-mkdir-literal").is_some());
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
@@ -27112,7 +27034,7 @@ fn mkdir_witness_roundtrip(cx: &mut TestAppContext, locale: Locale) {
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "file-mkdir-destination");
     click(cx, "cancel-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
 
     mkdir_witness_launch(&studio, cx, locale);
@@ -27141,7 +27063,7 @@ fn mkdir_witness_roundtrip(cx: &mut TestAppContext, locale: Locale) {
     assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     let (wire, undo) = snapshot(&studio, cx);
     assert_eq!(undo, 1);
     assert_eq!(wire["revision"], 8);
@@ -27211,20 +27133,13 @@ fn native_file_mkdir_workflow_input_and_existing_output_via_picker(cx: &mut Test
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn native_file_mkdir_refuses_when_only_wrong_scope_and_type_exist(cx: &mut TestAppContext) {
+fn native_file_mkdir_makes_a_value_when_only_wrong_scope_and_type_exist(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     let seed = mkdir_witness_seed(false);
     mount_csv_write_seed(&studio, cx, Locale::En, &seed);
     let before = snapshot(&studio, cx);
-    mkdir_witness_launch(&studio, cx, Locale::En);
-    assert!(cx.debug_bounds("file-mkdir-authoring-only").is_none());
-    assert!(cx.debug_bounds("commit-insert").is_none());
-    studio.read_with(cx, |s, _| {
-        let picker = s.picker.as_ref().unwrap();
-        assert!(picker.searching());
-        assert_eq!(picker.error, Some("No writable FolderPath destination"));
-    });
-    assert_eq!(snapshot(&studio, cx), before);
+    with_ready_results(cx, |cx| mkdir_witness_launch(&studio, cx, Locale::En));
+    makes_a_value_for(&studio, cx, &before);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(snapshot(&studio, cx), before);
@@ -27261,7 +27176,7 @@ fn open_inert_choose_folder(studio: &Entity<Studio>, cx: &mut VisualTestContext)
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_search(
+fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_makes_a_value(
     cx: &mut TestAppContext,
 ) {
     let (studio, cx) = setup(cx);
@@ -27271,14 +27186,8 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_searc
     let no_output = folder_choice_seed(false);
     load_system_session_seed(&studio, cx, locale, &no_output);
     let before = snapshot(&studio, cx);
-    open_inert_choose_folder(&studio, cx);
-    assert!(cx.debug_bounds("resource-choice-authoring-only").is_none());
-    assert_choose_file_picker_alert(
-        &studio,
-        cx,
-        "Không có mục dữ liệu FolderPath đích có thể ghi",
-    );
-    assert_eq!(snapshot(&studio, cx), before);
+    with_ready_results(cx, |cx| open_inert_choose_folder(&studio, cx));
+    makes_a_value_for(&studio, cx, &before);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
@@ -27286,7 +27195,7 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_searc
     load_system_session_seed(&studio, cx, locale, &seed);
     let before = snapshot(&studio, cx);
     open_inert_choose_folder(&studio, cx);
-    assert!(cx.debug_bounds("resource-choice-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         let [only] = form.rows.as_slice() else {
@@ -27320,7 +27229,7 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_searc
     cx.simulate_input("Chọn thư mục");
     cx.run_until_parked();
     click(cx, "library-system.choose_folder");
-    assert!(cx.debug_bounds("resource-choice-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     click(cx, "commit-insert");
     assert_choose_file_picker_alert(&studio, cx, "Chọn mục dữ liệu FolderPath đích");
     assert_eq!(snapshot(&studio, cx), before);
@@ -27331,7 +27240,7 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_stays_in_searc
     );
     assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     click(cx, "commit-insert");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert!(!cx.did_prompt_for_paths());
     let (wire, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 1);
@@ -27817,7 +27726,7 @@ fn saved_date_parse_format_wire_refusal_returns_keyboard_to_its_literal_in_memor
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(bytes(cx), (before.clone(), 0));
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
 
         try_overflow(cx, locale);
         // Retry the existing literal with the keyboard; do not refocus it in the harness.
@@ -27998,7 +27907,7 @@ fn saved_date_parse_format_reference_wire_refusal_returns_to_the_existing_choice
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(bytes(cx), (before.clone(), 0));
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
 
         try_overflow(cx, locale);
         // Retry by keyboard on the current chooser; do not refocus it in the harness.
@@ -28176,7 +28085,7 @@ fn wait_v2_wire_limit_restores_duration_focus_for_keyboard_retry_in_memory(
         reject(cx);
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before);
         assert_eq!(bytes(cx), before_bytes);
 
@@ -29047,7 +28956,7 @@ fn saved_format_values_focused_enter_stages_exact_record_before_explicit_apply(
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
         assert_eq!(
             snapshot(&studio, cx),
             before,
@@ -29638,10 +29547,14 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         assert_eq!(first.1, initial.1 + 2);
         assert_eq!(first.0["body"][0]["outputs"]["value"], local.as_str());
 
-        // This Studio surface intentionally offers prior workflow Outputs,
-        // not a new Local source mode merely because the Editor can prove it.
+        // A step's own new value is where its result goes by default, so the
+        // next step offers it like any other earlier text result.
         open_after(cx, "text.trim");
-        assert!(studio.read_with(cx, |s, _| binding_form(s).rows[0].choices.is_empty()));
+        studio.read_with(cx, |s, _| {
+            let choices = &binding_form(s).rows[0].choices;
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0].0, local);
+        });
         click(cx, "cancel-insert");
         assert_eq!(snapshot(&studio, cx), first);
 
@@ -30222,7 +30135,10 @@ fn r4_direct_source_mode_shortcuts_stage_exact_saved_range_and_preserve_drafts(
         select(cx, 0);
         let before = snapshot(&studio, cx);
         click(cx, "edit-excel-read-range");
-        assert!(cx.debug_bounds("r4-mode-shortcuts-0").is_some());
+        assert!(
+            cx.debug_bounds("r4-mode-shortcuts-0").is_none(),
+            "in the tip only"
+        );
         let mode = studio.read_with(cx, |s, _| binding_form(s).rows[0].focus.clone());
         let focus_mode = |cx: &mut VisualTestContext| {
             cx.update(|w, app| w.focus(&mode, app));
@@ -30476,7 +30392,7 @@ fn r4_save_result_destination_switches_existing_and_new_local_without_mutating(
         let before = snapshot(&studio, cx);
         cx.simulate_keystrokes("a");
         cx.simulate_input("text.trim");
-        cx.simulate_keystrokes("enter");
+        with_ready_results(cx, |cx| cx.simulate_keystrokes("enter"));
         frame(cx);
         let source = studio.read_with(cx, |s, app| {
             binding_form(s).rows[0].literal().unwrap().focus_handle(app)
@@ -30492,7 +30408,7 @@ fn r4_save_result_destination_switches_existing_and_new_local_without_mutating(
                     .collect::<Vec<_>>(),
                 ["output_a", "output_b"]
             );
-            assert!(row.new_local.is_some());
+            assert!(row.active_local().is_some(), "it starts with a new value");
             row.focus.clone()
         });
         let focus_destination = |cx: &mut VisualTestContext| {
@@ -30502,8 +30418,9 @@ fn r4_save_result_destination_switches_existing_and_new_local_without_mutating(
             });
             frame(cx);
         };
+        click(cx, "r4-switch-result-destination");
         focus_destination(cx);
-        cx.simulate_keystrokes("space space");
+        cx.simulate_keystrokes("space");
         frame(cx);
         studio.read_with(cx, |s, _| {
             assert_eq!(
@@ -30511,24 +30428,25 @@ fn r4_save_result_destination_switches_existing_and_new_local_without_mutating(
                 "output_b"
             )
         });
-        assert!(cx.debug_bounds("r4-save-result-to").is_some());
+        assert!(cx.debug_bounds("r4-switch-result-destination").is_some());
+        // The way back is a stop of the keyboard right after the choice.
         if locale == Locale::En {
             click(cx, "r4-switch-result-destination");
         } else {
-            cx.simulate_keystrokes("alt-n");
+            cx.simulate_keystrokes("tab space");
             frame(cx);
         }
         studio.read_with(cx, |s, _| {
             assert!(binding_form(s).rows[1].active_local().is_some())
         });
+        cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("trim_local");
         frame(cx);
         assert_eq!(snapshot(&studio, cx), before);
-        focus_destination(cx);
         if locale == Locale::En {
             click(cx, "r4-switch-result-destination");
         } else {
-            cx.simulate_keystrokes("alt-e");
+            cx.simulate_keystrokes("tab space");
             frame(cx);
         }
         studio.read_with(cx, |s, _| {
@@ -30611,7 +30529,7 @@ fn r4_compact_configuration_reveals_exact_last_input_above_fixed_footer(cx: &mut
         let before = snapshot(&studio, cx);
         cx.simulate_keystrokes("a");
         cx.simulate_input("text.trim");
-        cx.simulate_keystrokes("enter");
+        with_ready_results(cx, |cx| cx.simulate_keystrokes("enter"));
         frame(cx);
         let source = studio.read_with(cx, |s, app| {
             binding_form(s).rows[0].literal().unwrap().focus_handle(app)
@@ -30624,8 +30542,6 @@ fn r4_compact_configuration_reveals_exact_last_input_above_fixed_footer(cx: &mut
             binding_form(s).reveal_focus(w, app);
         });
         frame(cx);
-        cx.simulate_keystrokes("alt-n");
-        frame(cx);
         let local = studio.read_with(cx, |s, app| {
             binding_form(s).rows[1]
                 .active_local()
@@ -30633,6 +30549,11 @@ fn r4_compact_configuration_reveals_exact_last_input_above_fixed_footer(cx: &mut
                 .name
                 .focus_handle(app)
         });
+        studio.update_in(cx, |s, w, app| {
+            w.focus(&local, app);
+            binding_form(s).reveal_focus(w, app);
+        });
+        frame(cx);
         // The row includes label, role heading, destination choice, switch
         // and name. An oversized row is top-aligned by GPUI scroll_to_item.
         let check = |cx: &mut VisualTestContext| {
@@ -30929,7 +30850,7 @@ fn saved_request_timeout_units_are_exact_positive_and_undo_as_milliseconds(
         assert_row(cx, "2");
         click(cx, "commit-insert");
         frame(cx);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), initial);
         assert_eq!(serialized(cx), original_bytes);
 
@@ -32469,7 +32390,7 @@ fn assert_browser_wait(studio: &Entity<Studio>, cx: &mut VisualTestContext, expe
     use lensweft_editor::workflow::{OpenedWorkflow, browser, decode};
 
     let bytes = studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         assert!(s.in_memory.is_none() && s.results.is_none());
         s.document.editable().unwrap().workflow_bytes()
     });
@@ -32962,7 +32883,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
         open_and_focus_cancel(cx);
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
         assert_eq!(snapshot(&studio, cx), before_cancel);
     }
 }
@@ -33350,7 +33271,11 @@ fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppCon
         cx.simulate_keystrokes("a");
         cx.simulate_input(action);
         cx.run_until_parked();
-        click(cx, picker);
+        if action == browser::LAUNCH_ID {
+            with_ready_results(cx, |cx| click(cx, picker));
+        } else {
+            click(cx, picker);
+        }
         let stage_choice = |cx: &mut VisualTestContext, key, role| {
             studio.update_in(cx, |s, w, c| {
                 let form = binding_form(s);
@@ -33388,7 +33313,6 @@ fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppCon
             bindings
                 .inputs
                 .insert("headless".into(), Input::Boolean(true));
-            stage_choice(cx, "session", FieldRole::Output);
             let (session, input) = studio.read_with(cx, |s, _| {
                 let local = binding_form(s).rows[2]
                     .active_local()
@@ -33462,7 +33386,7 @@ fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppCon
         click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
             assert!(
-                s.picker.is_none(),
+                s.no_open_form(),
                 "{action}: {:?}",
                 s.picker.as_ref().and_then(|p| p.error)
             );
@@ -33534,7 +33458,7 @@ fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppCon
             }
         });
         click(cx, "commit-insert");
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none(), "unchanged {id}"));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form(), "unchanged {id}"));
         assert_eq!(snapshot(&studio, cx), (authored.clone(), 0));
     }
 }

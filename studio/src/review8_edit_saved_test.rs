@@ -351,7 +351,7 @@ fn a_dropped_key_can_be_added_again_after_apply(app: &mut TestAppContext) {
         open_form(&studio, cx, true);
         presses::press(cx, "sort-1-remove");
         assert_eq!(presses::apply(&studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()), "applied");
         open_form(&studio, cx, true);
         assert_eq!(
             presses::all_columns(&studio, cx),
@@ -487,7 +487,7 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
         presses::first_key(&studio, cx, 0, 0);
         assert_eq!(presses::apply(&studio, cx), None);
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none(), "{kind}: the new step is added");
+            assert!(s.no_open_form(), "{kind}: the new step is added");
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
         });
     }
@@ -589,7 +589,7 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
         let column = table_form::Open::Rule(1, table_form::Part::Column);
         presses::choose(&studio, cx, column, 0);
         assert_eq!(presses::apply(&studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()), "applied");
         let mine = columns(cx, "places").expect("defined");
         assert_eq!(columns(cx, "raw"), None);
 

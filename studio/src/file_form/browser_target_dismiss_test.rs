@@ -31,6 +31,7 @@ pub(super) fn mount(
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1440.), px(900.)));
     studio.update_in(cx, |s, w, c| {
         s.replace_document(Document::Editable(Box::new(draft)), "Synthetic", w, c);
@@ -101,5 +102,5 @@ fn browser_dismiss_unmounted_strategy_keeps_the_draft(app: &mut TestAppContext) 
 
     cx.simulate_keystrokes("escape");
     settle(cx);
-    studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+    studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 }

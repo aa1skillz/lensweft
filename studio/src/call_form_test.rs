@@ -114,6 +114,23 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    // The chosen call shows its inputs already; this goes into them.
+    if selector == "edit-call-inputs" {
+        cx.update(|window, app| {
+            let studio = window.root::<Studio>().flatten().expect("Studio window");
+            studio.update(app, |studio, cx| studio.edit_step(window, cx));
+        });
+        draw(cx);
+        return;
+    }
+    // A form that is as the step is has no buttons at its end.
+    if selector == "commit-insert" && cx.debug_bounds(selector).is_none() {
+        cx.update(|window, app| {
+            let studio = window.root::<Studio>().flatten().expect("Studio window");
+            assert!(!studio.read(app).form_waits(app));
+        });
+        return;
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not rendered"));
@@ -141,16 +158,22 @@ fn mount(app: &mut TestAppContext, draft: Draft) -> (Entity<Studio>, &mut Visual
     (studio, cx)
 }
 
+fn properties_show(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> bool {
+    studio.update_in(cx, |studio, window, _| {
+        studio.show_panel(Panel::Properties, window)
+    })
+}
+
 #[gpui::test]
 fn call_form_keyboard_properties_focus_follows_selection(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, fixture());
     let call = id("call");
     let other = id("other");
-    if cx.debug_bounds("properties-scroll").is_some() {
+    if properties_show(&studio, cx) {
         cx.simulate_keystrokes("ctrl-alt-b");
         draw(cx);
     }
-    assert!(cx.debug_bounds("properties-scroll").is_none());
+    assert!(!properties_show(&studio, cx));
 
     studio.update_in(cx, |studio, _, cx| {
         let draft = studio.document.editable_mut().unwrap();
@@ -162,7 +185,7 @@ fn call_form_keyboard_properties_focus_follows_selection(app: &mut TestAppContex
     draw(cx);
     cx.simulate_keystrokes("ctrl-alt-b");
     draw(cx);
-    assert!(cx.debug_bounds("properties-scroll").is_some());
+    assert!(properties_show(&studio, cx));
     assert!(cx.debug_bounds("edit-call-inputs").is_none());
     cx.update(|window, cx| {
         let focus = &studio.read(cx).properties_trigger;
@@ -171,7 +194,7 @@ fn call_form_keyboard_properties_focus_follows_selection(app: &mut TestAppContex
 
     cx.simulate_keystrokes("ctrl-alt-b");
     draw(cx);
-    assert!(cx.debug_bounds("properties-scroll").is_none());
+    assert!(!properties_show(&studio, cx));
     studio.update_in(cx, |studio, _, cx| {
         studio
             .document
@@ -183,14 +206,13 @@ fn call_form_keyboard_properties_focus_follows_selection(app: &mut TestAppContex
     draw(cx);
     cx.simulate_keystrokes("ctrl-alt-b");
     draw(cx);
-    assert!(cx.debug_bounds("edit-call-inputs").is_some());
-    cx.update(|window, cx| {
-        let focus = &studio.read(cx).edit_all_focus;
-        assert!(focus.is_rendered(window) && focus.is_focused(window));
-    });
-    cx.simulate_keystrokes("enter");
-    draw(cx);
     assert!(cx.debug_bounds("call-inputs").is_some());
+    assert!(cx.debug_bounds("edit-call-inputs").is_none());
+    cx.update(|window, cx| {
+        let studio = studio.read(cx);
+        let first = form(studio).controls(cx)[0].clone();
+        assert!(first.is_rendered(window) && first.is_focused(window));
+    });
 }
 
 #[gpui::test]
@@ -205,7 +227,7 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     click(cx, "call-choice-in-text-backup");
     click(cx, "cancel-insert");
     studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none());
+        assert!(studio.no_open_form());
         assert_eq!(call(studio.document.editable().unwrap()), original);
     });
 
@@ -232,7 +254,7 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     click(cx, "call-control-in-flag-false");
     click(cx, "commit-insert");
     studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none());
+        assert!(studio.no_open_form());
         let draft = studio.document.editable().unwrap();
         let (inputs, outputs) = call(draft);
         assert_eq!(inputs[&id("in-count")], Input::Integer(0));
@@ -270,16 +292,15 @@ fn call_form_compact_scrolls_by_wheel_and_reveals_final_keyboard_control(app: &m
 
     cx.simulate_resize(size(px(640.), px(430.)));
     draw(cx);
+    click(cx, "edit-call-inputs");
     let viewport = cx.debug_bounds("call-inputs").unwrap();
     let rail = cx.debug_bounds("call-scrollbar").unwrap();
     assert_eq!(rail.top(), viewport.top());
     assert_eq!(rail.bottom(), viewport.bottom());
     assert_eq!(rail.right(), viewport.right());
-    let cancel = cx.debug_bounds("cancel-insert").unwrap();
-    let apply = cx.debug_bounds("commit-insert").unwrap();
-    for button in [cancel, apply] {
-        assert!(button.top() >= viewport.bottom() && button.bottom() <= px(430.));
-    }
+    // Nothing changed, so there is nothing to take back or apply.
+    assert!(cx.debug_bounds("cancel-insert").is_none());
+    assert!(cx.debug_bounds("commit-insert").is_none());
 
     let final_unset = "call-control-in-flag-unset";
     assert!(cx.debug_bounds(final_unset).unwrap().bottom() > viewport.bottom());
@@ -323,6 +344,12 @@ fn call_form_compact_scrolls_by_wheel_and_reveals_final_keyboard_control(app: &m
         assert!(form.ports.last().unwrap().boolean_focus[1].is_focused(window));
         assert!(form.scroll.offset().y < px(0.));
     });
+    let viewport = cx.debug_bounds("call-inputs").unwrap();
+    let cancel = cx.debug_bounds("cancel-insert").unwrap();
+    let apply = cx.debug_bounds("commit-insert").unwrap();
+    for button in [cancel, apply] {
+        assert!(button.top() >= viewport.bottom() && button.bottom() <= px(430.));
+    }
     let focused = cx.debug_bounds("call-control-in-flag-true").unwrap();
     let clearance = px(metrics::FOCUS * 2.);
     assert!(focused.top() - clearance >= viewport.top());
@@ -555,7 +582,7 @@ fn call_form_mixed_pickers_share_sources_and_only_allocate_for_the_active_port(
     });
     click(cx, "cancel-insert");
     studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none());
+        assert!(studio.no_open_form());
         let draft = studio.document.editable().unwrap();
         assert_eq!(call(draft), original);
         assert_eq!(draft.editor().undo_depth(), 0);
@@ -614,7 +641,7 @@ fn call_form_composes_two_text_ports_and_applies_and_undoes_once(app: &mut TestA
     });
     click(cx, "commit-insert");
     let applied = studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none());
+        assert!(studio.no_open_form());
         let draft = studio.document.editable().unwrap();
         let (inputs, outputs) = call(draft);
         assert_eq!(
@@ -740,7 +767,7 @@ fn call_form_composes_prior_scalars_with_only_a_text_input(app: &mut TestAppCont
         outputs,
     );
     let saved = studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none());
+        assert!(studio.no_open_form());
         let draft = studio.document.editable().unwrap();
         assert_eq!(call(draft), expected);
         assert_eq!(draft.editor().undo_depth(), 1);
@@ -806,7 +833,7 @@ fn call_form_retires_stale_text_query_and_ime_then_can_cancel(app: &mut TestAppC
     assert!(cx.debug_bounds("call-text-in-text-choice-3").is_some());
     click(cx, "cancel-insert");
     studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none());
+        assert!(studio.no_open_form());
         let draft = studio.document.editable().unwrap();
         assert_eq!(call(draft), original);
         assert_eq!(draft.editor().undo_depth(), 0);

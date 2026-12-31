@@ -535,7 +535,7 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
         cx.run_until_parked();
         let changed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert_eq!(draft.node(&id("extract")), Some(&extract));
             let Some(Node::Action {
                 action: Action::Catalog(navigate),
@@ -615,7 +615,7 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         cx.run_until_parked();
         click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Some(Node::Action {
                 action: Action::Catalog(extract),
@@ -647,7 +647,7 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         );
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 
         search(&studio, cx, "sibling", "data.filter");
         click(cx, "picker-filter-authorized");

@@ -171,6 +171,10 @@ impl Rows {
         self.cells.get(at).map(|cell| cell.focus.clone())
     }
 
+    pub(super) fn ticked(&self) -> Vec<usize> {
+        self.chosen().map(|(at, _)| at).collect()
+    }
+
     pub(super) fn config(&self, locale: Locale) -> Result<Vec<(usize, ColumnRef)>, Problem> {
         let mut columns = Vec::new();
         for (at, cell) in self.chosen() {

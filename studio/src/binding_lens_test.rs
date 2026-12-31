@@ -65,7 +65,7 @@ fn choose_sanitize_binding_and_settle(
         assert!(pin.matches(s));
         assert_eq!(s.file_focus[index], target);
         assert!(
-            target.is_rendered(w) && target.is_focused(w),
+            s.reached(&target, w, c),
             "the exact authored Properties field must take rendered focus after its frame"
         );
     });
@@ -90,7 +90,17 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
         c.notify();
     });
     // Make a real edit in the literal Find field, save, then reopen from disk.
-    cx.simulate_keystrokes("enter ctrl-a z enter");
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
+    cx.simulate_keystrokes("ctrl-a z enter");
+    cx.run_until_parked();
+    cx.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
     let wire = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert!(draft.is_dirty());
@@ -128,7 +138,7 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
     choose_sanitize_binding_and_settle(&studio, cx, 1, &FieldRole::Output, "name", "dest");
     cx.update(|w, c| {
         let s = studio.read(c);
-        assert!(s.binding_lens.is_none() && s.file_focus[1].is_focused(w));
+        assert!(s.binding_lens.is_none() && s.at_field(1, w, c));
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.selected.as_ref().unwrap().as_str(), "sanitize");
         assert_eq!(draft.workflow_bytes(), wire);
@@ -191,7 +201,7 @@ fn variables_open_data_lens_without_a_step_and_jump_to_the_exact_binding(cx: &mu
     cx.update(|w, c| {
         let s = studio.read(c);
         assert!(s.variables.is_none() && s.binding_lens.is_none());
-        assert!(s.file_focus[0].is_focused(w));
+        assert!(s.at_field(0, w, c));
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.selected.as_ref().unwrap().as_str(), "sanitize");
         assert_eq!(draft.workflow_bytes(), wire);
@@ -820,7 +830,7 @@ fn contextual_field_lens_preserves_real_workbench_without_granting_background_in
         let (before, pin) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
-            assert!(s.binding_scroll.scroll.bounds().contains(&source.center()));
+            assert!(s.fields_area().contains(&source.center()));
             (draft.workflow_bytes(), DraftPin::current(s).unwrap())
         });
         crate::studio::step_menu::test_presses::field_lens(test, 0);
@@ -927,7 +937,7 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
-            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            assert!(s.fields_area().contains(&opener.center()));
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
@@ -1060,7 +1070,7 @@ fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
-            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            assert!(s.fields_area().contains(&opener.center()));
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
@@ -1210,7 +1220,7 @@ fn authored_field_lens_inspects_exact_declaration_and_returns_to_occurrence_then
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
-            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            assert!(s.fields_area().contains(&opener.center()));
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
@@ -1356,7 +1366,7 @@ fn authored_declaration_details_can_return_directly_to_exact_properties_field(
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
-            assert!(s.binding_scroll.scroll.bounds().contains(&opener.center()));
+            assert!(s.fields_area().contains(&opener.center()));
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),

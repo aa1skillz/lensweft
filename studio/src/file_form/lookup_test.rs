@@ -39,6 +39,7 @@ fn apply_saved_lookup_by_keyboard(studio: &Entity<Studio>, cx: &mut gpui::Visual
 #[gpui::test]
 fn lookup_requires_directional_typed_references_in_both_locales(cx: &mut TestAppContext) {
     let (studio, cx) = cx.add_window_view(Studio::new);
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     let vars = [
         ("table", Scalar::DataTable, Scope::Input),
         ("source_key", Scalar::Record, Scope::Input),
@@ -115,9 +116,13 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(800.), px(600.)));
     studio.update(cx, |s, _| s.library_show_all = true);
-    cx.simulate_keystrokes("a l o o k u p enter");
+    cx.simulate_keystrokes("a");
+    // The word alone finds the steps that this version can run first.
+    cx.simulate_input("data.lookup@1");
+    cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().unwrap();
         assert!(picker.searching());
@@ -290,6 +295,8 @@ fn lookup_inserts_and_undoes_new_record_destination_as_one_change(cx: &mut TestA
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_resize(size(px(800.), px(600.)));
     let vars = [
         ("table", Scalar::DataTable, Scope::Input),
@@ -303,13 +310,7 @@ fn lookup_inserts_and_undoes_new_record_destination_as_one_change(cx: &mut TestA
     });
     let lookup = Filter::default().results("data.lookup")[0];
     let output = lookup.fields().find(|field| field.key == "record").unwrap();
-    for existing in [&vars[..0], &vars[..1], &vars[1..]] {
-        assert_eq!(local_destination(lookup, output, existing), None);
-    }
-    assert_eq!(
-        local_destination(lookup, output, &vars),
-        Some(Scalar::Record)
-    );
+    assert_eq!(own_result::value_type(lookup, output), Some(Scalar::Record));
 
     let authoring = WorkflowDraft::new(
         "Lookup result",
@@ -324,7 +325,7 @@ fn lookup_inserts_and_undoes_new_record_destination_as_one_change(cx: &mut TestA
         window.focus(&s.search_trigger, app);
         app.notify();
     });
-    cx.simulate_keystrokes("a l o o k u p enter space tab space tab space");
+    cx.simulate_keystrokes("a l o o k u p enter space tab space tab ctrl-a");
     cx.simulate_input("Khớp");
     cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
@@ -411,6 +412,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     });
     let (studio, cx) =
         cx.add_window_view(|window, app| Studio::with_preferences(window, app, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, window, app| {
         s.locale = locale;
@@ -435,7 +437,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     let original = snapshot(cx);
     assert_eq!(original.1, 0);
     cx.simulate_keystrokes("a");
-    cx.simulate_input("data/lookup");
+    cx.simulate_input("data.lookup@1");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -602,6 +604,7 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
         )
         .unwrap();
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(352.), px(320.)));
         let (before, history, caller) = studio.update_in(cx, |s, w, c| {
             s.document = Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
@@ -702,7 +705,7 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
                 let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
                     panic!()
                 };
-                let row = form.scroll.bounds_for_item(3).unwrap();
+                let row = form.scroll.bounds_for_item(2).unwrap();
                 let aperture = form.scroll.bounds();
                 row.bottom() + form.scroll.offset().y > aperture.bottom()
             });
@@ -730,7 +733,7 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
             assert_eq!(picker.error, Some(message));
             assert!(submit.is_focused(w) && submit.is_rendered(w));
             assert!(!form.rows[1].focus.is_focused(w) && !form.rows[1].focus.is_rendered(w));
-            let row = form.scroll.bounds_for_item(3).unwrap();
+            let row = form.scroll.bounds_for_item(2).unwrap();
             let aperture = form.scroll.bounds();
             let offset = form.scroll.offset();
             assert_eq!(offset.x, px(0.));
@@ -809,6 +812,7 @@ fn lookup_single_record_scope_disambiguates_existing_targets_before_apply(cx: &m
     });
     let (studio, cx) =
         cx.add_window_view(|window, app| Studio::with_preferences(window, app, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     for locale in Locale::ALL {

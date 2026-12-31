@@ -460,7 +460,8 @@ impl DeclarationReturn {
 }
 
 /// Fields of one step that Properties can point the keyboard at.
-const FIELDS: usize = 5;
+/// More than any action has.
+pub(super) const FIELDS: usize = 12;
 
 // Properties content is nested under a single scroll child, so the field and
 // its separate inspection control need their own anchors on narrow drawers.
@@ -480,6 +481,15 @@ impl Anchors {
             use_return: RefCell::new(None),
             scroll,
         }
+    }
+
+    /// The buttons that go back to where somebody came from, as they show.
+    pub(super) fn ways_back(&self) -> Vec<FocusHandle> {
+        let used = self.use_return.borrow();
+        let made = self.declaration_return.borrow();
+        let used = used.as_ref().map(|offer| offer.focus.clone());
+        let made = made.as_ref().map(|offer| offer.focus.clone());
+        used.into_iter().chain(made).collect()
     }
 }
 
@@ -644,7 +654,8 @@ impl Studio {
         &self,
         draft: &Draft,
         entry: &'static Entry,
-        index: usize,
+        // A place for it at each field, or one for the whole form.
+        index: Option<usize>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -657,7 +668,8 @@ impl Studio {
         }
         let offer = slot
             .as_mut()
-            .filter(|offer| offer.index == index && std::ptr::eq(offer.entry, entry))?;
+            .filter(|offer| index.is_none_or(|index| offer.index == index))
+            .filter(|offer| std::ptr::eq(offer.entry, entry))?;
         let paint = Rc::new(());
         offer.paint = Rc::clone(&paint);
         let focus = offer.focus.clone();
@@ -4464,7 +4476,7 @@ mod use_table_tests {
             test.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none() && s.property.is_none());
-                assert!(s.file_focus[0].is_focused(w) && s.file_focus[0].is_rendered(w));
+                assert!(s.at_field(0, w, app) && s.file_focus[0].is_rendered(w));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "lookup_7");
                 assert_eq!(snapshot(s), before);
@@ -5056,7 +5068,7 @@ mod use_table_tests {
             test.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none() && s.property.is_none());
-                assert!(s.file_focus[0].is_focused(w) && s.file_focus[0].is_rendered(w));
+                assert!(s.at_field(0, w, app) && s.file_focus[0].is_rendered(w));
                 assert_eq!(
                     s.document
                         .editable()
@@ -5660,7 +5672,7 @@ mod lens_branch_scope_test {
                 let draft = s.document.editable().unwrap();
                 assert!(s.binding_lens.is_none() && s.property.is_none());
                 assert_eq!(draft.selected.as_ref(), Some(&id("trailing")));
-                assert!(s.file_focus[0].is_focused(w));
+                assert!(s.at_field(0, w, app));
                 assert_eq!(draft.workflow_bytes(), wire);
                 assert_eq!(draft.editor().history_state(), history);
                 assert_eq!(draft.is_dirty(), dirty);
@@ -7525,7 +7537,7 @@ mod lens_branch_scope_test {
             settle(test);
             test.update(|w, app| {
                 let s = studio.read(app);
-                assert!(s.binding_lens.is_none() && target.is_rendered(w) && target.is_focused(w));
+                assert!(s.binding_lens.is_none() && s.reached(&target, w, app));
                 assert_eq!(editor_state(s), replace);
                 assert_eq!(
                     s.document
@@ -7751,7 +7763,7 @@ mod lens_branch_scope_test {
             test.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.variables.is_none() && s.binding_lens.is_none());
-                assert!(s.file_focus[0].is_focused(w));
+                assert!(s.at_field(0, w, app));
                 assert_eq!(
                     s.document
                         .editable()
@@ -7776,7 +7788,7 @@ mod lens_branch_scope_test {
                 }) {
                     break;
                 }
-                test.simulate_keystrokes("tab");
+                test.simulate_keystrokes("shift-tab");
                 settle(test);
             }
             let back = test
@@ -7787,7 +7799,7 @@ mod lens_branch_scope_test {
                 let slot = s.binding_scroll.declaration_return.borrow();
                 let offer = slot.as_ref().unwrap();
                 assert!(offer.focus.is_focused(w) && offer.focus.is_rendered(w));
-                assert!(s.binding_scroll.scroll.bounds().contains(&back.center()));
+                assert!(s.form_area().contains(&back.center()));
             });
             if locale == Locale::Vi {
                 test.simulate_click(back.center(), Modifiers::default());
@@ -7886,7 +7898,7 @@ mod lens_branch_scope_test {
             cx.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none() && s.property.is_none());
-                assert!(s.file_focus[0].is_focused(w));
+                assert!(s.at_field(0, w, app));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref(), Some(&id("nested_then")));
                 assert_eq!(draft.workflow_bytes(), wire);
@@ -7938,7 +7950,7 @@ mod lens_branch_scope_test {
             cx.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none() && s.property.is_none());
-                assert!(s.file_focus[0].is_focused(w));
+                assert!(s.at_field(0, w, app));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref(), Some(&id("nested_then")));
                 assert_eq!(draft.workflow_bytes(), wire);
@@ -7954,7 +7966,7 @@ mod lens_branch_scope_test {
                     w.is_window_active(),
                     "actual TestApp window active before Return"
                 );
-                let fields = studio.read(app).binding_scroll.scroll.bounds();
+                let fields = studio.read(app).fields_area();
                 let viewport = Bounds::new(Point::default(), w.viewport_size());
                 assert!(
                     viewport.contains(&back.origin)
@@ -8023,7 +8035,7 @@ mod lens_branch_scope_test {
             cx.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none() && s.property.is_none());
-                assert!(s.file_focus[0].is_focused(w));
+                assert!(s.at_field(0, w, app));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref(), Some(&id("nested_then")));
                 assert_eq!(draft.workflow_bytes(), wire);
@@ -8039,7 +8051,7 @@ mod lens_branch_scope_test {
                     w.is_window_active(),
                     "actual TestApp window active before Return"
                 );
-                let fields = studio.read(app).binding_scroll.scroll.bounds();
+                let fields = studio.read(app).fields_area();
                 let viewport = Bounds::new(Point::default(), w.viewport_size());
                 assert!(
                     viewport.contains(&back.origin)
@@ -8076,7 +8088,7 @@ mod lens_branch_scope_test {
             settle(cx);
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
-                assert!(s.binding_lens.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.binding_lens.is_none() && s.property.is_none() && s.no_open_form());
                 assert!(s.binding_scroll.use_return.borrow().is_none());
                 assert!(!Rc::ptr_eq(&s.document_session, &before_session));
                 assert_eq!(d.selected.as_ref(), Some(&id("nested_then")));
@@ -8266,7 +8278,7 @@ mod legacy_declaration_return_test {
             test.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.variables.is_none() && s.binding_lens.is_none());
-                assert!(s.file_focus[field].is_focused(w));
+                assert!(s.at_field(field, w, app));
                 assert_eq!(
                     s.document
                         .editable()
@@ -8293,7 +8305,7 @@ mod legacy_declaration_return_test {
                 if focused {
                     break;
                 }
-                test.simulate_keystrokes("tab");
+                test.simulate_keystrokes("shift-tab");
                 settle(test);
             }
             let marker = test
@@ -8304,7 +8316,7 @@ mod legacy_declaration_return_test {
                 let slot = s.binding_scroll.declaration_return.borrow();
                 let offer = slot.as_ref().unwrap();
                 assert!(offer.focus.is_focused(w) && offer.focus.is_rendered(w));
-                assert!(s.binding_scroll.scroll.bounds().contains(&marker.center()));
+                assert!(s.form_area().contains(&marker.center()));
                 (offer.focus.clone(), Rc::clone(&offer.paint))
             });
 
@@ -8345,7 +8357,7 @@ mod legacy_declaration_return_test {
             test.simulate_keystrokes("escape");
             settle(test);
             studio.update_in(test, |s, w, app| {
-                assert!(s.file_focus[field].is_focused(w));
+                assert!(s.at_field(field, w, app));
                 s.return_to_inspected_declaration(&old_focus, &old_paint, w, app);
                 assert!(s.variables.is_none());
                 assert_eq!(pristine(s, app), before);

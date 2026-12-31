@@ -330,7 +330,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
                 &["enter", "tab", "shift-tab", "x", "x", "enter"],
             );
             assert!(studio.read(cx).palette.is_some());
-            assert!(studio.read(cx).picker.is_none());
+            assert!(studio.read(cx).no_open_form());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
             press(window, cx, &["space", "a", "d", "d", "enter"]);
@@ -482,7 +482,8 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
+        // What cannot be added is in no list.
+        [("browser.wait", 1, true)]
     );
     let browser = picker.available(cx).expect("authorable Browser Wait");
     assert_eq!(browser.id, "browser.wait");
@@ -657,6 +658,8 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
         literal
     );
 
+    // The guide that repairs a step opens one field at a time.
+    super::step_shown::one_field_at_a_time::turn_on();
     press(window, cx, &["alt-3"]);
     window.focus(&studio.read(cx).message_focus.clone(), cx);
     press(window, cx, &["enter"]);
@@ -1103,7 +1106,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                         window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                         let state = studio.read(cx);
                         assert!(
-                            !state.file_busy && state.picker.is_none() && state.palette.is_none()
+                            !state.file_busy && state.no_open_form() && state.palette.is_none()
                         );
                         assert!(draft(studio, cx).view == View::Steps);
                         assert!(controls[0].is_focused(window));
@@ -1255,7 +1258,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
         ],
     );
     let s = studio.read(cx);
-    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert!(s.no_open_form() && !s.file_busy && focus.is_focused(window));
     assert_eq!(s.library_search.focus_handle(cx), focus);
     assert_eq!(s.library_search.value(cx), "wait for element");
     assert_eq!(
@@ -1263,7 +1266,8 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
+        // What cannot be added is in no list.
+        [("browser.wait", 1, true)]
     );
     let browser = s
         .library_results(cx)
@@ -1282,10 +1286,10 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
         ],
     );
     let s = studio.read(cx);
-    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert!(s.no_open_form() && !s.file_busy && focus.is_focused(window));
     assert_eq!(s.library_search.value(cx), "desktop.wait");
-    assert!(matches!(s.library_results(cx).as_slice(), [entry]
-        if entry.id == "desktop.wait" && !entry.can_insert()));
+    // What cannot be added is not offered.
+    assert!(s.library_results(cx).is_empty());
     assert_eq!(s.document.path(), path.as_deref());
     assert_eq!(draft(studio, cx).selected, selected);
     assert_eq!(draft(studio, cx).document().revision(), revision);
@@ -1370,13 +1374,16 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         panic!("missing Library row for {id}@{version}");
     };
     let start = painted_row(super::LOG.id, super::LOG.version, true);
-    let metadata = painted_row("desktop.wait", 1, false);
+    // What cannot be added has no row at all, so the head of a group is what a
+    // press can meet that is no action.
+    assert!(entries.iter().all(|entry| entry.id != "desktop.wait"));
+    let metadata = row_center(0);
     assert!(list.bounds().contains(&start) && list.bounds().contains(&metadata));
     let redraw = |window: &mut Window, cx: &mut App| {
         window.refresh();
         window.draw(cx).clear(cx);
     };
-    // A metadata-only row has neither a click command nor a drag source.
+    // It is no drag source.
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             button,
@@ -1396,16 +1403,17 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         cx,
     );
     assert!(!cx.has_active_drag());
+    // Let go beside the list, so that the group stays open.
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             button,
-            position: metadata,
+            position: target,
             click_count: 1,
             ..Default::default()
         }),
         cx,
     );
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
     for cancel in [true, false] {
         redraw(window, cx);
         window.dispatch_event(
@@ -2094,7 +2102,7 @@ fn campaign_designer_undo_duplicate_keeps_current_branch_for_next_insert(
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
-        assert!(s.picker.is_none() && !d.is_dirty());
+        assert!(s.no_open_form() && !d.is_dirty());
         assert_eq!(d.editor().undo_depth(), 0);
         assert_eq!(d.document().body(), original.body());
     });

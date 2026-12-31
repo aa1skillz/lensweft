@@ -2,15 +2,8 @@
 //! the buttons that stay. Every control names itself for a screen reader.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State};
-use gpui_component::live_region::LiveRegion;
 use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
 
-const WIDTH: f32 = 468.;
-/// The part of a wide window that the sheet takes, with the rows in it.
-const SHARE: f32 = 0.6;
-/// Less than a card with some room around it shows no step.
-const LEAST_CANVAS: f32 = 300.;
-const LEAST_ROWS: f32 = 400.;
 pub(super) const REMOVE: f32 = 28.;
 
 /// What one list says, and what a choice in it does.
@@ -41,37 +34,6 @@ pub(super) struct Named {
 pub(super) type Pick = Rc<dyn Fn(&mut TableForm, usize, &mut Window, &mut Context<Studio>)>;
 
 impl Studio {
-    /// Where the sheet stands: at the right, so that the step stays in view
-    /// beside it, or over a small window.
-    /// `below_bar` has it below the bar already, so the bar does not count here.
-    fn table_form_bounds(window: &Window) -> Bounds<Pixels> {
-        let viewport = window_frame::dialog_size(window);
-        let edge = px(metrics::SPACE_8);
-        let compact = Self::compact(window);
-        // Beside the canvas it is one more sheet and starts where they start.
-        let top = if compact { edge } else { px(0.) };
-        let height = (viewport.height - edge - top).max(px(0.));
-        let room = (viewport.width - edge * 2.).max(px(0.));
-        let width = if compact {
-            room
-        } else {
-            let share = viewport.width * SHARE;
-            room.min(share.max(px(WIDTH + LEAST_ROWS)))
-        };
-        Bounds::new(
-            point(viewport.width - edge - width, top),
-            size(width, height),
-        )
-    }
-
-    /// Where the canvas ends beside an open form. None where the form lies over
-    /// the workflow.
-    pub(in crate::studio) fn beside_table_form(&self, window: &Window) -> Option<i32> {
-        self.picker.as_ref()?.table_form.as_ref()?;
-        let start = f32::from(Self::table_form_bounds(window).left()) - metrics::SPACE_8;
-        (!Self::compact(window) && start >= LEAST_CANVAS).then_some(start as i32)
-    }
-
     pub(in crate::studio) fn table_form_sheet(
         &self,
         picker: &Picker,
@@ -81,14 +43,10 @@ impl Studio {
     ) -> AnyElement {
         let theme = self.theme();
         let parts = Parts::new(theme, Density::Comfortable);
-        let bounds = Self::table_form_bounds(window);
+        let bounds = self.form_bounds(window);
+        let more = self.form_shows_more();
         let compact = Self::compact(window);
-        // Give code the wider column even at the minimum side-by-side width.
-        let settings_width = match form.kind {
-            Kind::Script(_) => 352.,
-            Kind::Join(ref join) if join.comparison.is_some() => 388.,
-            _ => WIDTH,
-        };
+        let settings_width = self.fields_width(window);
         let (title, place) = self.table_form_heading(picker, form);
         let sheet = div()
             .id("table-form")
@@ -97,15 +55,7 @@ impl Studio {
             .aria_label(title.clone())
             .aria_description(place.clone())
             .key_context("ActionPicker ActionConfiguration")
-            .on_action(cx.listener(|studio, _: &Dismiss, window, cx| {
-                if studio.table_form().is_some_and(|form| {
-                    form.leaving.pending.is_some() && !form.menu_open() && !form.is_composing(cx)
-                }) {
-                    studio.keep_table_form(window, cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(Self::escape_question))
             .occlude()
             .absolute()
             .left(bounds.left())
@@ -118,20 +68,47 @@ impl Studio {
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::DIALOG_RADIUS))
             .shadow(theme.lifted())
-            .child(self.table_form_header(form, title, place, theme, cx))
-            .children(compact.then(|| self.form_tabs(form, theme, cx)))
+            .child(self.head_of_form(
+                self.table_form_icon(form, theme),
+                (title, place),
+                None,
+                theme,
+                cx,
+            ))
+            .children((compact && more).then(|| self.form_tabs(form, theme, cx)))
             .child(
                 div()
                     .flex()
-                    .flex_1()
+                    // The fields come first for the keyboard, and stay at the
+                    // right when the rows find room at their left.
+                    .when(!compact, |body| body.flex_row_reverse())
+                    // Rows and code have all the height, and fields alone have
+                    // what they need, so the buttons follow the last one.
+                    .map(|body| match more {
+                        true => body.flex_1(),
+                        false => body.flex_initial(),
+                    })
                     .min_h_0()
                     .when(!compact || !form.shows_rows, |body| {
                         let settings = self.table_form_settings(form, parts, cx);
-                        body.child(settings.when(!compact, |side| {
-                            side.flex_none().w(px(settings_width)).h_full()
-                        }))
+                        body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_h_0()
+                                .map(|side| match compact {
+                                    true => side.flex_1().min_w_0(),
+                                    false => side.flex_none().w(px(settings_width)),
+                                })
+                                .child(settings)
+                                .children(
+                                    (!compact)
+                                        .then(|| self.table_form_footer(picker, form, theme, cx))
+                                        .flatten(),
+                                ),
+                        )
                     })
-                    .when(!compact || form.shows_rows, |body| {
+                    .when(more && (!compact || form.shows_rows), |body| {
                         let width = if compact {
                             bounds.size.width
                         } else {
@@ -140,131 +117,37 @@ impl Studio {
                         body.child(self.rows_side(form, !compact, width, theme, cx))
                     }),
             )
-            .child(self.table_form_footer(picker, form, theme, cx));
-        let pointer = form.leaving.pointer.clone();
-        let press = pointer.clone();
-        let motion = pointer.clone();
-        let track = gpui::canvas(
-            |_, _, _| (),
-            move |_, (), window, _| {
-                let motion = motion.clone();
-                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, _| {
-                    if phase == gpui::DispatchPhase::Capture
-                        && let Some((from, false)) = motion.get()
-                    {
-                        let delta = event.position - from;
-                        let slop = px(metrics::SPACE_8);
-                        if delta.x.abs() > slop || delta.y.abs() > slop {
-                            motion.set(Some((from, true)));
-                        }
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_0();
-        deferred(
-            div()
-                .absolute()
-                .inset_0()
-                .child(track)
-                .child(
-                    div()
-                        .id("table-form-back")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .cursor(gpui::CursorStyle::Arrow)
-                        .on_mouse_down(MouseButton::Left, move |event, window, _| {
-                            press.set(Some((event.position, false)));
-                            window.prevent_default();
-                        })
-                        .on_scroll(cx.listener(Self::scroll_beside_table_form))
-                        .on_click(cx.listener(
-                            move |studio, event: &gpui::ClickEvent, window, cx| {
-                                let was_drag = pointer.take().is_some_and(|(_, dragged)| dragged);
-                                if was_drag || matches!(event, gpui::ClickEvent::Mouse(mouse)
-                                    if (mouse.up.position.x - mouse.down.position.x).abs() > px(metrics::SPACE_8)
-                                      || (mouse.up.position.y - mouse.down.position.y).abs() > px(metrics::SPACE_8))
-                                {
-                                    return;
-                                }
-                                studio.press_beside_table_form(event.position(), window, cx);
-                            },
-                        )),
-                )
-                .child(sheet),
-        )
+            .children(
+                compact
+                    .then(|| self.table_form_footer(picker, form, theme, cx))
+                    .flatten(),
+            );
+        let sheet = div()
+            .absolute()
+            .inset_0()
+            .children(self.beside_layer(picker, window, cx))
+            .child(self.step_form_scope(sheet));
+        if self.shows_step_form() {
+            return sheet.into_any_element();
+        }
         // The open list is painted after its form, not behind it.
-        .with_priority(usize::from(!form.menu_open()))
-        .into_any_element()
+        deferred(sheet)
+            .with_priority(usize::from(!form.menu_open()))
+            .into_any_element()
     }
 
-    fn table_form_header(
-        &self,
-        form: &TableForm,
-        title: String,
-        place: String,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        let locale = form.place.locale;
-        let close = locale.label(Msg::Source("Close without changes", "Đóng, không thay đổi"));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(
-                match (&form.kind, crate::catalog::registered_entry(read::ID, 1)) {
-                    (Kind::Join(join), _) if join.comparison.is_some() => {
-                        let entry = crate::catalog::registered_entry(
-                            "data.join",
-                            lensweft_catalog::COMPARE_VERSION,
-                        );
-                        entry.map_or_else(
-                            || library::step_tile(form.kind.action(), theme),
-                            |entry| library::action_tile(entry, false, theme),
-                        )
-                    }
-                    (Kind::Read(_), Some(entry)) => library::action_tile(entry, false, theme),
-                    _ => library::step_tile(form.kind.action(), theme),
-                },
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(metrics::TITLE))
-                            .line_height(px(metrics::TITLE_LINE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(place),
-                    ),
-            )
-            .child(
-                Parts::new(theme, Density::Compact)
-                    .button("table-form-close", Button::Icon, close, Some(Icon::Close))
-                    .debug_selector(|| "table-form-close".into())
-                    .tab_stop(false)
-                    .tooltip(commands::tip(theme, close))
-                    .on_click(
-                        cx.listener(|studio, _, window, cx| studio.cancel_picker(window, cx)),
-                    ),
-            )
+    pub(in crate::studio) fn table_form_icon(&self, form: &TableForm, theme: Theme) -> Div {
+        let entry = match &form.kind {
+            Kind::Join(join) if join.comparison.is_some() => {
+                crate::catalog::registered_entry("data.join", lensweft_catalog::COMPARE_VERSION)
+            }
+            Kind::Read(_) => crate::catalog::registered_entry(read::ID, 1),
+            _ => None,
+        };
+        entry.map_or_else(
+            || library::step_tile(form.kind.action(), theme),
+            |entry| library::entry_tile(entry, theme),
+        )
     }
 
     /// Rules and Rows in place of each other, where both have no room.
@@ -433,7 +316,7 @@ impl Studio {
             .px_4()
             .py_4()
             .when(beside, |side| {
-                side.border_l_1()
+                side.border_r_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.canvas))
             })
@@ -686,7 +569,7 @@ impl Studio {
         div()
             .id("table-form-settings")
             .debug_selector(|| "table-form-settings".into())
-            .flex_1()
+            .flex_initial()
             // A long note wraps and does not make the settings wider.
             .min_w_0()
             .min_h_0()
@@ -1067,141 +950,80 @@ impl Studio {
         form: &TableForm,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Option<Div> {
         let locale = form.place.locale;
-        let pending = form.leaving.pending.is_some();
-        let label = |en, vi| locale.label(Msg::Source(en, vi));
-        let note = if form.leaving.blocked_press {
-            if pending {
-                locale.label(Msg::TableFormAnswerFirst)
-            } else {
-                locale.label(Msg::TableFormBlocked)
-            }
-        } else {
-            label(
-                "The workflow changes when you press Apply",
-                "Quy trình chỉ đổi khi bạn nhấn Áp dụng",
-            )
-        };
-        let question = pending.then(|| {
-            let (title, _) = self.table_form_heading(picker, form);
-            label("Keep your changes to {step}?", "Giữ thay đổi cho {step}?")
-                .replace("{step}", &title)
-        });
+        let pending = picker.leaving.pending.is_some();
         let problem = form
             .problem
             .as_ref()
             .filter(|p| pending || p.at == Spot::Form);
-        let cancel = if pending {
-            locale.label(Msg::TableFormKeepEditing)
-        } else {
-            locale.label(Msg::Cancel)
-        };
-        let apply = locale.label(Msg::Apply);
-        let notice = form.leaving.blocked_press;
-        let note = if pending && !notice { "" } else { note };
+        let cancel = locale.label(match pending {
+            true => Msg::TableFormKeepEditing,
+            false => Msg::Cancel,
+        });
+        let apply = locale.label(match picker.adds() {
+            true => form_place::ADD,
+            false => Msg::Apply,
+        });
         let cancel_form = move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             if pending {
-                studio.keep_table_form(window, cx);
+                studio.keep_form(window, cx);
             } else {
                 studio.cancel_picker(window, cx);
             }
         };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(rgb(theme.border))
-            .children(question.map(|words| {
-                div()
-                    .id("table-form-leave-question")
-                    .debug_selector(|| "table-form-leave-question".into())
-                    .text_size(px(metrics::BODY))
-                    .line_height(px(metrics::BODY_LINE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(LiveRegion::new("leave-question", words))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .when(notice, |side| {
-                                side.child(
-                                    div()
-                                        .id("table-form-blocked")
-                                        .debug_selector(|| "table-form-blocked".into())
-                                        .child(LiveRegion::new("blocked-press", note)),
-                                )
-                            })
-                            .when(!notice && problem.is_none(), |side| side.child(note))
-                            .children(problem.map(|problem| {
-                                problem_line("table-form-problem", problem.words, theme)
-                            })),
-                    )
-                    .children(form.leaving.discard.as_ref().map(|focus| {
-                        let discard = locale.label(Msg::TableFormDiscard);
-                        Parts::new(theme, Density::Comfortable)
-                            .button("table-form-discard", Button::Secondary, discard, None)
-                            .debug_selector(|| "table-form-discard".into())
-                            .track_focus(focus)
-                            .key_context("ActivateChoice")
-                            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
-                                studio.discard_table_form(window, cx);
-                            }))
-                            .on_click(cx.listener(|studio, _, window, cx| {
-                                studio.discard_table_form(window, cx);
-                            }))
-                    }))
-                    .child(
-                        ui::dialog::secondary(theme, button(theme, "cancel-insert"))
-                            .debug_selector(move || {
-                                if pending {
-                                    "table-form-keep"
-                                } else {
-                                    "cancel-insert"
-                                }
-                                .into()
-                            })
-                            .key_context("ActivateChoice")
-                            .track_focus(&picker.cancel)
-                            .aria_label(cancel)
-                            .child(cancel)
-                            .on_action(cx.listener(
-                                move |studio, _: &ActivateChoice, window, cx| {
-                                    cancel_form(studio, window, cx);
-                                },
-                            ))
-                            .on_click(cx.listener(move |studio, _, window, cx| {
-                                cancel_form(studio, window, cx);
-                            })),
-                    )
-                    .child(
-                        ui::dialog::primary(theme, button_base(theme, "table-form-apply"))
-                            .debug_selector(|| "table-form-apply".into())
-                            .key_context("ActivateChoice")
-                            .track_focus(&picker.submit)
-                            .aria_label(apply)
-                            .aria_description(note)
-                            .child(apply)
-                            .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
-                                studio.apply_table_form(window, cx);
-                            }))
-                            .on_click(cx.listener(|studio, _, window, cx| {
-                                studio.apply_table_form(window, cx);
-                            })),
-                    ),
-            )
+        let row =
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .children(problem.map(|problem| {
+                            problem_line("table-form-problem", problem.words, theme)
+                        })),
+                )
+                .children(self.discard_button(picker, theme, cx))
+                .child(
+                    ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                        .debug_selector(move || {
+                            if pending {
+                                "form-keep"
+                            } else {
+                                "cancel-insert"
+                            }
+                            .into()
+                        })
+                        .key_context("ActivateChoice")
+                        .track_focus(&picker.cancel)
+                        .aria_label(cancel)
+                        .child(cancel)
+                        .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
+                            cancel_form(studio, window, cx);
+                        }))
+                        .on_click(cx.listener(move |studio, _, window, cx| {
+                            cancel_form(studio, window, cx);
+                        })),
+                )
+                .child(
+                    ui::dialog::primary(theme, button_base(theme, "table-form-apply"))
+                        .debug_selector(|| "table-form-apply".into())
+                        .key_context("ActivateChoice")
+                        .track_focus(&picker.submit)
+                        .aria_label(apply)
+                        .child(apply)
+                        .on_action(cx.listener(|studio, _: &ActivateChoice, window, cx| {
+                            studio.apply_table_form(window, cx);
+                        }))
+                        .on_click(cx.listener(|studio, _, window, cx| {
+                            studio.apply_table_form(window, cx);
+                        })),
+                );
+        self.form_foot(picker, row, theme, cx)
     }
 }
 

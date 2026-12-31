@@ -107,6 +107,7 @@ fn studio(cx: &mut TestAppContext) -> &mut VisualTestContext {
         crate::input::bind_keys(app);
     });
     let (_, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     cx.update(|w, _| w.activate_window());

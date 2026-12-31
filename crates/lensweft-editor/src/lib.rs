@@ -511,6 +511,15 @@ pub enum Command {
         action: Action,
         variables: Vec<Variable>,
     },
+    /// Give a saved step other settings, by the rules for inserting it, and
+    /// declare the new values that take its results. One edit, at its place.
+    ChangeAction {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        action: Action,
+        variables: Vec<Variable>,
+    },
     /// Write a script or a formula step and declare the new variables that take
     /// its results, as one edit. The step is a new one in `slot`, or the saved
     /// one.
@@ -727,6 +736,7 @@ impl Command {
             | Self::SetBinding { revision, .. }
             | Self::EditFields { revision, .. }
             | Self::SetBindingWithLocal { revision, .. }
+            | Self::ChangeAction { revision, .. }
             | Self::DeleteAction { revision, .. }
             | Self::DeleteIfV2 { revision, .. }
             | Self::DeleteForEach { revision, .. }
@@ -1298,7 +1308,7 @@ impl EditorSession {
             command if command.is_of_steps() => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
-            Command::SetBindingWithLocal { .. } => true,
+            Command::SetBindingWithLocal { .. } | Command::ChangeAction { .. } => true,
             Command::InsertAction { action, .. } => {
                 typed_profile(action.id(), action.version())
                     || (persisted_draft && text_insert_preflights_capacity_only(action))
@@ -1724,6 +1734,16 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.set_binding_with_local(node_id, action, version, output, variable)
             }
+            Command::ChangeAction {
+                workflow,
+                revision,
+                node_id,
+                action,
+                variables,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.change_action(&node_id, action, variables)
+            }
             Command::DeclareWorkflowInput {
                 workflow,
                 revision,
@@ -2053,13 +2073,7 @@ impl EditorSession {
 
         let revision = self.next_revision()?;
         // Reject new blank literals without blocking repair of saved drafts.
-        let incomplete = match &action {
-            Action::Log { message } => message.trim().is_empty(),
-            Action::Catalog(node) => {
-                node.incomplete_input() || node.new_file_list_folder_is_blank()
-            }
-        };
-        if incomplete {
+        if action.misses_an_input() {
             return Err(EditError::InvalidBinding);
         }
         action.check_set_text(None)?;

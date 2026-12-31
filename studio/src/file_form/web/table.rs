@@ -53,6 +53,13 @@ struct Options {
 }
 
 impl Form {
+    pub(in crate::studio::file_form) fn said(&self, cx: &App) -> String {
+        let inputs = [&self.sample, &self.list, &self.columns];
+        let inputs = inputs.into_iter().chain(&self.settings);
+        let words: Vec<_> = inputs.map(|input| input.read(cx).value()).collect();
+        format!("{words:?}")
+    }
+
     pub(in crate::studio::file_form) fn new(
         value: Option<&Input>,
         theme: Theme,
@@ -512,11 +519,22 @@ mod tests {
             cx.simulate_input("unix_date 420 | Date | /epoch ");
             focus("projection", "mode", cx);
             cx.simulate_input("page");
-            focus("table", "", cx);
-            cx.simulate_keystrokes("enter");
+            studio.update_in(cx, |s, w, cx| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!("the form of the request")
+                };
+                let own = form.rows.last().unwrap().active_local().unwrap();
+                w.focus(&own.name.focus_handle(cx), cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("tab space");
             studio.update_in(cx, |studio, w, cx| {
                 studio.submit(w, cx);
-                assert!(studio.picker.is_none());
+                assert!(
+                    studio.no_open_form(),
+                    "{:?}",
+                    studio.picker.as_ref().map(|p| p.error)
+                );
                 let theme = studio.theme();
                 let draft = studio.document.editable_mut().unwrap();
                 let [

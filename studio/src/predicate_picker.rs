@@ -1256,7 +1256,7 @@ impl Studio {
                     && !p.family_menu_open
                     && !p.is_composing(cx)
                     && p.cancel == state.offer.picker
-                    && p.cancel.is_rendered(w)
+                    && self.form_is_drawn(p, w)
                     && p.target.slot == state.offer.slot
                     && p.phase.focus_handle(cx) == state.offer.search
                     && p.value(cx) == state.offer.query

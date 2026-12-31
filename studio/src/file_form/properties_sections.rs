@@ -173,6 +173,7 @@ mod tests {
                 panic!("authored Text Replace fixture")
             };
             let (studio, test) = cx.add_window_view(Studio::new);
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             test.simulate_resize(viewport);
             test.simulate_accessibility_activation();
             studio.update_in(test, |s, w, app| {
@@ -283,16 +284,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn r4_edit_all_is_centered_wide_or_compact_without_changing_single_field_host(
-        cx: &mut TestAppContext,
-    ) {
+    fn all_fields_and_one_field_open_at_the_same_place(cx: &mut TestAppContext) {
         cx.update(|app| {
             bind_keys(app);
             crate::input::bind_keys(app);
         });
-        for (locale, viewport, width) in [
-            (Locale::En, size(px(1440.), px(900.)), px(520.)),
-            (Locale::Vi, size(px(352.), px(430.)), px(328.)),
+        for (locale, viewport) in [
+            (Locale::En, size(px(1440.), px(900.))),
+            (Locale::Vi, size(px(352.), px(430.))),
         ] {
             let OpenedWorkflow::Editable(workflow) =
                 decode(include_bytes!("../../samples/typed-provenance.lwflow")).unwrap()
@@ -300,6 +299,7 @@ mod tests {
                 panic!("authored Text Replace fixture")
             };
             let (studio, test) = cx.add_window_view(Studio::new);
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             test.simulate_resize(viewport);
             test.simulate_accessibility_activation();
             studio.update_in(test, |s, w, app| {
@@ -346,13 +346,9 @@ mod tests {
             assert!(aperture.contains(&bulk.center()));
             crate::studio::step_menu::test_presses::choose(test, "step.all-fields");
             settle(test);
-            let sheet = test.debug_bounds("r4-edit-all-sheet").unwrap();
             let dialog = test.debug_bounds("insert-picker").unwrap();
-            assert_eq!(sheet, dialog);
             assert!(test.debug_bounds("r4-saved-scope-3").is_some());
-            assert_eq!(dialog.size.width, width);
-            assert!((dialog.center().x - viewport.width * 0.5).abs() <= px(1.));
-            assert!((dialog.center().y - viewport.height * 0.5).abs() <= px(1.));
+            assert_eq!(dialog.right(), viewport.width - px(metrics::SPACE_8));
             let fields = test.debug_bounds("r4-config-fields-aperture").unwrap();
             for selector in ["cancel-insert", "commit-insert"] {
                 let footer = test.debug_bounds(selector).unwrap();
@@ -363,7 +359,7 @@ mod tests {
             assert!(test.debug_bounds("insert-picker").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
             test.update(|w, app| assert!(studio.read(app).properties_menu.is_focused(w)));
-            // The output field still opens its original narrow, anchored host.
+            // One field opens at the very same place.
             studio.update_in(test, |s, w, app| {
                 w.focus(&s.file_focus[3], app);
                 s.reveal_binding(w, app);
@@ -377,11 +373,7 @@ mod tests {
             );
             test.simulate_click(edit.center(), gpui::Modifiers::default());
             settle(test);
-            assert!(test.debug_bounds("r4-edit-all-sheet").is_none());
-            assert_eq!(
-                test.debug_bounds("insert-picker").unwrap().size.width,
-                (viewport.width - px(24.)).min(px(364.))
-            );
+            assert_eq!(test.debug_bounds("insert-picker"), Some(dialog));
             test.simulate_keystrokes("escape");
             settle(test);
             assert_eq!(studio.read_with(test, snapshot), before);
@@ -410,6 +402,7 @@ mod tests {
                 panic!("authored labelled Replace fixture")
             };
             let (studio, test) = cx.add_window_view(Studio::new);
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             test.simulate_resize(viewport);
             test.simulate_accessibility_activation();
             studio.update_in(test, |s, w, app| {
@@ -466,11 +459,13 @@ mod tests {
                     assert!(nodes.values().any(|node| {
                         node["aria"]["role"] == "Heading"
                             && node["aria"]["label"] == "Normalize invoice key · Mã hóa đơn"
-                            && node["aria"]["description"].as_str().is_some_and(|desc| {
-                                desc.contains(
-                                    locale.label(Msg::Source("Replace text", "Thay thế văn bản")),
-                                ) && !desc.contains("text.replace")
-                            })
+                            && (ids[0] == "form-head"
+                                || node["aria"]["description"].as_str().is_some_and(|desc| {
+                                    desc.contains(
+                                        locale
+                                            .label(Msg::Source("Replace text", "Thay thế văn bản")),
+                                    ) && !desc.contains("text.replace")
+                                }))
                     }));
                     if let Some(notice) = notice {
                         assert!(nodes.values().any(|node| node["aria"]["role"] == "Label"
@@ -504,21 +499,18 @@ mod tests {
             check(
                 test,
                 [
-                    "r4-config-action-header",
-                    "r4-config-action-icon",
-                    "r4-config-catalog-title",
+                    "form-head",
+                    "form-icon",
+                    "form-title",
                     "r4-config-support-notice",
                 ],
-                Some(Msg::Source(
-                    "Nothing runs while you edit.",
-                    "Không có gì chạy khi bạn chỉnh sửa.",
-                )),
+                None,
             );
             test.simulate_keystrokes("escape");
             settle(test);
             assert_eq!(studio.read_with(test, snapshot), before);
             test.update(|w, app| assert!(studio.read(app).properties_menu.is_focused(w)));
-            assert!(test.debug_bounds("r4-config-action-header").is_none());
+            assert!(test.debug_bounds("form-head").is_none());
         }
     }
 
@@ -534,6 +526,7 @@ mod tests {
             panic!("valid authored Text Replace fixture");
         };
         let (studio, test) = cx.add_window_view(Studio::new);
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         test.simulate_resize(size(px(352.), px(320.)));
         studio.update_in(test, |s, w, app| {
             s.locale = Locale::Vi;

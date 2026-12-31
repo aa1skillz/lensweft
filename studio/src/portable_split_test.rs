@@ -75,7 +75,7 @@ fn author_and_test_split_without_a_predeclared_list(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
 
     let encoded = studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none(), "split insertion is still open");
+        assert!(s.no_open_form(), "split insertion is still open");
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.editor().undo_depth(), 1);
         let [variable] = draft.document().variables() else {

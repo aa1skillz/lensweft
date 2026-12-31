@@ -33,20 +33,10 @@ impl Picker {
         )
     }
 
-    /// Whether the popup adds a step at its place. Otherwise it edits one.
-    fn adds(&self) -> bool {
-        self.saved_table.is_none()
-            && match &self.phase {
-                Phase::Bindings(form) => !form.editing(),
-                Phase::Loop(form) => !form.editing(),
-                Phase::Call(_) => false,
-                Phase::Search(_) | Phase::Configure(..) => true,
-            }
-    }
-
     /// The place on the canvas or in Steps that keeps its outline.
     pub(super) fn place_key(&self) -> Option<String> {
-        self.adds().then(|| self.target.key())
+        // An open form has the card of its step there.
+        (self.adds() && self.searching()).then(|| self.target.key())
     }
 
     /// What the keyboard can reach under the field, from the top to the end.

@@ -295,7 +295,7 @@ fn code_is_tried_with_a_real_value_and_becomes_one_step(app: &mut TestAppContext
 
     fill_in(cx, "script-0-to", "First Monday");
     assert_eq!(presses::apply(&studio, cx), None);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     let (setting, names) = saved(&studio, cx);
     assert_eq!(setting.code, NEXT_MONDAY);
     assert_eq!(setting.inputs.len(), 1);
@@ -311,7 +311,7 @@ fn code_is_tried_with_a_real_value_and_becomes_one_step(app: &mut TestAppContext
     assert!(lens_uses(&studio, cx, "start").iter().any(|one| one.1));
 
     // The same step again: Apply changes nothing, and new code is one edit.
-    assert!(cx.debug_bounds("saved-script").is_some());
+    assert!(presses::closed(cx));
     click(cx, "saved-script-edit");
     assert!(cx.debug_bounds("script-code").is_some());
     let same = revision(&studio, cx);
@@ -565,8 +565,8 @@ fn form_switch_javascript_dirty_discard_goes_to_the_pressed_step(app: &mut TestA
     code(&studio, cx, "return { result: 'changed' };");
     let focus = form(&studio, cx, |f, c| f.script().unwrap().editor_focus(c));
     press_step_for_switch(&studio, cx, "trim");
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
-    click(cx, "table-form-keep");
+    assert!(cx.debug_bounds("form-leave-question").is_some());
+    click(cx, "form-keep");
     assert!(cx.update(|w, _| focus.is_focused(w)));
     form(&studio, cx, |f, c| {
         assert_eq!(
@@ -575,8 +575,8 @@ fn form_switch_javascript_dirty_discard_goes_to_the_pressed_step(app: &mut TestA
         );
     });
     press_step_for_switch(&studio, cx, "trim");
-    click(cx, "table-form-discard");
-    assert!(cx.debug_bounds("table-form").is_none());
+    click(cx, "form-discard");
+    assert!(presses::closed(cx));
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
@@ -590,9 +590,9 @@ fn form_switch_javascript_protects_a_changed_result_binding(app: &mut TestAppCon
     click(cx, "saved-script-edit");
     choose(&studio, cx, Open::Rule(0, Part::Value(0)), 1);
     press_step_for_switch(&studio, cx, "trim");
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
-    click(cx, "table-form-discard");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(cx.debug_bounds("form-leave-question").is_some());
+    click(cx, "form-discard");
+    assert!(presses::closed(cx));
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.2), (before.0, before.2));
     assert_eq!(after.3, Some(id("trim")));
@@ -618,8 +618,8 @@ fn form_switch_javascript_keeps_recreated_result_name(app: &mut TestAppContext) 
     click(cx, "script-add-result");
     fill_in(cx, "script-1-to", "Another result");
     press_step_for_switch(&studio, cx, "trim");
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
-    click(cx, "table-form-discard");
+    assert!(cx.debug_bounds("form-leave-question").is_some());
+    click(cx, "form-discard");
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
@@ -635,7 +635,7 @@ fn form_switch_javascript_closes_after_restoring_output(app: &mut TestAppContext
     choose(&studio, cx, Open::Rule(0, Part::Reading), 0);
     choose(&studio, cx, Open::Rule(0, Part::Value(0)), 2);
     press_step_for_switch(&studio, cx, "trim");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
@@ -649,7 +649,7 @@ fn form_switch_javascript_closes_after_restoring_new_defaults(app: &mut TestAppC
     code(&studio, cx, "return { result: 'changed' };");
     code(&studio, cx, &original);
     press_step_for_switch(&studio, cx, "trim");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     let after = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(id("trim")));
@@ -663,11 +663,11 @@ fn form_switch_javascript_keep_falls_back_after_the_focused_field_is_removed(
     fill_in(cx, "script-0-to", "Another result");
     let former = cx.update(|w, c| w.focused(c).unwrap());
     press_step_for_switch(&studio, cx, "trim");
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    assert!(cx.debug_bounds("form-leave-question").is_some());
     click(cx, "script-0-remove");
     assert!(!cx.update(|w, _| former.is_rendered(w)));
-    click(cx, "table-form-keep");
-    assert!(cx.debug_bounds("table-form-leave-question").is_none());
+    click(cx, "form-keep");
+    assert!(cx.debug_bounds("form-leave-question").is_none());
     assert!(cx.update(|w, c| {
         w.focused(c)
             .is_some_and(|f| f.is_rendered(w) && f != former)

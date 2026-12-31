@@ -15,6 +15,8 @@ pub struct Folds {
     pub blocks: Vec<(StepBlock, bool)>,
     /// What stands before and after a card while a run waits there.
     pub rooms: Vec<Room>,
+    /// Where a step stands that is being filled in.
+    pub ghost: Option<lensweft_editor::InsertionSlot>,
     starts: HashMap<Id, usize>,
 }
 
@@ -38,8 +40,13 @@ impl Folds {
             holders,
             blocks,
             rooms: Vec::new(),
+            ghost: None,
             starts,
         }
+    }
+
+    pub fn ghost_at(&self, target: &Target) -> bool {
+        self.ghost.as_ref() == Some(&target.slot)
     }
 
     pub fn holds(&self, node: &Node) -> bool {

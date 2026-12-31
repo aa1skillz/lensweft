@@ -109,7 +109,7 @@ fn a_table_that_is_ready_gives_the_steps_inside_its_columns(app: &mut TestAppCon
         assert_eq!(undo_depth(&studio, cx), before);
         click(cx, APPLY);
         settle(cx);
-        assert!(cx.debug_bounds("table-form").is_none());
+        assert!(presses::closed(cx));
         let (table, columns) = chosen(&studio, cx);
         assert_eq!((table.as_str(), columns), ("source", vec!["Alpha".into()]));
         assert_eq!(undo_depth(&studio, cx), before + 1);
@@ -147,7 +147,7 @@ fn a_column_that_a_step_inside_uses_stays(app: &mut TestAppContext) {
     click(cx, "rows-column-1");
     click(cx, APPLY);
     settle(cx);
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     assert_eq!(chosen(&studio, cx).1, ["what"]);
     assert_eq!(undo_depth(&studio, cx), 1);
 }
@@ -161,6 +161,12 @@ fn no_change_is_no_edit_and_a_list_is_one_press_away(app: &mut TestAppContext) {
     assert_eq!(undo_depth(&studio, cx), 0);
     assert_eq!(chosen(&studio, cx).1, ["what", "when"]);
 
+    // A table whose columns are in use is what the next loop is for.
+    click(cx, "rows-column-1");
+    click(cx, APPLY);
+    settle(cx);
+    assert_eq!(undo_depth(&studio, cx), 1);
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
     picker(cx);
     cx.simulate_input("for each");
     settle(cx);

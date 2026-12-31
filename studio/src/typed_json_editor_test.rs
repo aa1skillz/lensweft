@@ -36,6 +36,7 @@ fn fixture(cx: &mut TestAppContext, compact: bool) -> (Entity<Studio>, &mut Visu
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(if compact {
         size(px(352.), px(320.))
     } else {
@@ -77,7 +78,6 @@ fn select_from_inspector(cx: &mut VisualTestContext) {
         cx.simulate_keystrokes("enter");
         repaint(cx);
     }
-    assert!(cx.debug_bounds("properties-scroll").is_some());
     assert!(cx.debug_bounds("edit-typed-json-literal").is_some());
 }
 

@@ -1,15 +1,10 @@
-//! Leaving a docked form keeps its draft until the user has decided what to do.
-use super::*;
+//! Whether a form on a table still says what it said when it opened.
+use super::{rules::RuleRow, *};
+use lensweft_editor::recipe::Piece;
 use lensweft_editor::workflow::{
     typed_join::JoinCompare,
     typed_table::{CellCompare, MatchingRows, RuleMatch, RuleOperator, RuleValue},
 };
-
-#[derive(Clone, Eq, PartialEq)]
-pub(super) enum Destination {
-    Step(Id),
-    Canvas,
-}
 
 /// Compare the settings used by Apply, excluding focus, preview and file
 /// inspection state. Invalid settings still need protection after user input.
@@ -29,6 +24,10 @@ enum DraftInput {
         join::compare::DraftInputs,
         Vec<([Option<ColumnRef>; 2], JoinCompare)>,
     ),
+    Compose(Vec<(usize, Option<Piece>)>),
+    If(RuleMatch, Vec<(Option<condition::Source>, FilterRule)>),
+    /// The columns that are ticked.
+    Rows(Vec<usize>),
     Other(Option<Config>),
 }
 
@@ -38,6 +37,17 @@ struct FilterRule {
     compare: CellCompare,
     operator: RuleOperator,
     values: Vec<RuleValue>,
+}
+
+impl FilterRule {
+    fn of(rule: &RuleRow, cx: &App) -> Self {
+        Self {
+            column: rule.chosen.column.clone(),
+            compare: rule.compare,
+            operator: rule.operator,
+            values: rule.values.iter().map(|field| field.value(cx)).collect(),
+        }
+    }
 }
 
 impl Settings {
@@ -60,17 +70,17 @@ impl Settings {
             Kind::Filter(filter) => DraftInput::Filter(
                 filter.rule_match,
                 filter.rows,
-                filter
-                    .rules
-                    .iter()
-                    .map(|rule| FilterRule {
-                        column: rule.chosen.column.clone(),
-                        compare: rule.compare,
-                        operator: rule.operator,
-                        values: rule.values.iter().map(|field| field.value(cx)).collect(),
-                    })
+                { filter.rules.iter() }
+                    .map(|rule| FilterRule::of(rule, cx))
                     .collect(),
             ),
+            Kind::Compose(compose) => DraftInput::Compose(compose.pieces(cx).collect()),
+            Kind::If(condition) => {
+                let (rule_match, rows) = condition.draft_inputs();
+                let rows = rows.map(|(source, rule)| (source.clone(), FilterRule::of(rule, cx)));
+                DraftInput::If(rule_match, rows.collect())
+            }
+            Kind::Rows(rows) => DraftInput::Rows(rows.ticked()),
             Kind::Join(join) if join.comparison.is_some() => {
                 let compare = join.comparison.as_ref().expect("the form compares tables");
                 let keys = join
@@ -86,40 +96,36 @@ impl Settings {
     }
 }
 
-type PointerPress = std::cell::Cell<Option<(Point<Pixels>, bool)>>;
-
 #[derive(Default)]
-pub(super) struct Leaving {
-    initial: Option<Settings>,
+pub(super) struct Before {
+    settings: Option<Settings>,
     results: Vec<RuleValue>,
     pub(super) edited: bool,
-    pub(super) pending: Option<Destination>,
-    pub(super) blocked_press: bool,
-    pub(super) discard: Option<FocusHandle>,
-    previous: Option<FocusHandle>,
-    pub(super) pointer: Rc<PointerPress>,
 }
 
-impl Leaving {
-    pub(super) fn start(form: &TableForm, cx: &App) -> Self {
+impl Before {
+    pub(super) fn of(form: &TableForm, cx: &App) -> Self {
         Self {
-            initial: Some(Settings::of(form, cx)),
+            settings: Some(Settings::of(form, cx)),
             results: results(&form.result, cx),
-            ..Self::default()
+            edited: false,
         }
     }
 
     pub(super) fn result_changed(&self, fields: &[ValueField], cx: &App) -> bool {
         self.results != results(fields, cx)
     }
+}
 
-    fn changed(&self, form: &TableForm, cx: &App) -> bool {
-        if form.is_composing(cx) || self.result_changed(&form.result, cx) {
+impl TableForm {
+    pub(in crate::studio) fn changed(&self, cx: &App) -> bool {
+        let before = &self.before;
+        if self.is_composing(cx) || before.result_changed(&self.result, cx) {
             return true;
         }
-        let now = Settings::of(form, cx);
-        self.initial.as_ref() != Some(&now)
-            || matches!(now.input, DraftInput::Other(None)) && self.edited
+        let now = Settings::of(self, cx);
+        before.settings.as_ref() != Some(&now)
+            || matches!(now.input, DraftInput::Other(None)) && before.edited
     }
 }
 
@@ -131,199 +137,4 @@ fn results(fields: &[ValueField], cx: &App) -> Vec<RuleValue> {
             value => value,
         })
         .collect()
-}
-
-impl Studio {
-    fn form_canvas(&self, window: &Window) -> Option<(Bounds<Pixels>, bool)> {
-        self.beside_table_form(window)?;
-        let steps = self.document.editable()?.view == View::Steps;
-        let bounds = if steps {
-            self.scroll.bounds()
-        } else {
-            self.clear_view()
-        };
-        Some((bounds, steps))
-    }
-
-    pub(super) fn scroll_beside_table_form(
-        &mut self,
-        event: &gpui::ScrollEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((bounds, steps)) = self.form_canvas(window) else {
-            return;
-        };
-        if event.modifiers.control
-            || !bounds.contains(&event.position)
-            || (!steps && self.over_buttons(event.position))
-        {
-            return;
-        }
-        let before = self.scroll.offset();
-        if !steps {
-            self.wheel_sideways(event, window, cx);
-            if self.scroll.offset() != before {
-                self.retire_focus_camera_return();
-                return;
-            }
-        }
-        let delta = event.delta.pixel_delta(px(metrics::ROW_COMFORTABLE));
-        let max = self.scroll.max_offset();
-        let next = before + delta;
-        self.scroll.set_offset(point(
-            next.x.clamp(-max.x, px(0.)),
-            next.y.clamp(-max.y, px(0.)),
-        ));
-        self.retire_focus_camera_return();
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    fn connection_at(&self, point: Point<Pixels>) -> bool {
-        let Some(draft) = self.document.editable() else {
-            return false;
-        };
-        let Some(origin) = self.world_to_screen((0., 0.)) else {
-            return false;
-        };
-        let Some(unit) = self.world_to_screen((1., 1.)) else {
-            return false;
-        };
-        let scale = f32::from(unit.x - origin.x);
-        let p = point - origin;
-        let (px, py) = (f32::from(p.x), f32::from(p.y));
-        self.flow_graph(draft).segments.iter().any(|line| {
-            let ((ax, ay), (bx, by)) = (line.from, line.to);
-            let (ax, ay, bx, by) = (ax * scale, ay * scale, bx * scale, by * scale);
-            let (dx, dy) = (bx - ax, by - ay);
-            let length = dx * dx + dy * dy;
-            let t = if length == 0. {
-                0.
-            } else {
-                (((px - ax) * dx + (py - ay) * dy) / length).clamp(0., 1.)
-            };
-            (px - ax - dx * t).hypot(py - ay - dy * t) <= 4.
-        })
-    }
-
-    pub(super) fn press_beside_table_form(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(form) = self.table_form() else {
-            return;
-        };
-        if !window.is_window_active() || !form.place.pin.matches(self) {
-            return;
-        }
-        let destination = if let Some((bounds, steps)) = self.form_canvas(window)
-            && bounds.contains(&position)
-            && (steps || !self.over_buttons(position))
-        {
-            let controls = self.canvas_controls.borrow();
-            let hit = |control: &&CanvasControl| {
-                control.drawn
-                    && control.focus.is_rendered(window)
-                    && control.bounds.get().contains(&position)
-            };
-            let mut hits = controls.values().filter(hit).peekable();
-            let empty = hits.peek().is_none();
-            hits.find_map(|control| control.node.clone())
-                .map(Destination::Step)
-                .or_else(|| {
-                    (!steps && empty && !self.connection_at(position))
-                        .then_some(Destination::Canvas)
-                })
-        } else {
-            None
-        };
-        if let Some(destination) = destination {
-            self.leave_table_form(destination, window, cx);
-        } else if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
-            form.leaving.blocked_press = true;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn leave_table_form(
-        &mut self,
-        destination: Destination,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(picker) = self.picker.as_ref() else {
-            return;
-        };
-        let Some(form) = picker.table_form.as_ref() else {
-            return;
-        };
-        if matches!(&destination, Destination::Step(id)
-            if picker.saved_table.as_ref().is_some_and(|saved| &saved.node_id == id))
-        {
-            return;
-        }
-        if !form.leaving.changed(form, cx) {
-            self.close_picker(window, cx);
-            self.finish_table_form_leave(destination, window, cx);
-            return;
-        }
-        // Keep the original field as the return point if another step is
-        // pressed while the question is showing.
-        let picker = self.picker.as_mut().expect("the form is open");
-        let form = picker.table_form.as_mut().expect("the form is open");
-        if form.leaving.pending.is_none() {
-            form.leaving.previous = window.focused(cx);
-            form.leaving.discard = Some(cx.focus_handle().tab_stop(true));
-        }
-        form.leaving.pending = Some(destination);
-        form.leaving.blocked_press = false;
-        if !form.is_composing(cx) {
-            window.focus(&picker.cancel, cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn keep_table_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.picker.as_mut() else {
-            return;
-        };
-        let Some(form) = picker.table_form.as_mut() else {
-            return;
-        };
-        form.leaving.pending = None;
-        form.leaving.discard = None;
-        form.leaving.blocked_press = false;
-        let focus = form
-            .leaving
-            .previous
-            .take()
-            .filter(|f| f.is_rendered(window))
-            .or_else(|| form.stops(cx).into_iter().find(|f| f.is_rendered(window)))
-            .unwrap_or_else(|| picker.cancel.clone());
-        window.focus(&focus, cx);
-        form.reveal_focus(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn discard_table_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(destination) = self.table_form().and_then(|f| f.leaving.pending.clone()) {
-            self.close_picker(window, cx);
-            self.finish_table_form_leave(destination, window, cx);
-        }
-    }
-
-    pub(super) fn finish_table_form_leave(
-        &mut self,
-        destination: Destination,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match destination {
-            Destination::Step(id) => self.switch_to_step_form(&id, window, cx),
-            Destination::Canvas => window.focus(&self.focus, cx),
-        }
-    }
 }

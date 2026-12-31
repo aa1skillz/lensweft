@@ -216,7 +216,7 @@ fn a_table_form_keeps_its_buttons_below_the_one_bar(app: &mut TestAppContext) {
         }
         cx.simulate_keystrokes("escape");
         draw(cx);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "{at}");
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()), "{at}");
     }
 }
 

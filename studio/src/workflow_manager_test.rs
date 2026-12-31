@@ -4947,7 +4947,7 @@ fn welcome_order_code_to_typed_library_add_retains_exact_result_in_memory(cx: &m
         assert!(result.is_focused(w) && result.is_rendered(w));
     });
     studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none() && s.test_panel.is_none());
+        assert!(s.no_open_form() && s.test_panel.is_none());
         let d = s.document.editable().unwrap();
         assert_eq!(d.document().body().len(), 2);
         assert_eq!(d.editor().undo_depth(), before.1 + 1);

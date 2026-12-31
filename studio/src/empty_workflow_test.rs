@@ -64,6 +64,8 @@ fn an_empty_canvas_offers_the_first_step_until_there_is_one(app: &mut TestAppCon
                 assert!(form, "{id}");
                 assert!(picker.target.ends_workflow());
             });
+            // The card of the first step stands where the words were.
+            assert!(cx.debug_bounds("empty-workflow").is_none());
             cx.simulate_keystrokes("escape");
             frame(cx);
         }

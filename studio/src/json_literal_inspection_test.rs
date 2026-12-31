@@ -57,6 +57,7 @@ fn json_properties_reports_original_grapheme_location_and_opens_editor_there(
         (Locale::En, false, size(px(1320.), px(820.))),
     ] {
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(viewport);
         cx.simulate_accessibility_activation();
         let (before, history, pin) = studio.update_in(cx, |s, w, c| {
@@ -182,6 +183,7 @@ fn staged_json_syntax_changes_without_committing_and_cancel_restores_passive_sta
             panic!("exact admitted authoring fixture");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(viewport);
         cx.simulate_accessibility_activation();
         let (before, history, pin) = studio.update_in(cx, |s, w, c| {
@@ -297,6 +299,7 @@ fn json_properties_assesses_saved_literal_without_changing_save_or_undo(cx: &mut
     let path = dir.path().join("inspect.lwflow");
     std::fs::write(&path, WIRE).unwrap();
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
@@ -410,6 +413,7 @@ fn parse_json_literal_stages_through_real_properties_without_enabling_execution(
     let variable_bytes = serde_json::to_vec(&variable_wire).unwrap();
     std::fs::write(&variable_path, &variable_bytes).unwrap();
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     studio.update(cx, |s, c| {
         s.locale = Locale::Vi;
@@ -590,6 +594,7 @@ fn staged_json_error_action_returns_to_current_grapheme_without_applying(cx: &mu
             panic!("eligible authored Parse JSON");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(geometry);
         cx.simulate_accessibility_activation();
         let (before, history, pin) = studio.update_in(cx, |s, w, c| {
@@ -775,6 +780,7 @@ fn parse_json_duplicate_keys_get_actionable_localized_advice_without_an_invented
             panic!("Parse JSON source is an already-supported opaque Text");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size);
         cx.simulate_accessibility_activation();
         let before = studio.update_in(cx, |s, w, c| {
@@ -877,6 +883,7 @@ fn saved_parse_json_repairs_one_logical_line_and_redecodes_exact_text_in_memory(
             panic!("the exact Parse JSON input is authored opaque Text");
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(viewport);
         cx.simulate_accessibility_activation();
         studio.update_in(cx, |s, w, c| {
@@ -1080,6 +1087,7 @@ fn saved_parse_json_text_in_memory_cap_and_opaque_retry(cx: &mut TestAppContext,
     };
 
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     studio.update_in(cx, |s, w, c| {

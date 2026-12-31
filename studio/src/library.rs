@@ -26,7 +26,7 @@ mod test_presses;
 pub(super) use test_presses::{double_click, toggle_every_action};
 
 #[path = "library/discovery.rs"]
-mod discovery;
+pub(in crate::studio) mod discovery;
 pub(super) use discovery::*;
 
 pub(super) const LOOP_ONLY: Msg = Msg::Source("Inside a loop only", "Chỉ trong vòng lặp");
@@ -487,7 +487,7 @@ impl Studio {
     }
 
     pub(super) fn move_library(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked(cx)
+        if self.list_waits(cx)
             || self.document.editable().is_none()
             || !self.show_panel(Panel::Actions, window)
         {
@@ -525,7 +525,7 @@ impl Studio {
 
     fn library_search_navigation_current(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
-            && !self.blocked(cx)
+            && !self.list_waits(cx)
             && self.show_panel(Panel::Actions, window)
             && !self.library_search.is_composing(cx)
             && self.workbench.drag.is_none()
@@ -858,7 +858,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx)
+        if self.list_waits(cx)
             || !self.show_panel(Panel::Actions, window)
             || !self
                 .library_results(cx)
@@ -871,6 +871,13 @@ impl Studio {
             return;
         };
         if &target.slot.workflow != draft.document().id() {
+            return;
+        }
+        if self.form_is_open() {
+            // The new step goes where the one that is filled in would go.
+            let picker = self.picker.as_ref().filter(|picker| picker.adds());
+            let place = picker.map(|picker| Box::new(picker.target.clone()));
+            self.leave_form(form_leaving::Destination::Action(entry, place), window, cx);
             return;
         }
         let target = match draft.drop_target(target, revision) {
@@ -942,7 +949,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        if self.blocked(cx) {
+        if self.list_waits(cx) {
             return element;
         }
         let in_loop = target.in_loop();

@@ -302,6 +302,10 @@ fn path_choices_fixture(
     }
     cx.simulate_resize(size(px(640.), px(480.)));
     settle(cx);
+    if saved {
+        // The panel of a small window is shown when it is asked for.
+        click(cx, "saved-read-edit");
+    }
     (studio, cx)
 }
 
@@ -739,11 +743,7 @@ fn a_saved_step_opens_in_the_form_that_added_it(app: &mut TestAppContext) {
     assert_eq!(presses::apply(&studio, cx), None);
     let before = chosen_wire(&studio, cx);
     settle(cx);
-    assert!(cx.debug_bounds("saved-read").is_some(), "{before}");
-    for id in ["File", "Separator", "Encoding", "Result"] {
-        let row = format!("step-summary-{id}").leak();
-        assert!(cx.debug_bounds(row).is_some(), "{id}");
-    }
+    assert!(presses::closed(cx), "{before}");
 
     // Nothing is another one: the step is the same after Apply.
     click(cx, "saved-read-edit");
@@ -785,8 +785,7 @@ fn the_form_stands_beside_the_step(app: &mut TestAppContext) {
     for (width, height) in [(1920., 1080.), (1440., 900.), (1200., 760.)] {
         cx.simulate_resize(size(px(width), px(height)));
         settle(cx);
-        let panel = cx.debug_bounds("saved-read").is_some();
-        assert!(panel, "Properties at {width}");
+        assert!(presses::closed(cx), "only the step at {width}");
         click(cx, "saved-read-edit");
         wait(cx);
         let form = cx.debug_bounds("table-form").unwrap();
@@ -800,12 +799,11 @@ fn the_form_stands_beside_the_step(app: &mut TestAppContext) {
             card.left() >= px(0.) && card.top() >= px(0.),
             "{width}: {card:?} {form:?}"
         );
-        assert!(cx.debug_bounds("saved-read").is_none());
         cx.simulate_keystrokes("escape");
         wait(cx);
-        assert!(cx.debug_bounds("table-form").is_none());
-        // The keyboard is where it was.
-        cx.update(|w, c| assert!(studio.read(c).edit_all_focus.is_focused(w), "{width}"));
+        assert!(presses::closed(cx));
+        // The keyboard is with the steps again.
+        cx.update(|w, c| assert!(!studio.read(c).step_form_has_keys(w, c), "{width}"));
     }
 }
 
@@ -852,11 +850,12 @@ fn read_switch_fixture(
     studio.update_in(cx, |s, w, c| s.edit_step(w, c));
     settle(cx);
     assert_read_switch_step(&studio, cx, "read-one");
+    cx.update(|w, c| assert!(studio.read(c).step_form_has_keys(w, c)));
     (studio, cx)
 }
 
 fn assert_read_switch_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
-    let focus = studio.read_with(cx, |s, c| {
+    studio.read_with(cx, |s, _| {
         assert_eq!(
             s.document
                 .editable()
@@ -871,9 +870,7 @@ fn assert_read_switch_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, 
         assert_eq!(saved.node_id.as_str(), id);
         let form = s.table_form().unwrap();
         assert!(matches!(form.kind, Kind::Read(_)));
-        form.stops(c)
     });
-    assert!(cx.update(|w, _| focus.iter().any(|f| f.is_focused(w))));
 }
 
 fn write_switch_path(
@@ -905,7 +902,7 @@ fn write_switch_path(
 }
 
 fn prompt_for_switch(cx: &mut VisualTestContext) -> bool {
-    cx.debug_bounds("table-form-leave-question").is_some()
+    cx.debug_bounds("form-leave-question").is_some()
 }
 
 #[gpui::test]
@@ -913,9 +910,8 @@ fn form_switch_read_clean_flowchart_and_steps_keep_history(app: &mut TestAppCont
     for view in [View::Flowchart, View::Steps] {
         let (studio, cx) = read_switch_fixture(app, Locale::En, view, (1440., 900.));
         let (wire, history, depth, _) = studio.read_with(cx, |s, _| snapshot(s));
-        let focus = cx.update(|w, c| w.focused(c).unwrap());
         press_step_for_switch(&studio, cx, "read-one");
-        assert!(cx.update(|w, _| focus.is_focused(w)));
+        assert_read_switch_step(&studio, cx, "read-one");
         assert!(!prompt_for_switch(cx));
         press_step_for_switch(&studio, cx, "read-two");
         assert_read_switch_step(&studio, cx, "read-two");
@@ -958,7 +954,7 @@ fn form_switch_read_keep_escape_then_discard(app: &mut TestAppContext) {
     let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
     assert!(tree.contains("Giữ thay đổi cho Read CSV 1?"), "{tree}");
     assert!(cx.update(|w, c| studio.read(c).picker.as_ref().unwrap().cancel.is_focused(w)));
-    click(cx, "table-form-keep");
+    click(cx, "form-keep");
     assert!(cx.update(|w, _| focus.is_focused(w)));
     assert!(!prompt_for_switch(cx));
     press_step_for_switch(&studio, cx, "read-two");
@@ -968,7 +964,7 @@ fn form_switch_read_keep_escape_then_discard(app: &mut TestAppContext) {
     assert!(cx.update(|w, _| focus.is_focused(w)));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
     press_step_for_switch(&studio, cx, "read-two");
-    click(cx, "table-form-discard");
+    click(cx, "form-discard");
     assert_read_switch_step(&studio, cx, "read-two");
     let (after, history, depth, _) = studio.read_with(cx, |s, _| snapshot(s));
     assert_eq!((after, history, depth), (before.0, before.1, before.2));
@@ -989,7 +985,6 @@ fn form_switch_read_refuses_then_applies_as_one_undo(app: &mut TestAppContext) {
     click(cx, APPLY);
     assert_read_switch_step(&studio, cx, "read-two");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s).2), before.2 + 1);
-    click(cx, "cancel-insert");
     cx.simulate_keystrokes("ctrl-z");
     settle(cx);
     let restored = studio.read_with(cx, |s, _| snapshot(s));
@@ -1005,30 +1000,46 @@ fn form_switch_read_blank_blocked_and_properties(app: &mut TestAppContext) {
         let bounds = s.clear_view();
         point(bounds.left() + px(18.), bounds.center().y)
     });
-    let bar = point(px(16.), px(24.));
+    let bar = point(px(400.), px(24.));
+    // A step that is only looked at stands in nobody's way.
     cx.simulate_click(bar, Modifiers::default());
     settle(cx);
-    assert!(cx.debug_bounds("table-form-blocked").is_some());
+    assert!(cx.debug_bounds("form-blocked").is_none());
+    write_switch_path(&studio, cx, "/orders.csv");
+    cx.simulate_click(bar, Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("form-blocked").is_some());
     let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
     assert!(tree.contains("Apply or cancel first."));
     assert_read_switch_step(&studio, cx, "read-one");
+    click(cx, "cancel-insert");
     cx.simulate_click(blank, Modifiers::default());
     settle(cx);
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     assert!(cx.update(|w, c| studio.read(c).focus.is_focused(w)));
 
-    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    // The empty canvas takes the choice away.
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.document.editable().unwrap().selected.is_none());
+        s.document.editable_mut().unwrap().selected = Some(Id::new("read-one").unwrap());
+        s.edit_step(w, c);
+    });
     settle(cx);
     write_switch_path(&studio, cx, "/orders.csv");
     cx.simulate_click(blank, Modifiers::default());
     settle(cx);
     assert!(prompt_for_switch(cx));
-    click(cx, "table-form-discard");
-    assert!(cx.debug_bounds("table-form").is_none());
-    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    click(cx, "form-discard");
+    assert!(presses::closed(cx));
+    // The empty canvas takes the choice away.
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.document.editable().unwrap().selected.is_none());
+        s.document.editable_mut().unwrap().selected = Some(Id::new("read-one").unwrap());
+        s.edit_step(w, c);
+    });
     settle(cx);
     press_step_for_switch(&studio, cx, "finish");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     assert!(cx.update(|w, c| {
         let studio = studio.read(c);
         assert_eq!(
@@ -1042,7 +1053,10 @@ fn form_switch_read_blank_blocked_and_properties(app: &mut TestAppContext) {
                 .as_str(),
             "finish"
         );
-        studio.show_panel(Panel::Properties, w) && studio.properties_trigger.is_focused(w)
+        studio.show_panel(Panel::Properties, w)
+            && studio.canvas_controls.borrow()["node-finish"]
+                .focus
+                .is_focused(w)
     }));
 }
 
@@ -1089,6 +1103,7 @@ fn form_switch_read_keeps_the_form_during_a_return_drag_and_blocked_press(
         let b = s.clear_view();
         point(b.left() + px(18.), b.center().y)
     });
+    write_switch_path(&studio, cx, "/orders.csv");
     cx.simulate_event(gpui::MouseDownEvent {
         button: gpui::MouseButton::Left,
         position: blank,
@@ -1111,7 +1126,7 @@ fn form_switch_read_keeps_the_form_during_a_return_drag_and_blocked_press(
     });
     settle(cx);
     assert_read_switch_step(&studio, cx, "read-one");
-    write_switch_path(&studio, cx, "/orders.csv");
+    assert!(!prompt_for_switch(cx));
     press_step_for_switch(&studio, cx, "read-two");
     cx.simulate_click(point(px(16.), px(24.)), Modifiers::default());
     settle(cx);
@@ -1160,6 +1175,7 @@ fn form_switch_read_scrolls_to_a_step_outside_the_viewport(app: &mut TestAppCont
 #[gpui::test]
 fn form_switch_read_connection_is_not_blank_canvas(app: &mut TestAppContext) {
     let (studio, cx) = read_switch_fixture(app, Locale::En, View::Flowchart, (1440., 900.));
+    write_switch_path(&studio, cx, "/orders.csv");
     let sheet = cx.debug_bounds("table-form").unwrap();
     let point = studio.read_with(cx, |s, _| {
         let graph = s.flow_graph(s.document.editable().unwrap());
@@ -1188,5 +1204,5 @@ fn form_switch_read_connection_is_not_blank_canvas(app: &mut TestAppContext) {
     cx.simulate_click(point, Modifiers::default());
     settle(cx);
     assert_read_switch_step(&studio, cx, "read-one");
-    assert!(cx.debug_bounds("table-form-blocked").is_some());
+    assert!(cx.debug_bounds("form-blocked").is_some());
 }

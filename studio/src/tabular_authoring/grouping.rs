@@ -429,7 +429,7 @@ impl Studio {
             && picker.action_preview.is_none()
             && !picker.family_menu_open
             && picker.cancel == state.offer.picker
-            && picker.cancel.is_rendered(w)
+            && self.form_is_drawn(picker, w)
             && picker.target.slot == state.offer.slot
             && matches!(picker.phase, Phase::Search(_))
             && picker.phase.focus_handle(cx) == state.offer.search

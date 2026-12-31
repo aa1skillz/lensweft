@@ -29,14 +29,7 @@ pub(super) fn description(
 
 /// The current source is the label of the existing mode button. The full
 /// availability explanation is on that button's AX description and RailTip.
-pub(super) fn content(
-    index: usize,
-    locale: Locale,
-    mode: &TextModeDraft,
-    has_variables: bool,
-    direct_mode: bool,
-    theme: Theme,
-) -> Div {
+pub(super) fn content(index: usize, locale: Locale, mode: &TextModeDraft, theme: Theme) -> Div {
     let current = locale.label(match mode.mode {
         TextMode::Unset => Msg::NotSet,
         TextMode::Value => Msg::EaModeValue,
@@ -57,18 +50,4 @@ pub(super) fn content(
                 .text_color(rgb(theme.ink))
                 .child(current),
         )
-        .when(direct_mode, |row| {
-            row.child(
-                div()
-                    .debug_selector(move || format!("r4-mode-shortcuts-{index}"))
-                    .flex_none()
-                    .text_color(rgb(theme.muted))
-                    .text_size(px(metrics::CAPTION))
-                    .child(if has_variables {
-                        "Alt+V / Alt+B"
-                    } else {
-                        "Alt+V"
-                    }),
-            )
-        })
 }

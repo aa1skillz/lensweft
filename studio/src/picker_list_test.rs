@@ -218,7 +218,7 @@ fn the_popup_says_where_and_keeps_the_place_in_view(app: &mut TestAppContext) {
         cx.simulate_click(point(px(300.), px(viewport.1 - 60.)), Default::default());
         settle(cx);
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none() && s.library_goes.is_none());
+            assert!(s.no_open_form() && s.library_goes.is_none());
         });
         assert_eq!(written(&studio, cx), before);
     }

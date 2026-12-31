@@ -124,7 +124,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         });
         cx.simulate_keystrokes("enter");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Node::Action {
                 action: step @ Action::Catalog(catalog),

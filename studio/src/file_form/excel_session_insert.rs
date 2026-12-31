@@ -43,10 +43,6 @@ impl crate::catalog::action_factory::ActionPresentation {
     }
 }
 
-pub(super) const NOTICE: Msg = Msg::Source(
-    "Authoring only. Excel and workbook files are not opened.",
-    "Chỉ soạn quy trình. Không mở Excel hoặc tệp sổ làm việc.",
-);
 const NO_SESSION: Msg = Msg::Source(
     "No earlier open Excel session is available at this insertion point.",
     "Không có phiên Excel đang mở nào trước vị trí chèn này.",
@@ -58,10 +54,6 @@ const SELECT_SESSION: Msg = Msg::Source(
 const NO_TABLE: Msg = Msg::Source(
     "No writable DataTable destination",
     "Không có mục dữ liệu DataTable đích có thể ghi",
-);
-const NAME_REQUIRED: Msg = Msg::Source(
-    "Enter a unique local Excel session name without control characters.",
-    "Nhập tên phiên Excel cục bộ duy nhất và không chứa ký tự điều khiển.",
 );
 const EXPLICIT_CLOSE: Msg = Msg::Source("Select Close without saving.", "Chọn Đóng mà không lưu.");
 pub(super) const CLOSE_WITHOUT_SAVING: Msg =
@@ -178,8 +170,8 @@ pub(super) fn prepare(
     })
     .map_err(|_| stale)?;
     let mut bindings = Bindings::default();
-    let mut local = None;
-    let vars = draft.document().variables();
+    let known = draft.values();
+    let vars = known.as_slice();
     for (index, row) in form.rows.iter().enumerate() {
         let role = RowKind::for_field(form.entry, row.field).ok_or(stale)?;
         let refocus =
@@ -188,32 +180,13 @@ pub(super) fn prepare(
                 form.reveal_focus(window, cx);
                 locale.label(message)
             };
+        if let Some(own) = row.active_local() {
+            let key = row.field.key.into();
+            bindings.outputs.insert(key, own.declaration.id.clone());
+            continue;
+        }
         match role {
-            RowKind::CreateLocal => {
-                let draft_local = row.active_local().ok_or(stale)?;
-                if draft_local.declaration.scope != Scope::Local
-                    || draft_local.declaration.ty != Scalar::ExcelSession
-                    || !row.choices.is_empty()
-                {
-                    return Err(stale);
-                }
-                let name = draft_local.name.read(cx).value().trim();
-                if name.is_empty() {
-                    return Err(refocus(
-                        NAME_REQUIRED,
-                        &draft_local.name.focus_handle(cx),
-                        window,
-                        cx,
-                    ));
-                }
-                bindings
-                    .outputs
-                    .insert(row.field.key.into(), draft_local.declaration.id.clone());
-                local = Some(Variable {
-                    name: name.to_owned(),
-                    ..draft_local.declaration.clone()
-                });
-            }
+            RowKind::CreateLocal => return Err(stale),
             RowKind::ReadSession | RowKind::CloseSession => {
                 let Some((id, _)) = row.selected().filter(|(id, _)| selected.contains(id)) else {
                     return Err(refocus(SELECT_SESSION, &row.focus, window, cx));
@@ -260,12 +233,8 @@ pub(super) fn prepare(
     let action = factory
         .prepare_excel_session_insertion(&submitted, bindings)
         .ok_or(stale)?;
-    if let Err(error) = draft.insert_excel_session_action(target, action, local) {
-        if let Some(local) = form.rows.iter().find_map(Row::active_local) {
-            window.focus(&local.name.focus_handle(cx), cx);
-            form.reveal_focus(window, cx);
-        }
-        return Err(locale.label(crate::model::bounded_authoring_error(error)));
-    }
+    draft
+        .insert_excel_session_action(target, action)
+        .map_err(|error| locale.label(crate::model::bounded_authoring_error(error)))?;
     Ok(true)
 }

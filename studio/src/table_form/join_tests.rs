@@ -514,6 +514,11 @@ fn a_chosen_column_that_is_gone_is_named(app: &mut TestAppContext) {
         assert_eq!(join.names_lost().len(), 1);
         join.added.iter().position(|one| one.lost).unwrap()
     });
+    // Nothing is changed yet, so there is nothing to apply.
+    assert!(cx.debug_bounds(APPLY).is_none());
+    presses::press(cx, "join-every");
+    settle(cx);
+    assert!(cx.debug_bounds(APPLY).is_some());
     click(cx, APPLY);
     let at = form(&studio, cx, |form, _| form.problem.as_ref().unwrap().at);
     assert_eq!(at, Spot::Columns);
@@ -658,7 +663,7 @@ fn another_pair_leaves_out_the_column_with_a_name_that_is_taken(app: &mut TestAp
 fn the_keyboard_works_after_apply(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
-    let field = studio.read_with(cx, |s, _| s.edit_all_focus.clone());
+    let field = studio.read_with(cx, |s, _| s.search_trigger.clone());
     cx.update(|w, c| {
         w.activate_window();
         w.focus(&field, c);
@@ -673,7 +678,7 @@ fn the_keyboard_works_after_apply(app: &mut TestAppContext) {
     cx.update(|w, c| {
         assert!(w.focused(c).is_some_and(|focused| focused.is_rendered(w)));
     });
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     picker(cx);
     assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
 }

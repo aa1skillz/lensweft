@@ -1189,7 +1189,7 @@ impl Studio {
                                 compare.columns_accepted = true;
                                 window.focus(&compare.add_value_focus, cx);
                                 form.problem = None;
-                                form.leaving.edited = true;
+                                form.before.edited = true;
                                 cx.notify();
                             }
                         }));

@@ -67,6 +67,24 @@ pub(super) fn editing_parts(draft: &Draft) -> Option<Cow<'_, [Part]>> {
     Some(Cow::Owned(vec![Part::Text(id.clone())]))
 }
 
+/// The message of the chosen step, however the file holds it.
+fn all_parts(draft: &Draft) -> Option<Vec<Part>> {
+    if let Some(parts) = editing_parts(draft) {
+        return Some(parts.into_owned());
+    }
+    let Node::Action {
+        action: Action::Catalog(action),
+        ..
+    } = draft.selected_node()?
+    else {
+        return None;
+    };
+    match action.bindings().inputs.get("message")? {
+        lensweft_editor::Input::Text(words) => Some(vec![Part::Literal(words.clone())]),
+        _ => None,
+    }
+}
+
 fn name(draft: &Draft, part: &Part, locale: Locale) -> String {
     let Some((id, ty)) = part.reference() else {
         return String::new();
@@ -145,6 +163,11 @@ fn preview_value(
 }
 
 impl Editor {
+    /// The words between the chips. The chips are in the field.
+    pub(super) fn words(&self) -> &[String] {
+        &self.words
+    }
+
     pub(super) fn new(
         draft: &Draft,
         session: Rc<()>,
@@ -326,7 +349,10 @@ fn structured_action(parts: Vec<Part>, locale: Locale) -> Result<Box<CatalogActi
     })
 }
 
+/// The form of a new Log message step, or of a saved one.
 pub(super) struct Insert {
+    /// The saved step that the form changes.
+    changes: Option<BindingTarget>,
     pub(super) input: Entity<TextInput>,
     pub(super) editor: Editor,
     pub(super) scroll: ScrollHandle,
@@ -362,10 +388,61 @@ impl Insert {
             cx,
         );
         Self {
+            changes: None,
             input,
             editor,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// The same form with the message of the chosen step. Nothing comes back
+    /// when it would not hold all of the message.
+    pub(super) fn of_step(
+        draft: &Draft,
+        session: Rc<()>,
+        (theme, locale): (Theme, Locale),
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let (changes, parts) = match draft.message_target() {
+            Some((target, words)) => (target, vec![Part::Literal(words.to_owned())]),
+            None => (draft.binding_target()?, all_parts(draft)?),
+        };
+        let parts = normalized(&parts);
+        let tail = match parts.last() {
+            Some(Part::Literal(words)) => words.clone(),
+            _ => String::new(),
+        };
+        let input = cx.new(|cx| {
+            TextInput::new(
+                theme,
+                locale.label(Msg::EnterMessage),
+                locale.label(Msg::MessageRequired),
+                cx,
+            )
+            .with_value(&tail)
+            .with_log_query()
+        });
+        let sources = { draft.selected.as_ref() }
+            .and_then(|id| draft.editor().log_sources(id).ok())
+            .unwrap_or_default();
+        let choices = choices(draft, sources, locale);
+        let editor = Editor::from_parts(&parts, choices, session, None, &input, cx);
+        let whole = editor.parts(input.read(cx).value()) == parts;
+        whole.then(|| Self {
+            changes: Some(changes),
+            input,
+            editor,
+            scroll: ScrollHandle::new(),
+        })
+    }
+
+    pub(super) fn changes_step(&self) -> bool {
+        self.changes.is_some()
+    }
+
+    /// What the message is now, to tell whether somebody changed it.
+    pub(super) fn answer(&self, cx: &App) -> String {
+        format!("{:?}", self.editor.parts(self.input.read(cx).value()))
     }
 
     pub(super) fn apply(
@@ -381,6 +458,10 @@ impl Insert {
             return Err(locale.label(Msg::Source("Reopen this step.", "Hãy mở lại bước này.")));
         }
         let value = self.input.read(cx).value();
+        if let Some(step) = &self.changes {
+            let changed = self.editor.apply(draft, session, step, value, locale);
+            return changed.map(|_| ());
+        }
         if self.editor.chips.is_empty() {
             return draft.insert(target, entry, value);
         }

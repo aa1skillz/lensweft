@@ -58,6 +58,19 @@ pub(super) fn settle(cx: &mut VisualTestContext) {
 }
 
 pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    // The chosen step shows its form already; this goes into it.
+    let studio = cx.update(|w, _| w.root::<Studio>().flatten());
+    let studio = studio.expect("Studio window");
+    if selector.starts_with("saved-") && selector.ends_with("-edit") {
+        studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+        settle(cx);
+        return;
+    }
+    // There is nothing to apply while the form says what the step says.
+    if selector == "table-form-apply" && cx.debug_bounds(selector).is_none() {
+        studio.read_with(cx, |s, c| assert!(s.shows_step_form() && !s.form_waits(c)));
+        return;
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected mounted Predicate control: {selector}"));
@@ -256,7 +269,7 @@ fn native_validate_define_stage_save_undo_and_cold_open_exact_wire(cx: &mut Test
             click(cx, SUBMIT); // Fresh event, not the Stage click or a held repeat.
             let committed = studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(draft.editor().undo_depth(), before.2 + 1);
                 assert_ne!(draft.editor().history_state(), before.1);
                 let [Node::Action { id, action }] = draft.document().body() else {
@@ -334,7 +347,7 @@ fn native_validate_define_stage_save_undo_and_cold_open_exact_wire(cx: &mut Test
                     .expect("exact saved form reopens without any provider");
                 assert_eq!(draft.workflow_bytes(), committed);
                 assert_eq!(draft.editor().undo_depth(), 0);
-                assert!(s.tabular_metadata.is_none() && s.picker.is_none());
+                assert!(s.tabular_metadata.is_none() && s.no_open_form());
             });
             assert_eq!(std::fs::read(path).unwrap(), committed);
         }
@@ -404,7 +417,7 @@ fn native_validate_same_wire_replacement_retires_painted_apply(cx: &mut TestAppC
                 (&after.0, after.2, &after.3),
                 (&before.0, before.2, &before.3)
             );
-            assert!(s.tabular_metadata.is_none() && s.picker.is_none());
+            assert!(s.tabular_metadata.is_none() && s.no_open_form());
         });
         picker(cx);
         assert!(cx.debug_bounds(offer(FILTER)).is_none());
@@ -459,7 +472,7 @@ fn native_predicate_exact_version_search_requires_the_authored_schema(cx: &mut T
         click(cx, offer(op));
         if op == FILTER {
             assert!(cx.debug_bounds("table-form").is_some());
-            click(cx, "table-form-close");
+            click(cx, "form-close");
         } else {
             assert!(cx.debug_bounds(FORM).is_some());
             assert!(cx.debug_bounds(STAGED).is_none());
@@ -792,7 +805,7 @@ fn native_deduplicate_uses_live_ordered_keys_and_one_atomic_apply(app: &mut Test
         click(cx, SUBMIT);
         let committed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert_eq!(draft.editor().undo_depth(), before.2 + 1);
             let bytes = draft.workflow_bytes();
             let wire: Value = serde_json::from_slice(&bytes).unwrap();

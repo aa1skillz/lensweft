@@ -308,7 +308,7 @@ impl Studio {
 
     pub(super) fn redo_if_edit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         // The same moments in which Undo leaves the draft alone.
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy || self.form_waits(c) || self.property.is_some() {
             return;
         }
         self.close_menu(w, c);

@@ -10,8 +10,8 @@ pub(super) use table::Form as ProjectionForm;
 const ANONYMOUS: Msg = Msg::Source("No connection", "Không dùng kết nối");
 const MANAGE: Msg = Msg::Source("Manage connections", "Quản lý kết nối");
 const BAD_HOST: Msg = Msg::Source(
-    "Enter a server name such as service.example.invalid.",
-    "Nhập tên máy chủ, ví dụ service.example.invalid.",
+    "Enter a server name such as api.example.com.",
+    "Nhập tên máy chủ, ví dụ api.example.com.",
 );
 const BAD_PATH: Msg = Msg::Source(
     "Enter a path beginning with / or choose preceding Text data.",
@@ -209,11 +209,6 @@ impl BindingForm {
             .iter()
             .find(|r| r.field.key == "connection")
             .ok_or(stale)?;
-        let output = self
-            .rows
-            .iter()
-            .find(|r| r.field.role == FieldRole::Output)
-            .ok_or(stale)?;
         let mut bindings = Bindings::default();
         for (index, row) in self.rows.iter().enumerate() {
             let change = self
@@ -304,23 +299,10 @@ impl BindingForm {
                 .set_saved_step(edit, lensweft_editor::Binding::Catalog(node))
                 .map_err(|msg| locale.label(msg));
         }
-        if let Some(local) = output.active_local() {
-            let variable = Variable {
-                name: local.name.read(cx).value().trim().into(),
-                ..local.declaration.clone()
-            };
-            draft
-                .insert_action_with_local(target, action, variable)
-                .map_err(|_| {
-                    window.focus(&local.name.focus_handle(cx), cx);
-                    self.reveal_focus(window, cx);
-                    locale.label(Msg::BindingUnavailable)
-                })?;
-        } else {
-            draft
-                .insert_action(target, action)
-                .map_err(|_| locale.label(Msg::BindingUnavailable))?;
-        }
+        // A new value for the result comes with the step.
+        draft
+            .insert_action(target, action)
+            .map_err(|_| locale.label(Msg::BindingUnavailable))?;
         Ok(true)
     }
 }
@@ -528,11 +510,19 @@ mod tests {
         test.simulate_input("/orders?limit=20");
         focus(3, true, test);
         test.simulate_input("45");
-        focus(4, false, test);
-        test.simulate_keystrokes("enter");
+        // The value that is there already is one press from the new one.
+        studio.update_in(test, |s, w, cx| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("the form of the request")
+            };
+            let own = form.rows.last().unwrap().active_local().unwrap();
+            w.focus(&own.name.focus_handle(cx), cx);
+        });
+        test.run_until_parked();
+        test.simulate_keystrokes("tab space");
         studio.update_in(test, |s, w, cx| s.submit(w, cx));
         let (node, after_insert) = studio.read_with(test, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form(), "{:?}", s.picker.as_ref().map(|p| p.error));
             let draft = s.document.editable().unwrap();
             let Some(Node::Action {
                 id,
@@ -557,7 +547,7 @@ mod tests {
         test.simulate_input("/orders?limit=50");
         studio.update_in(test, |s, w, cx| {
             s.submit(w, cx);
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form(), "{:?}", s.picker.as_ref().map(|p| p.error));
             let draft = s.document.editable_mut().unwrap();
             let Some(Node::Action {
                 id,

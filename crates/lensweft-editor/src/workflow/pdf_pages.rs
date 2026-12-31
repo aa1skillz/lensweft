@@ -35,6 +35,10 @@ impl PdfPageList {
         (typed_bytes <= MAX_TYPED_BYTES).then_some(Self { pages, typed_bytes })
     }
 
+    pub fn pages(&self) -> &[u32] {
+        &self.pages
+    }
+
     pub(super) fn from_projected(payload: &Value) -> Option<Self> {
         let items = payload.as_array()?;
         if !(1..=MAX_COUNT).contains(&items.len()) {

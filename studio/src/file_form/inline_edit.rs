@@ -154,6 +154,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_step_form(window, cx);
         if self.picker.is_some() {
             return;
         }
@@ -272,6 +273,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.keep_step_form(window, cx) {
+            return false;
+        }
         let Some((_, input)) = self.inline_field() else {
             return true;
         };
@@ -282,7 +286,7 @@ impl Studio {
             input.update(cx, |input, cx| input.unmark_text(window, cx));
         }
         self.submit(window, cx);
-        self.picker.is_none()
+        !self.editing_inline()
     }
 
     /// An untouched field closes without validation or an edit.

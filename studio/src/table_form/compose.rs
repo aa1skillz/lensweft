@@ -232,7 +232,7 @@ impl Compose {
     }
 
     /// The parts that say something, with their places in the list.
-    fn pieces(&self, cx: &App) -> impl Iterator<Item = (usize, Option<Piece>)> {
+    pub(super) fn pieces(&self, cx: &App) -> impl Iterator<Item = (usize, Option<Piece>)> {
         let parts = self.parts.iter().enumerate();
         parts.filter_map(|(at, part)| match &part.what {
             What::Typed(field) => {

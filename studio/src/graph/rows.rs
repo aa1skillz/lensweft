@@ -73,7 +73,7 @@ impl<'a> Graph<'a> {
     /// `width` is the canvas at 100 %. Zooming keeps every step in its row.
     pub fn rows(root: Sequence<'a>, width: f32, folds: Rc<Folds>) -> Self {
         if root.nodes.is_empty() {
-            return Self::new(root, Orientation::Horizontal);
+            return Self::folded(root, Orientation::Horizontal, folds);
         }
         let mut graph = Self::empty(Orientation::Horizontal, folds);
         let mut measures = Measures::new();
@@ -111,7 +111,7 @@ impl<'a> Graph<'a> {
             graph.push(x - long / 2., last + high / 2., long, high, Kind::End);
             end.bottom = last + high;
         } else {
-            let after = graph.gap(slot, end.p, end.c);
+            let after = graph.place(slot, end.p, end.c);
             let after = graph.last_gap(after, end.c);
             graph.arrow(after, end.c);
             graph.push(after, end.c, long, high, Kind::End);
@@ -154,8 +154,13 @@ impl<'a> Graph<'a> {
             if let Some(block) = open.take_if(|block| block.until == index) {
                 self.end_block(block, &mut at);
             }
-            if index > 0 || from.is_some() {
-                let first = index == 0;
+            let ghost = self.folds.ghost_at(&steps.target(index));
+            if ghost {
+                let into = index > 0 || from.is_some();
+                self.ghost_step(&mut at, (left, right), into, steps.target(index));
+            }
+            if index > 0 || from.is_some() || ghost {
+                let first = index == 0 && !ghost;
                 if !first && at.p + Self::GAP + measure.length > right {
                     // A frame does not go around the corner: it goes on below.
                     if let Some(block) = &mut open {
@@ -171,7 +176,7 @@ impl<'a> Graph<'a> {
                         (block.mark, block.first) = (self.mark(), false);
                     }
                 } else {
-                    at.p = self.gap(steps.target(index), at.p, at.c);
+                    at.p = self.place(steps.target(index), at.p, at.c);
                     self.arrow(at.p, at.c);
                 }
             }
@@ -305,7 +310,33 @@ impl<'a> Graph<'a> {
         if let Some(block) = open {
             self.end_block(block, &mut at);
         }
+        let last = steps.target(steps.nodes.len());
+        if self.folds.ghost_at(&last) {
+            self.ghost_step(&mut at, (left, right), true, last);
+        }
         at
+    }
+
+    /// The card of a step to come, in this row or at the start of the next one.
+    fn ghost_step(
+        &mut self,
+        at: &mut End<'a>,
+        (left, right): (f32, f32),
+        into: bool,
+        slot: Target,
+    ) {
+        if into && at.p + Self::GAP + CARD > right && at.p > left + Self::GAP {
+            self.turn(at, left, slot, 0.);
+        } else if into {
+            self.line(at.p, at.c, at.p + Self::GAP, at.c);
+            at.p += Self::GAP;
+            self.arrow(at.p, at.c);
+        }
+        self.push(at.p, at.c, CARD, 2. * HALF, Kind::Ghost);
+        at.p += CARD;
+        at.leave = Leave::Card;
+        at.reach = at.reach.max(at.p);
+        at.bottom = at.bottom.max(at.c + HALF);
     }
 
     fn end_block(&mut self, block: folds::Open, at: &mut End<'a>) {
@@ -341,7 +372,7 @@ impl<'a> Graph<'a> {
             measures,
             continuation_headroom,
         );
-        end.p = self.gap(steps.target(steps.nodes.len()), end.p, end.c);
+        end.p = self.place(steps.target(steps.nodes.len()), end.p, end.c);
         end.reach = end.reach.max(end.p);
         end
     }

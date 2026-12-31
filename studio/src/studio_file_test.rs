@@ -600,7 +600,7 @@ fn open_file_public_busy_blocks_reentry_and_cancel_preserves_draft(cx: &mut Test
                 s.open_file_request.as_ref().unwrap(),
                 &pending
             ));
-            assert!(s.palette.is_none() && s.picker.is_none() && s.settings.is_none());
+            assert!(s.palette.is_none() && s.no_open_form() && s.settings.is_none());
         });
         assert_same_open_file_state(&open_file_state(&studio, cx), &before);
         assert!(!cx.has_pending_prompt() && !cx.did_prompt_for_new_path());

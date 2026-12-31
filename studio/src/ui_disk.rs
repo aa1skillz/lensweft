@@ -317,7 +317,7 @@ impl Studio {
                     }
                     Some(Ok(workflow)) => workflow,
                 };
-                if s.file_busy || s.editing_child() || s.picker.is_some()
+                if s.file_busy || s.editing_child() || s.form_waits(c)
                     || s.property.is_some() || s.typed_json_edit.is_some() || s.variables.is_some()
                     || s.in_memory.is_some() || !s.leave_inline(w, c) || !s.keep_saved_value(w, c)
                 {

@@ -77,7 +77,7 @@ impl Studio {
     }
 
     fn choose_left_tab(&mut self, data: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.leave_inline(w, cx) || self.blocked(cx) {
+        if !self.leave_inline(w, cx) || self.list_waits(cx) {
             return;
         }
         if data {

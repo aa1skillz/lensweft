@@ -3211,7 +3211,7 @@ mod tests {
                     ),
                     saved
                 );
-                assert!(s.property.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.no_open_form());
             });
         }
     }
@@ -3385,7 +3385,7 @@ mod tests {
                     ),
                     saved
                 );
-                assert!(s.property.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.no_open_form());
             });
         }
     }
@@ -3540,7 +3540,7 @@ mod tests {
                     baseline
                 );
                 assert!(!draft.is_dirty() && !draft.editor().can_undo());
-                assert!(s.debugger.is_none() && s.picker.is_none() && s.property.is_none());
+                assert!(s.debugger.is_none() && s.no_open_form() && s.property.is_none());
             });
             assert!(cx.debug_bounds("test-observed-outcome").is_none());
             // Enter without moving focus must reopen the same read-only
@@ -3772,7 +3772,7 @@ mod tests {
                 cx.update(|w, c| {
                     let s = studio.read(c);
                     assert!(s.test_panel.is_none());
-                    assert!(s.property.is_none() && s.picker.is_none());
+                    assert!(s.property.is_none() && s.no_open_form());
                     let d = s.document.editable().unwrap();
                     assert_eq!(d.selected.as_ref().unwrap().as_str(), "inside");
                     assert_eq!(
@@ -3999,7 +3999,7 @@ mod tests {
                     baseline
                 );
                 assert!(!d.is_dirty() && !d.editor().can_undo());
-                assert!(s.picker.is_none() && s.property.is_none() && s.debugger.is_none());
+                assert!(s.no_open_form() && s.property.is_none() && s.debugger.is_none());
             });
             press(cx, "enter");
             draw(cx);
@@ -4088,7 +4088,7 @@ mod tests {
                 let offset = panel.scroll.offset().y;
                 assert!(row.top() + offset < view.bottom() && row.bottom() + offset > view.top());
                 assert!(panel.primary.is_focused(w));
-                assert!(s.property.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.no_open_form());
                 (index, panel.scroll.offset())
             });
             press(cx, "ctrl-pagedown");
@@ -4129,7 +4129,7 @@ mod tests {
                 let panel = s.test_panel.as_ref().unwrap();
                 assert_eq!(panel.selected, Some(0));
                 assert!(panel.primary.is_focused(w));
-                assert!(s.property.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.no_open_form());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.document(), &doc);
                 assert_eq!(draft.portable_test_wire().unwrap(), baseline);
@@ -4221,7 +4221,7 @@ mod tests {
             press(cx, "left");
             cx.run_until_parked();
             studio.read_with(cx, |s, _| {
-                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.no_open_form());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "controlling_if");
                 assert_eq!(draft.portable_test_wire().unwrap(), before);
@@ -4338,7 +4338,7 @@ mod tests {
                     .expect("selection must keep Problems open");
                 assert_eq!(panel.selected, Some(1));
                 assert!(panel.primary.is_rendered(w) && panel.primary.is_focused(w));
-                assert!(panel.guide.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(panel.guide.is_none() && s.property.is_none() && s.no_open_form());
                 assert!(matches!(
                     &panel.selected_problem().unwrap().problem,
                     Problem::BlankInput(id, TextField::Find) if id.as_str() == "clean_label"
@@ -4362,7 +4362,7 @@ mod tests {
                         .any(|item| item == locale.label(Msg::HelpFind))
                 );
                 assert_eq!(panel.selected, Some(1));
-                assert!(s.picker.is_none() && s.property.is_none());
+                assert!(s.no_open_form() && s.property.is_none());
             });
             let back_to_problems = cx.debug_bounds("test-help").unwrap();
             cx.simulate_click(back_to_problems.center(), Default::default());
@@ -4399,7 +4399,7 @@ mod tests {
             });
             press(cx, "escape");
             studio.read_with(cx, |s, _| {
-                assert!(s.test_panel.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.no_open_form());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.portable_test_wire().unwrap(), wire);
                 assert_eq!(draft.editor().history_state(), history);
@@ -4538,7 +4538,7 @@ mod tests {
                         panel.selected_problem().unwrap().location,
                         Location::Inactive(_)
                     ));
-                    assert!(s.picker.is_none() && s.property.is_none());
+                    assert!(s.no_open_form() && s.property.is_none());
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
@@ -4579,7 +4579,7 @@ mod tests {
             press(cx, "escape");
             press(cx, "escape");
             studio.read_with(cx, |s, _| {
-                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.no_open_form());
                 let draft = s.document.editable().unwrap();
                 assert!(draft.selected.is_none() && !draft.is_dirty());
                 assert_eq!(draft.portable_test_wire().unwrap(), wire);
@@ -4648,7 +4648,7 @@ mod tests {
                 let panel = s.test_panel.as_ref().unwrap();
                 assert!(panel.guide_show.is_focused(w) && panel.guide_show.is_rendered(w));
                 assert_eq!(panel.selected, Some(1));
-                assert!(s.picker.is_none() && s.property.is_none());
+                assert!(s.no_open_form() && s.property.is_none());
             });
             press(cx, "escape");
             draw(cx);
@@ -4684,7 +4684,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let draft = s.document.editable().unwrap();
-                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.no_open_form());
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
                 assert!(if dark {
                     draft.view == View::Steps
@@ -4729,7 +4729,7 @@ mod tests {
             press(cx, "escape");
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(draft.portable_test_wire().unwrap(), wire);
                 assert_eq!(draft.editor().history_state(), history);
             });
@@ -4795,7 +4795,7 @@ mod tests {
             let p = s.test_panel.as_ref().unwrap();
             assert!(p.guide.is_none() && p.primary.is_focused(w));
             assert!(s.document.editable().unwrap().selected.is_none());
-            assert!(s.picker.is_none() && s.property.is_none());
+            assert!(s.no_open_form() && s.property.is_none());
         });
     }
 
@@ -4886,7 +4886,7 @@ mod tests {
                 );
                 let draft = s.document.editable().unwrap();
                 assert!(draft.selected.is_none() && !draft.editor().can_undo());
-                assert!(s.picker.is_none() && s.property.is_none());
+                assert!(s.no_open_form() && s.property.is_none());
                 assert_eq!(draft.portable_test_wire().unwrap(), wire);
             });
 
@@ -4905,7 +4905,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let draft = s.document.editable().unwrap();
-                assert!(s.test_panel.is_none() && s.picker.is_none() && s.property.is_none());
+                assert!(s.test_panel.is_none() && s.no_open_form() && s.property.is_none());
                 assert_eq!(draft.selected.as_ref(), Some(&current.node));
                 let controls = s.canvas_controls.borrow();
                 let reveal = controls.get("node-clean_label").unwrap();
@@ -4964,7 +4964,7 @@ mod tests {
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
             assert_eq!(draft.portable_test_wire().unwrap(), wire);
             assert!(!draft.editor().can_undo() && !draft.is_dirty());
-            assert!(s.picker.is_none() && s.property.is_none());
+            assert!(s.no_open_form() && s.property.is_none());
         });
     }
     #[cfg(debug_assertions)]
@@ -5136,7 +5136,7 @@ mod tests {
             cx.simulate_click(back.center(), Modifiers::default());
             draw(cx);
             studio.read_with(cx, |s, _| {
-                assert!(s.test_panel.is_none() && s.picker.is_none() && s.debugger.is_none());
+                assert!(s.test_panel.is_none() && s.no_open_form() && s.debugger.is_none());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "review");
                 assert_eq!(draft.workflow_bytes(), wire);
@@ -5245,7 +5245,7 @@ mod tests {
                 if let Some(guide) = &p.guide {
                     assert_ne!(Some(&guide.visit), guide_visit.as_ref());
                 }
-                assert!(s.picker.is_none() && s.debugger.is_none());
+                assert!(s.no_open_form() && s.debugger.is_none());
                 assert!(s.log_recheck.is_none());
                 assert_eq!(snapshot(s, c), before);
             });
@@ -5567,7 +5567,7 @@ mod tests {
                 );
                 s.document = Document::Editable(Box::new(replacement));
                 s.test_action(Choice::Primary, w, c);
-                assert!(s.test_panel.is_some() && s.picker.is_none() && s.property.is_none());
+                assert!(s.test_panel.is_some() && s.no_open_form() && s.property.is_none());
                 c.notify();
                 baseline
             });
@@ -5707,7 +5707,7 @@ mod tests {
                     let selected = panel.selected_problem().unwrap();
                     assert!(matches!(selected.location, Location::Inactive(_)));
                     assert!(
-                        s.picker.is_none() && s.property.is_none() && s.live_presentation.is_none()
+                        s.no_open_form() && s.property.is_none() && s.live_presentation.is_none()
                     );
                     let context_text = context(&selected.location, locale);
                     let tree: serde_json::Value =
@@ -5758,7 +5758,7 @@ mod tests {
                     ),
                     original
                 );
-                assert!(s.test_panel.is_none() && s.picker.is_none() && s.property.is_none());
+                assert!(s.test_panel.is_none() && s.no_open_form() && s.property.is_none());
             });
             assert!(!cx.did_prompt_for_paths() && !cx.has_pending_prompt());
         }
@@ -5865,7 +5865,7 @@ mod tests {
                 assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
                 assert_ne!(p.primary, prior, "old Problems paint is retired");
                 assert_eq!(p.scroll.offset(), offset);
-                assert!(s.picker.is_none() && s.debugger.is_none() && s.property.is_none());
+                assert!(s.no_open_form() && s.debugger.is_none() && s.property.is_none());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "review");
                 assert!(pin.matches(s));
@@ -5896,7 +5896,7 @@ mod tests {
                 cancel(cx);
                 studio.read_with(cx, |s, _| {
                     let draft = s.document.editable().unwrap();
-                    assert!(s.picker.is_none() && s.test_panel.is_none() && s.debugger.is_none());
+                    assert!(s.no_open_form() && s.test_panel.is_none() && s.debugger.is_none());
                     assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
                     assert_eq!(draft.workflow_bytes(), wire);
                     assert_eq!(draft.editor().history_state(), history);
@@ -5907,7 +5907,7 @@ mod tests {
                 draw(cx);
                 studio.read_with(cx, |s, _| {
                     let draft = s.document.editable().unwrap();
-                    assert!(s.picker.is_none() && s.test_panel.is_none() && s.debugger.is_none());
+                    assert!(s.no_open_form() && s.test_panel.is_none() && s.debugger.is_none());
                     assert_eq!(draft.selected.as_ref().unwrap().as_str(), "clean_label");
                     assert_ne!(draft.workflow_bytes(), wire);
                     assert_eq!(draft.editor().undo_depth(), 1);
@@ -6111,7 +6111,7 @@ mod tests {
                 draw(cx);
                 cancel(cx);
                 studio.read_with(cx, |s, _| {
-                    assert!(s.picker.is_none() && s.test_panel.is_none());
+                    assert!(s.no_open_form() && s.test_panel.is_none());
                     let draft = s.document.editable().unwrap();
                     assert_eq!(draft.workflow_bytes(), wire);
                     assert_eq!(draft.selected.as_ref(), Some(&target));
@@ -6122,7 +6122,7 @@ mod tests {
                 press(cx, "enter");
                 draw(cx);
                 studio.read_with(cx, |s, _| {
-                    assert!(s.picker.is_none() && s.test_panel.is_none());
+                    assert!(s.no_open_form() && s.test_panel.is_none());
                     let draft = s.document.editable().unwrap();
                     assert_eq!(draft.selected.as_ref(), Some(&target));
                     assert_ne!(draft.workflow_bytes(), wire);
@@ -6235,9 +6235,7 @@ mod tests {
             assert!(cx.debug_bounds("debugger-location").is_some());
             studio.read_with(cx, |s, c| {
                 assert_eq!(snapshot(s, c), before);
-                assert!(
-                    s.property.is_none() && s.picker.is_none() && s.live_presentation.is_none()
-                );
+                assert!(s.property.is_none() && s.no_open_form() && s.live_presentation.is_none());
             });
         }
     }
@@ -6404,7 +6402,7 @@ mod tests {
                 assert!(p.primary.is_focused(w) && p.primary.is_rendered(w));
                 assert_ne!(p.primary, primary);
                 assert!(!s.review_back_is_current(&old_back, w));
-                assert!(s.property.is_none() && s.picker.is_none() && s.debugger.is_none());
+                assert!(s.property.is_none() && s.no_open_form() && s.debugger.is_none());
             });
             assert_eq!(studio.read_with(cx, draft_snapshot), before);
 
@@ -6547,7 +6545,7 @@ mod tests {
                 let p = s.test_panel.as_ref().unwrap();
                 assert_eq!(p.group, ProblemGroup::Setup);
                 assert_eq!(p.selected, Some(4));
-                assert!(s.property.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.no_open_form());
             });
             press(cx, "escape");
             repaint(cx);
@@ -6750,9 +6748,7 @@ mod tests {
                 let p = s.test_panel.as_ref().unwrap();
                 assert_eq!(p.group, ProblemGroup::All);
                 assert_eq!(p.selected, Some(4)); // still visible: no substitute target
-                assert!(
-                    s.property.is_none() && s.picker.is_none() && s.live_presentation.is_none()
-                );
+                assert!(s.property.is_none() && s.no_open_form() && s.live_presentation.is_none());
             });
             press(cx, "escape");
             repaint(cx);
@@ -6766,7 +6762,7 @@ mod tests {
                     ),
                     before
                 );
-                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.no_open_form());
             });
         }
     }
@@ -6871,7 +6867,7 @@ mod tests {
             press(test, "enter");
             draw(test);
             let after = studio.read_with(test, |s, _| {
-                assert!(s.test_panel.is_none() && s.debugger.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.debugger.is_none() && s.no_open_form());
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.editor().undo_depth(), 1);
                 d.workflow_bytes()
@@ -6890,7 +6886,7 @@ mod tests {
                     ProblemGroup::Setup,
                     "TYPED_RECHECK_LOST_SETUP_FILTER"
                 );
-                assert!(panel.primary.is_focused(w) && s.picker.is_none() && s.debugger.is_none());
+                assert!(panel.primary.is_focused(w) && s.no_open_form() && s.debugger.is_none());
                 assert!(
                     matches!(&panel.selected_problem().unwrap().problem,
                     Problem::BlankInput(id, TextField::Find) if id.as_str() == "second_label"),
@@ -6987,7 +6983,7 @@ mod tests {
             press(test, "enter");
             draw(test);
             let after = studio.read_with(test, |s, _| {
-                assert!(s.test_panel.is_none() && s.debugger.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.debugger.is_none() && s.no_open_form());
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.editor().undo_depth(), 1);
                 d.workflow_bytes()
@@ -6999,7 +6995,7 @@ mod tests {
             test.update(|w, c| {
                 let s = studio.read(c);
                 let panel = s.test_panel.as_ref().expect("explicit fresh validation");
-                assert!(panel.primary.is_focused(w) && s.picker.is_none() && s.debugger.is_none());
+                assert!(panel.primary.is_focused(w) && s.no_open_form() && s.debugger.is_none());
                 assert!(
                     matches!(&panel.selected_problem().unwrap().problem,
                     Problem::BlankInput(id, TextField::Find) if id.as_str() == "second_label"),
@@ -7118,7 +7114,7 @@ mod tests {
             draw(cx);
             let (after, history, after_pin) = studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
-                assert!(s.picker.is_none() && s.property.is_none());
+                assert!(s.no_open_form() && s.property.is_none());
                 assert!(
                     s.test_panel.is_none() && s.debugger.is_none(),
                     "Apply is not a recheck"
@@ -7444,7 +7440,7 @@ mod tests {
                     let s = studio.read(c);
                     let edit = s.property.as_ref().expect("real Log Message editor");
                     assert!(edit.json.is_none() && edit.input.focus_handle(c).is_focused(w));
-                    assert!(s.picker.is_none() && s.debugger.is_none() && s.test_panel.is_none());
+                    assert!(s.no_open_form() && s.debugger.is_none() && s.test_panel.is_none());
                     let draft = s.document.editable().unwrap();
                     assert_eq!(draft.selected.as_ref().unwrap().as_str(), "target_log");
                     assert_eq!(draft.workflow_bytes(), before);
@@ -7470,7 +7466,7 @@ mod tests {
                 assert!(p.primary.is_rendered(w) && p.primary.is_focused(w));
                 assert_ne!(p.primary, old_primary);
                 assert_eq!(p.scroll.offset(), offset);
-                assert!(s.property.is_none() && s.picker.is_none() && s.debugger.is_none());
+                assert!(s.property.is_none() && s.no_open_form() && s.debugger.is_none());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.selected.as_ref().unwrap().as_str(), "review");
                 assert!(pin.matches(s));

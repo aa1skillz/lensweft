@@ -363,7 +363,7 @@ fn review3_cancelled_loop_edits_change_nothing_and_return_focus(app: &mut TestAp
             keys(cx, "enter");
             assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
             keys(cx, "escape");
-            assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+            assert!(studio.read_with(cx, |s, _| s.no_open_form()));
             assert!(
                 cx.update(|w, c| studio.read(c).loop_focus[row].is_focused(w)),
                 "Escape returns to the property that opened the form"
