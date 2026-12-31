@@ -71,10 +71,11 @@ impl std::fmt::Display for Error {
 const MAX_FRAME: u64 = 4 << 20;
 
 fn frame(reader: &mut impl BufRead) -> Result<Value> {
-    let mut bytes = Vec::new();
+    let mut wire = session::actions::Packet(Vec::new());
+    let bytes = &mut wire.0;
     reader
         .take(MAX_FRAME + 1)
-        .read_until(0, &mut bytes)
+        .read_until(0, bytes)
         .map_err(|_| Error::Protocol)?;
     if bytes.len() as u64 > MAX_FRAME {
         return Err(Error::Limit);
@@ -82,7 +83,7 @@ fn frame(reader: &mut impl BufRead) -> Result<Value> {
     if bytes.pop() != Some(0) {
         return Err(Error::Protocol);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)
+    serde_json::from_slice(bytes).map_err(|_| Error::Protocol)
 }
 
 // One pending top-level GET, consumed once. Even the other fixture page,

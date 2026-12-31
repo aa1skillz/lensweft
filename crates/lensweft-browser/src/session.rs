@@ -61,6 +61,7 @@ pub struct Session {
     main: String,
     pending: Option<String>,
     gate: Gate,
+    body_query: Option<(u64, Value)>,
     before: Option<actions::Check<'static>>,
     follow: gate::Follow,
     submitted: Vec<String>,
@@ -240,6 +241,7 @@ impl Session {
             main: String::new(),
             pending: None,
             gate: Gate::Idle,
+            body_query: None,
             before: None,
             follow: &[],
             submitted: vec![],
@@ -441,6 +443,19 @@ impl Session {
             if !self.session.is_empty() && msg["sessionId"] != self.session {
                 continue;
             }
+            // Keep pumping events and Enter acknowledgements while asking
+            // for the exact body. A missing reply never grants admission.
+            if self
+                .body_query
+                .as_ref()
+                .is_some_and(|(id, _)| msg["id"] == *id)
+            {
+                let (_, mut paused) = self.body_query.take().ok_or(Error::Protocol)?;
+                if msg.get("error").is_none() && msg["result"]["postData"].is_string() {
+                    paused["params"]["request"]["postData"] = msg["result"]["postData"].take();
+                }
+                msg = paused;
+            }
             if msg.get("error").is_some() {
                 return Err(Error::Protocol);
             }
@@ -453,8 +468,31 @@ impl Session {
             let method = msg["method"].clone();
             let p = &mut msg["params"];
             match method.as_str() {
+                Some("Network.requestWillBeSent") => gate::erase_body(&mut p["request"]),
                 Some("Fetch.requestPaused") => {
                     let id = identifier(&p["requestId"])?.to_owned();
+                    if matches!(self.gate, Gate::Armed(..))
+                        && p["frameId"] == self.main
+                        && p["resourceType"] == "Document"
+                    {
+                        if self.body_query.is_some() {
+                            return Err(Error::Changed);
+                        }
+                        if p["request"]["method"] == "POST"
+                            && p["request"].get("postDataEntries").is_none()
+                            && p.get("networkId").is_some()
+                        {
+                            let network = p["networkId"].take();
+                            p.as_object_mut()
+                                .ok_or(Error::Protocol)?
+                                .remove("networkId");
+                            gate::erase_body(&mut p["request"]);
+                            let query = self
+                                .send("Network.getRequestPostData", json!({"requestId":network}))?;
+                            self.body_query = Some((query, msg));
+                            continue;
+                        }
+                    }
                     let decision = self
                         .gate
                         .continuation(p, &self.main, &self.origin, self.follow);
@@ -1389,6 +1427,7 @@ fn loss_with_paused_request_is_terminal() {
             built_in_count: 0,
             pending: None,
             gate: Gate::Idle,
+            body_query: None,
             before: None,
             follow: &[],
             submitted: vec![],

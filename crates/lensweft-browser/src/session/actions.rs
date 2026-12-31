@@ -228,7 +228,7 @@ fn wipe(bytes: &mut [u8]) {
     }
 }
 
-pub(super) struct Packet(pub Vec<u8>);
+pub(crate) struct Packet(pub Vec<u8>);
 impl Drop for Packet {
     fn drop(&mut self) {
         wipe(&mut self.0)
