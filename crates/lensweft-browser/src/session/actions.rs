@@ -410,7 +410,10 @@ impl Session {
             self.verify_document(end)?;
             self.insert_secret(secret, end)
         };
-        if prepare().is_ok() {
+        if prepare()
+            .inspect_err(|e| eprintln!("sign-in preparation {e}"))
+            .is_ok()
+        {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
@@ -419,7 +422,7 @@ impl Session {
             match self.submit(button, intent, check, end, Some(proof.2)) {
                 Ok(true) => return Login::SignedIn,
                 Ok(false) => return Login::Refused,
-                Err(_) => {}
+                Err(e) => eprintln!("sign-in submission {e}"),
             }
         }
         self.terminate();
@@ -433,7 +436,18 @@ impl Session {
         timeout: Duration,
     ) -> Effect {
         let end = Instant::now() + timeout.min(Duration::from_secs(30));
-        match self.submit(target, intent, check, end, None) {
+        let result = self.submit(target, intent, check, end, None);
+        if let Err(e) = &result {
+            let stage = match self.gate {
+                Gate::Idle => "preflight",
+                Gate::Armed(_) => "armed",
+                Gate::Response(..) => "response",
+                Gate::Redirect(..) => "redirect",
+                Gate::Loaded(_) => "load or verification",
+            };
+            eprintln!("press {stage} {e}");
+        }
+        match result {
             Ok(true) => Effect::Done,
             Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(_)) => {
                 if matches!(self.gate, Gate::Armed(_)) {
