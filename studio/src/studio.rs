@@ -4339,12 +4339,16 @@ impl Studio {
         element
             .aria_label(accessible_label)
             // A row of Steps has room for its texts, except for the values.
-            .when(row.is_none() || output.is_some(), |element| {
-                element.tooltip(move |_, cx| {
-                    cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
-                        .into()
-                })
-            })
+            // Its menu is read without the words of the step over it.
+            .when(
+                self.menu.is_none() && (row.is_none() || output.is_some()),
+                |element| {
+                    element.tooltip(move |_, cx| {
+                        cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
+                            .into()
+                    })
+                },
+            )
             .aria_description(moves)
             .when(steps_fold::holds_steps(node), |step| {
                 step.aria_expanded(!self.puts_away(draft, node.id()))
