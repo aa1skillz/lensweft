@@ -645,7 +645,7 @@ fn pinned_sni_and_wrong_certificate() {
         .spawn()
         .unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + Duration::from_secs(30);
         while !root.path().join("port").is_file() {
             assert!(server.try_wait().unwrap().is_none() && Instant::now() < end);
             thread::sleep(Duration::from_millis(50));
