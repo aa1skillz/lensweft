@@ -9,8 +9,9 @@ avoids a DNS lookup and does not change the browser's TLS server name.
 
 ## Form protocol and evidence boundary
 
-The test-only caller supplies exact CSS or role/name targets, a synchronous
-intent callback and a fixed fresh GET with a target (optionally exact text).
+The test-only caller supplies a loopback `Setup` with fixed page paths and
+read rules, exact CSS or role/name targets, and a synchronous intent callback.
+The fresh GET uses a page index and a target with optional exact text.
 The callback is the caller's durable-write boundary. The fixture uses a stub
 and tests refusal. It does not implement a durable store. Only the confirmed
 main document may receive input. Scripts remain disabled. DOM focus and
@@ -39,6 +40,11 @@ The first GET of a press and up to two linked 301–303 GET hops must match
 the caller's same-origin read list. Every declared query key must occur
 exactly once, with its exact value or an allowed plain value, and no other. Refresh responses
 and 307/308 are refused.
+
+The caller-pages fixture exercises an unnamed login submit input, empty
+hidden values and decorative descendants. The orders table uses a single
+leading row of named headers and may have an input filter row immediately
+after it. Multiple or mixed header rows return an error.
 
 The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
 failed in `get_policy_and_form_query`. The test reused a remembered form
@@ -162,8 +168,8 @@ is unchanged. No live or independent qualification.
 ## Protocol, profile and trust
 
 Outside an armed press, only one pending top-level GET for a fixed route may continue. Fetch fails
-other requests before recording up to 64 refusals. The next refusal returns
-Limit after queuing the failure. Diagnostics retain only a fixed kind and
+other requests before recording the first 64 refusals and counting the rest.
+Diagnostics retain only a fixed kind and
 same/other origin class. Losing the primary target, renderer or inspector
 revokes the Job. Scripts are disabled, service workers bypassed, extra
 targets paused and refused, and downloads denied. WebSocket creation

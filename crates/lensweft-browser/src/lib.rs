@@ -144,7 +144,7 @@ struct Table {
     rows: Vec<Vec<String>>,
 }
 
-// Only a single leading TH row, then rectangular TD rows. No guessed headers.
+// A leading TH row, an optional input filter row, then rectangular TD rows.
 fn table(node: &Value) -> Result<Table> {
     if node["nodeName"] != "TABLE" {
         return Err(Error::Shape);
@@ -174,6 +174,8 @@ fn table(node: &Value) -> Result<Table> {
             return Err(Error::Limit);
         }
         let mut row = Vec::new();
+        let mut filter = false;
+        let mut filter_only = index == 1;
         for cell in cells {
             let attrs = cell["attributes"].as_array().ok_or(Error::Protocol)?;
             if !attrs.len().is_multiple_of(2) {
@@ -185,6 +187,21 @@ fn table(node: &Value) -> Result<Table> {
                 }
             }
             let value = text(cell)?;
+            if filter_only {
+                match children(cell)? {
+                    [] => {}
+                    [input]
+                        if input["nodeName"] == "INPUT"
+                            && matches!(
+                                session::actions::attr(input, "type"),
+                                None | Some("text" | "search")
+                            ) =>
+                    {
+                        filter = true;
+                    }
+                    _ => filter_only = false,
+                }
+            }
             bytes += value.len();
             if bytes > 1 << 20 {
                 return Err(Error::Limit);
@@ -202,7 +219,7 @@ fn table(node: &Value) -> Result<Table> {
             result.columns = row;
         } else if row.len() != result.columns.len() {
             return Err(Error::Shape);
-        } else {
+        } else if !(filter_only && filter) {
             result.rows.push(row);
         }
     }

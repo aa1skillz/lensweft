@@ -44,6 +44,37 @@ fn after_stop(result: Result<()>, fallback: Error) -> Error {
     }
 }
 
+pub struct Setup {
+    origin: Origin,
+    pages: Vec<String>,
+    follow: gate::Follow,
+}
+
+impl Setup {
+    pub fn new(origin: Origin, pages: Vec<String>, follow: gate::Follow) -> Result<Self> {
+        if !origin.is_loopback()
+            || pages.is_empty()
+            || pages.iter().any(|page| gate::query_pairs(page).is_none())
+            || !gate::valid_rules(&follow)
+        {
+            return Err(Error::Navigation("invalid setup"));
+        }
+        Ok(Self {
+            origin,
+            pages,
+            follow,
+        })
+    }
+
+    fn page(&self, index: usize) -> Result<String> {
+        let page = self
+            .pages
+            .get(index)
+            .ok_or(Error::Navigation("unknown page"))?;
+        Ok(format!("{}{page}", self.origin.base()))
+    }
+}
+
 pub struct Session {
     #[cfg(windows)]
     pub stop: Stop,
@@ -63,16 +94,16 @@ pub struct Session {
     gate: Gate,
     body_query: Option<(u64, Value)>,
     before: Option<actions::Check<'static>>,
-    follow: gate::Follow,
     submitted: Vec<String>,
     form: Option<Value>,
     edits: std::collections::BTreeMap<u64, String>,
     arrived: Option<(String, String)>,
     pub blocked: Vec<Error>,
+    pub blocked_overflow: usize,
     #[cfg(windows)]
     proxy_refused: bool,
     lifecycle: Vec<(String, String)>,
-    origin: Origin,
+    setup: Setup,
     loaded: Option<(usize, String)>,
 }
 
@@ -154,17 +185,14 @@ fn validate_node(n: &Value, full: bool) -> Result<()> {
 
 impl Session {
     #[cfg(windows)]
-    pub fn open(vendor: Vendor, headless: bool, site: &fixture::Site) -> Result<Self> {
-        Self::connect(
-            windows::start(vendor, headless, site.origin())?,
-            site.origin().clone(),
-        )
+    pub fn open(vendor: Vendor, headless: bool, setup: Setup) -> Result<Self> {
+        Self::connect(windows::start(vendor, headless, &setup.origin)?, setup)
     }
 
     #[cfg(windows)]
     fn connect(
         (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
-        origin: Origin,
+        setup: Setup,
     ) -> Result<Self> {
         let (tx, out) = mpsc::sync_channel::<Packet>(16);
         let (input, rx) = mpsc::sync_channel(128);
@@ -216,13 +244,13 @@ impl Session {
             }
         });
         phase(Phase::Attach);
-        Self::configure(tx, rx, origin, stop.cancelled.clone(), identity, stop)
+        Self::configure(tx, rx, setup, stop.cancelled.clone(), identity, stop)
     }
 
     fn configure(
         tx: mpsc::SyncSender<Packet>,
         rx: mpsc::Receiver<Result<Value>>,
-        origin: Origin,
+        setup: Setup,
         cancelled: Arc<AtomicBool>,
         identity: Identity,
         #[cfg(windows)] stop: Stop,
@@ -246,16 +274,16 @@ impl Session {
             gate: Gate::Idle,
             body_query: None,
             before: None,
-            follow: &[],
             submitted: vec![],
             form: None,
             edits: Default::default(),
             arrived: None,
             blocked: vec![],
+            blocked_overflow: 0,
             #[cfg(windows)]
             proxy_refused: false,
             lifecycle: vec![],
-            origin,
+            setup,
             loaded: None,
         };
         let end = Instant::now() + Duration::from_secs(20);
@@ -496,9 +524,12 @@ impl Session {
                             continue;
                         }
                     }
-                    let decision = self
-                        .gate
-                        .continuation(p, &self.main, &self.origin, self.follow);
+                    let decision = self.gate.continuation(
+                        p,
+                        &self.main,
+                        &self.setup.origin,
+                        &self.setup.follow,
+                    );
                     gate::erase_body(&mut p["request"]);
                     if let Some(params) = decision? {
                         self.send("Fetch.continueRequest", params)?;
@@ -518,7 +549,10 @@ impl Session {
                         };
                         let error = Error::Request {
                             kind,
-                            class: self.origin.classify(identifier(&p["request"]["url"])?),
+                            class: self
+                                .setup
+                                .origin
+                                .classify(identifier(&p["request"]["url"])?),
                         };
                         let refusal_id = self.send(
                             "Fetch.failRequest",
@@ -531,10 +565,11 @@ impl Session {
                             self.gate = Gate::Refusing(refusal_id);
                             continue;
                         }
-                        if self.blocked.len() >= 64 {
-                            return Err(Error::Limit);
+                        if self.blocked.len() < 64 {
+                            self.blocked.push(error.clone());
+                        } else {
+                            self.blocked_overflow = self.blocked_overflow.saturating_add(1);
                         }
-                        self.blocked.push(error.clone());
                         if matches!(kind, "redirect" | "navigation") {
                             return Err(error);
                         }
@@ -575,7 +610,7 @@ impl Session {
                     self.stop.stop()?;
                     return Err(Error::Request {
                         kind: "websocket",
-                        class: self.origin.classify(identifier(&p["url"])?),
+                        class: self.setup.origin.classify(identifier(&p["url"])?),
                     });
                 }
                 Some("Page.downloadWillBegin") => return Err(Error::Navigation("download")),
@@ -622,7 +657,7 @@ impl Session {
     pub fn go(&mut self, page: usize, ready: Ready) -> Result<()> {
         #[cfg(windows)]
         phase(Phase::Navigate);
-        self.navigate(page, self.origin.page(page)?, ready)
+        self.navigate(page, self.setup.page(page)?, ready)
     }
 
     pub(super) fn navigate(&mut self, page: usize, url: String, ready: Ready) -> Result<()> {
@@ -636,7 +671,7 @@ impl Session {
         ready: Ready,
         end: Instant,
     ) -> Result<()> {
-        if url != self.origin.page(page)? {
+        if url != self.setup.page(page)? {
             return Err(Error::Navigation("unapproved URL"));
         }
         self.loaded = None;
@@ -692,7 +727,7 @@ impl Session {
         let frame = &tree["frameTree"]["frame"];
         if frame["id"] != self.main
             || frame["loaderId"] != *loader
-            || frame["url"] != self.origin.page(*page)?
+            || frame["url"] != self.setup.page(*page)?
         {
             self.loaded = None;
             return Err(Error::Navigation("document changed"));
@@ -984,7 +1019,7 @@ fn replay(late: bool, detach: bool) {
         }
         done.send(blocked).unwrap();
     });
-    let configured = Session::configure(tx, rx, test_origin(), cancelled.clone(), identity);
+    let configured = Session::configure(tx, rx, test_setup(), cancelled.clone(), identity);
     if detach {
         assert!(matches!(configured, Err(Error::Navigation("primary lost"))));
         assert!(cancelled.load(Ordering::Acquire));
@@ -1026,7 +1061,6 @@ fn replay(late: bool, detach: bool) {
         s.begin_set(Check {
             target: missing,
             page: 0,
-            follow: &[],
             expected: None
         }),
         Err(Error::WrongControl)
@@ -1044,7 +1078,6 @@ fn replay(late: bool, detach: bool) {
             Check {
                 page: 0,
                 target: missing,
-                follow: &[],
                 expected: None
             },
             Duration::from_secs(1)
@@ -1101,13 +1134,7 @@ fn extra_startup_target_revokes_session_before_discovery() {
     for id in ["first", "extra"] {
         reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":id,"type":"page","url":"about:blank"}}}))).unwrap();
     }
-    let result = Session::configure(
-        tx,
-        rx,
-        test_origin(),
-        cancelled.clone(),
-        Identity::default(),
-    );
+    let result = Session::configure(tx, rx, test_setup(), cancelled.clone(), Identity::default());
     assert_second_page(result);
     assert!(cancelled.load(Ordering::Acquire));
     let first = commands.try_recv().unwrap();
@@ -1125,13 +1152,13 @@ fn existing_second_tab_closes_the_browser_job() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
     let site = fixture::Site::new();
-    let single = Session::open(Vendor::Edge, true, &site).unwrap();
+    let single = Session::open(Vendor::Edge, true, site.setup()).unwrap();
     single.close().unwrap();
     let (stop, read, mut write) = windows::start(Vendor::Edge, true, site.origin()).unwrap();
     let profile = stop.profile.clone();
     // The pipe processes this request before the guard. No external navigation.
     write.write_all(b"{\"id\":900,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}\0").unwrap();
-    let result = Session::connect((stop, read, write), site.origin().clone());
+    let result = Session::connect((stop, read, write), site.setup());
     assert_second_page(result);
     assert!(!profile.try_exists().unwrap());
 }
@@ -1185,13 +1212,7 @@ fn refused_first_page_does_not_count_as_an_extra_tab() {
     let (reply, rx) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":"first","type":"page","url":"edge://private.invalid/"}}}))).unwrap();
-    let result = Session::configure(
-        tx,
-        rx,
-        test_origin(),
-        cancelled.clone(),
-        Identity::default(),
-    );
+    let result = Session::configure(tx, rx, test_setup(), cancelled.clone(), Identity::default());
     assert_eq!(
         result.err(),
         Some(Error::Target {
@@ -1227,13 +1248,8 @@ fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
         for event in events {
             reply.send(Ok(event)).unwrap();
         }
-        let result = Session::configure(
-            tx,
-            rx,
-            test_origin(),
-            cancelled.clone(),
-            Identity::default(),
-        );
+        let result =
+            Session::configure(tx, rx, test_setup(), cancelled.clone(), Identity::default());
         assert!(matches!(result,Err(Error::Target{check,..}) if check==expected));
         assert!(cancelled.load(Ordering::Acquire));
         assert_eq!(commands.try_iter().count(), 1);
@@ -1241,8 +1257,13 @@ fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
 }
 
 #[cfg(not(windows))]
-fn test_origin() -> Origin {
-    Origin::fixture("127.0.0.1:1234".parse().unwrap())
+fn test_setup() -> Setup {
+    Setup::new(
+        Origin::fixture("127.0.0.1:1234".parse().unwrap()),
+        vec!["/orders".into(), "/next".into()],
+        vec![],
+    )
+    .unwrap()
 }
 
 #[test]
@@ -1325,7 +1346,7 @@ fn pipe_rejects_download_socket_and_each_worker_kind() {
         let result = Session::configure(
             tx,
             rx,
-            test_origin(),
+            test_setup(),
             Arc::new(AtomicBool::new(false)),
             Identity::default(),
         );
@@ -1361,7 +1382,7 @@ impl Session {
         let end = Instant::now() + Duration::from_secs(15);
         self.call("Fetch.disable", json!({}), end)?;
         let port = site.probe().port();
-        let control = self.origin.page(0)?;
+        let control = self.setup.page(0)?;
         let same_port = control.replace("localhost", "127.0.0.1");
         for url in [
             control.clone(),
@@ -1457,20 +1478,26 @@ fn loss_with_paused_request_is_terminal() {
             gate: Gate::Idle,
             body_query: None,
             before: None,
-            follow: &[],
             submitted: vec![],
             form: None,
             edits: Default::default(),
             arrived: None,
             blocked: vec![Error::Protocol; 64],
             lifecycle: vec![],
-            origin: test_origin(),
+            setup: test_setup(),
+            blocked_overflow: 0,
             loaded: None,
         };
         let end = Instant::now() + Duration::from_secs(1);
         let paused = json!({"method":"Fetch.requestPaused","sessionId":"s","params":{"requestId":"x","request":{"url":"https://other.test/private"}}});
         reply.send(Ok(paused.clone())).unwrap();
-        assert_eq!(session.receive(end), Err(Error::Limit));
+        // A full diagnostic buffer still refuses requests and keeps the pipe alive.
+        reply
+            .send(Ok(json!({"id":2,"sessionId":"s","result":{}})))
+            .unwrap();
+        assert_eq!(session.receive(end).unwrap()["id"], 2);
+        assert_eq!(session.blocked.len(), 64);
+        assert_eq!(session.blocked_overflow, 1);
         assert_eq!(
             frame(&mut commands.try_recv().unwrap().0.as_slice()).unwrap()["method"],
             "Fetch.failRequest"
@@ -1500,7 +1527,7 @@ impl Session {
             )?;
         }
         self.lifecycle.clear();
-        let nav = self.call("Page.navigate", json!({"url":self.origin.page(0)?}), end)?;
+        let nav = self.call("Page.navigate", json!({"url":self.setup.page(0)?}), end)?;
         let loader = identifier(&nav["loaderId"])?;
         while !self
             .lifecycle

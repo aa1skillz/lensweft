@@ -1,7 +1,7 @@
 mod entries;
 use super::*;
 
-fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
     node["attributes"]
         .as_array()?
         .as_chunks::<2>()
@@ -267,7 +267,6 @@ pub use gate::QueryValue;
 pub struct Check<'a> {
     pub page: usize,
     pub target: Target<'a>,
-    pub follow: gate::Follow,
     pub expected: Option<&'a str>,
 }
 
@@ -343,6 +342,7 @@ impl Session {
         }
         if node["nodeName"] == "A" {
             return self
+                .setup
                 .origin
                 .route("GET", attr(node, "href").ok_or(Error::WrongControl)?);
         }
@@ -365,6 +365,7 @@ impl Session {
             _ => return Err(Error::WrongControl),
         };
         let route = self
+            .setup
             .origin
             .route(method, attr(form, "action").ok_or(Error::WrongControl)?)?;
         if method == "POST" && self.submitted.contains(&route.url) {
@@ -468,7 +469,6 @@ impl Session {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
-                follow: &[],
                 expected: None,
             };
             let submit = || -> Result<bool> {
@@ -599,7 +599,7 @@ impl Session {
                     .url
                     .push_str(std::str::from_utf8(&body.0).map_err(|_| Error::Protocol)?);
             }
-            if !gate::permitted(&self.origin, &route.url, check.follow) {
+            if !gate::permitted(&self.setup.origin, &route.url, &self.setup.follow) {
                 return Err(Error::WrongControl);
             }
         }
@@ -613,7 +613,6 @@ impl Session {
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
-        self.follow = check.follow;
         self.gate = Gate::Armed(route, body);
         self.loaded = None;
         self.call(
@@ -655,7 +654,7 @@ impl Session {
         }
         self.navigate_until(
             check.page,
-            self.origin.page(check.page)?,
+            self.setup.page(check.page)?,
             Ready::Complete,
             end,
         )?;

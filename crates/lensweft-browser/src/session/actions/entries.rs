@@ -47,7 +47,10 @@ impl Entries<'_> {
         if matches!(tag, "#text" | "#comment") {
             return Ok(());
         }
-        if matches!(tag, "FORM" | "LABEL" | "DIV" | "SPAN" | "P" | "BR") {
+        if matches!(
+            tag,
+            "FORM" | "LABEL" | "DIV" | "SPAN" | "P" | "BR" | "A" | "IMG" | "SCRIPT"
+        ) {
             for c in children(n)? {
                 self.walk(c)?
             }
@@ -68,7 +71,8 @@ impl Entries<'_> {
                 }
                 &secret.0
             }
-            ("INPUT", "hidden" | "text" | "search" | "email") | ("TEXTAREA", _) => {
+            ("INPUT", "hidden") => attr(n, "value").unwrap_or("").as_bytes(),
+            ("INPUT", "text" | "search" | "email") | ("TEXTAREA", _) => {
                 live_value(self.snapshot, n)?.as_bytes()
             }
             ("SELECT", _) if attr(n, "multiple").is_none() => {

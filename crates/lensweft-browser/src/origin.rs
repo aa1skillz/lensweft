@@ -79,11 +79,8 @@ impl Origin {
         }
     }
 
-    pub fn page(&self, index: usize) -> Result<String> {
-        let route = ["orders", "next", "order?id=7", "edit?t=42"]
-            .get(index)
-            .ok_or(Error::Navigation("unknown page"))?;
-        Ok(format!("{}/{route}", self.base()))
+    pub(super) fn is_loopback(&self) -> bool {
+        self.address.is_loopback()
     }
 
     pub(super) fn base(&self) -> String {
@@ -142,7 +139,7 @@ fn canonical_origin_and_pinned_switches() {
     }
     assert!(Origin::confirmed("https://site.test:443", Ipv4Addr::LOCALHOST).is_err());
     let origin = Origin::confirmed("https://site.test:443", pin).unwrap();
-    assert_eq!(origin.page(0).unwrap(), "https://site.test/orders");
+    assert_eq!(origin.base(), "https://site.test");
     let args = origin.switches();
     assert!(args.contains(r#"--proxy-bypass-list="<-loopback>;https://site.test:443""#));
     assert!(
@@ -156,9 +153,7 @@ fn canonical_origin_and_pinned_switches() {
         assert!(args.split_whitespace().any(|arg| arg == flag));
     }
     assert_eq!(
-        Origin::fixture("127.0.0.1:1234".parse().unwrap())
-            .page(1)
-            .unwrap(),
-        "http://localhost:1234/next"
+        Origin::fixture("127.0.0.1:1234".parse().unwrap()).base(),
+        "http://localhost:1234"
     );
 }
