@@ -10,6 +10,12 @@ enum Mode {
     Foreign,
     Retry408,
     RetryClose,
+    External,
+    Meta,
+    Header,
+    Unauthorized,
+    Chain,
+    Empty,
 }
 
 #[derive(Default)]
@@ -123,6 +129,10 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                 "GET /next HTTP/1.1" => format!("<p id=refused>Refused</p>{}", login(0)),
                 "GET /order?id=7 HTTP/1.1" if signed && cookie => {
                     n.order.fetch_add(1, Ordering::SeqCst);
+                    if mode == Mode::Chain && saved {
+                        status = "302 Found";
+                        headers = "Location: /order?id=7\r\n";
+                    }
                     format!(
                         r#"<p id=note>{}</p><a id=edit href="/edit?t=42">Note</a>"#,
                         if saved { MARK } else { "" }
@@ -143,8 +153,13 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         } else {
                             "/write?t=42"
                         };
+                        let extra = if mode == Mode::External {
+                            r#"<input form=noteform name=outside value=x>"#
+                        } else {
+                            ""
+                        };
                         format!(
-                            r#"<form action="{path}" method=post><textarea name=note></textarea><select name=kind><option value=a>A</option><option value=b>B</option></select><button name=cancel value=yes>Cancel</button><button name=modify value=yes>Modify</button></form><input hidden><input disabled><input readonly><input style="visibility:hidden" id=invisible><input maxlength=2 id=short>"#
+                            r#"{extra}<form id=noteform action="{path}" method=post><input type=hidden name=token value=42><textarea name=note>old</textarea><select name=kind><option value=a>A</option><option value=b>B</option></select><button name=cancel value=yes>Cancel</button><button name=modify value=yes>Modify</button></form><input hidden><input disabled><input readonly><input style="visibility:hidden" id=invisible><input maxlength=2 id=short>"#
                         )
                     }
                 }
@@ -154,7 +169,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     } else {
                         n.modify.fetch_add(1, Ordering::SeqCst);
                     }
-                    saved = bytes == format!("note={MARK}&kind=b&modify=yes").as_bytes();
+                    saved = bytes == format!("token=42&note={MARK}&kind=b&modify=yes").as_bytes();
                     n.marked.store(saved, Ordering::SeqCst);
                     if matches!(mode, Mode::Retry408 | Mode::RetryClose)
                         && n.modify.load(Ordering::SeqCst) == 1
@@ -173,8 +188,29 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     } else {
                         "303 See Other"
                     };
-                    headers = "Location: /order?id=7\r\n";
-                    String::new()
+                    match mode {
+                        Mode::Meta => {
+                            status = "200 OK";
+                            r#"<meta http-equiv=refresh content="1;url=/unexpected">"#.into()
+                        }
+                        Mode::Header => {
+                            status = "200 OK";
+                            headers = "Refresh: 1;url=/unexpected\r\n";
+                            String::new()
+                        }
+                        Mode::Unauthorized => {
+                            status = "401 Unauthorized";
+                            String::new()
+                        }
+                        Mode::Empty => {
+                            status = "204 No Content";
+                            String::new()
+                        }
+                        _ => {
+                            headers = "Location: /order?id=7\r\n";
+                            String::new()
+                        }
+                    }
                 }
                 _ => {
                     n.other.fetch_add(1, Ordering::SeqCst);
@@ -481,5 +517,64 @@ fn reused_connection() {
         assert!(reused && count >= 1 && n.marked.load(Ordering::SeqCst));
         assert!(matches!(outcome, Effect::Unknown | Effect::Done));
         assert_eq!(n.cancel.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn changed_entries() {
+    if parent("fixture::orders::changed_entries") {
+        return;
+    }
+    for (mode, focus) in [
+        (Mode::Normal, true),
+        (Mode::Normal, false),
+        (Mode::External, false),
+    ] {
+        let (site, n) = shop(mode);
+        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        open_order(&mut s);
+        s.begin_set(note_check()).unwrap();
+        edit(&mut s, false);
+        if mode == Mode::External {
+            assert_eq!(s.fill(Css("textarea"), MARK), Err(Error::WrongControl));
+        } else {
+            fill(&mut s);
+            assert_eq!(s.swap_in_intent(focus), Effect::NotDone(Error::Changed));
+        }
+        s.close().unwrap();
+        assert_eq!(
+            n.modify.load(Ordering::SeqCst) + n.cancel.load(Ordering::SeqCst),
+            0
+        );
+    }
+}
+
+#[test]
+fn unsafe_answers() {
+    if parent("fixture::orders::unsafe_answers") {
+        return;
+    }
+    for mode in [
+        Mode::Meta,
+        Mode::Header,
+        Mode::Unauthorized,
+        Mode::Chain,
+        Mode::Empty,
+    ] {
+        let (site, n) = shop(mode);
+        let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+        open_order(&mut s);
+        s.begin_set(note_check()).unwrap();
+        edit(&mut s, false);
+        fill(&mut s);
+        let before = n.order.load(Ordering::SeqCst);
+        assert_eq!(save(&mut s, 6), Effect::Unknown);
+        s.close().unwrap();
+        assert_eq!(n.modify.load(Ordering::SeqCst), 1);
+        assert_eq!(n.other.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            n.order.load(Ordering::SeqCst) - before,
+            if mode == Mode::Chain { 2 } else { 0 }
+        );
     }
 }

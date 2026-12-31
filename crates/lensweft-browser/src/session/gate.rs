@@ -107,6 +107,15 @@ impl Gate {
                 )
             }
             Self::Response(r, expected, hops) if id == expected && matches(r) => {
+                if p["responseHeaders"].as_array().is_some_and(|hs| {
+                    hs.iter().any(|h| {
+                        h["name"]
+                            .as_str()
+                            .is_some_and(|k| k.eq_ignore_ascii_case("refresh"))
+                    })
+                }) {
+                    return Ok(None);
+                }
                 let next = match status.and_then(Value::as_u64) {
                     Some(301..=303) if *hops < 2 => Self::Redirect(id.into(), hops + 1),
                     Some(200) => Self::Loaded(url.into()),

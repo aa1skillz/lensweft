@@ -465,7 +465,7 @@ impl Session {
                 follow: &[],
                 expected: None,
             };
-            match self.submit(button, intent, check, end, Some((proof.2, body))) {
+            match self.submit(button, |_| intent(), check, end, Some((proof.2, body))) {
                 Ok(true) => return Login::SignedIn,
                 Ok(false) => return Login::Refused,
                 Err(e) => eprintln!("sign-in submission {e}"),
@@ -501,7 +501,7 @@ impl Session {
         let Some(check) = self.before.take() else {
             return Effect::NotDone(Error::WrongControl);
         };
-        self.dispatch(target, intent, check, timeout)
+        self.dispatch(target, |_| intent(), check, timeout)
     }
     pub fn press(
         &mut self,
@@ -513,12 +513,12 @@ impl Session {
         if check.expected.is_some() {
             return Effect::NotDone(Error::WrongControl);
         }
-        self.dispatch(target, intent, check, timeout)
+        self.dispatch(target, |_| intent(), check, timeout)
     }
     fn dispatch(
         &mut self,
         target: Target,
-        intent: impl FnOnce() -> Result<()>,
+        intent: impl FnOnce(&mut Self) -> Result<()>,
         check: Check,
         timeout: Duration,
     ) -> Effect {
@@ -556,7 +556,7 @@ impl Session {
     fn submit(
         &mut self,
         target: Target,
-        intent: impl FnOnce() -> Result<()>,
+        intent: impl FnOnce(&mut Self) -> Result<()>,
         check: Check,
         end: Instant,
         login: Option<(Target, Packet)>,
@@ -593,7 +593,7 @@ impl Session {
         }
         self.arrived = None;
         self.lifecycle.clear();
-        intent()?;
+        intent(self)?;
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
@@ -624,6 +624,19 @@ impl Session {
             }
             self.receive(end)?;
         }
+        let doc = self.call("DOM.getDocument", json!({"depth":0}), end)?;
+        let refresh = self.call(
+            "DOM.querySelectorAll",
+            json!({"nodeId":doc["root"]["nodeId"],"selector":"meta[http-equiv=refresh i]"}),
+            end,
+        )?;
+        if !refresh["nodeIds"]
+            .as_array()
+            .ok_or(Error::Protocol)?
+            .is_empty()
+        {
+            return Err(Error::Changed);
+        }
         self.navigate_until(
             check.page,
             self.origin.page(check.page)?,
@@ -647,5 +660,36 @@ impl Session {
         }
         self.gate = Gate::Idle;
         Ok(verified)
+    }
+}
+
+#[cfg(windows)]
+impl Session {
+    pub fn swap_in_intent(&mut self, focus: bool) -> Effect {
+        let check = self.before.take().unwrap();
+        self.dispatch(
+            Target::Css("[name=modify]"),
+            |s| {
+                let end = Instant::now() + Duration::from_secs(3);
+                if focus {
+                    let n = s.resolve(&Target::Css("[name=cancel]"), end, 0)?;
+                    s.call(
+                        "DOM.focus",
+                        json!({"backendNodeId":n["backendNodeId"]}),
+                        end,
+                    )?;
+                } else {
+                    let n = s.resolve(&Target::Css("[name=token]"), end, 0)?;
+                    s.call(
+                        "DOM.setAttributeValue",
+                        json!({"nodeId":n["nodeId"],"name":"value","value":"changed"}),
+                        end,
+                    )?;
+                }
+                Ok(())
+            },
+            check,
+            Duration::from_secs(6),
+        )
     }
 }
