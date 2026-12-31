@@ -73,7 +73,7 @@ impl Place {
 }
 
 /// One row of Recent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Row {
     /// The workflow that waits behind Home.
     Open,
@@ -83,11 +83,29 @@ enum Row {
 /// What a look at the file told, without opening the workflow.
 #[derive(Clone, Default)]
 struct Fact {
-    /// What it does, as the list of runs keeps it of what ran.
-    body: Option<u64>,
+    seen: Seen,
+    /// The steps with those inside them, in the order of their numbers.
+    steps: Vec<Id>,
     sketch: Arc<sketch::Sketch>,
     state: State,
     edited: Option<u64>,
+}
+
+/// Which workflow a card shows, and which version of it.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Seen {
+    /// The ID in the file. Another workflow can lie in its place now.
+    flow: Option<Id>,
+    /// What it does, as the list of runs keeps it of what ran.
+    body: Option<u64>,
+}
+
+/// What a press on a card asks for, with what the card showed.
+#[derive(Clone)]
+enum Act {
+    Look,
+    Run(Seen),
+    Step(Seen, Id),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,7 +128,7 @@ struct Stop {
 }
 
 impl Stop {
-    fn new(cx: &mut Context<Studio>) -> Self {
+    fn new(cx: &App) -> Self {
         Self {
             row: cx.focus_handle(),
             act: cx.focus_handle(),
@@ -134,11 +152,13 @@ pub(super) struct Home {
     /// Where the keyboard was in the workflow.
     back: FocusHandle,
     places: [FocusHandle; Place::COUNT],
-    rows: Vec<Stop>,
+    /// The keyboard belongs to a workflow and not to its place, which can still
+    /// change while Home is read.
+    stops: RefCell<HashMap<Row, Rc<Stop>>>,
     starts: [FocusHandle; STARTS.len()],
     firsts: [FocusHandle; flows::FIRSTS.len()],
     /// The entry of each list that Tab reaches.
-    at_row: usize,
+    at_row: Option<Row>,
     at_start: usize,
     at_first: usize,
     hovered: Option<usize>,
@@ -185,14 +205,14 @@ impl Home {
             focus: cx.focus_handle(),
             back,
             places: std::array::from_fn(|_| cx.focus_handle()),
-            rows: (0..rows).map(|_| Stop::new(cx)).collect(),
+            stops: RefCell::default(),
             starts: std::array::from_fn(|_| cx.focus_handle()),
             // The way to compare has the keyboard again after its question.
             firsts: std::array::from_fn(|at| match flows::FIRSTS[at].1 {
                 flows::COMPARE => compare.clone(),
                 _ => cx.focus_handle(),
             }),
-            at_row: 0,
+            at_row: None,
             at_start: 0,
             at_first: 0,
             hovered: None,
@@ -222,6 +242,33 @@ impl Home {
             scroll: gpui::ScrollHandle::new(),
             look: Rc::new(()),
         }
+    }
+
+    fn stop(&self, row: &Row, cx: &App) -> Rc<Stop> {
+        let mut stops = self.stops.borrow_mut();
+        let stop = stops
+            .entry(row.clone())
+            .or_insert_with(|| Rc::new(Stop::new(cx)));
+        stop.clone()
+    }
+
+    /// The workflow that has the keyboard.
+    fn holder(&self, window: &Window) -> Option<Row> {
+        let stops = self.stops.borrow();
+        let held = stops.iter().find(|(_, stop)| stop.holds(window));
+        held.map(|(row, _)| row.clone())
+    }
+
+    /// The place among these of the one that Tab reaches.
+    fn tab_at<'a>(&self, rows: impl IntoIterator<Item = &'a Row>) -> usize {
+        { rows.into_iter() }
+            .position(|row| Some(row) == self.at_row.as_ref())
+            .unwrap_or(0)
+    }
+
+    fn give_keys_to(&mut self, row: &Row, window: &mut Window, cx: &mut App) {
+        self.at_row = Some(row.clone());
+        window.focus(&self.stop(row, cx).row, cx);
     }
 }
 
@@ -263,6 +310,13 @@ fn look_at(path: &Path, locale: Locale) -> Fact {
     }
 }
 
+fn seen_of(draft: &Draft) -> Seen {
+    Seen {
+        flow: Some(draft.document().id().clone()),
+        body: { draft.portable_test_wire().ok() }.and_then(|wire| body_of(&wire)),
+    }
+}
+
 fn told_by(document: &Document, locale: Locale) -> Fact {
     let Some(draft) = document.editable() else {
         return Fact {
@@ -271,7 +325,8 @@ fn told_by(document: &Document, locale: Locale) -> Fact {
         };
     };
     Fact {
-        body: { draft.portable_test_wire().ok() }.and_then(|wire| body_of(&wire)),
+        seen: seen_of(draft),
+        steps: sketch::steps_of(draft.document().body()),
         sketch: sketch::Sketch::of_draft(draft, locale).into(),
         ..Fact::default()
     }
@@ -292,7 +347,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.start_at_home(window, cx);
-        self.open_from_home(path, false, window, cx);
+        self.open_from_home(path, Act::Look, window, cx);
     }
 
     pub(super) fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -327,16 +382,21 @@ impl Studio {
         cx.notify();
     }
 
-    /// What stopped stands first. That is settled once, from the list of runs,
-    /// and the list is not waited for much longer than it takes to read it.
+    /// What stopped stands first. The list of runs says at once which these may
+    /// be, and the files say soon after it which they are. Neither is waited for
+    /// much longer than it takes to read it.
     fn settle_order(&mut self, cx: &mut Context<Self>) {
-        let read = |studio: &Self| studio.run_log.as_ref().is_none_or(|log| log.was_read());
-        if read(self) {
-            let troubles = self.home_troubles();
-            if let Some(home) = &mut self.home {
+        fn listed(studio: &Studio) -> bool {
+            studio.run_log.as_ref().is_none_or(|log| log.was_read())
+        }
+        fn settle(studio: &mut Studio) {
+            let troubles = studio.home_troubles();
+            if let Some(home) = &mut studio.home {
                 home.troubles = Some(troubles);
             }
-            return;
+        }
+        if listed(self) {
+            settle(self);
         }
         let Some(look) = self.home.as_ref().map(|home| home.cards.clone()) else {
             return;
@@ -352,13 +412,14 @@ impl Studio {
                     if !studio.home.as_ref().is_some_and(here) {
                         return true;
                     }
-                    if !read(studio) && !left.is_zero() {
+                    let looked = { studio.home.as_ref() }.is_some_and(|home| {
+                        let mut files = studio.recent_workflows.iter();
+                        files.all(|path| home.facts.contains_key(path))
+                    });
+                    if !(listed(studio) && looked || left.is_zero()) {
                         return false;
                     }
-                    let troubles = studio.home_troubles();
-                    if let Some(home) = &mut studio.home {
-                        home.troubles = Some(troubles);
-                    }
+                    settle(studio);
                     cx.notify();
                     true
                 });
@@ -508,56 +569,73 @@ impl Studio {
         }
     }
 
-    /// Opens the workflow at one of its steps, from 1.
-    fn open_row_at(&mut self, row: Row, step: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let go = move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let draft = studio.document.editable();
-            let step = draft.and_then(|draft| sketch::step_at(draft.document().body(), step));
-            if let Some(step) = step {
-                studio.go_to_step(step, window, cx);
-            }
-        };
-        match row {
-            Row::Open => {
-                if !self.blocked(cx) {
-                    self.leave_home(window, cx);
-                    go(self, window, cx);
-                }
-            }
-            Row::File(path) => self.open_and(path, go, window, cx),
-        }
-    }
-
-    fn choose_row(&mut self, row: Row, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_row(&mut self, row: Row, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match row {
             Row::Open => {
                 if self.blocked(cx) {
                     return;
                 }
                 self.leave_home(window, cx);
-                if run {
-                    self.run_in_memory(None, window, cx);
+                match act {
+                    Act::Look => {}
+                    Act::Run(_) => self.run_in_memory(None, window, cx),
+                    Act::Step(_, step) => self.go_to_step(step, window, cx),
                 }
             }
-            Row::File(path) => self.open_from_home(path, run, window, cx),
+            Row::File(path) => self.open_from_home(path, act, window, cx),
         }
     }
 
     /// Unsaved work is asked about as it is for Open. Home stays until another
-    /// workflow really is open.
+    /// workflow really is open. What the card said is then checked on the file
+    /// that was opened: what runs is what was seen.
     fn open_from_home(
         &mut self,
         path: PathBuf,
-        run: bool,
+        act: Act,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let run = move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            if run {
-                studio.run_in_memory(None, window, cx);
+        let name = shown_name(&path);
+        let then = move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let Some(draft) = studio.document.editable() else {
+                return;
+            };
+            let same = |seen: &Seen| *seen == seen_of(draft);
+            let has = |step: &Id| sketch::steps_of(draft.document().body()).contains(step);
+            let vi = studio.locale == Locale::Vi;
+            let said = match &act {
+                Act::Run(seen) if !same(seen) => Some(match vi {
+                    true => format!("{name} đã đổi sau khi Trang chủ hiện ra, nên chưa chạy."),
+                    false => format!("{name} changed after Home showed it, so it did not run."),
+                }),
+                Act::Step(seen, step) if !same(seen) => Some(match (has(step), vi) {
+                    (true, true) => format!("{name} đã đổi sau khi Trang chủ hiện ra."),
+                    (true, false) => format!("{name} changed after Home showed it."),
+                    (false, true) => {
+                        format!("{name} đã đổi sau khi Trang chủ hiện ra. Bước đó không còn nữa.")
+                    }
+                    (false, false) => format!(
+                        "{name} changed after Home showed it. That step is not there any more."
+                    ),
+                }),
+                _ => None,
+            };
+            let goes = match &act {
+                Act::Look => false,
+                Act::Run(_) => said.is_none(),
+                Act::Step(_, step) => has(step),
+            };
+            if let Some(said) = said {
+                studio.set_status(said, false);
+            }
+            match act {
+                Act::Run(_) if goes => studio.run_in_memory(None, window, cx),
+                Act::Step(_, step) if goes => studio.go_to_step(step, window, cx),
+                _ => {}
             }
         };
-        self.open_and(path, run, window, cx);
+        self.open_and(path, then, window, cx);
     }
 
     fn open_and(
@@ -590,16 +668,15 @@ impl Studio {
         Some((card?, home.pictures.borrow().get(&at).cloned()))
     }
 
-    /// The card that has the keyboard, run from here.
+    /// The workflow that has the keyboard, run from here.
     fn run_focused_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.home_rows(&self.home_query(cx));
         let Some(home) = &self.home else { return };
-        let row = { home.rows.iter().position(|stop| stop.holds(window)) }
-            .and_then(|at| rows.into_iter().nth(at));
-        if let Some(row) = row
-            && self.known(home, vec![row.clone()])[0].can_run()
-        {
-            self.choose_row(row, true, window, cx);
+        let held = home.holder(window).filter(|row| rows.contains(row));
+        let Some(row) = held else { return };
+        let known = self.known(home, vec![row.clone()]).remove(0);
+        if known.can_run() {
+            self.choose_row(row, Act::Run(known.seen), window, cx);
         }
     }
 
@@ -664,18 +741,20 @@ impl Studio {
     }
 
     fn forget_from_home(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.home_query(cx);
+        let gone = Row::File(path.clone());
+        let before = self.home_rows(&query);
+        let at = before.iter().position(|row| *row == gone);
         self.change_recents(RecentEdit::Forget(std::slice::from_ref(&path)));
-        let rows = self.home_rows(&self.home_query(cx)).len();
+        let rows = self.home_rows(&query);
         if let Some(home) = &mut self.home {
             home.facts.remove(&path);
+            home.stops.borrow_mut().remove(&gone);
             home.hovered = None;
-            home.at_row = home.at_row.min(rows.saturating_sub(1));
-            let next = if rows == 0 {
-                &home.focus
-            } else {
-                &home.rows[home.at_row].row
-            };
-            window.focus(next, cx);
+            match rows.get(at.unwrap_or(0)).or(rows.last()) {
+                Some(next) => home.give_keys_to(next, window, cx),
+                None => window.focus(&home.focus, cx),
+            }
         }
         cx.notify();
     }
@@ -732,7 +811,7 @@ impl Studio {
         }
         let (rows, starts) = (self.home_rows(&query), self.home_starts(&query));
         match (rows.as_slice(), starts.as_slice()) {
-            ([row], []) => self.choose_row(row.clone(), false, window, cx),
+            ([row], []) => self.choose_row(row.clone(), Act::Look, window, cx),
             ([], [start]) => self.start_example(*start, window, cx),
             _ => self.move_in_home(Way::Down, window, cx),
         }
@@ -752,9 +831,9 @@ impl Studio {
         let query = self.home_query(cx);
         let rows = match self.home.as_ref() {
             Some(home) if home.page == Page::Workflows || !query.is_empty() => {
-                self.home_rows(&query).len()
+                self.home_rows(&query)
             }
-            _ => 0,
+            _ => Vec::new(),
         };
         let starts = self.home_starts(&query).len();
         let Some(home) = &mut self.home else { return };
@@ -771,9 +850,8 @@ impl Studio {
             if back || home.search.is_composing(cx) {
                 return;
             }
-            if rows > 0 {
-                home.at_row = 0;
-                window.focus(&home.rows[0].row, cx);
+            if let Some(first) = rows.first() {
+                home.give_keys_to(first, window, cx);
             } else if starts > 0 && (home.page == Page::Templates || !query.is_empty()) {
                 home.at_start = 0;
                 window.focus(&home.starts[0], cx);
@@ -781,17 +859,18 @@ impl Studio {
                 home.at_first = 0;
                 window.focus(&home.firsts[0], cx);
             }
-        } else if let Some(at) = home.rows.iter().position(|row| row.holds(window)) {
+        } else if let Some(at) =
+            { home.holder(window) }.and_then(|held| rows.iter().position(|row| *row == held))
+        {
             let cards = home.cards.borrow();
-            let shown = &cards[..rows.min(cards.len())];
+            let shown = &cards[..rows.len().min(cards.len())];
             let here = shown.get(at).copied().flatten();
             let next = here.and_then(|here| beside(here, shown, way));
             let begin = { here.filter(|_| next.is_none() && query.is_empty()) }
                 .and_then(|here| beside(here, &home.ways.borrow(), way));
             drop(cards);
             if let Some(next) = next {
-                home.at_row = next;
-                window.focus(&home.rows[next].row, cx);
+                home.give_keys_to(&rows[next], window, cx);
             } else if let Some(next) = begin {
                 home.at_first = next;
                 window.focus(&home.firsts[next], cx);
@@ -807,7 +886,7 @@ impl Studio {
             let next = here.and_then(|here| beside(here, &ways, way));
             drop(ways);
             let cards = home.cards.borrow();
-            let shown = &cards[..rows.min(cards.len())];
+            let shown = &cards[..rows.len().min(cards.len())];
             let card =
                 { here.filter(|_| next.is_none()) }.and_then(|here| beside(here, shown, way));
             drop(cards);
@@ -815,13 +894,14 @@ impl Studio {
                 home.at_first = next;
                 window.focus(&home.firsts[next], cx);
             } else if let Some(card) = card {
-                home.at_row = card;
-                window.focus(&home.rows[card].row, cx);
+                home.give_keys_to(&rows[card], window, cx);
             }
         } else if let Some(at) = { home.starts.iter() }.position(|start| start.is_focused(window)) {
-            if way == Way::Up && at < 2 && rows > 0 {
-                home.at_row = rows - 1;
-                window.focus(&home.rows[rows - 1].row, cx);
+            if way == Way::Up
+                && at < 2
+                && let Some(last) = rows.last()
+            {
+                home.give_keys_to(last, window, cx);
             } else {
                 home.at_start = step(at, starts);
                 window.focus(&home.starts[home.at_start], cx);
@@ -832,9 +912,11 @@ impl Studio {
     }
 
     /// Scrolls to what has the keyboard, when that is not in sight.
-    fn reveal_in_home(&mut self, window: &mut Window, _: &mut Context<Self>) {
+    fn reveal_in_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.home_rows(&self.home_query(cx));
         let Some(home) = &self.home else { return };
-        let card = { home.rows.iter().position(|row| row.holds(window)) }
+        let card = { home.holder(window) }
+            .and_then(|held| rows.iter().position(|row| *row == held))
             .and_then(|at| *home.cards.borrow().get(at)?);
         let way = { home.firsts.iter().position(|way| way.is_focused(window)) }
             .and_then(|at| *home.ways.borrow().get(at)?);
@@ -889,3 +971,7 @@ mod tests;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "home_flows_test.rs"]
 mod flows_tests;
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "home_proof_test.rs"]
+mod proof_tests;

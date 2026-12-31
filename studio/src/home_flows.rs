@@ -179,12 +179,12 @@ impl Studio {
         let lines = if calm { 1. } else { 2. };
         home.shown.set(frame.fits(lines));
         let known = self.known(home, self.home_rows(""));
+        let tab = home.tab_at(known.iter().map(|known| &known.row));
         if known.is_empty() {
             return self.first_day(home, frame, theme, cx);
         }
         let failed = known[0].failed();
         let several = self.several(&known);
-        let count = known.len();
         let flows = div()
             .id("home-recent")
             .debug_selector(|| "home-recent".into())
@@ -208,7 +208,7 @@ impl Studio {
                         .child(words),
                 )
             })
-            .child(self.lead(home, &known[0], count, frame, theme, cx))
+            .child(self.lead(home, &known[0], tab, frame, theme, cx))
             .child(
                 div()
                     .flex()
@@ -216,7 +216,7 @@ impl Studio {
                     .gap(px(frame.gap))
                     .w(px(frame.left))
                     .children(known.iter().enumerate().skip(1).map(|(at, known)| {
-                        self.flow_card(home, (at, count), known, frame, theme, window, cx)
+                        self.flow_card(home, (at, tab), known, frame, theme, window, cx)
                     })),
             );
         if frame.beside {
@@ -499,17 +499,16 @@ impl Studio {
     fn opens(
         &self,
         home: &Home,
-        (at, count): (usize, usize),
+        (at, tab): (usize, usize),
         known: &Known,
         path: Option<&Path>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let row = known.row.clone();
-        let stops = home.at_row.min(count - 1) == at;
         button_base(theme, ("home-row-open", at))
             .debug_selector(move || format!("home-row-open-{at}"))
-            .track_focus(&home.rows[at].row.clone().tab_stop(stops))
+            .track_focus(&home.stop(&row, cx).row.clone().tab_stop(tab == at))
             .absolute()
             .inset_0()
             .h_auto()
@@ -520,7 +519,7 @@ impl Studio {
                 row.tooltip(tip(theme, &path.display().to_string()))
             })
             .on_click(cx.listener(move |this, _, w, c| {
-                this.choose_row(row.clone(), false, w, c);
+                this.choose_row(row.clone(), Act::Look, w, c);
             }))
     }
 
@@ -546,21 +545,23 @@ impl Studio {
         &self,
         home: &Home,
         known: &Known,
-        count: usize,
+        tab: usize,
         frame: Frame,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let stop = &home.rows[0];
+        let stop = home.stop(&known.row, cx);
         let failed = known.failed();
         let path = self.path_of(&known.row);
         let (open, run) = (known.row.clone(), known.row.clone());
         let look = known.stopped().filter(|_| failed);
+        let look = look.and_then(|(at, step)| Some((at, step?)));
+        let (seen, before) = (known.seen.clone(), known.seen.clone());
         let pad = frame.lead_pad();
         let empty = known.read && known.sketch.steps == 0;
         div()
-            .id(("home-row", 0usize))
+            .id(known.id())
             .debug_selector(|| "home-row-0".into())
             .role(Role::ListItem)
             .relative()
@@ -573,7 +574,7 @@ impl Studio {
             .gap(px(frame.lead_gap()))
             .hover(move |card| card.bg(rgb(theme.panel)))
             .child(Self::card_at(home, 0, &known.row))
-            .child(self.opens(home, (0, count), known, path.as_deref(), theme, cx))
+            .child(self.opens(home, (0, tab), known, path.as_deref(), theme, cx))
             .child(
                 div()
                     .flex()
@@ -609,6 +610,7 @@ impl Studio {
                             .child(
                                 div()
                                     .debug_selector(|| "home-row-told-0".into())
+                                    .min_h(px(frame.line))
                                     .truncate()
                                     .text_color(rgb(if failed {
                                         theme.danger
@@ -643,15 +645,16 @@ impl Studio {
                                     .on_click(cx.listener(
                                         move |this, _, w, c| {
                                             c.stop_propagation();
-                                            this.choose_row(run.clone(), true, w, c);
+                                            let act = Act::Run(seen.clone());
+                                            this.choose_row(run.clone(), act, w, c);
                                         },
                                     )),
                                 )
                             })
-                            .when_some(look, |acts, step| {
+                            .when_some(look, |acts, (at, step)| {
                                 let words = match locale {
-                                    Locale::En => format!("Open step {step}"),
-                                    Locale::Vi => format!("Mở bước {step}"),
+                                    Locale::En => format!("Open step {at}"),
+                                    Locale::Vi => format!("Mở bước {at}"),
                                 };
                                 acts.child(
                                     self.act_on(
@@ -665,7 +668,8 @@ impl Studio {
                                     .on_click(cx.listener(
                                         move |this, _, w, c| {
                                             c.stop_propagation();
-                                            this.open_row_at(open.clone(), step, w, c);
+                                            let act = Act::Step(before.clone(), step.clone());
+                                            this.choose_row(open.clone(), act, w, c);
                                         },
                                     )),
                                 )
@@ -701,7 +705,7 @@ impl Studio {
         if !known.lost() {
             return None;
         }
-        let stop = &home.rows[at];
+        let stop = home.stop(&known.row, cx);
         let (find, forget) = (path.clone(), path.clone());
         let locale = self.locale;
         Some(
@@ -749,14 +753,15 @@ impl Studio {
     pub(super) fn flow_card(
         &self,
         home: &Home,
-        (at, count): (usize, usize),
+        (at, tab): (usize, usize),
         known: &Known,
         frame: Frame,
         theme: Theme,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let stop = &home.rows[at];
+        let stop = home.stop(&known.row, cx);
+        let seen = known.seen.clone();
         let lively = home.hovered == Some(at) || stop.holds(window);
         let run = known.row.clone();
         let path = self.path_of(&known.row);
@@ -766,7 +771,7 @@ impl Studio {
         let ways = self.ways_out(home, at, known, theme, cx);
         let wrapped = ways.is_some();
         div()
-            .id(("home-row", at))
+            .id(known.id())
             .debug_selector(move || format!("home-row-{at}"))
             .role(Role::ListItem)
             .relative()
@@ -799,7 +804,7 @@ impl Studio {
                 }
             }))
             .child(Self::card_at(home, at, &known.row))
-            .child(self.opens(home, (at, count), known, path.as_deref(), theme, cx))
+            .child(self.opens(home, (at, tab), known, path.as_deref(), theme, cx))
             .child(
                 div()
                     .flex()
@@ -826,6 +831,7 @@ impl Studio {
             .child(
                 div()
                     .debug_selector(move || format!("home-row-told-{at}"))
+                    .min_h(px(frame.line))
                     .text_size(px(frame.caption))
                     .text_color(rgb(if known.failed() {
                         theme.danger
@@ -867,7 +873,7 @@ impl Studio {
                     .bg(rgb(theme.workspace))
                     .on_click(cx.listener(move |this, _, w, c| {
                         c.stop_propagation();
-                        this.choose_row(run.clone(), true, w, c);
+                        this.choose_row(run.clone(), Act::Run(seen.clone()), w, c);
                     })),
                 )
             })

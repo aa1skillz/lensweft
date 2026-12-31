@@ -97,8 +97,10 @@ impl Studio {
             false => names.join(", "),
         };
         let last = match &self.results {
-            None => { self.last_run_told() }
-                .unwrap_or_else(|| say("Not run yet", "Chưa chạy").to_owned()),
+            None => { self.last_run_told() }.unwrap_or_else(|| {
+                let never = Msg::Source("Not run yet", "Chưa chạy");
+                locale.label(self.no_run_told().unwrap_or(never)).to_owned()
+            }),
             Some(last) if self.last_run_is_old() => format!(
                 "{}. {}",
                 last.heading(locale),

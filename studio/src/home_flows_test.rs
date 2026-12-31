@@ -8,9 +8,9 @@ use lensweft_runtime::runtime_v1::{Terminal, Value};
 use serde_json::{Value as Json, json};
 use std::time::SystemTime;
 
-const HOUR: Duration = Duration::from_secs(60 * 60);
+pub(super) const HOUR: Duration = Duration::from_secs(60 * 60);
 
-fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+pub(super) fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(|cx| {
         crate::ui::init_studio_kit(cx);
         bind_keys(cx);
@@ -24,7 +24,7 @@ fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     (studio, cx)
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..2 {
         cx.run_until_parked();
         cx.update(|w, c| {
@@ -36,7 +36,7 @@ fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"));
@@ -44,7 +44,7 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     settle(cx);
 }
 
-fn says(cx: &mut VisualTestContext, text: &str) -> bool {
+pub(super) fn says(cx: &mut VisualTestContext, text: &str) -> bool {
     cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
 }
 
@@ -67,11 +67,11 @@ fn each(id: &str, body: Vec<Json>) -> Json {
     step(id, &[("body", body)])
 }
 
-fn split(id: &str, then: Vec<Json>, other: Vec<Json>) -> Json {
+pub(super) fn split(id: &str, then: Vec<Json>, other: Vec<Json>) -> Json {
     step(id, &[("then", then), ("else", other)])
 }
 
-fn log(id: &str) -> Json {
+pub(super) fn log(id: &str) -> Json {
     step(id, &[])
 }
 
@@ -110,11 +110,11 @@ fn drawn(body: Vec<Json>) -> Sketch {
 }
 
 fn body_at(path: &Path) -> Option<u64> {
-    look_at(path, Locale::En).body
+    look_at(path, Locale::En).seen.body
 }
 
 /// A run of the file in this place, as it is now.
-fn ran(path: &Path, ago: Duration, end: End, step: Option<(u32, &str)>) -> Run {
+pub(super) fn ran(path: &Path, ago: Duration, end: End, step: Option<(u32, &str)>) -> Run {
     let failed = end == End::Failed;
     let id = shown_name(path).to_lowercase();
     let flow = Id::new(&id).unwrap();
@@ -140,7 +140,7 @@ fn ran(path: &Path, ago: Duration, end: End, step: Option<(u32, &str)>) -> Run {
 }
 
 /// These files in Recent, the first one newest, and these runs in the list.
-fn at_home(
+pub(super) fn at_home(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
     dir: &Path,
@@ -164,27 +164,27 @@ fn at_home(
     settle(cx);
 }
 
-fn written(dir: &Path, name: &str, body: Vec<Json>) -> PathBuf {
+pub(super) fn written(dir: &Path, name: &str, body: Vec<Json>) -> PathBuf {
     let path = dir.join(format!("{name}.lwflow"));
     std::fs::write(&path, flow(&name.to_lowercase(), body)).unwrap();
     path
 }
 
-fn names(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn names(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
     studio.read_with(cx, |s, _| {
         let rows = s.home_rows("");
         rows.iter().map(|row| s.row_name(row)).collect()
     })
 }
 
-fn went(studio: &Entity<Studio>, cx: &mut VisualTestContext, at: usize) -> Went {
+pub(super) fn went(studio: &Entity<Studio>, cx: &mut VisualTestContext, at: usize) -> Went {
     studio.read_with(cx, |s, _| {
         let home = s.home.as_ref().unwrap();
         s.known(home, s.home_rows(""))[at].went()
     })
 }
 
-fn wait_for_run(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+pub(super) fn wait_for_run(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     for _ in 0..200 {
         settle(cx);
         cx.executor().advance_clock(Duration::from_millis(50));
@@ -422,13 +422,14 @@ fn a_run_of_another_version_or_a_copy_leaves_no_mark(app: &mut TestAppContext) {
         &[&copy, &old, &renamed, &whole],
         runs,
     );
-    assert_eq!(names(&studio, cx), ["Old", "Copy", "Renamed", "Whole"]);
+    // What failed was not this version of Old, so it does not stand first.
+    assert_eq!(names(&studio, cx), ["Copy", "Old", "Renamed", "Whole"]);
     assert!(says(cx, "Old, Changed since the last run, "));
     assert!(
         says(cx, "Copy, Not run yet, "),
         "its runs belong to the other file"
     );
-    assert_eq!(went(&studio, cx, 0), Went::Unknown);
+    assert_eq!(went(&studio, cx, 1), Went::Unknown);
     assert!(cx.debug_bounds("home-why").is_none());
     assert!(cx.debug_bounds("home-row-step-0").is_none());
     assert_eq!(

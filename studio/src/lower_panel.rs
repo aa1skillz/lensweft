@@ -550,11 +550,19 @@ impl Studio {
             let can = self.results_can_open();
             let words = match (open, can) {
                 (true, _) => say("Earlier runs", "Lượt chạy trước").to_owned(),
-                (_, true) => match self.last_run_told() {
-                    Some(told) => told,
-                    None => say("Not run yet. Earlier runs", "Chưa chạy. Lượt chạy trước").into(),
+                (_, true) => match (self.last_run_told(), self.no_run_told()) {
+                    (Some(told), _) => told,
+                    (None, Some(_)) => say("Earlier runs", "Lượt chạy trước").to_owned(),
+                    (None, None) => {
+                        say("Not run yet. Earlier runs", "Chưa chạy. Lượt chạy trước").into()
+                    }
                 },
-                _ => say("Not run yet", "Chưa chạy").to_owned(),
+                _ => locale
+                    .label(
+                        self.no_run_told()
+                            .unwrap_or(Msg::Source("Not run yet", "Chưa chạy")),
+                    )
+                    .to_owned(),
             };
             let name = locale.label(RESULTS);
             let line = line
