@@ -15,14 +15,21 @@ Studio starts on **Home**. **Recent** lists the workflows you opened last, with 
 ## Repair a Text draft locally
 
 1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. **Check** opens at the right with two entries for `clean_label`, a step in the No branch: the text to find is empty, which stops a run, and the source text is empty, which is worth a look.
-2. Choose **Open the step** at the first entry. The keyboard is at **Find**. Press **Enter**, type a hyphen and press **Enter**. The entry goes away by itself. **Esc** cancels without an edit.
-3. Open **Properties → Edit all fields…**. Enter `A-07` as Source text, leave Replace with empty and choose **Clean label** as the destination. **Apply** commits all fields together. **Ctrl+Z** outside the form undoes this edit while keeping the earlier Find repair.
+2. Choose **Open the step** at the first entry. The keyboard is in **Find**, in the right panel. Type a hyphen and press **Enter**. The entry goes away by itself. **Esc** takes back what was typed.
+3. In the same panel, enter `A-07` as Source text and press **Tab**. Leave Replace with empty. A field is kept when you leave it, so there is nothing to apply. **Ctrl+Z** outside a field undoes one field at a time and keeps the earlier Find repair.
 
 Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. **Check** never runs an action, reads a file or changes the workflow.
 
-### Give a new Text action its own destination
+### Add, read and change a step in one place
 
-When inserting Trim, Replace or Sanitize filename, choose **Create local Text variable** in the output field and enter a unique name. You can still choose an existing writable Text variable instead. **Add action** adds the step and the new variable together; **Esc** adds neither. **Ctrl+Z** removes both with one undo. Save and reopen to keep the same typed destination. This does not run the action.
+Every step is filled in in the right panel. Choose an action in **Actions**, or press **A** and search: a dashed card stands where the step will go, and its form opens in the panel. Nothing is in the workflow before **Add**; **Esc** or **Cancel** leaves no trace, and one **Ctrl+Z** takes the added step back with everything it brought.
+
+- The result of a step gets a value of its own, with a name that is ready. Type another name, or choose **Use an existing value**.
+- Click a step to see the same form, filled in. A plain field is kept when you leave it. A form whose fields belong together, such as a condition or a table, shows **Cancel** and **Apply** once something is changed, and asks when you go to another step before that.
+- **Enter**, a double click and **Edit step** put the keyboard in the first field. **F2** changes the name of the step.
+- In a text field, **{** as the first character or **Alt+B** chooses data in place of typed text.
+
+Mỗi bước được điền ở khung bên phải. Chọn một hành động trong **Hành động**, hoặc nhấn **A** rồi tìm: một thẻ nét đứt đứng ở chỗ bước sẽ vào, và form mở trong khung. Chưa nhấn **Thêm** thì quy trình chưa đổi gì; **Esc** hoặc **Hủy** không để lại gì. Bấm vào một bước để xem đúng form đó. Ô thường được giữ khi bạn rời ô. Form có các ô đi cùng nhau hiện **Hủy** và **Áp dụng** sau khi có thay đổi.
 
 ## Check a workflow before a run
 
@@ -118,7 +125,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 
 ## Edit a draft
 
-- Click **+** at a gap in the main way or in a Yes or No branch. In **Steps**, point between two rows, or use **Add a step** at the end of a branch. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
+- Click **+** at a gap in the main way or in a Yes or No branch. In **Steps**, point between two rows, or use **Add a step** at the end of a branch. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add**.
 - The popup opens beside the place and says where the step goes, as in **After step 1, Log intake**. The canvas keeps the outline of the step. **↓** and **↑** walk the list, **Enter** takes the marked action, and **Esc** or a press outside closes it. The filter button beside the search field chooses one family. It also shows the actions that can't run yet, for example **Wait for element** or `browser/navigation`.
 - A workflow without steps asks **What comes first?** and offers **Read CSV**, **Read Excel file** and **All actions**.
 - Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. The authoring form does not run the action. For a one-action draft with literal inputs, the separate [portable Text test](#test-one-portable-text-draft) runs the transform with the result hidden and never changes a filename.
@@ -130,7 +137,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 - Drag an existing action to a highlighted gap in the same sequence to reorder it in Flowchart or Steps. Adjacent gaps leave the order unchanged.
 - With a step focused, **Home / End** jumps across the whole workflow. **Ctrl+Home / Ctrl+End** selects the first or last step in the current sequence (the main way, Yes or No), without entering child branches. **Alt+Home / Alt+End** moves the selected action to that edge in one edit. **Ctrl+Z** undoes the move. An If can be selected but cannot be moved.
 - **Tab / Shift+Tab** moves focus and **Enter / Space** activates focused controls. From the search field, **Enter** selects a matching insertable action. From the message field, **Enter** confirms the insertion. **Esc** cancels the picker or drag.
-- Select a Log step and choose **Edit message** in **Properties**. **Shift+Enter** inserts a line break. **Enter** or **Apply** commits the draft. **Esc** or **Cancel** discards it. Apply or cancel before saving, changing steps or switching views. A message must contain a non-whitespace character. Surrounding whitespace and line breaks are preserved.
+- Select a Log step and change its message in **Properties**. **Shift+Enter** inserts a line break. The message is kept when you leave it or press **Enter**, and **Esc** takes back what was typed. A message must contain a non-whitespace character. Surrounding whitespace and line breaks are preserved.
 - In Flowchart, hold **Space** and drag with the left button while the canvas has focus, or drag with the middle button. Panning stops at the content edges. **Esc** or window deactivation cancels a pan. Hold a dragged action near a canvas edge to scroll.
 - **Ctrl+wheel** zooms around the pointer where the scroll range allows. **Ctrl+0** resets to 100% and the starting scroll position.
 - **− / +** at the bottom right of the canvas change Flowchart zoom by ten percentage points (40–200%). The percentage between them opens **Fit workflow**, **Fit selection**, **Fit current block** and **Zoom to 100%**; the search with **Ctrl+K** finds them too. **Fit workflow** (**F**) follows the visible canvas as you resize. It stops at 100% for small workflows. Large workflows may still need scrolling at 40%. The camera stays in this session and never affects Undo or the saved file.
@@ -165,7 +172,7 @@ The command appears only for editable drafts with exactly one root Trim, Replace
 
 ## Author and test a portable Split draft
 
-In an empty editable draft, add **Split text** from the Text action group. Enter `Đơn/007//` as the source and `/` as the delimiter. Choose a writable **List** for Parts, or choose **Create local List variable** and give it a name. Adding the step with a new local is one Undo operation. An empty delimiter is refused; a space is a valid literal delimiter. You can also use the supplied [Split sample](samples/test-portable-split.lwflow).
+In an empty editable draft, add **Split text** from the Text action group. Enter `Đơn/007//` as the source and `/` as the delimiter. Choose a writable **List** for Parts, or keep the new value that is offered. Adding the step with a new local is one Undo operation. An empty delimiter is refused; a space is a valid literal delimiter. You can also use the supplied [Split sample](samples/test-portable-split.lwflow).
 
 Press **Ctrl+K → Test portable Split draft**. The approved Split adapter runs on the complete one-action draft and reports four parts, including two empty parts. It never displays the part values, writes them back, opens a path, or changes F5. Testing requires literal inputs even though the authoring form can bind workflow Text inputs. The interactive test is limited to a 64 KiB draft, one 100 ms cooperative budget, 8,192 UTF-8 bytes per input and at most 256 parts. This is separate from **Test portable Text draft**.
 
