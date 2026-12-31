@@ -409,15 +409,26 @@ impl Session {
     ) -> Login {
         let end = Instant::now() + Duration::from_secs(12);
         let prepare = || -> Result<Packet> {
-            self.fill(user.0, user.1)?;
+            let username = self.resolve(&user.0, end, 0)?;
+            editable(&username, false)?;
+            self.remember_form(&username, end)?;
+            if self.form.is_none() {
+                return Err(Error::WrongControl);
+            }
+            let node = self.resolve(&password, end, 0)?;
+            editable(&node, true)?;
+            self.remember_form(&node, end)?;
+            if self.resolve(&Target::Css("input[type=password i]"), end, 0)?["backendNodeId"]
+                != node["backendNodeId"]
+            {
+                return Err(Error::WrongControl);
+            }
             let submit = self.resolve(&button, end, 0)?;
             if self.destination(&submit, end)?.method != "POST" {
                 return Err(Error::WrongControl);
             }
             self.focus(&submit, end)?;
-            let node = self.resolve(&password, end, 0)?;
-            editable(&node, true)?;
-            self.remember_form(&node, end)?;
+            self.fill(user.0, user.1)?;
             let body = self.entries(
                 &submit,
                 Some((positive(&node["backendNodeId"])?, &secret)),
@@ -425,7 +436,21 @@ impl Session {
             )?;
             self.focus(&node, end)?;
             self.key("a", 65, 2, end)?;
+            #[cfg(windows)]
+            if self.swap_before_secret {
+                self.call(
+                    "DOM.focus",
+                    json!({"backendNodeId":username["backendNodeId"]}),
+                    end,
+                )?;
+            }
             self.verify_document(end)?;
+            let focused = self.resolve(&Target::Css(":focus"), end, 0)?;
+            if focused["backendNodeId"] != node["backendNodeId"] {
+                return Err(Error::Changed);
+            }
+            editable(&focused, true)?;
+            self.remember_form(&focused, end)?;
             self.insert_secret(secret, end)?;
             Ok(body)
         };

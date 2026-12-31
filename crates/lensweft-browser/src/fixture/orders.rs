@@ -308,6 +308,11 @@ fn refusals() {
     }
     let (site, n) = shop(Mode::Normal);
     let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
+    s.swap_before_secret = true;
+    assert_eq!(login(&mut s, PASSWORD), Login::Unknown);
+    assert_eq!(n.login.load(Ordering::SeqCst), 0);
+    s.close().unwrap();
+    let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
     assert_eq!(login(&mut s, "wrong"), Login::Refused);
     assert_eq!(n.login.load(Ordering::SeqCst), 1);
     s.close().unwrap();

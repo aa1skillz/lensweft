@@ -47,6 +47,8 @@ fn after_stop(result: Result<()>, fallback: Error) -> Error {
 pub struct Session {
     #[cfg(windows)]
     pub stop: Stop,
+    #[cfg(windows)]
+    pub swap_before_secret: bool,
     cancelled: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Packet>,
     rx: mpsc::Receiver<Result<Value>>,
@@ -224,6 +226,8 @@ impl Session {
         let mut s = Self {
             #[cfg(windows)]
             stop,
+            #[cfg(windows)]
+            swap_before_secret: false,
             cancelled,
             tx,
             rx,
