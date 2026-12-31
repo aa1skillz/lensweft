@@ -67,6 +67,11 @@ jobs:
         run: |
           $env:LENSWEFT_TEST_PYTHON = python -I -c "import sys; print(sys.executable)"
           cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
+      - name: Test synthetic Edge with temporary machine trust
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: ./crates/lensweft-browser/src/trusted-edge.ps1
       - name: Build Journal release
         run: cargo build --locked --release -p lensweft-journal
       - name: Smoke-test and hash the Windows x64 executable

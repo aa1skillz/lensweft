@@ -80,13 +80,13 @@ impl Origin {
     }
 
     pub fn page(&self, index: usize) -> Result<String> {
-        let route = ["orders", "next"]
+        let route = ["orders", "next", "order?id=7", "edit?t=42"]
             .get(index)
             .ok_or(Error::Navigation("unknown page"))?;
         Ok(format!("{}/{route}", self.base()))
     }
 
-    fn base(&self) -> String {
+    pub(super) fn base(&self) -> String {
         let port = match (self.scheme, self.port) {
             ("https", 443) | ("http", 80) => String::new(),
             (_, p) => format!(":{p}"),

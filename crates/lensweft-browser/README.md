@@ -1,11 +1,141 @@
-# BR-B2a · synthetic Edge harness
+# BR-B2b · synthetic Edge form harness
 
 **Draft, test only. Do not use live.** No production entry point, workflow,
-credentials or remote test. Only a fixture bound to IPv4 loopback can open a
+live credentials or remote test. Only a fixture bound to IPv4 loopback can open a
 Session. The future HTTPS input grammar requires a canonical lowercase ASCII
 DNS name, explicit nonzero decimal port and separately confirmed unicast IPv4
 pin. It accepts no path, wildcard, user info, IP spelling or IDN. The pin
 avoids a DNS lookup and does not change the browser's TLS server name.
+
+## Form protocol and evidence boundary
+
+The test-only caller supplies exact CSS or role/name targets, a synchronous
+intent callback and a fixed fresh GET with a target (optionally exact text).
+The callback is the caller's durable-write boundary. The fixture uses a stub
+and tests refusal. It does not implement a durable store. Only the confirmed
+main document may receive input. Scripts remain disabled. DOM focus and
+Input events select text, choose a plain option by value and activate the
+named submitter. Live snapshot values check non-secret edits. Sign-in
+requires a POST and exactly one of the caller's positive and negative
+markers. Before username entry the fields and submitter must belong to
+one form. After selecting the password field the adapter rechecks the
+document, focus, backend ID, password type and form before insertion.
+It builds the expected body before inserting the secret and uses the original
+submitter's backend node ID when arming the POST. The owned secret,
+expected bytes and wire packets are overwritten on drop. The adapter also
+takes and wipes parsed POST text and encoded entries where available.
+This cannot guarantee erasure of serde scratch buffers, earlier allocations,
+queued or unprocessed events, browser memory or the fixture server's copies.
+
+Only simple root-relative forms are supported. Controls must be inside
+the form, with no explicit form association anywhere. The expected
+urlencoded entries follow tree order, include the chosen submitter and
+hidden values, and must include and match every recorded edit. Unsupported
+controls, including fields named `_charset_` in any case, fail closed. GET
+form entries replace the action query and must match it at the Fetch pause.
+A POST must match the media type and exact body, checked against a single
+binary entry or protocol text (queried by network ID when available).
+The first GET of a press and up to two linked 301–303 GET hops must match
+the caller's same-origin read list. Every declared query key must occur
+exactly once, with its exact value or an allowed plain value, and no other. Refresh responses
+and 307/308 are refused.
+
+The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
+failed in `get_policy_and_form_query`. The test reused a remembered form
+from a prior refusal and hit Changed before reaching the charset check.
+The fixture now reloads the page between attempts on different forms.
+The [second attempt on the corrected source](https://github.com/aa1skillz/lensweft/actions/runs/52972712918/attempts/2)
+passed serially. With default threads, `edge_pipe_orders_and_independent_stop`
+returned Stopped while checking for Ambiguous(400). The log shows a full event
+queue: a query on many cells brings one DOM event per node. The reader now
+drops DOM events, which the session never reads, before the queue.
+
+Use `begin_set` on a fresh read before opening the editor. An existing
+mark returns AlreadyThere before intent. `press_set` consumes that check.
+Done requires the exact expected text on a fresh GET after the press.
+After Enter only an acknowledged refusal proves NotDone. Otherwise an
+unverified effect is Unknown and terminates the session. A cleanup error
+travels with the outcome. The adapter never retries the press.
+
+**Transport retries are real.** On the [reused connection probe](https://github.com/aa1skillz/lensweft/actions/runs/52969756571)
+Edge delivered two POSTs after HTTP 408 and two after the server closed
+the reused socket before replying. Both assignments left one note with
+the expected value. Fetch admission does not guarantee a single network
+delivery. The caller must establish idempotent SET semantics. There is
+no create or append API. The before and after reads cannot exclude an
+independent writer concurrently setting the same value.
+
+Portable replay checks single use, method, frame, query, redirect status
+and identity, missing targets, live value extraction, loss during configure
+and cleanup precedence. Windows order tests use an outer 90-second Job and
+scan worker output for page, note and password markers. The trusted HTTPS
+test is ignored outside its explicit hosted Windows step. That step creates
+a short-lived CA and leaf, imports the public root into machine trust,
+runs the same flow through an SNI-checking loopback TLS listener, and removes
+the trust and keys in a finally block. A completion marker is required even
+if the test command exits successfully. Hard cancellation can leave the
+root on the disposable VM until teardown. No browser trust override.
+
+## Form review producer results
+
+[Run A](https://github.com/aa1skillz/lensweft/actions/runs/52969936197)
+and [run B](https://github.com/aa1skillz/lensweft/actions/runs/52970486894)
+tested browser sources at `194412ec3c06b36cc18d2bbc05c2f5b5bffc6698`.
+Both passed 46 tests serially and 46 with default threads, plus a separate
+trusted HTTPS run. Optional Chrome stayed ignored. Both transport probes
+observed two POSTs in each invocation. Swapping the focused submitter or
+changing a hidden value in the intent callback produced an acknowledged
+refusal with zero writes. Refresh, a third redirect, 401 and 204 returned
+Unknown. A swapped password focus produced no sign-in POST.
+Linux replay passed 24 tests.
+
+A [parallel failure on the same source](https://github.com/aa1skillz/lensweft/actions/runs/52969941374)
+exceeded the eight-second independent Stop assertion (10.4 seconds for
+data deletion) and hit OS error 33 reading the killed owner's profile.
+The slow part of the Stop was deletion, after an empty Job. What held
+the profile file is not known. The Stop test now allows the documented 21
+seconds, and the profile scan waits up to ten seconds for a locked file
+before it fails. These are synthetic producer tests only.
+
+## Earlier BR-B2b producer results
+
+[Run A](https://github.com/aa1skillz/lensweft/actions/runs/52966421065)
+and [run B](https://github.com/aa1skillz/lensweft/actions/runs/52966782634)
+used the browser sources at `61532784bd1ddfb5f54103efa01ff011a2749cf6`.
+On windows-latest each passed 37 tests serially and 37 with default
+parallelism. Chrome and trusted HTTPS were ignored in those invocations.
+Both separate trusted HTTPS runs passed, including SNI and the full flow.
+The fixture observed one modify POST, zero cancel POSTs and a fresh read
+of the run mark on the order. The repeated pass read the mark first.
+Timeout, Stop and 307 each produced Unknown without another submission.
+Linux replay passed 20 tests.
+
+**Cleanup evidence.** A [serial failure on the same sources](https://github.com/aa1skillz/lensweft/actions/runs/52966417402)
+reported Cleanup when closing the last uncertain session after a 307.
+That run did not record the failing stage. In the [serial cleanup probe](https://github.com/aa1skillz/lensweft/actions/runs/52967577190)
+at `f186e04f`, uncertain and hard owner exit passed 25 times each.
+The 100 supervised stops (75 uncertain sessions and 25 recovery sessions)
+reached zero Job processes in 0–2 ms. Data deletion took 45–661 ms
+(median 98.5 ms). In 75 cases the first attempt reported Windows sharing
+violation 32 and deletion succeeded after 1–18 retries. Directory lock and
+final profile deletion each took under 1 ms without retries. The original
+Cleanup failure did not recur. These measurements cannot identify the
+holder or establish the cause of the historical failure.
+
+Job termination retains its five-second limit. After zero processes, data
+deletion, directory locking and final profile removal share 15 seconds.
+Stop returns when the supervisor reports its result, with a 21-second
+outer limit. Failed deletion remains Cleanup and retains a recovery marker.
+The probe also passed five profile tests including transient data locking
+and recovery after blocked root deletion.
+
+Earlier probes also found [verification uncertainty](https://github.com/aa1skillz/lensweft/actions/runs/52965937970),
+[TLS fixture startup delay](https://github.com/aa1skillz/lensweft/actions/runs/52965474716)
+and [process snapshot churn](https://github.com/aa1skillz/lensweft/actions/runs/52965481629).
+The harness now waits for frame loading to stop before verification,
+uses an inline icon, and allows 30 seconds for negative TLS startup and
+six seconds to re-enumerate exited processes. The 90-second outer watchdog
+is unchanged. No live or independent qualification.
 
 ## Before the first browser thread runs
 
@@ -31,7 +161,7 @@ avoids a DNS lookup and does not change the browser's TLS server name.
 
 ## Protocol, profile and trust
 
-Only one pending top-level GET for a fixed route may continue. Fetch fails
+Outside an armed press, only one pending top-level GET for a fixed route may continue. Fetch fails
 other requests before recording up to 64 refusals. The next refusal returns
 Limit after queuing the failure. Diagnostics retain only a fixed kind and
 same/other origin class. Losing the primary target, renderer or inspector
@@ -60,7 +190,7 @@ certificate error without changing machine trust.
 
 ## Unproven
 
-* Successful trusted HTTPS, HSTS and DNS rebinding.
+* HSTS, DNS rebinding and trust outside the disposable local fixture.
 * OS-wide confinement of native services, alternate resolvers, WebRTC TCP,
   managed overrides and traffic before a WebSocket event.
 * Whether Edge actually attempted speculative hints. The trap checks zero
@@ -96,7 +226,7 @@ certificate error without changing machine trust.
   cleanup, sibling navigation and a new working profile. Inject conflicting
   flags separately. Snapshots cannot see exited processes, profile selection
   without flags or all file opens.
-## Hosted Windows producer evidence
+## BR-B2a hosted Windows producer evidence
 
 The [earlier run](https://github.com/aa1skillz/lensweft/actions/runs/52957863343)
 hung. A [bounded diagnostic](https://github.com/aa1skillz/lensweft/actions/runs/52959622530)
