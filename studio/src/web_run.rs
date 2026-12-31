@@ -243,9 +243,12 @@ fn details<'a>(
             let _ = write!(detail, "\n{target}");
         }
         let _ = write!(detail, "\n{connection} · {name}");
-        if need.pages.is_some() || !repeat.each {
-            let max = locale
-                .quantity((repeat.max * need.max_requests()).min(runtime_v1::MAX_EXECUTED_STEPS));
+        if need.table || !repeat.each {
+            let max = locale.quantity(if need.table {
+                need.max_requests()
+            } else {
+                repeat.max
+            });
             let _ = match locale {
                 Locale::En => write!(detail, "\nUp to {max} requests to this server in this run."),
                 Locale::Vi => write!(
@@ -253,7 +256,7 @@ fn details<'a>(
                     "\nTối đa {max} yêu cầu tới máy chủ này trong lượt chạy."
                 ),
             };
-        } else if repeat.each {
+        } else {
             let max = locale.quantity(repeat.max);
             let _ = match locale {
                 Locale::En => write!(
@@ -356,6 +359,18 @@ pub(super) fn problem(problem: WebProblem, locale: Locale) -> String {
         WebProblem::JsonList => (
             "The response is invalid JSON or the list path does not select an array.",
             "Phản hồi là JSON không hợp lệ hoặc đường dẫn danh sách không chọn một mảng.",
+        ),
+        WebProblem::IncompletePage(status) => {
+            return match locale {
+                Locale::En => {
+                    format!("HTTP {status} does not establish a complete page. Expected HTTP 200.")
+                }
+                Locale::Vi => format!("HTTP {status} không xác nhận trang đầy đủ. Cần HTTP 200."),
+            };
+        }
+        WebProblem::RepeatedPage => (
+            "The server repeated a page. Check whether it uses the configured paging parameter.",
+            "Máy chủ lặp lại một trang. Kiểm tra máy chủ có dùng tham số phân trang đã cấu hình không.",
         ),
         WebProblem::PageSize => (
             "The response has more rows than the configured full-page size.",

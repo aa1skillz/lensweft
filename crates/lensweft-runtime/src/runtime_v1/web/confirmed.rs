@@ -192,6 +192,16 @@ impl WebHost for ConfirmedWeb<'_> {
         limits: Limits,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Answer, WebProblem> {
+        self.get_metered(read, limits, stopped, &|_| {})
+    }
+
+    fn get_metered(
+        &self,
+        read: WebRead<'_>,
+        limits: Limits,
+        stopped: &dyn Fn() -> bool,
+        received: &dyn Fn(usize),
+    ) -> Result<Answer, WebProblem> {
         let need = self
             .need(read.calls, read.node)
             .map_err(WebProblem::Refused)?;
@@ -199,7 +209,7 @@ impl WebHost for ConfirmedWeb<'_> {
             (Some(pages), Some(index)) if index < pages.max_pages => need
                 .path
                 .as_deref()
-                .map(|path| page_address(&need.server, path, pages, index)),
+                .map(|path| page_address(&need.server, path, pages, index, read.page_rows)),
             (None, None) => need.path.as_deref().map(|path| address(&need.server, path)),
             _ => return Err(WebProblem::Refused(WebRefusal::NotConfirmed)),
         };
@@ -218,6 +228,10 @@ impl WebHost for ConfirmedWeb<'_> {
             .as_ref()
             .map(|(connection, secret)| (*connection, secret));
         let wire = (self.send)(read.address, pair, Limits { time, ..limits }, stopped)?;
+        received(wire.wire_bytes());
+        if wire.wire_bytes() > limits.bytes {
+            return Err(WebError::TooLarge.into());
+        }
         let check = || remaining(end, stopped).map(drop);
         check()?;
         let answer = wire.finish(

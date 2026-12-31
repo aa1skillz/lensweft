@@ -7,7 +7,7 @@ use lensweft_editor::{
 use serde_json::{Value, json};
 
 const SAMPLE_CHOICES: usize = 12;
-const SETTINGS: [(&str, &str, &str, &str); 9] = [
+const SETTINGS: [(&str, &str, &str, &str); 8] = [
     ("max_rows", "Row limit", "Giới hạn số dòng", "20000"),
     (
         "mode",
@@ -22,7 +22,6 @@ const SETTINGS: [(&str, &str, &str, &str); 9] = [
         "Trang hoặc độ dời đầu tiên",
         "0",
     ),
-    ("stride", "Offset increment", "Bước tăng độ dời", "100"),
     ("max_pages", "Request limit", "Giới hạn số yêu cầu", "201"),
     (
         "pause_ms",
@@ -32,14 +31,14 @@ const SETTINGS: [(&str, &str, &str, &str); 9] = [
     ),
     (
         "short_page",
-        "Full-page size (optional)",
-        "Số dòng của trang đầy (tùy chọn)",
+        "Full-page size before a short page (optional)",
+        "Số dòng của trang đầy trước trang ngắn (tùy chọn)",
         "",
     ),
     (
         "stop_status",
-        "End on HTTP status (optional)",
-        "Dừng ở mã HTTP (tùy chọn)",
+        "End on HTTP status after the first page (optional)",
+        "Dừng ở mã HTTP sau trang đầu (tùy chọn)",
         "",
     ),
 ];
@@ -158,7 +157,7 @@ impl Form {
         };
         let raw = sample.as_value();
         candidates(raw, "", 0, &mut options.lists);
-        if let Some(rows) = JsonPointer::parse(self.list.read(cx).value().trim())
+        if let Some(rows) = JsonPointer::parse(self.list.read(cx).value())
             .ok()
             .and_then(|path| path.resolve(raw).ok())
             .and_then(Value::as_array)
@@ -222,11 +221,13 @@ impl Form {
             .lines()
             .filter(|line| !line.trim().is_empty())
         {
-            let mut parts = line.splitn(3, '|').map(str::trim);
+            let mut parts = line.splitn(3, '|');
             let (Some(ty), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next())
             else {
                 return Err(bad);
             };
+            let (ty, name) = (ty.trim(), name.trim());
+            let path = path.strip_prefix(' ').unwrap_or(path);
             let column = if let Some(offset) = ty.strip_prefix("unix_date ") {
                 let offset = offset.parse::<i64>().map_err(|_| bad)?;
                 json!({"name":name,"path":path,"type":"unix_date","utc_offset_minutes":offset})
@@ -236,7 +237,7 @@ impl Form {
             columns.push(column);
         }
         let mut config = json!({
-            "list":self.list.read(cx).value().trim(),
+            "list":self.list.read(cx).value(),
             "columns":columns,
             "max_rows":number(0)?,
         });
@@ -244,12 +245,9 @@ impl Form {
         if self.paging(cx) {
             let mut pages = json!({
                 "mode":mode, "parameter":setting(2), "start":number(3)?,
-                "max_pages":number(5)?, "pause_ms":number(6)?,
+                "max_pages":number(4)?, "pause_ms":number(5)?,
             });
-            if mode == "offset" {
-                pages["stride"] = json!(number(4)?);
-            }
-            for index in [7, 8] {
+            for index in [6, 7] {
                 if !setting(index).is_empty() {
                     pages[SETTINGS[index].0] = json!(number(index)?);
                 }
@@ -519,7 +517,7 @@ mod tests {
             cx.simulate_keystrokes("enter");
             focus("projection", "columns", cx);
             cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("unix_date 420 | Date | /epoch");
+            cx.simulate_input("unix_date 420 | Date | /epoch ");
             focus("projection", "mode", cx);
             cx.simulate_input("page");
             focus("table", "", cx);
@@ -527,6 +525,7 @@ mod tests {
             studio.update_in(cx, |studio, w, cx| {
                 studio.submit(w, cx);
                 assert!(studio.picker.is_none());
+                let theme = studio.theme();
                 let draft = studio.document.editable_mut().unwrap();
                 let [
                     Node::Action {
@@ -548,6 +547,23 @@ mod tests {
                     unreachable!()
                 };
                 assert_eq!(config.as_value()["list"], "/list");
+                assert_eq!(config.as_value()["columns"][0]["path"], "/epoch ");
+                let bytes = draft.workflow_bytes();
+                let lensweft_editor::workflow::OpenedWorkflow::Editable(reopened) =
+                    lensweft_editor::workflow::decode(&bytes).unwrap()
+                else {
+                    panic!("saved HTTP table workflow must reopen");
+                };
+                let Node::Action {
+                    action: Action::Catalog(step),
+                    ..
+                } = &reopened.editor().document().body()[0]
+                else {
+                    panic!("expected saved HTTP table action");
+                };
+                let saved = step.bindings().inputs.get("projection");
+                let form = Form::new(saved, theme, locale, cx);
+                assert_eq!(form.binding(locale, cx).ok().as_ref(), saved);
                 assert!(!config.as_value().to_string().contains("sample only"));
                 assert_eq!(step.bindings().outputs.get("table"), Some(&target_id));
                 draft.undo().unwrap();

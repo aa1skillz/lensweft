@@ -718,6 +718,7 @@ mod invoices {
                 node: &needs[0].node,
                 address: &wrong_index,
                 page_index: Some(0),
+                page_rows: 0,
                 connection: needs[0].connection.as_ref(),
             },
             Limits {
@@ -862,6 +863,7 @@ mod invoices {
                     node: &need.node,
                     address: &address,
                     page_index: None,
+                    page_rows: 0,
                     connection: need.connection.as_ref(),
                 };
                 let (time, error) = if case == "timeout" {
@@ -931,6 +933,7 @@ mod invoices {
                     node: &need.node,
                     address: &address,
                     page_index: None,
+                    page_rows: 0,
                     connection: need.connection.as_ref(),
                 },
                 Limits {
@@ -1146,7 +1149,8 @@ fn web_table_all_pages_commits_complete_rows_and_reports_cell_issues() {
 #[test]
 fn web_table_page_seven_failure_and_limits_publish_no_table() {
     let path = ORDERS_PATH;
-    let status = std::iter::repeat_n(Ok((200, ORDERS)), 6)
+    let status = (0..6)
+        .map(|id| Ok((200, test_page(id, 1))))
         .chain([Ok((503, "unavailable"))])
         .collect::<Vec<_>>();
     for (options, cap, script, expected) in [
@@ -1186,10 +1190,16 @@ fn web_table_offset_short_page_and_stop_between_requests() {
     options["stride"] = json!(2);
     options["short_page"] = json!(2);
     let wire = web_table(&options, 10, ORDERS_PATH);
-    let web = Web::new(&[Ok((200, ORDERS)), Ok((200, r#"{"orders":[{}]}"#))]);
+    let web = Web::new(&[
+        Ok((200, test_page(1, 1))),
+        Ok((200, test_page(2, 1))),
+        Ok((200, r#"{"orders":[]}"#)),
+    ]);
     let report = web.run(&wire, None, 2_000);
     assert_eq!(report.terminal, Terminal::Succeeded);
-    assert!(web.sent()[1].contains("&page=2"));
+    assert!(web.sent()[1].contains("&page=1"));
+    assert!(web.sent()[2].contains("&page=2"));
+    assert!(matches!(&report.outputs[0].1, Value::Table(table) if table.rows().len() == 2));
 
     let wire = web_table(&pages(10, 30_000), 30, ORDERS_PATH);
     let signal = StopSignal::default();
@@ -1229,13 +1239,9 @@ fn web_table_offset_short_page_and_stop_between_requests() {
 
 #[test]
 fn web_table_projects_two_hundred_hundred_row_pages() {
-    let response = json!({"orders": vec![
-        json!({"id":73,"total":"12.50","epoch":"1700000000","lines":[{"name":"Sample"}]});
-        100
-    ]})
-    .to_string();
-    let response: &'static str = Box::leak(response.into_boxed_str());
-    let mut replies = vec![Ok((200, response)); 200];
+    let mut replies = (0..200)
+        .map(|id| Ok((200, test_page(id, 100))))
+        .collect::<Vec<_>>();
     replies.push(Ok((200, r#"{"orders":[]}"#)));
     let web = Web::new(&replies);
     let started = Instant::now();
@@ -1251,4 +1257,106 @@ fn web_table_projects_two_hundred_hundred_row_pages() {
     assert_eq!(table.rows().len(), 20_000);
     assert_eq!(web.sent().len(), 201);
     eprintln!("200 x 100 synthetic orders in {:?}", started.elapsed());
+}
+
+fn test_page(id: usize, count: usize) -> &'static str {
+    Box::leak(
+        json!({"orders": vec![
+            json!({"id":id,"total":"12.50","epoch":"1700000000","lines":[{"name":"Sample"}]});
+            count
+        ]})
+        .to_string()
+        .into_boxed_str(),
+    )
+}
+
+#[test]
+fn http_table_refuses_repeated_pages_even_after_a_different_page() {
+    let web = Web::new(&[
+        Ok((200, test_page(1, 1))),
+        Ok((200, test_page(2, 1))),
+        Ok((200, test_page(1, 1))),
+    ]);
+    let report = web.run(&web_table(&pages(4, 0), 10, ORDERS_PATH), None, 2_000);
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::Web(WebProblem::RepeatedPage))
+    );
+    assert!(report.outputs.is_empty());
+}
+
+#[test]
+fn http_table_refuses_partial_http_and_first_page_404() {
+    let mut options = pages(4, 0);
+    options["stop_status"] = json!(404);
+    for (status, expected) in [
+        (206, WebProblem::IncompletePage(206)),
+        (404, WebProblem::Status(404)),
+    ] {
+        let web = Web::new(&[Ok((status, ORDERS))]);
+        let report = web.run(&web_table(&options, 10, ORDERS_PATH), None, 2_000);
+        assert_eq!(report.terminal, Terminal::Failed(Failure::Web(expected)));
+        assert!(report.outputs.is_empty());
+    }
+}
+
+#[test]
+fn http_table_retry_shares_request_limit() {
+    let raw: Json = serde_json::from_slice(&web_table(&pages(2, 0), 10, ORDERS_PATH)).unwrap();
+    let workflow = wire(
+        &[("orders", "DataTable", "output")],
+        vec![tried(raw["body"][0].clone(), 3)],
+    );
+    let web = Web::new(&[Ok((200, ORDERS)), Ok((503, ""))]);
+    let report = web.run(&workflow, None, 2_000);
+    assert_eq!(web.sent().len(), 2);
+    assert!(report.outputs.is_empty());
+}
+
+#[test]
+fn http_table_page_number_does_not_end_on_a_short_first_page() {
+    let mut options = pages(4, 0);
+    options["short_page"] = json!(100);
+    let web = Web::new(&[
+        Ok((200, test_page(1, 1))),
+        Ok((200, test_page(2, 1))),
+        Ok((200, r#"{"orders":[]}"#)),
+    ]);
+    let report = web.run(&web_table(&options, 10, ORDERS_PATH), None, 2_000);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(web.sent().len(), 3);
+    assert!(matches!(&report.outputs[0].1, Value::Table(table) if table.rows().len() == 2));
+}
+
+#[test]
+fn http_table_shares_byte_limit_across_pages() {
+    let replies = (0..20)
+        .map(|id| {
+            let body = json!({"orders":[{"id":id}], "padding":"x".repeat(950_000)}).to_string();
+            Ok((200, &*Box::leak(body.into_boxed_str())))
+        })
+        .collect::<Vec<_>>();
+    let web = Web::new(&replies);
+    let report = web.run(&web_table(&pages(25, 0), 30, ORDERS_PATH), None, 20_000);
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::Web(WebProblem::Failed(WebError::TooLarge)))
+    );
+    assert_eq!(web.sent().len(), 18);
+    assert!(report.outputs.is_empty());
+}
+
+#[test]
+fn http_table_timeout_includes_inter_page_pause() {
+    let mut raw: Json =
+        serde_json::from_slice(&web_table(&pages(4, 2_000), 10, ORDERS_PATH)).unwrap();
+    raw["body"][0]["inputs"]["timeout"] = literal("Integer", json!(1));
+    let web = Web::new(&[Ok((200, ORDERS))]);
+    let report = web.run(&serde_json::to_vec(&raw).unwrap(), None, 5_000);
+    assert_eq!(
+        report.terminal,
+        Terminal::Failed(Failure::Web(WebProblem::Failed(WebError::TimedOut)))
+    );
+    assert_eq!(web.sent().len(), 1);
+    assert!(report.outputs.is_empty());
 }

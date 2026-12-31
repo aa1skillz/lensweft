@@ -111,6 +111,18 @@ impl<'a> Table<'a> {
         Ok(rows.len())
     }
 
+    pub(super) fn page_fingerprint(&self, from: usize) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for row in &self.rows[from..] {
+            for cell in row.cells.iter() {
+                hash.update(cell.len().to_le_bytes());
+                hash.update(cell.as_bytes());
+            }
+        }
+        hash.finalize().into()
+    }
+
     pub(super) fn finish(self, notes: &mut StepNotes) -> (Vec<Value>, usize) {
         let columns = self
             .projection

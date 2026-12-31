@@ -39,7 +39,7 @@ pub struct Column {
 pub struct Pages {
     parameter: String,
     start: u32,
-    stride: u32,
+    offset: bool,
     pub max_pages: usize,
     pub pause_ms: u64,
     pub short_page: Option<usize>,
@@ -49,8 +49,8 @@ pub struct Pages {
 impl Pages {
     /// Append a single parameter to the confirmed path. Refuse ambiguous query
     /// names, including an encoded spelling that a server may decode twice.
-    pub fn path(&self, base: &str, index: usize) -> Option<String> {
-        if index >= self.max_pages {
+    pub fn path(&self, base: &str, index: usize, rows: usize) -> Option<String> {
+        if index >= self.max_pages || rows > MAX_ROWS || (index == 0 && rows != 0) {
             return None;
         }
         let query = base.split_once('?').map(|(_, query)| query);
@@ -63,11 +63,19 @@ impl Pages {
         }) {
             return None;
         }
-        let number = self
-            .start
-            .checked_add(u32::try_from(index).ok()?.checked_mul(self.stride)?)?;
+        let advance = if self.offset { rows } else { index };
+        let number = self.start.checked_add(u32::try_from(advance).ok()?)?;
         let join = if query.is_some() { '&' } else { '?' };
         Some(format!("{base}{join}{}={number}", self.parameter))
+    }
+
+    pub fn widest_path(&self, base: &str) -> Option<String> {
+        let rows = if self.offset && self.max_pages > 1 {
+            MAX_ROWS
+        } else {
+            0
+        };
+        self.path(base, self.max_pages - 1, rows)
     }
 
     fn read(value: &Value) -> Option<Self> {
@@ -82,11 +90,15 @@ impl Pages {
         {
             return None;
         }
-        let stride = match object.get("mode")?.as_str()? {
-            "page" if !object.contains_key("stride") => 1,
+        let offset = match object.get("mode")?.as_str()? {
+            "page" if !object.contains_key("stride") => false,
             "offset" => {
-                let stride = number("stride")?;
-                (1..=MAX_ROWS as u32).contains(&stride).then_some(stride)?
+                if object.contains_key("stride")
+                    && !(1..=MAX_ROWS as u32).contains(&number("stride")?)
+                {
+                    return None;
+                }
+                true
             }
             _ => return None,
         };
@@ -96,7 +108,8 @@ impl Pages {
         if !(1..=MAX_PAGES).contains(&max_pages) || pause_ms > MAX_PAUSE_MS {
             return None;
         }
-        start.checked_add(stride.checked_mul(u32::try_from(max_pages - 1).ok()?)?)?;
+        let farthest = if offset { MAX_ROWS } else { max_pages - 1 };
+        start.checked_add(u32::try_from(farthest).ok()?)?;
         let short_page = match object.get("short_page") {
             Some(value) => {
                 let size = usize::try_from(value.as_u64()?).ok()?;
@@ -129,7 +142,7 @@ impl Pages {
         Some(Self {
             parameter: parameter.into(),
             start,
-            stride,
+            offset,
             max_pages,
             pause_ms,
             short_page,

@@ -59,6 +59,12 @@ Use this when the action takes typed values and gives one typed value, with no e
 
 Use the [Definition of Done](../governance/QUALITY_GATES.md#definition-of-done): record base SHA, exact command, environment, observed result and the evidence level you actually reached. If you produced the change you can claim producer PASS only; independent QA, mounted GPUI, hosted CI and any native claim are separate and need a different qualified party or environment.
 
+## Read web results into a table
+
+Choose the JSON list and map columns by field path. When the service caps a page, offset mode advances by the number of rows received. A short page can end the read after a full page of the declared size has been observed. Set a terminal status explicitly if the service uses one after the first page.
+
+The request, response-size, and timeout limits apply across pages and retries of the step in the run. Records can move between pages if the server changes the list during the read.
+
 ## Anti-patterns
 
 - Presenting catalog membership, a valid form or a badge as "supported" or "runnable".
