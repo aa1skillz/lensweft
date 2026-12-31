@@ -101,6 +101,8 @@ mod step_summary;
 mod subflow_canvas;
 #[path = "subflow_card.rs"]
 mod subflow_card;
+#[path = "subflow_make.rs"]
+mod subflow_make;
 #[path = "subflow_steps.rs"]
 mod subflow_steps;
 #[path = "typed_condition_editor.rs"]
@@ -650,6 +652,7 @@ pub struct Studio {
     unasked: Option<dropped_run::Unasked>,
     /// What the run log knows this version of the workflow by.
     body_seen: RefCell<Option<(DraftPin, Option<u64>)>>,
+    subflow_refused: Option<subflow_make::Refused>,
     /// The card of Home that grows into this workflow, or takes it back.
     zoom: Option<home::Zoom>,
     zooms: usize,
@@ -1133,6 +1136,7 @@ impl Studio {
             drop_hint: None,
             unasked: None,
             body_seen: RefCell::default(),
+            subflow_refused: None,
             zoom: None,
             zooms: 0,
             drop_chooser: None,
@@ -4130,7 +4134,8 @@ impl Studio {
         let context_id = id.clone();
         let folded = self.folded_words(draft, node).is_some();
         let inside = folded.then(|| self.inside_mark(std::slice::from_ref(node)));
-        let mark = inside.flatten().or_else(|| {
+        let refused = self.refused_mark(draft, &id);
+        let mark = refused.or(inside.flatten()).or_else(|| {
             self.running_mark(&id)
                 .map(|mark| flowchart_card::RunMark {
                     kind: "node",

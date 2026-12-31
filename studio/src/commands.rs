@@ -513,6 +513,9 @@ impl Studio {
         if matches!(cmd, Cmd::MakeBlock | Cmd::TakeApart) {
             return self.block_reason(cmd);
         }
+        if cmd == Cmd::MakeSubflow {
+            return self.subflow_reason();
+        }
         if cmd == Cmd::RunUpTo && self.run_target().is_none() {
             return Some(self.locale.label(CHOOSE_ONE));
         }
