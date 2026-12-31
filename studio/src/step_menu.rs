@@ -128,17 +128,6 @@ impl Studio {
             _ => self.toggle_step_details(w, c),
         }
     }
-
-    pub(super) fn reveal_step_menu_button(&self, window: &mut Window, cx: &App) {
-        if self.properties_menu.is_focused(window)
-            && self.properties_menu.is_rendered(window)
-            && !self.blocked(cx)
-            && self.show_panel(Panel::Properties, window)
-            && let Some(target) = self.properties_menu_bounds.get()
-        {
-            self.scroll_properties_to(target, window);
-        }
-    }
 }
 
 /// Presses for tests: what stood in Properties is one press further away.
@@ -328,7 +317,7 @@ mod tests {
             assert!(!s.show_panel(Panel::Properties, w), "the panel closes");
             assert!(s.properties_trigger.is_focused(w));
         });
-        assert!(cx.debug_bounds("right-panel-tabs").is_none());
+        assert!(cx.debug_bounds("properties-head").is_none());
         assert!(cx.debug_bounds("designer-scroll").is_some());
     }
 

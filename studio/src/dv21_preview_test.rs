@@ -194,15 +194,10 @@ fn support_wheel(cx: &mut VisualTestContext, delta: Pixels) {
     cx.run_until_parked();
 }
 
+/// The menu of the step stands in the head, which does not scroll.
 fn reveal_support_toggle(cx: &mut VisualTestContext) {
-    let viewport = bounds(cx, "properties-scroll");
-    let row = bounds(cx, "properties-menu");
-    if row.top() < viewport.top() {
-        support_wheel(cx, viewport.top() - row.top() + px(2.));
-    } else if row.bottom() > viewport.bottom() {
-        support_wheel(cx, viewport.bottom() - row.bottom() - px(2.));
-    }
-    assert!(viewport.contains(&bounds(cx, "properties-menu").center()));
+    let head = bounds(cx, "properties-head");
+    assert!(head.contains(&bounds(cx, "properties-menu").center()));
 }
 
 fn open_support(cx: &mut VisualTestContext) {

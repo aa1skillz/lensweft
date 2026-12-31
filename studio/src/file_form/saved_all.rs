@@ -418,9 +418,10 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
+            .px_3()
+            .pb_3()
             .min_w_0()
-            .child(self.step_heading(draft, entry, theme, cx));
+            .children(self.step_notes(draft, theme, cx));
         let mut previous = None;
         for (i, field) in entry.fields().enumerate() {
             let group = properties_sections::Kind::from_role(&field.role);

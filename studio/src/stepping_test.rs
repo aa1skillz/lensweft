@@ -130,7 +130,7 @@ fn scroll_to_end(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 }
 
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
 }
 
 fn until(
@@ -290,9 +290,9 @@ fn stepping_from_right_dock_results_reveals_the_node_and_returns(app: &mut TestA
     assert_eq!(ends(&studio, cx), Terminal::Succeeded);
     cx.executor().advance_clock(Duration::from_secs(3));
     settle(cx);
-    let dock = cx.debug_bounds("right-panel-content").unwrap();
+    let dock = cx.debug_bounds("results-dock").unwrap();
     assert!(cx.debug_bounds("results-sheet").is_some());
-    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
+    assert!(cx.debug_bounds("designer-scroll").unwrap().bottom() <= dock.top());
     for step in ["first", "split"] {
         press(cx, "f10");
         waits_for(&studio, cx, step);
@@ -307,10 +307,9 @@ fn stepping_from_right_dock_results_reveals_the_node_and_returns(app: &mut TestA
     press(cx, "shift-f5");
     assert_eq!(ends(&studio, cx), Terminal::Stopped);
     assert!(cx.debug_bounds("results-sheet").is_some());
-    assert!(cx.debug_bounds("designer-scroll").unwrap().right() <= dock.left());
-    click(cx, "toggle-properties");
+    assert!(cx.debug_bounds("designer-scroll").unwrap().bottom() <= dock.top());
+    click(cx, "results-toggle");
     assert!(cx.debug_bounds("results-sheet").is_none());
-    assert!(cx.debug_bounds("right-panel-content").is_none());
     assert!(cx.debug_bounds("designer-camera-strip").is_some());
 }
 

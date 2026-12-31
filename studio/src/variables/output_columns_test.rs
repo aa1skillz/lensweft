@@ -140,11 +140,8 @@ fn open(cx: &mut VisualTestContext, path: &Path) {
 }
 
 fn show_output(cx: &mut VisualTestContext) {
-    if cx.debug_bounds("lower-data").is_none() {
-        click(cx, "toggle-properties");
-    }
     if cx.debug_bounds("data-page").is_none() {
-        click(cx, "lower-data");
+        click(cx, "data-tab");
     }
     click(cx, "data-item-invoice_rows");
 }
@@ -161,7 +158,7 @@ fn search(cx: &mut VisualTestContext, query: &str) {
 }
 
 fn says(cx: &mut VisualTestContext, words: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(words))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(words))
 }
 
 fn keys(cx: &mut VisualTestContext, keystrokes: &str) {

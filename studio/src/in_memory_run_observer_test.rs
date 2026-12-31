@@ -118,6 +118,9 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
         }
         limit.set(0);
         tick(test, 12);
+        // The flowchart shows the step. The list of all is one press away.
+        assert!(test.debug_bounds("run-progress-steps").is_none());
+        click_on(test, "run-progress-toggle");
         let list = test.debug_bounds("run-progress-steps").unwrap();
         let now = test.debug_bounds("run-progress-step-trim_2").unwrap();
         assert!(list.contains(&now.center()));
@@ -557,7 +560,7 @@ fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppCont
             // Two steps completed and the third never got a further event.
             assert_eq!(report.events.len(), 6);
             assert!(report.outputs.is_empty());
-            assert!(!w.debug_a11y_tree_json().unwrap().contains("unpublished"));
+            assert!(!crate::ui::spoken(w.debug_a11y_tree_json()).contains("unpublished"));
         });
         test.simulate_keystrokes("escape");
         test.run_until_parked();
@@ -658,10 +661,16 @@ fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppCont
         click_on(test, "runtime-v1-submit");
         test.executor().advance_clock(Duration::from_millis(600));
         loop_draw(test);
+        // One line while it goes, and the list of the steps when it has to be read.
+        assert!(test.debug_bounds("run-progress").is_some());
+        assert!(test.debug_bounds("run-progress-steps").is_none());
+        click_on(test, "run-progress-toggle");
+        loop_draw(test);
         let list = test.debug_bounds("run-progress-steps").unwrap();
         let panel = test.debug_bounds("run-progress").unwrap();
         assert!(test.debug_bounds("toolbar-run-time").is_some());
         assert!(test.debug_bounds("run-progress-time").is_none());
+        // The run goes on while its list is read, and can be stopped.
         assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
         if count == 3 {
             assert!(panel.size.height <= px(210.), "{panel:?}");

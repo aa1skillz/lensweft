@@ -3,7 +3,7 @@
 //! step fills it and which steps use it. Nothing is read or run from here.
 use super::*;
 use crate::input::TextInput;
-use crate::ui::rows::{Cells, RowsView};
+use crate::ui::rows::Cells;
 use gpui::{Subscription, Task};
 use lensweft_editor::workflow::typed_table::{
     CellCompare, DATE_PATTERNS, DatePattern, ExactNumber, NumberFormat, Separator,
@@ -36,8 +36,8 @@ const SAMPLE: usize = 50;
 /// A wider table lists and counts only its first columns. Rows has all of them.
 const COLUMNS: usize = 100;
 
-/// Below this dock width the list and detail take turns.
-const NARROW: i32 = 520;
+/// So many columns of a table stand below its name before one asks for all.
+const FEW_COLUMNS: usize = 8;
 
 /// The steps that fill a variable and the ones that use it, in their order and
 /// from both ways of every If.
@@ -294,28 +294,30 @@ struct Page {
     chosen: Option<Id>,
     find: Entity<TextInput>,
     _find: Subscription,
-    /// The cells of the chosen table instead of its columns.
-    cells: bool,
-    rows: Option<RowsView>,
+    /// The last run kept rows of the chosen table.
+    kept: bool,
     look: Look,
     columns: Vec<FocusHandle>,
     column: Option<usize>,
-    /// A narrow window has room for the list or for the chosen one.
-    narrow: bool,
+    /// All columns of the chosen table, and not only the first of them.
+    every_column: bool,
+    /// What there is to know about the chosen one stands below its name.
     detail: bool,
+    /// The group of what no step works with is open.
+    unused: bool,
+    unused_head: FocusHandle,
     new: FocusHandle,
     manage: FocusHandle,
     add_ports: [FocusHandle; 2],
     delete_port: FocusHandle,
     port_form: Option<ports::AddPort>,
-    back: FocusHandle,
-    /// Closes the chosen column.
-    close: FocusHandle,
-    tabs: [FocusHandle; 2],
+    /// Opens the rows of the chosen table in Results.
+    see_rows: FocusHandle,
+    more_columns: FocusHandle,
+    /// Where the chosen column stands, for the keyboard to bring it into sight.
+    column_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     rename: FocusHandle,
-    scroll: [ScrollHandle; 3],
-    list_focus: FocusHandle,
-    detail_focus: FocusHandle,
+    scroll: ScrollHandle,
     /// The name that is being written here.
     naming: Option<name::Naming>,
     /// What the file keeps for the chosen one, when it is something to give.
@@ -331,8 +333,8 @@ pub(super) struct DataPage(Option<Box<Page>>, Option<Bookmark>);
 struct Bookmark {
     chosen: Option<Id>,
     find: Entity<TextInput>,
-    cells: bool,
     detail: bool,
+    unused: bool,
     port_form: Option<ports::AddPort>,
     naming: Option<name::Naming>,
 }
@@ -346,15 +348,18 @@ enum Part {
     Config,
     Variables,
     Outputs,
+    /// No step fills it or works with it.
+    Unused,
 }
 
 impl Part {
-    const ORDER: [Self; 5] = [
+    const ORDER: [Self; 6] = [
         Self::Tables,
         Self::Asked,
         Self::Config,
         Self::Variables,
         Self::Outputs,
+        Self::Unused,
     ];
 
     fn port(self) -> Option<ports::Port> {
@@ -366,44 +371,82 @@ impl Part {
     }
 }
 
-fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
+fn part(document: &WorkflowDocument, uses: &HashMap<&Id, Uses<'_>>, variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
         (Scope::Input, _) if document.saved_value(&variable.id).is_some() => Part::Config,
         (Scope::Input, _) => Part::Asked,
         (Scope::Output, _) => Part::Outputs,
+        _ if !uses.contains_key(&variable.id) => Part::Unused,
         (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
 }
 
-fn data_list_row(draft: &Draft, rows: &[&Variable], index: usize) -> usize {
-    let selected = part(draft.document(), rows[index]);
+/// The place of a row among the headings.
+fn data_list_row(rows: &[Row<'_>], index: usize) -> usize {
+    let selected = rows[index].0;
     let headings = Part::ORDER
         .into_iter()
         .take_while(|group| *group <= selected)
         .filter(|group| {
-            group.port().is_some()
-                || rows[..=index]
-                    .iter()
-                    .any(|variable| part(draft.document(), variable) == *group)
+            group.port().is_some() || rows[..=index].iter().any(|(part, _)| part == group)
         })
         .count();
     index + headings
 }
 
-/// The variables in the order of the list.
-fn listed(draft: &Draft) -> Vec<&Variable> {
-    let mut all: Vec<_> = draft.document().variables().iter().collect();
-    all.sort_by_key(|variable| part(draft.document(), variable));
+type Row<'a> = (Part, &'a Variable);
+
+/// The variables in the order of the list. The table that the steps end in
+/// leads: it is what most people come for.
+fn listed(draft: &Draft) -> Vec<Row<'_>> {
+    let document = draft.document();
+    let uses = uses(document);
+    let variables = document.variables();
+    let is_table = |id: &Id| {
+        variables
+            .iter()
+            .any(|one| one.id == *id && one.ty == Scalar::DataTable)
+    };
+    // The steps that make a table out of another one.
+    let makers: HashSet<&Id> = { uses.iter() }
+        .filter(|(id, _)| is_table(id))
+        .flat_map(|(_, uses)| uses.writers.iter().map(|node| node.id()))
+        .collect();
+    let goes_on = |variable: &Variable| {
+        uses.get(&variable.id).is_none_or(|uses| {
+            uses.writers.is_empty() || uses.readers.iter().any(|node| makers.contains(node.id()))
+        })
+    };
+    let mut all: Vec<_> = { variables.iter() }
+        .map(|variable| (part(document, &uses, variable), variable))
+        .collect();
+    all.sort_by_key(|(part, variable)| (*part, *part == Part::Tables && goes_on(variable)));
     all
 }
 
 /// The ones whose name has what is typed in the search field.
-fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<&'a Variable> {
+fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<Row<'a>> {
     let asked = find.read(cx).value().trim().to_lowercase();
     let mut all = listed(draft);
-    all.retain(|variable| asked.is_empty() || variable.name.to_lowercase().contains(&asked));
+    all.retain(|(_, one)| asked.is_empty() || one.name.to_lowercase().contains(&asked));
     all
+}
+
+impl Page {
+    /// A search looks into the closed group too.
+    fn shows_unused(&self, cx: &App) -> bool {
+        self.unused || !self.find.read(cx).value().trim().is_empty()
+    }
+
+    /// The rows that stand in the list now.
+    fn rows_in_sight<'a>(&self, draft: &'a Draft, cx: &App) -> Vec<Row<'a>> {
+        let mut rows = found(draft, &self.find, cx);
+        if !self.shows_unused(cx) {
+            rows.retain(|(part, _)| *part != Part::Unused);
+        }
+        rows
+    }
 }
 
 fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
@@ -418,19 +461,6 @@ fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) ->
 }
 
 type Search = (Entity<TextInput>, Subscription);
-
-/// Bring what lies between these two heights into sight.
-fn reveal(scroll: &ScrollHandle, top: Pixels, bottom: Pixels) {
-    let (seen, offset) = (scroll.bounds(), scroll.offset());
-    let y = if top + offset.y < seen.top() {
-        seen.top() - top
-    } else if bottom + offset.y > seen.bottom() {
-        seen.bottom() - bottom
-    } else {
-        return;
-    };
-    scroll.set_offset(point(offset.x, y));
-}
 
 impl Look {
     fn none(names: Vec<String>) -> Self {
@@ -487,8 +517,8 @@ impl Studio {
         self.data.1 = Some(Bookmark {
             chosen: page.chosen,
             find: page.find,
-            cells: page.cells,
             detail: page.detail,
+            unused: page.unused,
             port_form: page.port_form,
             naming: page
                 .naming
@@ -499,32 +529,23 @@ impl Studio {
     }
 
     pub(super) fn data_needs_reveal(&self, window: &Window) -> bool {
-        self.data_open()
-            && (self.check_open()
-                || self.workbench.drawer.is_some()
-                || !self.show_panel(Panel::Properties, window))
+        self.data_open() && !self.show_panel(Panel::Actions, window)
     }
 
-    /// Opens Data and closes it again.
-    pub(super) fn toggle_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Data in the left panel, with the keyboard in it.
+    pub(super) fn bring_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
         if self.data_open() {
-            if self.data_needs_reveal(window) {
-                self.reveal_open_lower(window, cx);
-            } else {
-                self.close_lower(window, cx);
-            }
+            self.bring_left(window);
+            self.data_takes_keys(window, cx);
+            cx.notify();
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
-        self.sheet.results = false;
-        self.show_properties_tab();
-        self.workbench.drawer = None;
-        self.workbench.right_dock_in_focus = self.workbench.focus;
         let mut bookmark = self.data.1.take();
         let first_visit = bookmark.is_none();
         let filter = bookmark
@@ -532,7 +553,6 @@ impl Studio {
             .map_or("", |b| b.find.read(cx).value())
             .to_owned();
         let (find, watch) = search(self.theme(), self.locale, &filter, cx);
-        let narrow = self.data_is_narrow(window);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
             pin,
@@ -542,29 +562,29 @@ impl Studio {
             chosen: bookmark.as_ref().and_then(|b| b.chosen.clone()),
             _find: watch,
             find,
-            cells: bookmark.as_ref().is_none_or(|b| b.cells),
-            rows: None,
+            kept: false,
             look: Look::none(Vec::new()),
             columns: Vec::new(),
             column: None,
-            narrow,
+            every_column: false,
             detail: bookmark.as_ref().is_some_and(|b| b.detail),
+            unused: bookmark.as_ref().is_some_and(|b| b.unused),
+            unused_head: stop(),
             new: stop(),
             manage: stop(),
             add_ports: [stop(), stop()],
             delete_port: stop(),
             port_form: bookmark.as_mut().and_then(|b| b.port_form.take()),
-            back: stop(),
-            close: stop(),
-            tabs: std::array::from_fn(|_| stop()),
+            see_rows: stop(),
+            more_columns: stop(),
+            column_at: Rc::default(),
             rename: stop(),
-            scroll: std::array::from_fn(|_| ScrollHandle::new()),
-            list_focus: cx.focus_handle(),
-            detail_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             naming: bookmark.and_then(|b| b.naming),
             saved: None,
             lit: false,
         }));
+        self.bring_left(window);
         self.fill_data(window, cx);
         if first_visit
             && let Some(step) = self
@@ -581,9 +601,9 @@ impl Studio {
     /// The page with this table or value chosen, where a field of a step leads.
     pub(super) fn open_data_of(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if !self.data_open() {
-            self.toggle_data(window, cx);
-        } else if self.data_needs_reveal(window) {
-            self.reveal_open_lower(window, cx);
+            self.bring_data(window, cx);
+        } else {
+            self.bring_left(window);
         }
         self.choose_data(id, window, cx);
         self.show_detail(true, window, cx);
@@ -634,23 +654,6 @@ impl Studio {
             }
             self.fill_data(window, cx);
         }
-        let narrow = self.data_is_narrow(window);
-        if let Some(page) = self.data.0.as_mut().filter(|page| page.narrow != narrow) {
-            if narrow {
-                if page.detail_focus.contains_focused(window, cx) {
-                    page.detail = true;
-                } else if page.list_focus.contains_focused(window, cx) {
-                    page.detail = false;
-                }
-            }
-            page.narrow = narrow;
-            if let Some(form) = &page.port_form {
-                form.reveal_focus(cx);
-            }
-            if !narrow && page.back.is_focused(window) {
-                self.data_takes_keys(window, cx);
-            }
-        }
         let Some(page) = &self.data.0 else {
             return;
         };
@@ -675,7 +678,7 @@ impl Studio {
             return;
         };
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
-        let items = listed(draft).into_iter().map(|variable| {
+        let items = listed(draft).into_iter().map(|(_, variable)| {
             let focus = old.remove(&variable.id);
             let focus = focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
             (variable.id.clone(), focus)
@@ -694,15 +697,23 @@ impl Studio {
                 .results
                 .as_ref()
                 .and_then(|results| results.last_table())
-                .filter(|id| visible.iter().any(|variable| &variable.id == id))
-                .or_else(|| visible.first().map(|variable| variable.id.clone()));
+                .filter(|id| visible.iter().any(|(_, variable)| &variable.id == id))
+                .or_else(|| visible.first().map(|(_, variable)| variable.id.clone()));
+            // Nothing else is there to look at.
+            page.unused |= visible
+                .first()
+                .is_some_and(|(part, _)| *part == Part::Unused);
+        } else if page.detail {
+            // What the user reads stays open when no step works with it now.
+            let chosen = page.chosen.as_ref();
+            page.unused |= { listed(draft).into_iter() }
+                .any(|(part, one)| part == Part::Unused && Some(&one.id) == chosen);
         }
         self.open_data_item(window, cx);
     }
 
     /// What the chosen one holds, from the last run.
     fn open_data_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.locale;
         let chosen = self.data.0.as_ref().and_then(|page| page.chosen.clone());
         let Some(chosen) = chosen else {
             if let Some(page) = &mut self.data.0 {
@@ -722,7 +733,7 @@ impl Studio {
             Some(cells) => cells.names().into_iter().map(str::to_owned).collect(),
             None => Vec::new(),
         };
-        let rows = cells.map(|cells| RowsView::of(cells, None, locale, window, cx));
+        let kept = cells.is_some();
         let columns = names
             .iter()
             .take(COLUMNS)
@@ -733,7 +744,7 @@ impl Studio {
             None => Look::none(names),
         };
         if let Some(page) = &mut self.data.0 {
-            (page.rows, page.look, page.columns, page.column) = (rows, look, columns, None);
+            (page.kept, page.look, page.columns, page.column) = (kept, look, columns, None);
         }
         self.open_saved_field(window, cx);
     }
@@ -748,17 +759,15 @@ impl Studio {
             window.focus(&naming.focus_handle(cx), cx);
             return;
         }
-        let draft = self.document.editable();
-        let there = draft.map(|draft| found(draft, &page.find, cx));
-        let there = there.unwrap_or_default();
-        let chosen = there
-            .iter()
-            .find(|one| Some(&one.id) == page.chosen.as_ref());
-        if page.narrow && page.detail && chosen.is_some() {
-            window.focus(&page.back, cx);
+        if let Some(field) = page.saved.as_ref().filter(|field| field.is_refused()) {
+            window.focus(&field.first(cx), cx);
             return;
         }
-        match chosen.or(there.first()).map(|one| one.id.clone()) {
+        let draft = self.document.editable();
+        let there = draft.map(|draft| page.rows_in_sight(draft, cx));
+        let there = there.unwrap_or_default();
+        let chosen = { there.iter() }.find(|(_, one)| Some(&one.id) == page.chosen.as_ref());
+        match chosen.or(there.first()).map(|(_, one)| one.id.clone()) {
             Some(id) => self.focus_data_item(&id, window, cx),
             None if !page.find.read(cx).value().trim().is_empty() => {
                 window.focus(&page.find.focus_handle(cx), cx);
@@ -774,20 +783,10 @@ impl Studio {
         if let Some((_, focus)) = page.items.iter().find(|(item, _)| item == id) {
             window.focus(focus, cx);
         }
-        let there = found(draft, &page.find, cx);
-        if let Some(at) = there.iter().position(|one| one.id == *id) {
-            page.scroll[0].scroll_to_item(data_list_row(draft, &there, at));
+        let there = page.rows_in_sight(draft, cx);
+        if let Some(at) = there.iter().position(|(_, one)| one.id == *id) {
+            page.scroll.scroll_to_item(data_list_row(&there, at));
         }
-    }
-
-    fn data_is_narrow(&self, window: &Window) -> bool {
-        let (width, height) = adaptive::viewport(window);
-        self.workbench
-            .with_right_sheet()
-            .solve_r4(width, height)
-            .panel(crate::workbench::Side::Right)
-            .size
-            < NARROW
     }
 
     /// The step gives this one, or works with it.
@@ -814,7 +813,7 @@ impl Studio {
 
     /// Undo and the like keep the keyboard on this page.
     pub(super) fn focus_open_data(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let here = self.data_open() && self.results_have_keys(window, cx);
+        let here = self.data_has_keys(window, cx);
         if here {
             self.data_takes_keys(window, cx);
         }
@@ -822,6 +821,11 @@ impl Studio {
     }
 
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        // What was asked for is never behind a closed heading.
+        if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            page.unused |= { listed(draft).into_iter() }
+                .any(|(part, one)| part == Part::Unused && one.id == *id);
+        }
         self.focus_data_item(id, window, cx);
         self.sheet.follow[lower_panel::Tab::Data as usize] = false;
         if let Some(page) = &mut self.data.0 {
@@ -838,8 +842,7 @@ impl Studio {
         let Some(page) = &mut self.data.0 else { return };
         if page.chosen.as_ref() != Some(id) {
             page.chosen = Some(id.clone());
-            page.scroll[1].set_offset(Point::default());
-            page.scroll[2].set_offset(Point::default());
+            page.every_column = false;
             self.open_data_item(window, cx);
         }
         cx.notify();
@@ -856,28 +859,39 @@ impl Studio {
         if let Some(focus) = focus {
             window.focus(focus, cx);
         }
-        // The list of the columns is what comes after the title, and the
-        // columns are at its end.
-        if let (Some(at), Some(list)) = (column, page.scroll[1].bounds_for_item(1)) {
-            let below = (page.look.facts.len() - at) as f32 * view::COLUMN;
-            let top = list.bottom() - px(below);
-            reveal(&page.scroll[1], top, top + px(view::COLUMN));
-        }
         page.column = column;
+        page.column_at.set(None);
+        if column.is_some() {
+            // It is measured with what opens below it.
+            cx.on_next_frame(window, |_, window, cx| {
+                cx.on_next_frame(window, |s, w, cx| s.reveal_column(3, w, cx));
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
-    fn show_cells(&mut self, cells: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.data.0 {
-            page.cells = cells;
-            // Its column has no place among the cells.
-            page.column = page.column.filter(|_| !cells);
-            window.focus(&page.tabs[usize::from(cells)], cx);
+    /// The keyboard scrolls to it too, so its place is looked at once more
+    /// after each step.
+    fn reveal_column(&self, again: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &self.data.0 else { return };
+        let Some(at) = page.column_at.take() else {
+            return;
+        };
+        let (seen, offset) = (page.scroll.bounds(), page.scroll.offset());
+        let over = at.bottom() - seen.bottom();
+        // Its name comes before what is said about it.
+        let up = over.min(at.top() - seen.top());
+        if up > px(0.) || at.top() < seen.top() {
+            page.scroll.set_offset(point(offset.x, offset.y - up));
+        }
+        if again > 0 {
+            cx.on_next_frame(window, move |s, w, cx| s.reveal_column(again - 1, w, cx));
             cx.notify();
         }
     }
 
-    /// In a narrow window the list and the chosen one take turns.
+    /// What there is to know about the chosen one, below its name.
     fn show_detail(&mut self, detail: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A link or a refused edit can request a specific detail while
         // the search hides that row. Keep a matching search intact.
@@ -887,7 +901,7 @@ impl Studio {
             && !page.find.read(cx).value().is_empty()
             && !found(draft, &page.find, cx)
                 .iter()
-                .any(|row| row.id == *chosen)
+                .any(|(_, row)| row.id == *chosen)
         {
             let cleared = search(self.theme(), self.locale, "", cx);
             if let Some(page) = &mut self.data.0 {
@@ -913,10 +927,10 @@ impl Studio {
             self.cancel_add_port(window, cx);
         } else if page.naming.is_some() {
             self.leave_data_name(window, cx);
-        } else if page.narrow && page.detail && page.back.is_rendered(window) {
-            self.show_detail(false, window, cx);
         } else if page.column.is_some() {
             self.choose_column(None, window, cx);
+        } else if page.detail {
+            self.show_detail(false, window, cx);
         } else {
             return false;
         }

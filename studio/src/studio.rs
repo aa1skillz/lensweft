@@ -129,6 +129,8 @@ mod flowchart_paint;
 mod flowchart_paint_test;
 #[path = "flowchart_tables.rs"]
 mod flowchart_tables;
+#[path = "flowchart_threads.rs"]
+mod flowchart_threads;
 #[path = "tabular_authoring/grouping.rs"]
 mod grouping_picker;
 #[cfg(test)]
@@ -223,12 +225,16 @@ mod result_export;
 mod results;
 #[allow(
     dead_code,
-    reason = "Comparison facts are consumed by the Results view in the next increment"
+    reason = "The view of the differences needs no status column"
 )]
 #[path = "results_compare.rs"]
 mod results_compare;
+#[path = "results_differences.rs"]
+mod results_differences;
 #[path = "results_sheet.rs"]
 mod results_sheet;
+#[path = "results_weave.rs"]
+mod results_weave;
 #[path = "right_side.rs"]
 mod right_side;
 #[path = "run_list.rs"]
@@ -323,6 +329,8 @@ actions!(
         ReturnBranchCaller,
         ToggleProperties,
         ToggleFocus,
+        NextRegion,
+        PreviousRegion,
         AddLibraryResult,
         NextLibraryResult,
         PreviousLibraryResult,
@@ -368,6 +376,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("space", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("ctrl-alt-f", ToggleFocus, context),
+        KeyBinding::new("f6", NextRegion, context),
+        KeyBinding::new("shift-f6", PreviousRegion, context),
         KeyBinding::new("ctrl-b", ToggleActions, context),
         KeyBinding::new("ctrl-alt-b", ToggleProperties, context),
         KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
@@ -422,6 +432,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Results")),
         KeyBinding::new("ctrl-alt-f", ToggleFocus, Some("Results")),
+        KeyBinding::new("f6", NextRegion, Some("Results")),
+        KeyBinding::new("shift-f6", PreviousRegion, Some("Results")),
+        KeyBinding::new("ctrl-b", ToggleActions, Some("Results")),
         KeyBinding::new("ctrl-alt-b", ToggleProperties, Some("Results")),
         KeyBinding::new("tab", Tab, Some("Results")),
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
@@ -744,17 +757,21 @@ pub struct Studio {
     library_trigger: FocusHandle,
     workbench: State,
     preferences: Option<preferences::Store>,
-    separators: [FocusHandle; 2],
+    separators: [FocusHandle; 3],
     last_width: i32,
     last_height: i32,
-    drag_start: Pixels,
+    drag_start: Point<Pixels>,
     choices: choices::Choices,
     sheet: results_sheet::Sheet,
+    /// The reader chose the plain table over the differences. It holds while
+    /// the app is open.
+    plain_comparison: bool,
+    /// The table whose name is under the pointer. Only its thread is lit.
+    lit_table: Option<Id>,
     properties_trigger: FocusHandle,
     /// What had the keyboard in the last frame, and whether a press gave it.
     focus_seen: (Option<FocusHandle>, bool),
-    dock_properties_tab: FocusHandle,
-    tab_names: Cell<lower_panel::TabNames>,
+    actions_tab: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
     /// The card whose step was opened in the panel that lies over the canvas.
@@ -802,8 +819,14 @@ enum NodePresentation {
         ordinal: usize,
         /// In a branch that the last run did not take.
         passed: bool,
+        /// Farther from the window than [`AWAY`].
+        away: bool,
     },
 }
+
+/// Cards this far outside the window are drawn already, so that scrolling
+/// always meets a whole card.
+const AWAY: f32 = 400.;
 
 struct JsonTextEditPin {
     // A new Open may reuse workflow, revision and node IDs.
@@ -1026,6 +1049,8 @@ impl Studio {
                 this.disk_check = Rc::new(());
                 this.cancel_navigation();
                 this.cancel_resize();
+                // The release of a held key goes to the other window.
+                this.sheet.table_escape_down = false;
                 cx.notify();
                 cx.stop_active_drag(window);
                 this.close_menu(window, cx);
@@ -1196,13 +1221,14 @@ impl Studio {
             workbench: State::default(),
             last_width: adaptive::viewport(window).0,
             last_height: adaptive::viewport(window).1,
-            drag_start: px(0.),
+            drag_start: Point::default(),
             choices: Default::default(),
             sheet: results_sheet::Sheet::new(cx),
+            plain_comparison: false,
+            lit_table: None,
             properties_trigger: cx.focus_handle().tab_stop(true),
             focus_seen: (None, false),
-            dock_properties_tab: cx.focus_handle().tab_stop(true),
-            tab_names: Cell::default(),
+            actions_tab: cx.focus_handle().tab_stop(true),
             before_focus: None,
             before_focus_drawer: None,
             drawer_from: None,
@@ -1617,6 +1643,7 @@ impl Studio {
         self.run_list = None;
         self.last_answers.clear();
         self.own_runs = Default::default();
+        self.look_for_earlier_runs(cx);
         self.typed_condition_editor = None;
         self.binding_lens = None;
         self.debugger = None;
@@ -2069,7 +2096,6 @@ impl Studio {
             window.focus(&field, cx);
             self.reveal_binding(window, cx);
             self.reveal_edit_all_focus(window, cx);
-            self.reveal_step_menu_button(window, cx);
             cx.notify();
         } else if retry {
             cx.on_next_frame(window, move |this, w, c| {
@@ -2555,7 +2581,6 @@ impl Studio {
         self.reveal_binding(window, cx);
         self.reveal_edit_all_focus(window, cx);
         self.reveal_typed_condition_focus(window, cx);
-        self.reveal_step_menu_button(window, cx);
         if self.step_menu_focus.is_focused(window) {
             self.reveal_selected_step_menu(window);
             return;
@@ -2674,43 +2699,13 @@ impl Studio {
         }
     }
 
-    fn footer_height(&self, _shell: &Shell) -> f32 {
-        0.
-    }
-
-    /// The right dock owns Data and Results. The Canvas keeps its full height
-    /// and no longer reserves a lower footer for those views.
-    fn workbench_body(
-        &self,
-        mut shell: Shell,
-        progress: f32,
-        window: &Window,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        self.fit_dock_tabs(&shell, window);
-        let reserve = progress;
-        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
+    /// The left panel, the workflow and Properties, with Results below the last
+    /// two.
+    fn workbench_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+        let layout = &shell.layout;
+        let right = layout.panel(Side::Right).mode == Mode::Docked;
         div()
             .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(self.editor_body_above(&shell, theme, reserve, cx))
-    }
-
-    /// The same body with `reserve` DIP kept free below the Canvas only, so what
-    /// lies there keeps to the centre column and both panels keep full height.
-    fn editor_body_above(
-        &self,
-        shell: &Shell,
-        theme: Theme,
-        reserve: f32,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let layout = &shell.layout;
-        div()
             .flex()
             .flex_col()
             .flex_1()
@@ -2726,44 +2721,61 @@ impl Studio {
                     .overflow_hidden()
                     .pb(px(layout.chrome.status as f32))
                     .when(layout.panel(Side::Left).mode == Mode::Docked, |body| {
-                        body.child(self.panel_view(Panel::Actions, layout, theme, cx))
+                        body.child(self.panel_view(Panel::Actions, shell, theme, cx))
                     })
                     .pl(px(layout.side_strip_width(Side::Left) as f32))
                     .pr(px(
                         (layout.side_strip_width(Side::Right) + shell.beside) as f32
                     ))
-                    .child(match &self.document {
-                        Document::Editable(draft) => div()
-                            .relative()
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .min_h_0()
                             .min_w_0()
-                            .child(self.designer(draft, shell, theme, cx))
-                            .child(div().flex_none().h(px(reserve)))
-                            .into_any_element(),
-                        Document::ReadOnly { path, workflow } => self
-                            .read_only_view(
-                                path,
-                                read_only_message(workflow, self.locale),
-                                shell,
-                                theme,
-                                cx,
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(match &self.document {
+                                        Document::Editable(draft) => div()
+                                            .relative()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .min_w_0()
+                                            .child(self.designer(draft, shell, theme, cx))
+                                            .into_any_element(),
+                                        Document::ReadOnly { path, workflow } => self
+                                            .read_only_view(
+                                                path,
+                                                read_only_message(workflow, self.locale),
+                                                shell,
+                                                theme,
+                                                cx,
+                                            )
+                                            .into_any_element(),
+                                    })
+                                    .when(right, |body| {
+                                        body.child(TabPlace::Beside.wrap(self.panel_view(
+                                            Panel::Properties,
+                                            shell,
+                                            theme,
+                                            cx,
+                                        )))
+                                    }),
                             )
-                            .into_any_element(),
-                    })
-                    .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
-                        body.child(TabPlace::Beside.wrap(self.panel_view(
-                            Panel::Properties,
-                            layout,
-                            theme,
-                            cx,
-                        )))
-                    })
-                    .when(!self.page_open(), |body| {
-                        body.children(self.closed_panel_toggles(layout, theme, cx))
-                    })
+                            .children(self.results_dock(shell, theme, cx).map(|dock| {
+                                // It ends where the panel above it ends.
+                                let edge = px(layout.gutter as f32);
+                                TabPlace::Below.wrap(div().flex_none().mx(edge).child(dock))
+                            })),
+                    )
+                    .children(self.closed_panel_toggles(layout, theme, cx))
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.
@@ -2789,58 +2801,27 @@ impl Studio {
                             } else {
                                 Panel::Properties
                             },
-                            layout,
+                            shell,
                             theme,
                             cx,
                         ))
                     })
                     .children(
-                        self.placing_dock(shell, reserve, theme, cx)
+                        self.placing_dock(shell, theme, cx)
                             .map(|dock| TabPlace::Below.wrap(dock)),
                     )
                     .children(
-                        self.notice_view(shell, reserve, theme, cx)
+                        self.notice_view(shell, theme, cx)
                             .map(|notice| TabPlace::Below.wrap(notice)),
                     ),
             )
     }
 
-    fn panel_header(
-        &self,
-        panel: Panel,
-        title: impl IntoElement,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let toggle = || self.panel_toggle(panel, true, theme, cx);
-        div()
-            // Keys that edit a step, such as Delete, never act from this header.
-            .key_context("PanelHeader")
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_none()
-            .h(px(adaptive::PANEL_HEAD))
-            .px(px(adaptive::TOGGLE_INSET))
-            .when(panel == Panel::Properties, |head| head.pl_3())
-            .when(panel == Panel::Actions, |head| head.child(toggle()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .when(panel == Panel::Properties, |head| head.child(toggle()))
-    }
-
-    fn actions_panel(
+    /// Actions or Data, below their two tabs.
+    fn left_panel(
         &self,
         draft: Option<&Draft>,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -2850,8 +2831,28 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(Panel::Actions, self.locale.label(Msg::Actions), theme, cx))
-            .child(self.library(draft, theme, cx))
+            .child(
+                div()
+                    // Keys that edit a step, such as Delete, never act from here.
+                    .key_context("PanelHeader")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
+                    .h(px(adaptive::PANEL_HEAD))
+                    .px(px(adaptive::TOGGLE_INSET))
+                    .child(self.panel_toggle(Panel::Actions, true, theme, cx))
+                    .child(self.left_tabs(theme, cx))
+                    .child(self.dock_heading(if self.data_open() {
+                        data_page::TITLE
+                    } else {
+                        Msg::Actions
+                    })),
+            )
+            .map(|panel| match self.data_page_view(width, theme, cx) {
+                Some(data) => panel.child(data),
+                None => panel.child(self.library(draft, theme, cx)),
+            })
     }
 
     fn step_text_input(
@@ -2898,7 +2899,8 @@ impl Studio {
         if self.file_busy || self.picker.is_some() || self.property.is_some() {
             return;
         }
-        if self.begin_current_file_info(window, cx) {
+        // A value of the workflow that cannot be is repaired first.
+        if self.saved_value_holds(window, cx) || self.begin_current_file_info(window, cx) {
             return;
         }
         self.close_menu(window, cx);
@@ -3443,6 +3445,7 @@ impl Studio {
     fn properties_panel(
         &self,
         draft: &Draft,
+        hug: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -3456,16 +3459,13 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.dock_bar(theme, cx))
-                .child(self.properties_body(draft, content, theme, cx));
+                .child(self.properties_head(self.group_heading(draft), theme, cx))
+                .child(self.properties_body(draft, false, content, theme, cx));
         }
         let content = if let Some(parts) = log_parts::editing_parts(draft) {
             div()
                 .p_3()
-                .child(
-                    self.step_heading(draft, &LOG, theme, cx)
-                        .debug_selector(|| "log-edit-heading".into()),
-                )
+                .children(self.step_notes(draft, theme, cx))
                 .child(self.message_field(
                     &log_parts::summary(draft, &parts, self.locale),
                     theme,
@@ -3553,12 +3553,15 @@ impl Studio {
                             };
                             (locale.label(Msg::Execution), value)
                         });
-                    // The shared notice already says how the step executes.
-                    let label = if known && label == locale.label(Msg::Execution) {
-                        ""
-                    } else {
-                        label
-                    };
+                    // The shared notice already says how the step executes, and
+                    // a panel with nothing but settings needs no name for them.
+                    let settings = locale.label(Msg::Source("Settings", "Cài đặt"));
+                    let label =
+                        if label == settings || known && label == locale.label(Msg::Execution) {
+                            ""
+                        } else {
+                            label
+                        };
                     (label, value)
                 }
                 Node::ForEach { .. } => ("", self.loop_properties(draft, node, theme, cx)),
@@ -3627,52 +3630,14 @@ impl Studio {
                     )
                 }
             };
-            // Below the supported height the step's control matters more than its title.
-            let low = self.last_height < 430;
             div()
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .p_3()
+                .px_3()
+                .pb_3()
                 .gap_2()
-                .child(match registered {
-                    Some(entry) => self.step_heading(draft, entry, theme, cx),
-                    None => {
-                        let tone = theme.tone(node_family(node));
-                        let title = draft.localized_title(node, locale);
-                        let named = match file_form::step_position(draft, node.id()) {
-                            Some(row) => {
-                                let step = locale.format(Pattern::StepPosition { row });
-                                format!("{step} · {title}")
-                            }
-                            None => title.to_owned(),
-                        };
-                        let header = div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_none()
-                                    .size(px(if low { 16. } else { 28. }))
-                                    .rounded(px(metrics::CONTROL_RADIUS))
-                                    .bg(rgb(tone.fill))
-                                    .child(node_icon(node).glyph(tone.ink)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_size(px(if low { metrics::BODY } else { metrics::TITLE }))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(named),
-                            );
-                        self.step_heading_with(draft, header, theme, cx)
-                    }
-                })
+                .children(self.step_notes(draft, theme, cx))
                 .child(
                     div()
                         .when(!label.is_empty(), |pane| {
@@ -3733,9 +3698,11 @@ impl Studio {
             .flex()
             .flex_col()
             .w_full()
-            .flex_none()
-            .h_full()
-            .child(self.dock_bar(theme, cx))
+            .map(|panel| match hug {
+                true => panel.flex_initial().min_h_0(),
+                false => panel.flex_none().h_full(),
+            })
+            .child(self.properties_head(self.step_title(draft, theme, cx), theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),
@@ -3774,12 +3741,13 @@ impl Studio {
             .when_some(self.use_return_button(theme, cx), |pane, action| {
                 pane.child(div().flex_none().px_3().py_1().child(action))
             })
-            .child(self.properties_body(draft, content, theme, cx))
+            .child(self.properties_body(draft, hug, content, theme, cx))
     }
 
     fn properties_body(
         &self,
         draft: &Draft,
+        hug: bool,
         content: Div,
         theme: Theme,
         cx: &Context<Self>,
@@ -3804,7 +3772,10 @@ impl Studio {
         div()
             .relative()
             .flex()
-            .flex_1()
+            .map(|body| match hug {
+                true => body.flex_initial(),
+                false => body.flex_1(),
+            })
             .min_h_0()
             // Keep a stable gutter beside, never over, the typed controls.
             // Keeping the width fixed also avoids wrapping/overflow oscillation.
@@ -4041,6 +4012,7 @@ impl Studio {
             } => (columns, quiet, digits),
             NodePresentation::Flow { passed, .. } => (steps_place::Columns::Step, passed, 0),
         };
+        let away = matches!(presentation, NodePresentation::Flow { away: true, .. });
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
         let step_height = self.step_row_height();
@@ -4104,8 +4076,8 @@ impl Studio {
             }),
             _ => node_detail(node),
         };
-        let named = flowchart_node_output::named(draft, node, self.locale);
-        let output = named.as_ref().map(flowchart_node_output::Named::caption);
+        let named = flowchart_node_output::known(draft, node, self.locale);
+        let output = named.as_deref().map(flowchart_node_output::Named::caption);
         let narrow_card =
             matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
@@ -4160,6 +4132,46 @@ impl Studio {
             accessible_label.push_str(". ");
             accessible_label.push_str(words);
         }
+        let naming = self.step_name_input(&id, cx);
+        let chooses_id = id.clone();
+        let chooses = cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            // Enter opens the step that is chosen already, like a double click.
+            let chosen = this.document.editable().is_some_and(|draft| {
+                draft.selected.as_ref() == Some(&chooses_id) && draft.additional_steps.is_empty()
+            });
+            let opens = match event {
+                gpui::ClickEvent::Mouse(click) => click.down.click_count == 2,
+                _ => chosen,
+            };
+            this.select_painted_card(
+                event.modifiers(),
+                (&chooses_id, view, &painted, &control.focus),
+                window,
+                cx,
+            );
+            let modifiers = event.modifiers();
+            if opens && !modifiers.control && !modifiers.shift {
+                this.edit_step(window, cx);
+            }
+        });
+        let moves = self.locale.label(Msg::Source(
+            "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
+            "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
+        ));
+        // Far from the window nobody sees its face. The keyboard and a screen
+        // reader still find the step.
+        if away && naming.is_none() {
+            return element
+                .aria_label(accessible_label)
+                .aria_description(moves)
+                .when(steps_fold::holds_steps(node), |step| {
+                    step.aria_expanded(!self.puts_away(draft, node.id()))
+                })
+                .aria_keyshortcuts("Control+ArrowUp Control+ArrowDown")
+                .aria_selected(selected)
+                .w_full()
+                .on_click(chooses);
+        }
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
         // Across, no line is long enough to name a table beside it.
         let across = draft.editor().orientation() == Orientation::Horizontal;
@@ -4167,6 +4179,10 @@ impl Studio {
             Some(named) if !across => named.line(),
             _ => output_detail.clone(),
         };
+        let middle = !across
+            && named
+                .as_ref()
+                .is_some_and(|named| named.cut_in_the_middle());
         // A wide row names the result in a column of its own.
         let named = named.filter(|_| columns > steps_place::Columns::Step);
         let row_detail = match &named {
@@ -4196,7 +4212,13 @@ impl Studio {
         let mark = mark.filter(|_| !passed);
         // A chosen step is read, so it keeps its colours.
         let pale = passed && !selected;
-        let naming = self.step_name_input(&id, cx);
+        let opens = (row.is_none() && !narrow_card && naming.is_none())
+            .then(|| self.card_opens(draft, node, zoom, theme))
+            .flatten();
+        // The name of a card grows no more, and the card has more to show.
+        let (whole, zoom) = (zoom, flowchart_paint::letters(zoom));
+        let long = whole > zoom && opens.is_none();
+        let (top, rows) = opens.map(|open| (open.top, open.rows)).unzip();
         let name_id = id.clone();
         let names = cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
             if event.click_count() == 2 && s.names_step(&name_id, w, c) {
@@ -4251,14 +4273,15 @@ impl Studio {
                         .into()
                 })
             })
-            .aria_description(self.locale.label(Msg::Source(
-                "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
-                "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
-            )))
+            .aria_description(moves)
             .when(steps_fold::holds_steps(node), |step| {
                 step.aria_expanded(!self.puts_away(draft, node.id()))
             })
-            .aria_keyshortcuts(if view==View::Steps {"Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"}else{"Control+ArrowUp Control+ArrowDown"})
+            .aria_keyshortcuts(if view == View::Steps {
+                "Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"
+            } else {
+                "Control+ArrowUp Control+ArrowDown"
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, w, c| {
@@ -4269,20 +4292,23 @@ impl Studio {
             .aria_selected(selected)
             .when(row.is_some(), |step| step.h(px(step_height)))
             .w_full()
-            .px(px(10. * zoom))
+            .px(px(10. * whole))
             .when(row.is_some(), |step| step.pr(px(30.)).gap(px(8.)))
             .when(row.is_none(), |card| {
                 card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
                     .gap(px(10. * zoom))
             })
-            .text_size(px(if row.is_some() { metrics::BODY } else {
+            .text_size(px(if row.is_some() {
+                metrics::BODY
+            } else {
                 flowchart_paint::title_size(metrics::BODY, zoom)
             }))
             .line_height(px(18. * zoom.max(0.85)))
             .min_w_0()
             .map(|element| {
                 if row.is_none() {
-                    return flowchart_card::base(element, zoom, theme);
+                    let card = flowchart_card::base(element, whole, theme);
+                    return card.when_some(top, |card, top| card.items_start().pt(px(top)));
                 }
                 element.when(selected, |step| step.bg(rgb(theme.selection)))
             })
@@ -4300,13 +4326,16 @@ impl Studio {
                 )
             })
             .child({
-                let icon=node_icon(node);
-                let size=px(16.*zoom.max(0.75));
-                let selector=format!("designer-glyph-{}-{}",id.as_str(),icon.asset());
+                let icon = node_icon(node);
+                let size = px(16. * zoom.max(0.75));
+                let selector = format!("designer-glyph-{}-{}", id.as_str(), icon.asset());
                 let tone = theme.tone(node_family(node));
                 let tint = tone.ink;
-                let glyph = div().id(selector.clone()).debug_selector(move || selector)
-                    .flex_none().size(size)
+                let glyph = div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .size(size)
                     .child(icon.glyph(tint).size(size));
                 {
                     // The tile gives each step a face that is found at a glance.
@@ -4314,7 +4343,11 @@ impl Studio {
                         Some(_) => (26., metrics::CONTROL_RADIUS),
                         None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
                     };
-                    div().flex_none().flex().items_center().justify_center()
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .when(narrow_card, |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
@@ -4337,57 +4370,81 @@ impl Studio {
                     .child(visual_title)
                     .when(row.is_some() && !writes, |label| {
                         let selector = format!("steps-detail-{}", id.as_str());
-                        label.child(div().id(selector.clone()).debug_selector(move || selector)
-                            .min_w_0().flex_1()
-                            .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
-                            .truncate().child(row_detail))
+                        label.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector)
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .truncate()
+                                .child(row_detail),
+                        )
                     })
                     .when(detailed_flow && !writes, |label| {
-                        let prefix = if output.is_some() { "flowchart-node-output" } else { "flowchart-detail" };
+                        let prefix = if output.is_some() {
+                            "flowchart-node-output"
+                        } else {
+                            "flowchart-detail"
+                        };
                         let selector = format!("{prefix}-{}", id.as_str());
-                        label.child(div().id(selector.clone()).debug_selector(move || selector)
-                            .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
-                            .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
-                            .truncate().child(card_detail))
+                        label.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector)
+                                .text_size(px(flowchart_paint::caption_size(
+                                    metrics::CAPTION,
+                                    zoom,
+                                )))
+                                .line_height(px(16. * zoom.max(0.85)))
+                                .text_color(rgb(theme.muted))
+                                .when(long, |detail| detail.whitespace_normal().line_clamp(3))
+                                .when(!long, |detail| {
+                                    detail.truncate().when(middle, Styled::text_ellipsis_middle)
+                                })
+                                .child(card_detail),
+                        )
                     }),
             )
             .children(results)
-            .when_some(flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)), |card, ordinal| {
-                let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
-                // The number names the step in Steps, Properties and run reports.
-                card.child(div().id(selector.clone()).debug_selector(move || selector)
-                    .absolute().top(px(5. * zoom)).right(px(6. * zoom))
-                    .px(px(5. * zoom)).rounded(px(metrics::CHIP_RADIUS * zoom)).bg(rgb(theme.hover))
-                    .text_size(px(flowchart_paint::caption_size(11., zoom)))
-                    .line_height(px(14. * zoom.max(0.85)))
-                    .text_color(rgb(theme.muted))
-                    .child(ordinal.to_string()))
-            })
+            .children(rows)
+            .when_some(
+                flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)),
+                |card, ordinal| {
+                    let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
+                    // The number names the step in Steps, Properties and run reports.
+                    card.child(
+                        div()
+                            .id(selector.clone())
+                            .debug_selector(move || selector)
+                            .absolute()
+                            .top(px(5. * zoom))
+                            .right(px(6. * zoom))
+                            .px(px(5. * zoom))
+                            .rounded(px(metrics::CHIP_RADIUS * zoom))
+                            .bg(rgb(theme.hover))
+                            .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                            .line_height(px(14. * zoom.max(0.85)))
+                            .text_color(rgb(theme.muted))
+                            .child(ordinal.to_string()),
+                    )
+                },
+            )
             .map(|element| {
                 if row.is_none() {
-                    return flowchart_card::state(element, id.as_str(), selected, mark, zoom, theme);
+                    return flowchart_card::state(
+                        element,
+                        id.as_str(),
+                        selected,
+                        mark,
+                        whole,
+                        theme,
+                    );
                 }
                 element.children(mark.map(|mark| mark.view(id.as_str(), 1., theme)))
             })
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                // Enter opens the step that is chosen already, like a double click.
-                let chosen = this.document.editable().is_some_and(|draft| {
-                    draft.selected.as_ref() == Some(&id) && draft.additional_steps.is_empty()
-                });
-                let opens = match event {
-                    gpui::ClickEvent::Mouse(click) => click.down.click_count == 2,
-                    _ => chosen,
-                };
-                this.select_painted_card(event.modifiers(),
-                    (&id, view, &painted, &control.focus),
-                    window,
-                    cx,
-                );
-                let modifiers = event.modifiers();
-                if opens && !modifiers.control && !modifiers.shift {
-                    this.edit_step(window, cx);
-                }
-            }))
+            .on_click(chooses)
     }
 
     #[cfg(test)]
@@ -4409,7 +4466,6 @@ impl Studio {
     ) {
         let opens_properties = Self::compact(window)
             && self.workbench.drawer != Some(Side::Left)
-            && self.lower_tab().is_none()
             && !self.show_panel(Panel::Properties, window);
         // Wide and compact cards both act on the exact visit that painted them.
         if self.blocked(cx)
@@ -4488,7 +4544,8 @@ impl Studio {
         &self,
         draft: &Draft,
         graph: Graph,
-        z: f32,
+        // The zoom, and how much of the canvas the window shows.
+        (z, reach): (f32, (f32, f32)),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -4568,11 +4625,22 @@ impl Studio {
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
+        // Where the window looks, and a good way round it for the next frame.
+        let offset = self.scroll.offset();
+        let far = |at: (f32, f32), size: (f32, f32)| {
+            let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
+                let at = at * z + f32::from(offset);
+                at + size * z < -AWAY || at > reach + AWAY
+            };
+            beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
+        };
         let tables: Vec<_> = graph
             .items
             .iter()
             .filter_map(|item| match item.kind {
-                Kind::Node(node, _) if !places && !is_passed(item.arm) => {
+                Kind::Node(node, _)
+                    if !places && !is_passed(item.arm) && !far(item.origin, item.size) =>
+                {
                     let line = (
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
@@ -4582,6 +4650,11 @@ impl Studio {
                 _ => None,
             })
             .collect();
+        let threads = self
+            .in_memory
+            .is_none()
+            .then(|| self.step_threads(draft, &graph.items, z, theme, cx))
+            .flatten();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
         let items = graph.items.into_iter().map(|item| {
@@ -4593,11 +4666,35 @@ impl Studio {
                     let last = target.ends_workflow() && self.in_memory.is_none();
                     let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
                     (x, y, w, h) = (place.x, place.y, place.width, place.height);
+                    if last {
+                        let part = flowchart_paint::letters(z) / z;
+                        let (wide, high) = (w * part, h * part);
+                        (x, y) = (x + (w - wide) / 2., y + (h - high) / 2.);
+                        (w, h) = (wide, high);
+                    }
                     if places && self.offer(target).is_some() {
                         let wide = paste_places::PILL * z;
                         x -= (wide - w) / 2.;
                         w = wide;
                     }
+                }
+                // The line comes to its edge, however large the canvas is.
+                Kind::Start | Kind::End => {
+                    let start = matches!(item.kind, Kind::Start);
+                    let part = flowchart_paint::letters(z) / z;
+                    let (wide, high) = (w * part, h * part);
+                    let ends = |size: f32, now: f32| if start { size - now } else { 0. };
+                    match orientation {
+                        Orientation::Vertical => {
+                            x += (w - wide) / 2.;
+                            y += ends(h, high);
+                        }
+                        Orientation::Horizontal => {
+                            x += ends(w, wide);
+                            y += (h - high) / 2.;
+                        }
+                    }
+                    (w, h) = (wide, high);
                 }
                 Kind::Join => {
                     let visible = flowchart_paint::join_port(x, y, w, h);
@@ -4631,7 +4728,10 @@ impl Studio {
                         ordinal,
                     };
                     let passed = is_passed(item.arm);
-                    let face = step_blocks::BlockFace::Card { zoom: z, passed };
+                    let face = step_blocks::BlockFace::Card {
+                        zoom: flowchart_paint::letters(z),
+                        passed,
+                    };
                     self.block_face(draft, shown, face, theme, cx)
                 }
                 Kind::Name(at) => {
@@ -4654,7 +4754,12 @@ impl Studio {
                     let label =
                         self.locale
                             .label(if start { Msg::FlowStart } else { Msg::FlowEnd });
-                    Self::flowchart_terminal(start, label.into(), z, theme)
+                    Self::flowchart_terminal(
+                        start,
+                        label.into(),
+                        flowchart_paint::letters(z),
+                        theme,
+                    )
                 }
                 Kind::Node(node, scope) => {
                     authored_ordinal += 1;
@@ -4671,6 +4776,7 @@ impl Studio {
                             scale: z,
                             ordinal,
                             passed: is_passed(item.arm),
+                            away: far(item.origin, item.size),
                         },
                         theme,
                         cx,
@@ -4681,7 +4787,10 @@ impl Studio {
                 Kind::Slot(target) => self
                     .slot(
                         target,
-                        GapPlace::Line(ink(item.source, item.arm).color, z),
+                        GapPlace::Line(
+                            ink(item.source, item.arm).color,
+                            flowchart_paint::letters(z),
+                        ),
                         theme,
                         cx,
                     )
@@ -4752,7 +4861,7 @@ impl Studio {
             graph.size,
             z,
             (frames, connectors),
-            tables.into_iter().chain(items).chain(tags),
+            threads.into_iter().chain(tables).chain(items).chain(tags),
         )
     }
 
@@ -5156,12 +5265,17 @@ impl Studio {
         // The controls stand in the lower right corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
-        let row_in_strip = strip > 0. && !shell.controls_stand();
-        let (right, under) = if draft.view == View::Flowchart && !row_in_strip {
-            shell.control_edges()
-        } else {
-            (0., 0.)
+        // The map in its own strip has the controls in it.
+        let under = match draft.view == View::Flowchart && strip <= 0. {
+            true => shell.canvas_bar(),
+            false => 0.,
         };
+        // Where a panel leaves some of the canvas free, it goes on behind it.
+        let (behind, below) = match draft.view {
+            View::Flowchart if strip <= 0. => self.canvas_behind(shell),
+            _ => (0., 0.),
+        };
+        let (right, under) = (behind, under + below);
         self.navigation.edges.set((right, under));
         self.navigation.buttons.set(None);
         let mut zoom = None;
@@ -5180,12 +5294,14 @@ impl Studio {
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
+                let canvas = shell.layout.canvas;
+                let reach = (canvas.w as f32, canvas.h as f32);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
                 let width = px(graph.size.0 * z + right);
                 let height = px(graph.size.1 * z + under);
                 Some(
-                    self.flowchart(draft, graph, z, theme, cx)
+                    self.flowchart(draft, graph, (z, reach), theme, cx)
                         .min_w(width)
                         .min_h(height)
                         .pr(px(right))
@@ -5285,8 +5401,11 @@ impl Studio {
         let scroll = if draft.view == View::Flowchart {
             let (width, height) = self.graph_viewport_with_overview(shell);
             div()
-                .relative()
                 .flex_none()
+                .map(|frame| match strip > 0. {
+                    true => frame.relative(),
+                    false => frame.absolute().top_0().left_0(),
+                })
                 .w(px(width + right))
                 .h(px(height + under))
                 .overflow_hidden()
@@ -5318,14 +5437,11 @@ impl Studio {
             } else {
                 theme.canvas
             }))
-            .when(!shell.layout.focus, |sheet| {
-                sheet.rounded(px(metrics::CARD_RADIUS))
-            })
             .pt(px(head))
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
-                let (_, bar) = shell.control_edges();
+                let bar = shell.canvas_bar();
                 designer.child(
                     self.overview_bottom_strip(shell, theme, cx)
                         .unwrap_or_else(|| {
@@ -5345,16 +5461,9 @@ impl Studio {
                         .id("designer-camera-strip")
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
-                        .when_else(
-                            shell.controls_stand(),
-                            |corner| corner.bottom(px(8.)).right(px(6.)),
-                            |corner| {
-                                corner
-                                    .bottom_0()
-                                    .right(shell.camera_footer_gap())
-                                    .h(px(shell.canvas_bar()))
-                            },
-                        )
+                        .bottom_0()
+                        .right(shell.camera_footer_gap() - px(shell.corner))
+                        .h(px(shell.canvas_bar()))
                         .flex()
                         .items_center()
                         // Nothing between the two groups reaches the canvas.
@@ -5956,7 +6065,6 @@ impl Studio {
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
         self.refresh_check(window, cx);
-        self.sheet.low = !Self::sheet_fits(window);
         self.refresh_data(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
@@ -6063,12 +6171,14 @@ impl Studio {
             .on_action(cx.listener(|this, _: &ToggleProperties, window, cx| {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NextRegion, w, c| this.next_region(false, w, c)))
+            .on_action(cx.listener(|this, _: &PreviousRegion, w, c| this.next_region(true, w, c)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.sheet.table_escape_down
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers == gpui::Modifiers::default()
                 {
-                    if !event.is_held {
+                    if !this.sheet.table_escape_goes_on(event.is_held) {
                         window.dispatch_action(Box::new(Dismiss), cx);
                     }
                     window.prevent_default();
@@ -6092,9 +6202,8 @@ impl Studio {
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
-                if this.sheet.table_escape_down && event.keystroke.key == "escape" {
-                    this.sheet.table_escape_down = false;
-                    cx.notify();
+                if event.keystroke.key == "escape" {
+                    this.table_escape_up(window, cx);
                 }
                 if this.binding_lens.is_none() {
                     // A held Space moves the canvas and has to end first.
@@ -6222,6 +6331,14 @@ impl Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                // An edge being dragged goes back to where it was, before
+                // the window forgets what it was dragging.
+                if this.workbench.drag.is_some() {
+                    this.cancel_resize();
+                    cx.stop_active_drag(window);
+                    cx.notify();
+                    return;
+                }
                 if this.log_picker_key(false, window, cx) {
                     return;
                 }
@@ -6257,15 +6374,6 @@ impl Studio {
                     return;
                 }
                 if this.picker.is_none() && this.stop_placing(window, cx) {
-                    return;
-                }
-                if this
-                    .workbench
-                    .drag
-                    .is_some_and(|drag| drag.side == Side::Right)
-                {
-                    this.cancel_resize();
-                    cx.notify();
                     return;
                 }
                 if this.picker.is_none() && this.dismiss_results(window, cx) {
@@ -6310,6 +6418,12 @@ impl Studio {
                 {
                     draft.additional_steps.clear();
                     cx.notify();
+                    return;
+                }
+                // Results open by themselves after a run, so they go from here
+                // too, when nothing lies above them.
+                if this.sheet.results && this.workbench.drawer.is_none() {
+                    this.close_results(window, cx);
                     return;
                 }
                 this.dismiss_layout(window, cx);
@@ -6370,7 +6484,7 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.workbench_body(shell.clone(), 0., window, theme, cx))
+                            .child(self.workbench_body(&shell, theme, cx))
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
@@ -6413,11 +6527,9 @@ impl Studio {
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
                 |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
-        if !self.page_open() {
-            self.canvas_controls
-                .get_mut()
-                .retain(|_, control| control.drawn);
-        }
+        self.canvas_controls
+            .get_mut()
+            .retain(|_, control| control.drawn);
         if let Some(panel) = &self.binding_lens {
             self.contextual_binding_lens(panel, root, theme, window, cx)
                 .into_any_element()

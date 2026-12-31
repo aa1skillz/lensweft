@@ -111,7 +111,13 @@ fn each_start_is_a_fresh_editable_copy_with_a_real_save_and_undo_boundary() {
         assert_eq!(undone.variables(), before.variables());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         let mut fresh = example.draft().unwrap();
-        assert_eq!(fresh.editor().document(), &before);
+        let again = fresh.editor().document();
+        assert_eq!(again.revision(), before.revision());
+        assert_eq!(again.body(), before.body());
+        assert_eq!(again.variables(), before.variables());
+        assert_eq!(again.subflows(), before.subflows());
+        // Only a workflow from nothing gets an ID that no other one has.
+        assert_eq!(again.id() == before.id(), example != Example::Blank);
         assert!(matches!(
             fresh.save_as(&path),
             Err(WorkflowError::DestinationExists)

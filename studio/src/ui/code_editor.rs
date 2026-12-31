@@ -446,7 +446,7 @@ pub fn project_theme(dark: bool, cx: &mut App) {
         let colors = &mut theme.colors;
         colors.background = rgb(palette.canvas).into();
         colors.foreground = rgb(palette.ink).into();
-        colors.input = rgb(palette.control_outline).into();
+        colors.input = rgb(palette.field_edge).into();
         colors.ring = rgb(palette.focus).into();
         colors.caret = rgb(palette.ink).into();
         colors.selection = rgb(palette.selection).into();

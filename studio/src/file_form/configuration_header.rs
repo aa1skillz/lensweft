@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Header<'a> {
     pub entry: &'static Entry,
     pub compact: bool,
+    /// The place of the step under its name, and not before it.
+    pub step_below: bool,
     pub step: Option<usize>,
     pub authored: Option<&'a str>,
     pub locale: Locale,
@@ -20,6 +22,7 @@ impl Header<'_> {
             entry,
             authored,
             step,
+            step_below,
             compact,
             locale,
             theme,
@@ -37,6 +40,10 @@ impl Header<'_> {
             description.push_str(&format!(" · {step}"));
         }
         let tip = format!("{title} · {description}");
+        // The name alone is the heading. The card has the number of the step,
+        // so below it stands only what a name of one's own hides.
+        let below = (title != catalog).then(|| catalog.to_owned());
+        let position = position.filter(|_| !step_below);
         let tone = theme.tone(library::icons::family(entry.id));
         div()
             .id(identity)
@@ -49,7 +56,7 @@ impl Header<'_> {
                 head.tooltip(super::super::commands::tip(theme, &tip))
             })
             .flex()
-            .items_center()
+            .items_start()
             .gap_2()
             .min_w_0()
             .flex_none()
@@ -71,7 +78,9 @@ impl Header<'_> {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    // The first line stands in the middle of the icon.
+                    .pt(px(if compact { 1. } else { 4. }))
+                    .when(!step_below, |names| names.gap_1())
                     .child(
                         div()
                             .debug_selector(move || format!("{surface}-action-title"))
@@ -88,14 +97,14 @@ impl Header<'_> {
                                 |step| format!("{step} · {title}"),
                             )),
                     )
-                    .when(title != catalog, |names| {
+                    .when_some(below, |names, below| {
                         names.child(
                             div()
                                 .debug_selector(move || format!("{surface}-catalog-title"))
                                 .text_color(rgb(theme.muted))
                                 .text_size(px(metrics::CAPTION))
                                 .truncate()
-                                .child(catalog),
+                                .child(below),
                         )
                     }),
             )

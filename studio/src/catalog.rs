@@ -100,7 +100,29 @@ impl Filter {
         }
     }
 
+    /// The panel asks for these a few times in every frame, and they are the
+    /// same until the words or the group change.
     pub fn results(&self, query: &str) -> Vec<&'static Entry> {
+        type Known = Vec<(Option<Group>, String, Vec<&'static Entry>)>;
+        const KNOWN: usize = 4;
+        thread_local! {
+            static LAST: std::cell::RefCell<Known> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        LAST.with_borrow_mut(|last| {
+            let same = |(group, words, _): &(Option<Group>, String, _)| {
+                (*group, words.as_str()) == (self.group, query)
+            };
+            if let Some((_, _, found)) = last.iter().find(|known| same(known)) {
+                return found.clone();
+            }
+            let found = self.search(query);
+            last.truncate(KNOWN - 1);
+            last.insert(0, (self.group, query.to_owned(), found.clone()));
+            found
+        })
+    }
+
+    fn search(&self, query: &str) -> Vec<&'static Entry> {
         if let Some((id, version)) = versioned_action_query(query.trim()) {
             // Search IDs copied from diagnostics or workflow descriptions
             // literally. Never substitute the latest action or bypass the
@@ -389,7 +411,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 106]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -573,6 +595,11 @@ static ENTRIES: std::sync::LazyLock<[Entry; 106]> = std::sync::LazyLock::new(|| 
         pure::version(
             lensweft_catalog::HTTP_REQUEST_ID,
             lensweft_catalog::HTTP_GET_VERSION,
+            Group::Data,
+        ),
+        pure::version(
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_TABLE_VERSION,
             Group::Data,
         ),
         form_entry("data.map_columns", Group::Data, true),
@@ -1439,12 +1466,9 @@ pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
     Some([path, record])
 }
 
-pub(crate) fn http_fields() -> &'static [Field] {
-    let entry = resolve(
-        lensweft_catalog::HTTP_REQUEST_ID,
-        Some(lensweft_catalog::HTTP_GET_VERSION),
-    )
-    .expect("HTTP GET descriptor");
+pub(crate) fn http_fields(version: u32) -> &'static [Field] {
+    let entry =
+        resolve(lensweft_catalog::HTTP_REQUEST_ID, Some(version)).expect("HTTP GET descriptor");
     let Kind::Action(action) = &entry.kind else {
         unreachable!("HTTP GET is an action");
     };
@@ -1452,13 +1476,22 @@ pub(crate) fn http_fields() -> &'static [Field] {
 }
 
 pub fn binding_label(field: &Field) -> Option<Msg> {
-    if http_fields().iter().any(|one| std::ptr::eq(one, field)) {
+    if [
+        lensweft_catalog::HTTP_GET_VERSION,
+        lensweft_catalog::HTTP_TABLE_VERSION,
+    ]
+    .into_iter()
+    .flat_map(http_fields)
+    .any(|one| std::ptr::eq(one, field))
+    {
         return Some(match field.key {
             "host" => Msg::Source("HTTPS server", "Máy chủ HTTPS"),
             "path" => Msg::Source("Path and query", "Đường dẫn và truy vấn"),
             "connection" => Msg::Source("Connection", "Kết nối"),
             "timeout" => Msg::Source("Timeout (seconds)", "Thời gian chờ (giây)"),
             "text" => Msg::Source("Response text", "Văn bản phản hồi"),
+            "table" => Msg::Source("Response table", "Bảng phản hồi"),
+            "projection" => Msg::Source("JSON to table", "Chuyển JSON thành bảng"),
             _ => return None,
         });
     }
@@ -1898,19 +1931,18 @@ pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry>
 }
 
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
-    registered_entry(action.id(), action.version())
-        .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
-        // Its Properties open a form of its own.
-        .filter(|entry| !entry.has_own_form())
+    registered_entry(action.id(), action.version()).filter(|entry| {
+        entry.uses_binding_form()
+            && !entry.factory_insert_only()
+            // Its Properties open a form of its own.
+            && !entry.has_own_form()
+    })
 }
 
 impl Entry {
     pub(crate) fn http_get(&self) -> bool {
-        (self.id, self.version)
-            == (
-                lensweft_catalog::HTTP_REQUEST_ID,
-                lensweft_catalog::HTTP_GET_VERSION,
-            )
+        self.id == lensweft_catalog::HTTP_REQUEST_ID
+            && lensweft_catalog::is_http_get_version(self.version)
     }
 
     pub fn fields(&self) -> impl Iterator<Item = &'static Field> {
@@ -2380,7 +2412,29 @@ impl Entry {
         )
     }
 
+    /// The panel asks this of every action in every frame, and the answer lies
+    /// in the catalog, which never changes.
     pub fn uses_binding_form(&self) -> bool {
+        type Key = (&'static str, u32, usize, bool);
+        thread_local! {
+            static KNOWN: std::cell::RefCell<std::collections::HashMap<Key, bool>> =
+                Default::default();
+        }
+        let key = (
+            self.id,
+            self.version,
+            self.group as usize,
+            self.binding_form,
+        );
+        if let Some(known) = KNOWN.with_borrow(|all| all.get(&key).copied()) {
+            return known;
+        }
+        let binds = self.has_binding_form();
+        KNOWN.with_borrow_mut(|all| all.insert(key, binds));
+        binds
+    }
+
+    fn has_binding_form(&self) -> bool {
         if self.group == Group::Browser {
             return self.browser_insert();
         }
@@ -3078,6 +3132,7 @@ mod tests {
             lensweft_catalog::SCRIPT_PYTHON_ID,
             "data.join",
             lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_REQUEST_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
@@ -3115,6 +3170,11 @@ mod tests {
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 SET_VARIABLE_ID if entry.version == 3 => 3,
                 "data.join" => lensweft_catalog::COMPARE_VERSION,
+                lensweft_catalog::HTTP_REQUEST_ID
+                    if entry.version == lensweft_catalog::HTTP_TABLE_VERSION =>
+                {
+                    lensweft_catalog::HTTP_TABLE_VERSION
+                }
                 lensweft_catalog::HTTP_REQUEST_ID => lensweft_catalog::HTTP_GET_VERSION,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
@@ -3316,6 +3376,18 @@ mod tests {
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
+                lensweft_catalog::HTTP_REQUEST_ID
+                    if entry.version == lensweft_catalog::HTTP_TABLE_VERSION =>
+                {
+                    &[
+                        Input("host"),
+                        Input("path"),
+                        Input("connection"),
+                        Input("timeout"),
+                        Input("projection"),
+                        Output("table"),
+                    ]
+                }
                 lensweft_catalog::HTTP_REQUEST_ID => &[
                     Input("host"),
                     Input("path"),

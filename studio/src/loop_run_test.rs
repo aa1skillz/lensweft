@@ -183,7 +183,7 @@ fn loop_run_failure_names_step_and_item(app: &mut TestAppContext) {
                     &s.document.editable().unwrap().document().body()[2].branch(
                         lensweft_editor::Branch::Body).unwrap()[0], locale)), "{text}");
         });
-        assert!(test.debug_bounds("run-results-failed-step").is_some());
+        assert!(test.debug_bounds("run-results-show-step").is_some());
         let shown = loop_tree(test);
         assert!(shown.contains(expected));
         assert!(!shown.contains("SECRETSECRET"), "an item value is on screen");
@@ -234,8 +234,14 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         });
         assert!(loop_tree(test).contains(second), "live text on screen");
 
-        // The list of the steps says the same.
+        // The line of the results says the same, and the round before is gone.
         test.executor().advance_clock(Duration::from_millis(300));
+        loop_draw(test);
+        let shown = loop_tree(test);
+        assert!(shown.contains(second), "the line names item 2");
+        assert!(!shown.contains(first));
+        // The list of the steps, one press away, says the same at the loop.
+        click_on(test, "run-progress-toggle");
         loop_draw(test);
         let title = locale.label(crate::catalog::LOOP_TITLE);
         let running = ExecutionStatus::Running.label(locale);
@@ -266,9 +272,9 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
         // The steps of the run say it too, with the list that the loop reads.
-        studio.update_in(test, |s, w, c| s.open_results_over(w, c));
+        studio.update_in(test, |s, w, c| s.open_results(w, c));
         loop_draw(test);
-        click_on(test, "results-tab-steps");
+        crate::studio::results::tests::choose_entry(test, "results-tab-steps");
         loop_draw(test);
         let caption = locale.label(Msg::Source("File in Files", "File trong Files"));
         let shown = loop_tree(test);

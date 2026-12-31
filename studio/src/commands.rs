@@ -147,8 +147,11 @@ impl Studio {
         if menu == Menu::Place {
             return self.place_menu_entries();
         }
-        let entries = menu.entries(draft.is_some());
-        entries.to_vec()
+        let mut entries = menu.entries(draft.is_some()).to_vec();
+        if self.navigation.fit_button.get() {
+            entries.retain(|cmd| menu != Menu::Zoom || *cmd != Cmd::Fit);
+        }
+        entries
     }
 
     /// "Run up to" names the step that it means.
@@ -202,6 +205,11 @@ impl Studio {
         if self.focus_open_result(w, c) {
             return;
         }
+        self.focus_step_in_view(w, c);
+    }
+
+    /// The chosen step, or the workflow while none is chosen.
+    pub(super) fn focus_step_in_view(&self, w: &mut Window, c: &mut Context<Self>) {
         let controls = self.canvas_controls.borrow();
         let control = self
             .document
@@ -980,15 +988,7 @@ impl Studio {
         } else {
             // Keep each trigger's existing side, then clamp the popover to the
             // actual viewport instead of covering/clipping its last choices.
-            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom)
-                && shell.controls_stand()
-                && self.document.editable().is_some()
-            {
-                (
-                    div().right(gpui::relative(1.)).mr_2().bottom_0(),
-                    gpui::Anchor::BottomRight,
-                )
-            } else if matches!(menu, Menu::Layout | Menu::Zoom) {
+            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom) {
                 (
                     div().bottom(px(height + 6.)).right_0(),
                     gpui::Anchor::BottomRight,
@@ -1127,8 +1127,7 @@ mod tests {
         cx.simulate_keystrokes("escape ctrl-k i n s p e c t o r enter");
         cx.run_until_parked();
         let design = cx.debug_bounds("designer-scroll").unwrap();
-        let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
-        assert!(design.right() <= tabs.left());
+        assert!(cx.debug_bounds("properties-head").is_some());
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.workbench.drawer.is_none());
@@ -1136,8 +1135,9 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("right-panel-tabs").is_none());
-        assert!(cx.debug_bounds("designer-scroll").unwrap().size.width > design.size.width);
+        assert!(cx.debug_bounds("properties-head").is_none());
+        // In a window this small Properties lie over the workflow.
+        assert_eq!(cx.debug_bounds("designer-scroll"), Some(design));
         cx.simulate_keystrokes("ctrl-k a c t i o n s enter");
         assert_eq!(
             studio.read_with(cx, |s, _| s.workbench.drawer),
@@ -1900,7 +1900,7 @@ mod tests {
                 let (_, viewport_height) = large.graph_viewport();
                 assert_eq!(
                     viewport_height,
-                    (large.layout.canvas.h as f32 - large.control_edges().1).max(0.)
+                    (large.layout.canvas.h as f32 - large.canvas_bar()).max(0.)
                 );
             });
             assert!(

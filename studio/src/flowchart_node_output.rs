@@ -67,6 +67,19 @@ impl Named {
         }
     }
 
+    /// The file of a table that has its name.
+    fn file(&self) -> Option<&String> {
+        match (&self.sources, &self.what, self.results.as_slice()) {
+            (Some(file), None, [(name, _)]) if is_named_after(name, file) => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Two files of one kind often differ at the end of their names only.
+    pub(super) fn cut_in_the_middle(&self) -> bool {
+        self.file().is_some()
+    }
+
     /// The line on a card. The lines between the cards name the tables, so a
     /// step that says what it does names its table only when it is not the one
     /// that comes in from above.
@@ -74,9 +87,50 @@ impl Named {
         match &self.what {
             Some(what) if !self.from_afar => what.clone(),
             Some(_) => self.goes_in().unwrap_or_default(),
-            None => self.caption(),
+            // The line below the card says the name of the table. Twice the same
+            // name leaves room for neither.
+            None => self.file().cloned().unwrap_or_else(|| self.caption()),
         }
     }
+}
+
+/// "Orders" from orders.csv.
+fn is_named_after(name: &str, file: &str) -> bool {
+    file.rsplit_once('.')
+        .is_some_and(|(stem, _)| stem.trim().to_lowercase() == name.trim().to_lowercase())
+}
+
+/// The same as [`named`], worked out once for a draft that has not changed: a
+/// canvas asks for every step in every frame.
+pub(super) fn known(draft: &Draft, node: &Node, locale: Locale) -> Option<Rc<Named>> {
+    struct Known {
+        draft: Rc<()>,
+        revision: u64,
+        locale: Locale,
+        steps: HashMap<Id, Option<Rc<Named>>>,
+    }
+    thread_local! {
+        static LAST: RefCell<Option<Known>> = const { RefCell::new(None) };
+    }
+    let revision = draft.document().revision();
+    LAST.with_borrow_mut(|last| {
+        let same = last.take().filter(|known| {
+            Rc::ptr_eq(&known.draft, &draft.debugger_draft)
+                && (known.revision, known.locale) == (revision, locale)
+        });
+        let known = last.insert(same.unwrap_or_else(|| Known {
+            draft: draft.debugger_draft.clone(),
+            revision,
+            locale,
+            steps: HashMap::new(),
+        }));
+        if let Some(step) = known.steps.get(node.id()) {
+            return step.clone();
+        }
+        let step = named(draft, node, locale).map(Rc::new);
+        known.steps.insert(node.id().clone(), step.clone());
+        step
+    })
 }
 
 pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named> {

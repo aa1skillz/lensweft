@@ -1,6 +1,8 @@
 use super::{ColumnKind, Source};
+use crate::{catalog::Locale, ui::rows::is_number};
 use lensweft_runtime::{csv::Delimiter, table_file::write_record};
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     io::{self, Write},
     ops::Range,
@@ -179,6 +181,37 @@ impl Write for Clipboard {
     }
 }
 
+/// A cell as the grid draws it: the thousands of a known number are apart. The
+/// value bar, the sum, Copy and CSV have the cell itself.
+pub(super) fn shown(source: &dyn Source, row: usize, col: usize, locale: Locale) -> Cow<'_, str> {
+    let cell = source.cell(row, col);
+    if source.cell_cut(row, col) {
+        format!("{cell}…").into()
+    } else if source.column_kind(col) == Some(ColumnKind::Number) {
+        locale.grouped(cell).into()
+    } else {
+        cell.into()
+    }
+}
+
+/// The columns that are read from their end: a step made them as numbers, or
+/// every cell looked at is one. The whole column keeps one side.
+pub(super) fn right_columns(source: &dyn Source) -> Vec<bool> {
+    let right = |col| match source.column_kind(col) {
+        Some(kind) => kind == ColumnKind::Number,
+        None => {
+            let mut some = false;
+            (0..source.row_count().min(SAMPLE)).all(|row| {
+                let cell = source.cell(row, col);
+                let number = !source.cell_cut(row, col) && is_number(cell);
+                some |= number;
+                number || cell.trim().is_empty()
+            }) && some
+        }
+    };
+    (0..source.column_count()).map(right).collect()
+}
+
 pub(super) fn copy(
     source: &dyn Source,
     order: &[usize],
@@ -203,14 +236,10 @@ pub(super) fn copy(
     Ok((String::from_utf8(out.0).expect("UTF-8 cells"), formulas))
 }
 
-/// Number-like identifiers with leading zeroes and ambiguous separators are
-/// text. Fixed point values too large for i128 can still align as numbers.
-pub(super) fn numeric(text: &str) -> bool {
-    parts(text).is_some()
-}
-
 type Number<'a> = (bool, &'a str, &'a str);
 
+/// Number-like identifiers with leading zeroes and ambiguous separators are
+/// text.
 fn parts(text: &str) -> Option<Number<'_>> {
     let text = text.trim();
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
@@ -345,8 +374,14 @@ pub(super) fn fit_width(source: &dyn Source, col: usize, rows: usize, max: f32) 
         width
     }
     let head = estimate(source.column_name(col), max) + 66.;
+    // Room for the signs between the thousands.
+    let signs = |text: &str| match source.column_kind(col) {
+        Some(ColumnKind::Number) => (text.len() / 3) as f32 * 4.,
+        _ => 0.,
+    };
     (0..source.row_count().min(rows))
-        .map(|row| estimate(source.cell(row, col), max) + 20.)
+        .map(|row| source.cell(row, col))
+        .map(|cell| estimate(cell, max) + signs(cell) + 20.)
         .try_fold(head, |width, cell| {
             (width < max && cell < max).then_some(width.max(cell))
         })

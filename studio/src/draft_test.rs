@@ -2145,7 +2145,6 @@ impl Studio {
             }
             cx.on_next_frame(window, move |this, w, c| {
                 if reveal {
-                    this.uncover_workflow();
                     this.focus_selection(w, c);
                 } else if this.test_trigger.is_rendered(w) {
                     w.focus(&this.test_trigger, c);
@@ -2196,7 +2195,6 @@ impl Studio {
         draft.selected = Some(id.clone());
         self.test_panel = None;
         self.workbench.drawer = None;
-        self.uncover_workflow();
         w.focus(&self.focus, c);
         // Let the Designer remount before delegating to the existing reveal.
         c.on_next_frame(w, move |_, w, c| {

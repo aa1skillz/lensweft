@@ -1248,7 +1248,7 @@ impl Render for TextInput {
             .border_1()
             .rounded(px(metrics::CONTROL_RADIUS))
             // Its edge is what says that one can type here.
-            .border_color(rgb(theme.control_outline))
+            .border_color(rgb(theme.field_edge))
             .bg(rgb(theme.canvas))
             .when_some(self.field, |input, room| {
                 input

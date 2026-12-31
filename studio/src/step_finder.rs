@@ -111,7 +111,6 @@ impl Studio {
             return;
         };
         self.close_palette(window, cx);
-        self.leave_results(window, cx);
         self.go_to_step(step, window, cx);
     }
 

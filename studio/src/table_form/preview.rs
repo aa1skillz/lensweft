@@ -950,27 +950,18 @@ fn comparison_rows(
         .find_map(|cells| cells.compare)
         .unwrap_or_default();
     notes.extend(unread_notes(&summary.unread, [&left, &right], locale));
-    let count = |number| locale.quantity(number);
-    let (same, different, only_left, only_right) = (
-        count(summary.same),
-        count(summary.different),
-        count(summary.only_left),
-        count(summary.only_right),
-    );
-    let counts = match locale {
-        Locale::En => [
-            format!("{same} same"),
-            format!("{different} different"),
-            format!("{only_left} only in {left}"),
-            format!("{only_right} only in {right}"),
-        ],
-        Locale::Vi => [
-            format!("{same} giống"),
-            format!("{different} khác"),
-            format!("{only_left} chỉ trong {left}"),
-            format!("{only_right} chỉ trong {right}"),
-        ],
-    };
+    if results::none_matched(
+        summary.same + summary.different,
+        summary.only_left,
+        summary.only_right,
+    ) {
+        let words = Msg::Source(
+            "No row matched. Check the columns to match by.",
+            "Không hàng nào khớp. Hãy kiểm tra cột dùng để ghép.",
+        );
+        notes.insert(0, locale.label(words).into());
+    }
+    let counts = results::compare_counts(&summary, [&left, &right], locale);
     let table = made.tables.into_iter().flatten().next();
     Shown {
         total: counts.join(" · "),

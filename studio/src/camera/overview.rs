@@ -6,11 +6,10 @@ use gpui::{
 };
 
 const MIN_WIDTH: f32 = 224.;
-const BOTTOM_MAX_CANVAS: f32 = 460.;
-/// Beside a column the map stands further in, and up to this width it would
-/// lie over "Add a step" in the middle: 58 of the button and a gap of 8 on one
-/// side, 200 of the map on the other.
-const BESIDE_COLUMN_MAX: f32 = 532.;
+/// Up to this width the map over the canvas would lie over "Add a step": half
+/// of the button and a gap on one side, the map on the other, and what an arm
+/// at the left moves the button.
+const BOTTOM_MAX_CANVAS: f32 = 590.;
 const BOTTOM_STRIP_HEIGHT: f32 = 128.;
 const BOTTOM_MAP_WIDTH: f32 = 155.;
 const BOTTOM_MAP_HEIGHT: f32 = 116.;
@@ -33,14 +32,8 @@ enum OverviewPlacement {
     Floating,
 }
 impl OverviewPlacement {
-    /// `width` is what the workflow has, beside a column of controls or not.
-    fn for_width(width: f32, stands: bool) -> Self {
-        let narrow = if stands {
-            BESIDE_COLUMN_MAX
-        } else {
-            BOTTOM_MAX_CANVAS
-        };
-        if width <= narrow {
+    fn for_width(width: f32) -> Self {
+        if width <= BOTTOM_MAX_CANVAS {
             Self::Bottom
         } else {
             Self::Floating
@@ -291,9 +284,9 @@ fn overview_element(
 
 #[derive(Clone, Copy)]
 struct OverviewGeometry {
-    /// The width of the column of controls that the map stands beside, for the
-    /// strip with the room around it.
-    beside: Option<f32>,
+    /// What Properties take above the controls, so that the map stands beside
+    /// them.
+    beside: f32,
     bar_height: Pixels,
     map_width: f32,
     map_height: f32,
@@ -363,10 +356,7 @@ fn inset_with_selection(
                 .px_2()
                 // The buttons keep their place under the map.
                 .pb(bar_height)
-                .map(|strip| match beside {
-                    Some(column) => strip.mr(px(column)).border_r_1(),
-                    None => strip.w_full(),
-                })
+                .w_full()
                 .h(px(BOTTOM_STRIP_HEIGHT) + bar_height)
                 .border_t_1()
                 .border_color(rgb(theme.border))
@@ -385,13 +375,9 @@ fn inset_with_selection(
             inset
                 .debug_selector(|| "flowchart-overview-inset".into())
                 .absolute()
-                .map(|inset| match beside {
-                    // The zoom group below is three controls and a line high. The
-                    // upper end of the column can grow, the lower one is fixed.
-                    Some(column) => inset
-                        .right(px(column + 10.))
-                        .bottom(-(bar_height * 3. + px(2. * footer::EDGE + 1.))),
-                    None => inset.right_0().bottom(bar_height + px(10.)),
+                .map(|inset| match beside > 0. {
+                    true => inset.right(px(beside)).bottom_0(),
+                    false => inset.right_0().bottom(bar_height + px(10.)),
                 })
                 .w(px(map_width + 2.))
                 .h(px(HEAD + map_height + 2.))
@@ -453,7 +439,7 @@ fn overview_continuation_button(
         .aria_label(label)
         .aria_description(help)
         .tooltip(commands::tip(theme, help))
-        .child(glyph.glyph(theme.muted))
+        .child(glyph.glyph(theme.ink))
         .capture_any_mouse_down(|event, window, _| {
             if event.button == MouseButton::Left {
                 window.prevent_default();
@@ -484,8 +470,7 @@ impl Studio {
     pub(in crate::studio) fn overview_bottom_height(&self, shell: &Shell) -> f32 {
         let (width, height) = shell.graph_viewport();
         if width < MIN_WIDTH
-            || OverviewPlacement::for_width(width, shell.controls_stand())
-                != OverviewPlacement::Bottom
+            || OverviewPlacement::for_width(width) != OverviewPlacement::Bottom
             || height < BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
             || self
                 .document
@@ -527,8 +512,6 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        // A row of buttons lies in the strip, a column stands beside it.
-        let (beside, buttons) = shell.control_edges();
         let visit = self.navigation.overview.current.borrow().clone()?;
         let label = self
             .locale
@@ -537,8 +520,11 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
-                beside: (beside > 0.).then_some(beside),
-                bar_height: px(buttons),
+                beside: 0.,
+                bar_height: px(match shell.corner > 0. {
+                    true => 0.,
+                    false => shell.canvas_bar(),
+                }),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
                 placement: OverviewPlacement::Bottom,
@@ -1185,12 +1171,12 @@ impl Studio {
         &self,
         flow: bool,
         (width, height): (f32, f32),
-        (stands, bar_height, cell): (bool, Pixels, f32),
+        (beside, bar_height, cell): (f32, Pixels, f32),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
         let slot = &self.navigation.overview;
-        let placement = OverviewPlacement::for_width(width, stands);
+        let placement = OverviewPlacement::for_width(width);
         slot.room.set(
             width >= MIN_WIDTH
                 && height
@@ -1246,7 +1232,7 @@ impl Studio {
             .aria_label(label)
             .aria_expanded(current.is_some())
             .tooltip(commands::tip(theme, label))
-            .child(Icon::Canvas.glyph(theme.muted))
+            .child(Icon::Canvas.glyph(theme.ink))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !toggle.is_rendered(window)
                     || !window.is_window_active()
@@ -1290,10 +1276,9 @@ impl Studio {
                     });
                     slot.current.replace(Some(visit.clone()));
                     window.focus(&focus, cx);
-                    if placement == OverviewPlacement::Bottom
-                        && !matches!(this.camera, Camera::Fit)
-                        && visit.caller.is_some()
-                    {
+                    // Also with the whole workflow in view: a long one keeps a
+                    // readable size there and goes on below the edge.
+                    if placement == OverviewPlacement::Bottom && visit.caller.is_some() {
                         after_designer_layout(window, cx, move |s, w, c| {
                             s.reveal_step_after_docking_overview(&visit, w, c);
                         });
@@ -1313,7 +1298,7 @@ impl Studio {
                     v,
                     label,
                     OverviewGeometry {
-                        beside: stands.then_some(cell),
+                        beside,
                         bar_height,
                         map_width,
                         map_height,

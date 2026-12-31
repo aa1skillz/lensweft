@@ -4,7 +4,8 @@ use super::*;
 use crate::catalog::Msg;
 
 const EDIT: Msg = Msg::Source("Edit step", "Sửa bước");
-const LABEL_WIDTH: f32 = 84.;
+/// The longest label of a summary stays on one line.
+const LABEL_WIDTH: f32 = 112.;
 
 /// A press or a key on the button.
 pub(super) type Open = Rc<dyn Fn(&mut Studio, &mut Window, &mut Context<Studio>)>;
@@ -12,13 +13,17 @@ pub(super) type Open = Rc<dyn Fn(&mut Studio, &mut Window, &mut Context<Studio>)
 pub(super) struct Row {
     pub(super) label: Msg,
     pub(super) value: SharedString,
-    /// A variable or a table is a chip, what is typed is plain text.
+    /// A variable or a table has its sign, what is typed is plain text.
     pub(super) icon: Option<Icon>,
+    /// The ink of its thread on the canvas, when it has one.
+    pub(super) ink: Option<u32>,
+    /// Its name lights that thread while the pointer is on it.
+    pub(super) table: Option<Id>,
     /// More than the row has room for.
     pub(super) tip: Option<SharedString>,
 }
 
-pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme) -> Div {
+pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme, cx: &Context<Studio>) -> Div {
     let rows = rows.into_iter().map(|row| {
         let label = locale.label(row.label);
         let value = row.value;
@@ -37,11 +42,8 @@ pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme) -> Div {
             .flex()
             .items_center()
             .min_w_0()
-            .min_h(px(34.))
-            .py_1()
+            .min_h(px(30.))
             .gap_2()
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .child(
                 div()
                     .flex_none()
@@ -55,17 +57,21 @@ pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme) -> Div {
                     .items_center()
                     .min_w_0()
                     .gap(px(6.))
-                    .when(row.icon.is_some(), |chip| {
-                        chip.px_2()
-                            .py(px(2.))
-                            .rounded(px(metrics::CONTROL_RADIUS))
-                            .bg(rgb(theme.canvas))
-                            .font_weight(FontWeight::SEMIBOLD)
+                    .when(row.icon.is_some(), |name| {
+                        name.font_weight(FontWeight::MEDIUM)
                     })
-                    .children(row.icon.map(|icon| icon.glyph(theme.muted).flex_none()))
+                    .children(row.icon.map(|icon| {
+                        let ink = row.ink.unwrap_or(theme.muted);
+                        icon.glyph(ink).flex_none()
+                    }))
                     .child(div().min_w_0().truncate().child(value)),
             )
             .when_some(row.tip, |row, tip| row.tooltip(commands::tip(theme, &tip)))
+            .when_some(row.table, |row, table| {
+                row.on_hover(cx.listener(move |s, on: &bool, _, cx| {
+                    s.light_table(&table, *on, cx);
+                }))
+            })
     });
     div().flex().flex_col().min_w_0().children(rows)
 }
@@ -108,19 +114,6 @@ impl Studio {
             .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
                 key(studio, window, cx);
             }));
-        let also = Msg::Source("or double-click the step", "hoặc nhấp đúp vào bước");
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(button)
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(self.locale.label(also)),
-            )
+        div().flex().child(button)
     }
 }
