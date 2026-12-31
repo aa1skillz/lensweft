@@ -7,6 +7,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 fn id(s: &str) -> Id {
     Id::new(s).unwrap()
 }
@@ -200,14 +202,14 @@ fn scoped_text_reference_output_and_revisions_remain_editor_checked() {
         ty: Scalar::Text,
     };
     let ineligible = Action::catalog("date.format", 1, bindings(None, "new_text")).unwrap();
-    assert_eq!(
-        draft.dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: insert_at(7),
             node_id: id("format_date"),
             action: ineligible,
-            variable: new_local,
-        }),
-        Err(EditError::InvalidBinding)
+            variables: vec![new_local],
+        },
     );
     draft.dispatch(insert(action)).unwrap();
     let before = draft.to_bytes().unwrap();

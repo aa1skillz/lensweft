@@ -353,8 +353,7 @@ pub(super) fn rename_occurrence(
             *id = fresh(id)?;
             // A saved table step names its table once more inside each column
             // reference. Both must follow the copy; no schema proof is issued.
-            let table_step = action.id() == workflow::sort_binding::SORT_ID
-                || workflow::tabular_successor_requires_active_route(action.id(), action.version());
+            let table_step = action.is_table_step();
             if let Action::Catalog(action) = action {
                 let typed = |action: &CatalogAction| {
                     workflow::typed_table::saved_typed_table(action).is_some()

@@ -1052,7 +1052,7 @@ pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) ->
             binding: Binding::ConditionV2(IfV2Condition::Rules(_)),
             ..
         } => true,
-        Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
+        Command::InsertAction { action, .. } | Command::InsertActionWithLocals { action, .. } => {
             action_has_read(document, action)
         }
         Command::SetBinding {

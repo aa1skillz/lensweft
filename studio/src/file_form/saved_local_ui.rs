@@ -20,12 +20,7 @@ impl SavedLocal {
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let (theme, locale) = presentation;
-        let ty = lensweft_editor::saved_local_output_type(
-            entry.id,
-            entry.version,
-            &field.role,
-            field.key,
-        )?;
+        let ty = draft.new_result_type(field)?;
         if draft.binding_target().as_ref() != Some(edit)
             || !entry
                 .fields()
@@ -69,12 +64,7 @@ impl SavedLocal {
             && entry
                 .fields()
                 .any(|canonical| std::ptr::eq(canonical, field))
-            && lensweft_editor::saved_local_output_type(
-                entry.id,
-                entry.version,
-                &field.role,
-                field.key,
-            ) == Some(self.declaration.ty)
+            && draft.new_result_type(field) == Some(self.declaration.ty)
     }
 }
 

@@ -9,7 +9,7 @@ use lensweft_editor::{
         typed_join::*,
         OpenedWorkflow, WorkflowDraft,
     },
-    Action, Command, EditorSession, Id, InsertionSlot, Node, Scalar, Scope, Variable,
+    Action, Command, EditError, EditorSession, Id, InsertionSlot, Node, Scalar, Scope, Variable,
     WorkflowDocument,
 };
 use serde_json::{json, Value};
@@ -443,4 +443,35 @@ fn redo_restores_the_new_local_and_only_the_recorded_comparison() {
         })
         .unwrap();
     assert!(!form.draft.can_redo());
+}
+
+#[test]
+fn only_its_own_form_adds_a_step_on_tables() {
+    let mut form = Form::new();
+    form.put(["a", "b"]);
+    let document = form.draft.editor().document();
+    let Node::Action { action, .. } = &document.body()[0] else {
+        panic!("the comparison is there");
+    };
+    let (action, revision) = (action.clone(), document.revision());
+    let slot = form.slot();
+    assert_eq!(slot.revision, revision);
+    let before = form.graph();
+    let new = Variable {
+        id: id("another"),
+        name: "Another".into(),
+        ty: Scalar::DataTable,
+        scope: Scope::Local,
+    };
+    for variables in [vec![], vec![new]] {
+        let copy = Command::InsertActionWithLocals {
+            slot: slot.clone(),
+            node_id: id("copy"),
+            action: action.clone(),
+            variables,
+        };
+        let refused = form.draft.dispatch(copy);
+        assert_eq!(refused, Err(EditError::InvalidBinding));
+        assert_eq!(form.graph(), before);
+    }
 }

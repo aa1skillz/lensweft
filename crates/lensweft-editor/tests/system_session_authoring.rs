@@ -4,6 +4,7 @@ use lensweft_editor::{
     Scope, Variable, WorkflowDocument,
 };
 
+mod own_result;
 fn id(value: &str) -> Id {
     Id::new(value).unwrap()
 }
@@ -103,7 +104,7 @@ fn declared_record_round_trips_and_undoes_without_effects() {
 }
 
 #[test]
-fn wrong_identity_scope_wire_and_prospective_local_are_refused_atomically() {
+fn wrong_identity_scope_and_wire_are_refused_atomically() {
     assert!(Action::catalog("system.session", 1, Bindings::default()).is_err());
     assert!(Action::catalog("system.session", 2, bindings("out")).is_err());
     let mut unknown = bindings("out");
@@ -120,14 +121,15 @@ fn wrong_identity_scope_wire_and_prospective_local_are_refused_atomically() {
     for key in ["input", "text", "missing"] {
         assert!(draft.dispatch(insert(key)).is_err());
     }
-    assert!(draft
-        .dispatch(Command::InsertActionWithLocal {
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
             slot: slot(),
             node_id: id("session"),
             action: action("new"),
-            variable: variable("new", Scope::Local, Scalar::Record),
-        })
-        .is_err());
+            variables: vec![variable("new", Scope::Local, Scalar::Record)],
+        },
+    );
     let mut stale = slot();
     stale.revision += 1;
     assert!(draft

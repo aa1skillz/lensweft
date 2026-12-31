@@ -379,11 +379,11 @@ fn prior_list_picker_and_lifecycle_refuse_non_text_list_producer() {
         },
     )
     .unwrap();
-    d.dispatch(Command::InsertActionWithLocal {
+    d.dispatch(Command::InsertActionWithLocals {
         slot: at,
         node_id: id("book_start"),
         action: start,
-        variable: variable("book", Scope::Local, Scalar::ExcelSession),
+        variables: vec![variable("book", Scope::Local, Scalar::ExcelSession)],
     })
     .unwrap();
     let use_book = Action::catalog(

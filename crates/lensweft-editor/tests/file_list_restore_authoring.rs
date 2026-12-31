@@ -6,6 +6,8 @@ use lensweft_editor::{
 };
 use serde_json::{json, Value};
 
+mod own_result;
+
 const FILE_LIST: &str = "file.list";
 const FOLDER: &str = "  inert/Đo\u{301}t/0008\t\n ";
 const REVISION: u64 = 7;
@@ -148,7 +150,7 @@ fn file_list_existing_ids_and_optional_pattern_round_trip_with_one_undo() {
 }
 
 #[test]
-fn wrong_wire_scope_and_new_blank_refuse_without_undo_or_local() {
+fn wrong_wire_scope_and_new_blank_refuse_without_undo() {
     let right = attributes(Input::FolderPath(FOLDER.into()), None, "list_output");
     assert!(Action::catalog(FILE_LIST, 2, right.clone()).is_err());
     for invalid in [
@@ -187,23 +189,20 @@ fn wrong_wire_scope_and_new_blank_refuse_without_undo_or_local() {
             DraftEditError::Edit(_)
         ));
     }
-    assert!(matches!(
-        reject(
-            &mut draft,
-            Command::InsertActionWithLocal {
-                slot: slot(REVISION),
-                node_id: id("listing"),
-                variable: Variable {
-                    id: id("new_list"),
-                    name: "New list".into(),
-                    ty: Scalar::List,
-                    scope: Scope::Local
-                },
-                action: action(Input::FolderPath(FOLDER.into()), None, "new_list"),
-            }
-        ),
-        DraftEditError::Edit(_)
-    ));
+    own_result::is_made_in_one_edit(
+        &draft,
+        Command::InsertActionWithLocals {
+            slot: slot(REVISION),
+            node_id: id("listing"),
+            variables: vec![Variable {
+                id: id("new_list"),
+                name: "New list".into(),
+                ty: Scalar::List,
+                scope: Scope::Local,
+            }],
+            action: action(Input::FolderPath(FOLDER.into()), None, "new_list"),
+        },
+    );
     assert!(matches!(
         reject(
             &mut draft,

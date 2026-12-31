@@ -1044,7 +1044,7 @@ fn sanitize_requires_both_branch_assignments_before_a_join() {
         branch(Branch::Else),
         None,
         None,
-        "other",
+        "other_name",
         text_action("text.sanitize_filename", "source", "trimmed"),
     )
     .unwrap();
@@ -1066,7 +1066,7 @@ fn sanitize_requires_both_branch_assignments_before_a_join() {
         workflow: id("flow"),
         revision: d.editor().document().revision(),
         scope: branch(Branch::Else),
-        node_id: id("other"),
+        node_id: id("other_name"),
     };
     reject(&mut d, delete, EditError::InvalidScope);
 }

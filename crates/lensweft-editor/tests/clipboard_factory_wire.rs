@@ -132,16 +132,16 @@ fn insert_first_local(sc: Scope, ty: Scalar, name: &str) -> Command {
     else {
         unreachable!()
     };
-    Command::InsertActionWithLocal {
+    Command::InsertActionWithLocals {
         slot,
         node_id,
         action,
-        variable: Variable {
+        variables: vec![Variable {
             id: id("dest"),
             name: name.into(),
             ty,
             scope: sc,
-        },
+        }],
     }
 }
 
