@@ -265,7 +265,7 @@ impl Form {
         &self,
         theme: Theme,
         locale: Locale,
-        cx: &mut Context<Studio>,
+        cx: &Context<Studio>,
     ) -> impl IntoElement {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let options = self.options(cx);
