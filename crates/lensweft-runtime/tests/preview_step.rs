@@ -22,6 +22,7 @@ struct Files {
     reads: Cell<usize>,
     text: RefCell<&'static str>,
     open: Cell<bool>,
+    knows_version: Cell<bool>,
     /// The number that the host gives to its present choice of files.
     selection: Cell<u64>,
 }
@@ -29,6 +30,17 @@ struct Files {
 impl FileHost for Files {
     fn grants(&self, _: &RunKey, _: FileClaim<'_>) -> bool {
         self.open.get()
+    }
+
+    fn version(&self, read: FileRead<'_>, _: &ReadCheck<'_>) -> Option<FileVersion> {
+        self.knows_version.get().then(|| {
+            FileVersion::new(
+                [0; 24],
+                self.text.borrow().len(),
+                std::time::UNIX_EPOCH,
+                read.path.to_owned(),
+            )
+        })
     }
 
     fn content(&self, _: FileRead<'_>, _: usize, _: &ReadCheck<'_>) -> Result<Vec<u8>, ReadError> {
@@ -51,6 +63,7 @@ impl Form {
                 reads: Cell::new(0),
                 text: RefCell::new("word,id\na,1\nb,2\na,3\n"),
                 open: Cell::new(true),
+                knows_version: Cell::new(true),
                 selection: Cell::new(1),
             },
             kept: StepPreview::default(),
@@ -184,8 +197,7 @@ fn a_changed_step_runs_alone_on_the_kept_tables() {
     assert_eq!(output(&run.report, "some"), ["word|id", "a|1", "a|3"]);
     assert_eq!(started(&run), ["read", "keep"]);
 
-    // Other rules, a step after it, and the file changed on the disk.
-    *form.files.text.borrow_mut() = "word,id\nb,9\n";
+    // Other rules and a step after it.
     let later = typed_sort(
         "later",
         "some",
@@ -211,11 +223,40 @@ fn a_changed_step_runs_alone_on_the_kept_tables() {
     assert_eq!(form.reads(), 1);
 
     // Asked for, the file is read again.
+    *form.files.text.borrow_mut() = "word,id\nb,9\n";
     form.kept.clear();
     assert!(form.kept.is_empty());
     let run = form.show(&changed, vec![], "keep");
     assert_eq!(output(&run.report, "some"), ["word|id", "b|9"]);
     assert_eq!(form.reads(), 2);
+}
+
+#[test]
+fn a_read_inside_a_loop_with_unknown_version_is_not_reused() {
+    let mut form = Form::new();
+    form.files.knows_version.set(false);
+    let wire = of(vec![
+        split(),
+        each(
+            "loop",
+            "parts",
+            "item",
+            vec![read("read", "a.csv", "raw"), keep("a")],
+        ),
+    ]);
+    for value in ["7", "8"] {
+        *form.files.text.borrow_mut() = if value == "7" {
+            "word,id\na,7\n"
+        } else {
+            "word,id\na,8\n"
+        };
+        let run = form.show(&wire, vec![], "keep");
+        assert_eq!(
+            output(&run.report, "some"),
+            ["word|id", &format!("a|{value}")]
+        );
+    }
+    assert!(form.reads() >= 2);
 }
 
 #[test]
@@ -315,6 +356,7 @@ fn a_kept_table_does_not_outlive_the_consent_or_a_stop() {
     let denied = Terminal::Rejected(Failure::File(ReadError::Denied));
     assert_eq!((run.report.terminal, run.reached), (denied, false));
     assert!(run.report.outputs.is_empty());
+    assert!(form.kept.is_empty());
 
     form.files.open.set(true);
     form.stop.stop();
@@ -453,5 +495,77 @@ fn jumping_before_a_preview_target_neither_runs_it_nor_caches_the_prefix() {
             assert_eq!(started(&result), ["split", "loop", "jump"]);
         }
         assert!(form.either(&wire, vec![], "jump", false).reached);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/folder.rs"]
+mod folder;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_preview_rechecks_changed_replaced_and_removed_files() {
+    use lensweft_runtime::file_grants::FileGrants;
+    use std::fs;
+
+    let directory = folder::Folder::new();
+    for change in ["changed", "replaced", "removed"] {
+        let path = directory.file("read.csv", b"word,id\na,1\n");
+        let wire = of(vec![read("read", &path, "raw"), keep("a")]);
+        let key = run_key(&wire);
+        let original = folder::pick(&path).unwrap();
+        let mut kept = StepPreview::default();
+        let control = StopSignal::default().control();
+        let inputs = HashMap::new();
+        let request = || Request {
+            workflow: &wire,
+            workflow_id: &key.workflow_id,
+            revision: key.revision,
+            revision_hash: key.revision_hash,
+            generation: key.generation,
+            inputs: &inputs,
+            control: &control,
+            deadline: Deadline::after(Duration::from_secs(20)).unwrap(),
+        };
+        let mut show = |selected: &lensweft_runtime::SelectedFile| {
+            let mut files = FileGrants::for_run(key.clone());
+            files.grant(id("read"), path.clone(), selected.share().unwrap());
+            let host = Host {
+                files: &files,
+                ..Host::default()
+            };
+            preview_step(request(), host, &id("keep"), 1, &mut kept, &|_| {})
+        };
+        assert_eq!(output(&show(&original).report, "some"), ["word|id", "a|1"]);
+        assert_eq!(started(&show(&original)), ["keep"]);
+        match change {
+            "changed" => fs::write(&path, b"word,id\na,22\n").unwrap(),
+            "replaced" => {
+                let replacement = directory.file("new.csv", b"word,id\na,2\n");
+                let modified = fs::metadata(&path).unwrap().modified().unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&replacement)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+                fs::rename(replacement, &path).unwrap();
+            }
+            "removed" => fs::remove_file(&path).unwrap(),
+            _ => unreachable!(),
+        }
+        let stale = show(&original);
+        assert!(
+            matches!(stale.report.terminal, Terminal::Failed(Failure::File(_))),
+            "{change}"
+        );
+        assert!(stale.report.outputs.is_empty(), "{change}");
+        if change != "removed" {
+            let picked = folder::pick(&path).unwrap();
+            let current = show(&picked);
+            let value = if change == "changed" { "a|22" } else { "a|2" };
+            assert_eq!(output(&current.report, "some"), ["word|id", value]);
+        }
     }
 }

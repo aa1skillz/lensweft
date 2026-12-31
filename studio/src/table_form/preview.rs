@@ -230,6 +230,7 @@ type Wires = (Vec<StagedWire>, Id, Vec<Id>);
 
 struct ComparisonEvidence {
     left_out: [String; 2],
+    too_many: bool,
     advice: Option<matching::Advice>,
 }
 
@@ -460,7 +461,7 @@ impl Preview {
         }
     }
 
-    pub(super) fn compare_left_out(&self) -> Option<&[String; 2]> {
+    pub(in crate::studio::table_form) fn compare_left_out(&self) -> Option<&[String; 2]> {
         // A file picker or hold can be pending before the next preview starts.
         self.compare_left_out
             .as_ref()
@@ -1197,6 +1198,11 @@ impl Studio {
             preview.selection += 1;
             stopped = matches!(preview.state, State::Stopped(_))
                 && preview.left.iter().any(|left| Rc::ptr_eq(left, ticket));
+            if !kept
+                && let Some(compare) = form.join_mut().and_then(|join| join.comparison.as_mut())
+            {
+                compare.columns_accepted = false;
+            }
         }
         self.allow_read_file(cx);
         if !stopped {
@@ -1474,8 +1480,10 @@ impl Studio {
                     return None;
                 };
                 let tables = [left, right];
+                let (left_out, too_many) = matching::preview_omissions(tables, &current, locale);
                 Some(ComparisonEvidence {
-                    left_out: matching::preview_omissions(tables, &current, locale),
+                    left_out,
+                    too_many,
                     advice: matching::with_current_rules(tables, &current, locale, &cancel),
                 })
             });
@@ -1591,6 +1599,7 @@ impl Studio {
         {
             preview.cancel_match.store(true, Ordering::Relaxed);
             let (left_out, advice) = evidence.map_or((None, None), |evidence| {
+                compare.too_many = evidence.too_many;
                 (Some(evidence.left_out), evidence.advice)
             });
             preview.compare_left_out = left_out;

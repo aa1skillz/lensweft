@@ -63,7 +63,8 @@ use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use reads::InCall;
 pub use reads::{
     chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
-    FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey, TableHeader,
+    FileInfo, FileNeed, FileRead, FileVersion, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey,
+    TableHeader,
 };
 pub use registry::{
     is_supported, is_supported_control, needs_host, needs_person, needs_python, needs_script,
@@ -2425,8 +2426,9 @@ pub fn run_up_to(
 ///
 /// `selection` stands for the files and folders the user confirmed: the host gives
 /// another number after every new choice, because the same path in a step can then
-/// mean another file. Every call checks that all files on the way are granted, but
-/// kept tables are not read again.
+/// mean another file. Every call checks that all files on the way are granted.
+/// Kept values are reused only while the host can verify each contributing file
+/// is still the same version.
 ///
 /// Waits are skipped. `RunReport::outputs` has only what the step gave, and the
 /// rest of the report only what was run by this call. An If or a loop has no
@@ -2452,6 +2454,11 @@ pub fn preview_step(
             around: &mut around,
         },
     );
+    // Admission may have rejected this preview before checking the prefix's
+    // files. Never expose those tables after that rejection.
+    if matches!(report.terminal, Terminal::Rejected(_)) {
+        kept.clear();
+    }
     let mut run = PartialRun::new(report, step, &around);
     run.rounds.append(&mut kept.reused);
     run

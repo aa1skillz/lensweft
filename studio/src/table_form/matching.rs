@@ -1,7 +1,7 @@
 //! Advice about a pair of in-memory tables, shared by Compare and file intake.
 //! Run on a worker. Names are evidence from the snapshots, never column IDs.
 use super::*;
-use lensweft_editor::workflow::typed_join::JoinCompare;
+use lensweft_editor::workflow::typed_join::{JoinCompare, MAX_COMPARE_VALUES};
 use lensweft_runtime::{
     csv::DataTable,
     runtime_v1::{
@@ -129,7 +129,7 @@ pub(super) fn preview_omissions(
     tables: [&DataTable; 2],
     current: &Current,
     locale: Locale,
-) -> [String; 2] {
+) -> ([String; 2], bool) {
     let columns = tables.map(|table| {
         table
             .columns()
@@ -148,7 +148,12 @@ pub(super) fn preview_omissions(
         &resolve(&current.keys),
         &resolve(&current.values),
     );
-    omitted_words(columns, &part, locale)
+    let shared = ColumnMatches::new(columns);
+    let too_many = shared.named_pairs().count() > 1 + MAX_COMPARE_VALUES
+        && shared
+            .named_pairs()
+            .any(|pair| (0..2).all(|side| part[side].omitted.contains(&pair[side])));
+    (omitted_words(columns, &part, locale), too_many)
 }
 
 /// Keep raw column names for resolving against the live authoring lease.
@@ -582,7 +587,7 @@ mod tests {
         };
         let comma = read(csv, "csv.read", json!({"delimiter":literal(",")}));
         assert_eq!(
-            preview_omissions([&left, &comma], &current, Locale::En),
+            preview_omissions([&left, &comma], &current, Locale::En).0,
             [
                 "Left out of the first table (2) · ID, Amount",
                 "Left out of the second table (1) · ID;Amount;SeparatorOnly",
@@ -610,7 +615,7 @@ mod tests {
                 "SeparatorOnly",
             ),
         ] {
-            let [first, second] = preview_omissions([&left, &right], &current, Locale::En);
+            let [first, second] = preview_omissions([&left, &right], &current, Locale::En).0;
             assert_eq!(first, "Left out of the first table (0)");
             assert_eq!(
                 second,

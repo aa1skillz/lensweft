@@ -1330,3 +1330,36 @@ fn match_suggest_keeps_new_sources_when_an_old_preview_returns(app: &mut TestApp
     presses::press(cx, "match-use-key");
     wait_for_comparison(cx, "2 same");
 }
+
+#[gpui::test]
+fn compare_tables_waits_for_omissions_from_replacement_files(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let names: Vec<_> = (1..=16).map(|n| format!("v{n}")).collect();
+    let fixture = format!("id,{},amount\n0001{},100\n", names.join(","), ",x".repeat(16));
+    compare_fresh(&studio, cx, directory.path(), [&fixture, &fixture]);
+    wait_for_comparison(cx, "Left out of the second table (1) · amount");
+
+    let replacement = directory.path().join("replacement.csv");
+    std::fs::write(&replacement, fixture.replace("100", "999")).unwrap();
+    click(cx, "run-file-other-1");
+    assert!(cx.did_prompt_for_paths());
+    assert!(cx.debug_bounds("compare-left-out").is_none());
+    assert!(cx.debug_bounds("compare-accept-columns").is_none());
+    select_comparison_file(cx, &replacement);
+    wait_for_comparison(cx, "Left out of the second table (1) · amount");
+    click(cx, "compare-accept-columns");
+
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &replacement);
+    wait_for_comparison(cx, "Left out of the second table (1) · amount");
+    assert!(cx.debug_bounds("compare-accept-columns").is_some());
+
+    let narrow = directory.path().join("narrow.csv");
+    std::fs::write(&narrow, fixture.replace(",amount", "").replace(",100", "")).unwrap();
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &narrow);
+    wait_for_comparison(cx, "Left out of the second table (0)");
+    assert!(cx.debug_bounds("compare-accept-columns").is_none());
+}

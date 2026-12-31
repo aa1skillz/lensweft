@@ -301,13 +301,13 @@ impl Kind {
     }
 
     /// Everything that takes the keyboard, for each block of the settings.
-    fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
+    fn blocks(&self, has_omissions: bool, cx: &App) -> Vec<Vec<FocusHandle>> {
         match self {
             Self::Filter(filter) => filter.blocks(cx),
             Self::Sort(sort) => sort.blocks(),
             Self::Group(group) => group.blocks(cx),
             Self::Shape(shape) => shape.blocks(cx),
-            Self::Join(join) => join.blocks(cx),
+            Self::Join(join) => join.blocks(has_omissions, cx),
             Self::Read(read) => read.blocks(cx),
             Self::Compose(compose) => compose.blocks(cx),
             Self::Formula(formula) => formula.blocks(cx),
@@ -428,7 +428,9 @@ impl TableForm {
 
     /// The blocks of the part that scrolls: the settings, then each result.
     fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
-        let mut blocks = self.kind.blocks(cx);
+        let mut blocks = self
+            .kind
+            .blocks(self.preview.compare_left_out().is_some(), cx);
         if self.chooses_source() {
             blocks[0].push(self.source.clone());
         }
@@ -840,8 +842,10 @@ impl Studio {
                 return;
             }
             if let Some(stop) = form.join().and_then(Join::unaccepted_columns) {
-                window.focus(stop, cx);
-                form.reveal_focus(window, cx);
+                if form.preview.compare_left_out().is_some() {
+                    window.focus(stop, cx);
+                    form.reveal_focus(window, cx);
+                }
                 if destination.is_some() {
                     self.table_form_apply_notice(
                         Msg::Source(
