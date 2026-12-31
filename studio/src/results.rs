@@ -1547,7 +1547,7 @@ impl Studio {
         self.show_ended_run(ended, None, window, cx);
     }
 
-    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    #[cfg(test)]
     pub(super) fn open_result_named(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let outputs = &self.last_report().unwrap().outputs;
         let at = outputs.iter().position(|output| output.0.as_str() == id);

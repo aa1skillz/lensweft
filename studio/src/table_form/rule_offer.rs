@@ -184,11 +184,11 @@ impl Studio {
             return;
         }
         // Only a comparison of two files needs no question. Another workflow
-        // starts as with its Run button.
-        self.compare_once(files, window, cx);
+        // asks as with its Run button, for these files.
+        self.compare_once(files.clone(), window, cx);
         if self.unasked.is_none() {
-            cx.on_next_frame(window, |studio, window, cx| {
-                studio.run_as(in_memory_run::Reach::All, None, window, cx);
+            cx.on_next_frame(window, move |studio, window, cx| {
+                studio.run_with(in_memory_run::Reach::All, None, Some(&files), window, cx);
             });
         }
     }
