@@ -1087,6 +1087,7 @@ fn compare_tables_shows_where_each_value_of_a_repeated_key_ends() {
 #[test]
 fn compare_tables_names_invisible_characters_in_duplicate_keys() {
     let rows = runtime_v1::DuplicateKeyRows {
+        right: false,
         keys: [vec!["Nguyễn\u{a0}01".into()], vec!["Nguyễn 01".into()]],
         lines: [3, 8],
     };

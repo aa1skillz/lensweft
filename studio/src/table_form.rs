@@ -428,9 +428,15 @@ impl TableForm {
 
     /// The blocks of the part that scrolls: the settings, then each result.
     fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
-        let mut blocks = self
-            .kind
-            .blocks(self.preview.compare_left_out().is_some(), cx);
+        let mut blocks = self.kind.blocks(cx);
+        if self.preview.compare_left_out().is_none()
+            && let Kind::Join(join) = &self.kind
+            && let Some(unavailable) = join.unaccepted_columns()
+        {
+            for block in &mut blocks {
+                block.retain(|focus| focus != unavailable);
+            }
+        }
         if self.chooses_source() {
             blocks[0].push(self.source.clone());
         }
