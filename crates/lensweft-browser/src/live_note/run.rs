@@ -9,24 +9,35 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    fs::OpenOptions,
+    ffi::OsString,
+    fs::{self, OpenOptions},
     io::{self, IsTerminal, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::PathBuf,
     process::ExitCode,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME},
-    Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
-    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
+    Security::Cryptography::{
+        BCryptGenRandom, BCryptHash, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    },
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    },
     System::{
+        Com::CoTaskMemFree,
         Console::{
             GetConsoleMode, GetStdHandle, ReadConsoleW, SetConsoleMode, ENABLE_ECHO_INPUT,
             ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, STD_INPUT_HANDLE,
         },
         SystemInformation::GetSystemTime,
     },
+    UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
 
 const FILE_ERROR: Error = Error::Navigation("intent or log unavailable");
@@ -54,15 +65,15 @@ fn command() -> Result<Outcome> {
         return Err(BAD_PLAN);
     }
     let plan = Plan::load(&path)?;
-    let dir = path.parent().ok_or(BAD_PLAN)?;
-    let pending = Intent::open(dir, &plan.order)?;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(CONSOLE_ERROR);
+    }
+    let store = Store::open(&local_app_data()?, &plan)?;
+    let pending = Intent::open(&store, &plan)?;
     let mark = match pending.as_ref() {
         Some(intent) => intent.mark.clone(),
         None => new_mark()?,
     };
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(CONSOLE_ERROR);
-    }
     println!(
         "Server {}\nAddress {}\nOrder {}\nMark {}",
         plan.server, plan.address, plan.order, mark
@@ -85,7 +96,7 @@ fn command() -> Result<Outcome> {
         &plan,
         setup,
         Work {
-            dir,
+            store: &store,
             mark,
             pending,
             secret,
@@ -226,6 +237,90 @@ fn is_mark(value: &str) -> bool {
         && &bytes[14..16] <= b"59"
 }
 
+fn local_app_data() -> Result<PathBuf> {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: the Known Folder call writes an allocated NUL-terminated string.
+    unsafe {
+        let status =
+            SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut raw);
+        let path = if status >= 0 && !raw.is_null() {
+            let len = (0..).take_while(|i| *raw.add(*i) != 0).count();
+            Ok(PathBuf::from(OsString::from_wide(
+                std::slice::from_raw_parts(raw, len),
+            )))
+        } else {
+            Err(FILE_ERROR)
+        };
+        CoTaskMemFree(raw.cast());
+        path
+    }
+}
+
+struct Store {
+    dir: PathBuf,
+    intent: PathBuf,
+    _folders: [File; 3],
+}
+
+impl Store {
+    fn open(root: &Path, plan: &Plan) -> Result<Self> {
+        // The origin uses canonical HTTPS with an explicit port. Hash the
+        // host, port and order so long DNS names still fit in one component.
+        let origin = plan.server.strip_prefix("https://").ok_or(FILE_ERROR)?;
+        let key = format!("{origin}/{}", plan.order);
+        let mut hash = [0u8; 32];
+        // SAFETY: the input and output buffers have the stated lengths.
+        if unsafe {
+            BCryptHash(
+                BCRYPT_SHA256_ALG_HANDLE,
+                std::ptr::null(),
+                0,
+                key.as_ptr(),
+                key.len() as u32,
+                hash.as_mut_ptr(),
+                hash.len() as u32,
+            )
+        } != 0
+        {
+            return Err(FILE_ERROR);
+        }
+        let name: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let local = Self::folder(root)?;
+        let lensweft = root.join("Lensweft");
+        let parent = Self::create_folder(&lensweft)?;
+        let dir = lensweft.join("live-note");
+        let child = Self::create_folder(&dir)?;
+        Ok(Self {
+            intent: dir.join(format!("{name}.intent")),
+            dir,
+            _folders: [child, parent, local],
+        })
+    }
+
+    fn create_folder(path: &Path) -> Result<File> {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(FILE_ERROR),
+        }
+        Self::folder(path)
+    }
+
+    fn folder(path: &Path) -> Result<File> {
+        let folder = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|_| FILE_ERROR)?;
+        let info = folder.metadata().map_err(|_| FILE_ERROR)?;
+        if !info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(FILE_ERROR);
+        }
+        Ok(folder)
+    }
+}
+
 struct Intent {
     file: File,
     mark: String,
@@ -233,13 +328,13 @@ struct Intent {
     partial_result: bool,
 }
 impl Intent {
-    fn open(dir: &Path, order: &str) -> Result<Option<Self>> {
+    fn open(store: &Store, plan: &Plan) -> Result<Option<Self>> {
         let file = OpenOptions::new()
             .read(true)
             .append(true)
             .share_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(dir.join("live-note.intent"));
+            .open(&store.intent);
         let mut file = match file {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -260,7 +355,10 @@ impl Intent {
             .as_str()
             .filter(|mark| is_mark(mark))
             .ok_or(FILE_ERROR)?;
-        if record["order"] != order || record["state"] != "intent" {
+        if record["origin"] != plan.server
+            || record["order"] != plan.order
+            || record["state"] != "intent"
+        {
             return Err(FILE_ERROR);
         }
         let complete = result.split_inclusive('\n').any(|line| {
@@ -277,17 +375,17 @@ impl Intent {
         }))
     }
 
-    fn create(dir: &Path, order: &str, mark: &str) -> Result<Self> {
+    fn create(store: &Store, plan: &Plan, mark: &str) -> Result<Self> {
         let mut file = OpenOptions::new()
             .create_new(true)
             .append(true)
             .share_mode(0)
-            .open(dir.join("live-note.intent"))
+            .open(&store.intent)
             .map_err(|_| FILE_ERROR)?;
         writeln!(
             file,
             "{}",
-            json!({"mark":mark,"order":order,"state":"intent"})
+            json!({"mark":mark,"origin":plan.server,"order":plan.order,"state":"intent"})
         )
         .map_err(|_| FILE_ERROR)?;
         file.sync_all().map_err(|_| FILE_ERROR)?;
@@ -364,7 +462,7 @@ impl Log {
 }
 
 struct Work<'a> {
-    dir: &'a Path,
+    store: &'a Store,
     mark: String,
     pending: Option<Intent>,
     secret: Secret,
@@ -375,7 +473,7 @@ fn execute(plan: &Plan, setup: Setup, work: Work<'_>) -> Result<Outcome> {
         .create(true)
         .append(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(work.dir.join("live-note.log"))
+        .open(work.store.dir.join("live-note.log"))
         .map_err(|_| FILE_ERROR)?;
     ordinary_file(&file)?;
     let mut log = Log { file, major: 0 };
@@ -507,7 +605,7 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
     let effect = s.press_set(
         Css(&t.save),
         || {
-            intent = Some(Intent::create(work.dir, &plan.order, &work.mark)?);
+            intent = Some(Intent::create(work.store, plan, &work.mark)?);
             Ok(())
         },
         WAIT,
@@ -548,22 +646,40 @@ pub(crate) fn fixture(
         .set(mark.clone())
         .unwrap_or_else(|_| panic!("fixture mark already set"));
     let port = origin.base().rsplit_once(':').unwrap().1.parse().unwrap();
-    let plan = Plan::parse(fixture_plan(port).to_string().as_bytes()).unwrap();
-    let confirmation = plan.confirm_fixture("pinned.test", origin).unwrap();
-    let run = |dir| {
-        let pending = Intent::open(dir, &plan.order).unwrap();
+    let confirmation = Plan::parse(fixture_plan(port).to_string().as_bytes())
+        .unwrap()
+        .confirm_fixture("pinned.test", origin)
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let absent_root = tempfile::tempdir().unwrap();
+    let verify_root = tempfile::tempdir().unwrap();
+    let plans = tempfile::tempdir().unwrap();
+    let plan_a = plans.path().join("a").join("plan.json");
+    let plan_b = plans.path().join("b").join("plan.json");
+    fs::create_dir(plan_a.parent().unwrap()).unwrap();
+    fs::create_dir(plan_b.parent().unwrap()).unwrap();
+    fs::write(&plan_a, fixture_plan(port).to_string()).unwrap();
+    fs::copy(&plan_a, &plan_b).unwrap();
+    let plan = Plan::load(&plan_a).unwrap();
+    let run = |root: &Path, path: &Path| {
+        let plan = Plan::load(path).unwrap();
+        let store = Store::open(root, &plan).unwrap();
+        let pending = Intent::open(&store, &plan).unwrap();
+        if pending.as_ref().is_some_and(|intent| intent.complete) {
+            return Outcome::Complete;
+        }
         execute(
             &plan,
             confirmation.setup(&plan).unwrap(),
             Work {
-                dir,
+                store: &store,
                 mark: mark.clone(),
                 pending,
                 secret: Secret::new(password.as_bytes().to_vec()),
             },
         )
         .unwrap_or_else(|error| {
-            let log = std::fs::read_to_string(dir.join("live-note.log")).unwrap_or_default();
+            let log = fs::read_to_string(store.dir.join("live-note.log")).unwrap_or_default();
             let stages = [
                 "open",
                 "sign-in",
@@ -584,28 +700,25 @@ pub(crate) fn fixture(
             panic!("live note fixture failed after {latest}: {error:?}")
         })
     };
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path();
+    let store = Store::open(root.path(), &plan).unwrap();
     foreign_note.store(true, SeqCst);
-    assert_eq!(run(dir), Outcome::Foreign);
-    assert!(!dir.join("live-note.intent").exists());
+    assert_eq!(run(root.path(), &plan_a), Outcome::Foreign);
+    assert!(!store.intent.exists());
     assert_eq!(posts.load(SeqCst), 0);
     foreign_note.store(false, SeqCst);
-    drop(Intent::create(dir, &plan.order, &mark).unwrap());
-    assert_eq!(run(dir), Outcome::Absent);
-    assert!(Intent::open(dir, &plan.order).unwrap().unwrap().complete);
+    let absent = Store::open(absent_root.path(), &plan).unwrap();
+    drop(Intent::create(&absent, &plan, &mark).unwrap());
+    assert_eq!(run(absent_root.path(), &plan_a), Outcome::Absent);
+    assert!(Intent::open(&absent, &plan).unwrap().unwrap().complete);
     assert_eq!(posts.load(SeqCst), 0);
-    // A separate plan directory has its own one-shot intent.
-    let write = dir.join("write");
-    std::fs::create_dir(&write).unwrap();
-    assert_eq!(run(&write), Outcome::Written);
+    assert_eq!(run(root.path(), &plan_a), Outcome::Written);
+    assert_eq!(run(root.path(), &plan_b), Outcome::Complete);
     assert_eq!(posts.load(SeqCst), 1);
-    let verify = dir.join("verify");
-    std::fs::create_dir(&verify).unwrap();
-    drop(Intent::create(&verify, &plan.order, &mark).unwrap());
-    assert_eq!(run(&verify), Outcome::Present);
+    let verify = Store::open(verify_root.path(), &plan).unwrap();
+    drop(Intent::create(&verify, &plan, &mark).unwrap());
+    assert_eq!(run(verify_root.path(), &plan_b), Outcome::Present);
     assert_eq!(posts.load(SeqCst), 1);
-    for dir in [dir, &write, &verify] {
+    for dir in [&store.dir, &absent.dir, &verify.dir] {
         let log = std::fs::read_to_string(dir.join("live-note.log")).unwrap();
         assert!(log
             .lines()
@@ -629,9 +742,9 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
     let plan = Plan::parse(fixture_plan(port).to_string().as_bytes()).unwrap();
     let confirmation = plan.confirm_fixture("pinned.test", origin).unwrap();
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path();
+    let store = Store::open(root.path(), &plan).unwrap();
     let mark = new_mark().unwrap();
-    let intent = || Intent::create(dir, &plan.order, &mark).map(drop);
+    let intent = || Intent::create(&store, &plan, &mark).map(drop);
     let mut s = Session::open(Vendor::Edge, true, confirmation.setup(&plan).unwrap()).unwrap();
     let t = &plan.selectors;
     if sign_in {
@@ -676,5 +789,5 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
         );
         s.close().unwrap();
     }
-    assert!(!dir.join("live-note.intent").exists());
+    assert!(!store.intent.exists());
 }

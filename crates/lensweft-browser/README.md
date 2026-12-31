@@ -26,10 +26,13 @@ to 64 KiB and has these fields.
 The `order` selector must read the exact ID on both the note and editor
 pages. The editor must be a textarea. The program displays the target and
 mark, asks for the exact host name, and reads the password without echo.
-Before releasing the checked POST, it flushes a create-new `live-note.intent` next to the plan.
-Keep the plan and intent together. On restart an unfinished intent triggers
-read-only reconciliation. A completed intent ends that plan directory's run.
-`live-note.log` contains fixed outcome words, timings, counts and Edge major.
+Before releasing the checked POST, it flushes a new intent under the Windows
+LocalAppData Known Folder in `Lensweft\live-note`. The intent is keyed by
+server host, port and order ID, so copies of the plan share the same intent.
+On restart an unfinished intent triggers read-only reconciliation.
+A completed intent ends the run for that server and order.
+The same folder holds `live-note.log`, with fixed outcome words, timings,
+counts and Edge major.
 
 The note must be empty or contain only complete lines in the mark format.
 The editor value must agree with the before-read. This is a browser-side
