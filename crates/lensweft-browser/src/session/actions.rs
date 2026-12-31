@@ -114,8 +114,17 @@ impl Session {
         if i == 0 {
             return Err(Error::Inactive);
         }
-        let zero_size_ok =
-            node["nodeName"] == "A" && attr(node, "href").is_some_and(|href| !href.is_empty());
+        let zero_size_ok = node["nodeName"] == "A"
+            && attr(node, "href").is_some_and(|href| !href.is_empty())
+            && nodes["parentIndex"].as_array().is_some_and(|parents| {
+                parents
+                    .iter()
+                    .enumerate()
+                    .skip(i + 1)
+                    .any(|(child, parent)| {
+                        parent.as_u64() == Some(i as u64) && nodes["nodeType"][child] == 1
+                    })
+            });
         while i > 0 {
             if let Ok(row) = index(&layout["nodeIndex"], i as u64) {
                 if nodes["backendNodeId"][i] == id
@@ -626,7 +635,7 @@ impl Session {
         let Some(check) = self.before.take() else {
             return Effect::NotDone(Error::WrongControl);
         };
-        self.dispatch(target, |_| intent(), check.get(), timeout)
+        self.dispatch(target, None, |_| intent(), check.get(), timeout)
     }
     pub fn press(
         &mut self,
@@ -638,17 +647,36 @@ impl Session {
         if check.expected.is_some() {
             return Effect::NotDone(Error::WrongControl);
         }
-        self.dispatch(target, |_| intent(), check, timeout)
+        self.dispatch(target, None, |_| intent(), check, timeout)
     }
+    #[cfg(all(windows, feature = "live-note"))]
+    pub(crate) fn press_link(
+        &mut self,
+        target: Target,
+        href: &str,
+        check: Check,
+        timeout: Duration,
+    ) -> Effect {
+        if check.expected.is_some() {
+            return Effect::NotDone(Error::WrongControl);
+        }
+        self.dispatch(target, Some(href), |_| Ok(()), check, timeout)
+    }
+
     fn dispatch(
         &mut self,
         target: Target,
+        href: Option<&str>,
         intent: impl FnOnce(&mut Self) -> Result<()>,
         check: Check,
         timeout: Duration,
     ) -> Effect {
         let end = Instant::now() + timeout.min(Duration::from_secs(30));
         let result = self.resolve(&target, end, 0).and_then(|node| {
+            if href.is_some_and(|href| node["nodeName"] != "A" || attr(&node, "href") != Some(href))
+            {
+                return Err(Error::WrongControl);
+            }
             self.focus(&node, end)?;
             self.submit(node, intent, check, end, None)
         });
@@ -804,6 +832,7 @@ impl Session {
         let check = self.before.take().unwrap();
         self.dispatch(
             Target::Css("[name=modify]"),
+            None,
             |s| {
                 intent()?;
                 let end = Instant::now() + Duration::from_secs(3);

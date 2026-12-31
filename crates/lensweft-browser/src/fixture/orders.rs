@@ -33,6 +33,7 @@ pub(crate) enum LiveFault {
     PausedBody,
     OtherCardLink,
     OtherCardText,
+    EmptyEditLink,
 }
 
 #[derive(Default)]
@@ -131,7 +132,10 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             let fixture_editor = fault.is_some_and(|fault| {
                 !matches!(
                     fault,
-                    LiveFault::SignInAction | LiveFault::OtherCardLink | LiveFault::OtherCardText
+                    LiveFault::SignInAction
+                        | LiveFault::OtherCardLink
+                        | LiveFault::OtherCardText
+                        | LiveFault::EmptyEditLink
                 )
             });
             #[cfg(not(feature = "live-note"))]
@@ -196,7 +200,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         <button>Filter</button><script>document.title = 'unexpected';</script></td></tr>
                         <tr><th></th><th>Order</th></tr>
                         <tr><td><input type=checkbox name=pick value=7></td><!-- cells -->
-                        <td><a href="/card.php?id={id}&amp;save_lastsearch_values=1">{ORDER_TEXT}</a></td></tr>
+                        <td><a id=open-order href="/card.php?id={id}&amp;save_lastsearch_values=1">{ORDER_TEXT}</a></td></tr>
                         <tr><td>Total</td><td>1</td></tr></table></form>"#)
                 }
                 "GET /card.php?id=7&save_lastsearch_values=1 HTTP/1.1"
@@ -213,7 +217,14 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     let note = if n.foreign_note.load(Ordering::SeqCst) { FOREIGN_NOTE } else { memo_note };
                     #[cfg(not(feature = "live-note"))]
                     let note = memo_note;
-                    format!(r#"<h1 id=order>{ORDER_TEXT}</h1><table><tr><td id=note style="padding:0">{note}</td></tr></table><a id=edit href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}"><span style="float:right"></span></a>"#)
+                    let (style, icon) = ("", r#"<span style="float:right"></span>"#);
+                    #[cfg(feature = "live-note")]
+                    let (style, icon) = if fault == Some(LiveFault::EmptyEditLink) {
+                        (r#"style="display:inline-block;width:0;height:0""#, "")
+                    } else {
+                        (style, icon)
+                    };
+                    format!(r#"<h1 id=order>{ORDER_TEXT}</h1><table><tr><td id=note style="padding:0">{note}</td></tr></table><a id=edit {style} href="/memo/note.php?action=editnote_private&amp;id=7&amp;token={memo_token}">{icon}</a>"#)
                 }
                 request if mode == Mode::CallerPages && ((signed && cookie) || fixture_editor) &&
                     (request == "GET /memo/editor.php HTTP/1.1" ||
@@ -482,14 +493,14 @@ fn caller_pages_round_trip() {
     s.go(1, Ready::Complete).unwrap();
     let table = s.read_table(Css("#records")).unwrap();
     assert!(table.columns == ["Column 1", "Order"]);
-    assert_eq!(
-        table.rows,
-        [
-            vec![String::new(), String::from(ORDER_TEXT)],
-            vec![String::from("Total"), String::from("1")],
-        ]
+    assert!(
+        table.rows
+            == [
+                vec![String::new(), String::from(ORDER_TEXT)],
+                vec![String::from("Total"), String::from("1")],
+            ]
     );
-    for (link, page, target) in [("#records a", 2, "#order"), ("#open-note", 3, "#note")] {
+    for (link, page, target) in [("#open-order", 2, "#order"), ("#open-note", 3, "#note")] {
         assert_eq!(
             s.press(
                 Css(link),
@@ -809,6 +820,12 @@ fn live_note_flow(site: &Site, n: &Counts) {
         assert_eq!(n.order.load(Ordering::SeqCst), note_reads, "{fault:?}");
         assert_eq!(n.modify.load(Ordering::SeqCst), 0, "{fault:?}");
     }
+    *n.live_fault.lock().unwrap() = Some(LiveFault::EmptyEditLink);
+    let editor_reads = n.edit.load(Ordering::SeqCst);
+    crate::live_note::run::fixture_order_refusal(site.origin.clone(), PASSWORD);
+    assert_eq!(n.edit.load(Ordering::SeqCst), editor_reads);
+    assert_eq!(n.modify.load(Ordering::SeqCst), 0);
+
     *n.live_fault.lock().unwrap() = None;
     crate::live_note::run::fixture(
         site.origin.clone(),

@@ -172,6 +172,7 @@ struct CellText {
     raw: String,
     visible: String,
     has_control: bool,
+    has_text_input: bool,
     has_other_content: bool,
 }
 
@@ -190,6 +191,8 @@ impl CellText {
                         self.has_other_content = true;
                     } else {
                         self.has_control = true;
+                        self.has_text_input |= kind.eq_ignore_ascii_case("text")
+                            || kind.eq_ignore_ascii_case("search");
                     }
                 }
                 "SELECT" | "TEXTAREA" | "BUTTON" => self.has_control = true,
@@ -274,7 +277,11 @@ fn table(node: &Value) -> Result<Table> {
                 content.collect(child, true)?;
             }
             let value = content.visible.trim();
-            filter |= content.has_control;
+            filter |= if result.columns.is_empty() {
+                content.has_control
+            } else {
+                content.has_text_input
+            };
             filter_only &= !content.has_other_content && value.is_empty();
             bytes += content.raw.trim().len();
             if bytes > 1 << 20 {
@@ -462,6 +469,40 @@ fn table_with_filter_controls_and_unnamed_columns() {
         assert_eq!(
             parsed.rows,
             [["", "Order", "4"], ["", "Total", "4"], ["", "", ""]]
+        );
+    }
+    let non_text_controls = node(
+        "TR",
+        ["BUTTON", "SELECT", "TEXTAREA"]
+            .map(|tag| node("TD", vec![node(tag, vec![])]))
+            .into(),
+    );
+    let search = json!({"nodeName":"INPUT","attributes":["type","search"]});
+    let search_filter = node(
+        "TR",
+        vec![
+            node("TD", vec![search]),
+            node("TD", vec![]),
+            node("TD", vec![]),
+        ],
+    );
+    for (rows, expected) in [
+        (
+            [non_text_controls.clone(), header.clone(), data.clone()].to_vec(),
+            1,
+        ),
+        (
+            [header.clone(), non_text_controls, data.clone()].to_vec(),
+            2,
+        ),
+        ([header.clone(), search_filter, data.clone()].to_vec(), 1),
+    ] {
+        assert_eq!(
+            table(&node("TABLE", vec![node("TBODY", rows)]))
+                .unwrap()
+                .rows
+                .len(),
+            expected
         );
     }
     assert_eq!(text(&filter["children"][2]).unwrap(), "Search");

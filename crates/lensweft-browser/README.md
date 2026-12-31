@@ -27,6 +27,11 @@ to 64 KiB and has these fields.
 | `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_order`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
 | `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |
 
+The card and note routes require the plan's decimal `id`. For the card,
+note, editor and save paths, any query `id` or `order_field` key must
+match that ID exactly in both the routes and the read rules.
+The `open_order` and `open_note` selectors must each match exactly one link
+whose own `href` matches the corresponding page route.
 The `order` selector must read `order_text` on the card, note, and editor,
 including the note readback after saving. The editor must be a textarea.
 The program displays the target, order ID, order reference, and mark before
@@ -94,7 +99,8 @@ and 307/308 are refused.
 The caller-pages fixture exercises an unnamed login submit input, empty
 hidden values and decorative descendants. The orders table requires a single
 header row, assigns unique names to empty headers, and accepts one filter row
-immediately before or after the header. Total rows are read as data.
+immediately before or after the header. A filter row after the header must
+contain a text or search input. Total rows are read as data.
 
 The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
 failed in `get_policy_and_form_query`. The test reused a remembered form

@@ -200,13 +200,6 @@ impl Plan {
         if pages.len() != 5 || !order.bytes().all(|b| b.is_ascii_digit()) || order.len() > 32 {
             return Err(BAD_PLAN);
         }
-        let (_, card_query) = query_pairs(&pages[2]).ok_or(BAD_PLAN)?;
-        if card_query.get("id") != Some(&order.as_str())
-            || card_query.get("save_lastsearch_values") != Some(&"1")
-            || query_pairs(&pages[3]).is_none()
-        {
-            return Err(BAD_PLAN);
-        }
         let mut post_map = object(plan.remove("posts").ok_or(BAD_PLAN)?)?;
         let posts = [
             string(post_map.remove("sign_in"))?,
@@ -216,6 +209,20 @@ impl Plan {
             return Err(BAD_PLAN);
         }
         let order_field = save_name(string(plan.remove("order_field"))?)?;
+        let is_order_key = |key: &str| key == "id" || key == order_field;
+        let mut order_paths = Vec::new();
+        for (index, route) in pages[2..].iter().chain([&posts[1]]).enumerate() {
+            let (path, query) = query_pairs(route).ok_or(BAD_PLAN)?;
+            if (index < 2 && query.get("id") != Some(&order.as_str()))
+                || (index == 0 && query.get("save_lastsearch_values") != Some(&"1"))
+                || query
+                    .iter()
+                    .any(|(key, value)| is_order_key(key) && *value != order)
+            {
+                return Err(BAD_PLAN);
+            }
+            order_paths.push(path);
+        }
         let mut save_fields = object(plan.remove("save_fields").ok_or(BAD_PLAN)?)?
             .into_iter()
             .map(|(name, value)| {
@@ -231,7 +238,7 @@ impl Plan {
         if save_fields.len() > 8 || save_fields.contains_key(&order_field) {
             return Err(BAD_PLAN);
         }
-        save_fields.insert(order_field, order.clone());
+        save_fields.insert(order_field.clone(), order.clone());
         let save_form = (save_fields, save_name(string(plan.remove("save_submit"))?)?);
         let Some(Value::Array(rules)) = plan.remove("read_rules") else {
             return Err(BAD_PLAN);
@@ -249,7 +256,11 @@ impl Plan {
                             Value::String(s) => QueryValue::Exact(s),
                             _ => return Err(BAD_PLAN),
                         };
-                        if password_like(&key) {
+                        if password_like(&key)
+                            || (order_paths.contains(&path.as_str())
+                                && is_order_key(&key)
+                                && !matches!(&value, QueryValue::Exact(id) if id == &order))
+                        {
                             return Err(BAD_PLAN);
                         }
                         Ok((key, value))
@@ -372,7 +383,7 @@ fn fixture_plan(port: u16) -> Value {
         "selectors": {
             "user":"[name=u]", "secret_input":"[name=p]", "sign_in":"#login input[type=submit]",
             "signed_in":"#signed-in", "refused":"#refused", "list":"#records",
-            "open_order":"#records a", "open_note":"#open-note",
+            "open_order":"#open-order", "open_note":"#open-note",
             "order":"#order", "note":"#note", "edit":"#edit", "editor":"textarea", "save":"[name=modify]"
         },
         "signed_in_text":"Signed in", "refused_text":"Refused"
@@ -462,4 +473,40 @@ fn order_binding_and_password_like_names() {
         invalid[key] = value;
         assert!(parse(&invalid).is_err(), "{key}");
     }
+}
+
+#[test]
+fn order_routes_and_rules_reject_conflicting_ids() {
+    use serde_json::json;
+
+    let good = fixture_plan(8443);
+    for (route, index) in [
+        ("/memo/note.php", 3),
+        ("/memo/note.php?id=8", 3),
+        ("/memo/editor.php?id=8", 4),
+    ] {
+        let mut plan = good.clone();
+        plan["pages"][index] = json!(route);
+        assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
+    }
+    let mut plan = good.clone();
+    plan["posts"]["save"] = json!("/memo/note.php?id=8");
+    assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
+
+    for (key, value) in [
+        ("id", Value::Null),
+        ("id", json!("8")),
+        ("record", json!("8")),
+    ] {
+        let mut plan = good.clone();
+        plan["order_field"] = json!("record");
+        let mut rule = json!({"path":"/memo/editor.php","query":{}});
+        rule["query"][key] = value;
+        plan["read_rules"].as_array_mut().unwrap().push(rule);
+        assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
+    }
+    let mut plan = good;
+    plan["order_field"] = json!("record");
+    plan["posts"]["save"] = json!("/memo/note.php?record=8");
+    assert!(Plan::parse(plan.to_string().as_bytes()).is_err());
 }

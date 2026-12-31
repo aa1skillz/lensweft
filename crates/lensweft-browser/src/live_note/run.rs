@@ -606,12 +606,9 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
     println!("Rows {rows}, columns {columns}");
 
     let started = Instant::now();
-    // A press independently reloads its proof page. Bind the clicked link too
-    // so an allowed link to a different order cannot pass that readback.
-    let order_link = format!(r#":is({})[href="{}"]"#, t.open_order, plan.pages[2]);
-    if s.press(
-        Css(&order_link),
-        || Ok(()),
+    if s.press_link(
+        Css(&t.open_order),
+        &plan.pages[2],
         Check {
             page: 2,
             target: Css(&t.order),
@@ -623,10 +620,9 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
     {
         return Err(Error::Readback);
     }
-    let note_link = format!(r#":is({})[href="{}"]"#, t.open_note, plan.pages[3]);
-    if s.press(
-        Css(&note_link),
-        || Ok(()),
+    if s.press_link(
+        Css(&t.open_note),
+        &plan.pages[3],
         Check {
             page: 3,
             target: Css(&t.note),
@@ -655,7 +651,7 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         target: Css(&t.note),
         expected: Some(&work.mark),
     })?;
-    if s.read_text(Css(&t.order))? != plan.order {
+    if s.read_text(Css(&t.order))? != plan.order_text {
         return Err(Error::Readback);
     }
     if !before.lines().all(is_mark) {
@@ -849,12 +845,7 @@ pub(crate) fn fixture(
 #[cfg(test)]
 pub(crate) fn fixture_order_refusal(origin: Origin, password: &str) {
     let port = origin.base().rsplit_once(':').unwrap().1.parse().unwrap();
-    let mut value = fixture_plan(port);
-    value["read_rules"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"path":"/card.php","query":{"id":"8","save_lastsearch_values":"1"}}));
-    let plan = Plan::parse(value.to_string().as_bytes()).unwrap();
+    let plan = Plan::parse(fixture_plan(port).to_string().as_bytes()).unwrap();
     let confirmation = plan.confirm_fixture("pinned.test", origin).unwrap();
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path(), &plan).unwrap();
