@@ -24,6 +24,8 @@ impl Origin {
 
 pub(super) enum Gate {
     Idle,
+    Refusing(u64),
+    Refused,
     Armed(Route, Option<Packet>),
     Response(Route, String, u8),
     Redirect(String, u8),
@@ -31,6 +33,17 @@ pub(super) enum Gate {
 }
 
 impl Gate {
+    pub fn acknowledged(&mut self, msg: &Value) -> bool {
+        if matches!(self,Self::Refusing(id) if msg["id"]==*id)
+            && msg["result"].is_object()
+            && msg.get("error").is_none()
+        {
+            *self = Self::Refused;
+            return true;
+        }
+        false
+    }
+
     // Require both halves of the Fetch exchange. The browser follows the
     // Location, but its next request still needs a matching redirect ID.
     pub fn continuation(
@@ -237,4 +250,18 @@ fn body_is_exact() {
     assert!(!matches_body(&request, Some(&body)));
     erase_body(&mut request);
     assert!(!matches_body(&request, Some(&body)));
+}
+
+#[test]
+fn only_exact_ack_proves_refusal() {
+    let mut gate = Gate::Refusing(3);
+    for msg in [
+        json!({"id":2,"result":{}}),
+        json!({"id":3,"error":{}}),
+        json!({"id":3}),
+    ] {
+        assert!(!gate.acknowledged(&msg))
+    }
+    assert!(gate.acknowledged(&json!({"id":3,"result":{}})));
+    assert!(matches!(gate, Gate::Refused));
 }

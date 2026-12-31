@@ -386,7 +386,8 @@ impl Session {
         self.tx.try_send(packet).map_err(|_| Error::Protocol)?;
         self.reply(self.id, end).map(drop)
     }
-    fn terminate(&self) {
+    fn terminate(&mut self) {
+        self.gate = Gate::Idle;
         self.cancelled.store(true, Ordering::Release);
         #[cfg(windows)]
         let _ = self.stop.stop();
@@ -449,6 +450,7 @@ impl Session {
         if let Err(e) = &result {
             let stage = match self.gate {
                 Gate::Idle => "preflight",
+                Gate::Refusing(_) | Gate::Refused => "refusal",
                 Gate::Armed(..) => "armed",
                 Gate::Response(..) => "response",
                 Gate::Redirect(..) => "redirect",
@@ -458,8 +460,8 @@ impl Session {
         }
         match result {
             Ok(true) => Effect::Done,
-            Err(e) if matches!(self.gate, Gate::Idle | Gate::Armed(..)) => {
-                if matches!(self.gate, Gate::Armed(..)) {
+            Err(e) if matches!(self.gate, Gate::Idle | Gate::Refused) => {
+                if matches!(self.gate, Gate::Refused) {
                     self.terminate();
                 }
                 self.gate = Gate::Idle;

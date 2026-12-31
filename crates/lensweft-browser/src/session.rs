@@ -436,6 +436,9 @@ impl Session {
             if msg.get("error").is_some() {
                 return Err(Error::Protocol);
             }
+            if self.gate.acknowledged(&msg) {
+                return Err(Error::Changed);
+            }
             if msg.get("id").is_some() {
                 return Ok(msg);
             }
@@ -466,10 +469,17 @@ impl Session {
                             kind,
                             class: self.origin.classify(identifier(&p["request"]["url"])?),
                         };
-                        self.send(
+                        let refusal_id = self.send(
                             "Fetch.failRequest",
                             json!({"requestId":id,"errorReason":"BlockedByClient"}),
                         )?;
+                        if matches!(self.gate, Gate::Armed(..))
+                            && p["frameId"] == self.main
+                            && p["resourceType"] == "Document"
+                        {
+                            self.gate = Gate::Refusing(refusal_id);
+                            continue;
+                        }
                         if self.blocked.len() >= 64 {
                             return Err(Error::Limit);
                         }
