@@ -576,8 +576,8 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
         | ReadError::Unsupported
         | ReadError::Occupied => label(
             locale,
-            "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive or a network path.",
-            "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa hay đường dẫn mạng.",
+            "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive, a network path or a short name such as PROGRA~1.",
+            "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa, đường dẫn mạng hay tên rút gọn như PROGRA~1.",
         ),
     };
     text.to_owned()
@@ -632,7 +632,25 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
 pub(super) fn quoted_key(parts: &[String]) -> String {
     let quoted: Vec<_> = parts
         .iter()
-        .map(|part| format!("“{}”", readable(part)))
+        .map(|part| {
+            use std::fmt::Write as _;
+            let mut shown = String::from("“");
+            for ch in part.chars() {
+                if crate::value_preview::unsafe_format(ch)
+                    || (ch != ' ' && ch.is_whitespace())
+                    || matches!(
+                        ch,
+                        '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                    )
+                {
+                    let _ = write!(shown, "[U+{:04X}]", u32::from(ch));
+                } else {
+                    shown.push(ch);
+                }
+            }
+            shown.push('”');
+            shown
+        })
         .collect();
     quoted.join(" + ")
 }
@@ -643,7 +661,44 @@ pub(super) fn duplicate_keys(
 ) -> String {
     let row = locale.label(Msg::Source("row", "hàng"));
     let line = rows.lines.map(|line| locale.quantity(line));
-    let [first, second] = rows.keys.each_ref().map(|key| quoted_key(key));
+    let mut parts = rows.keys.clone();
+    let [first, second] = &mut parts;
+    let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
+    for (left, right) in first.iter_mut().zip(second) {
+        if left != right && nfc.normalize(left) == nfc.normalize(right) {
+            let prefix = left
+                .chars()
+                .zip(right.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let ends = [left.as_str(), right.as_str()].map(|part| {
+                part.char_indices()
+                    .nth(prefix)
+                    .map_or(part.len(), |(offset, _)| offset)
+            });
+            let suffix = left[ends[0]..]
+                .chars()
+                .rev()
+                .zip(right[ends[1]..].chars().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            for (part, start) in [(left, ends[0]), (right, ends[1])] {
+                use std::fmt::Write as _;
+                let end = if suffix == 0 {
+                    part.len()
+                } else {
+                    part.char_indices().rev().nth(suffix - 1).unwrap().0
+                };
+                let mut shown = part[..start].to_owned();
+                for ch in part[start..end].chars() {
+                    let _ = write!(shown, "[U+{:04X}]", u32::from(ch));
+                }
+                shown.push_str(&part[end..]);
+                *part = shown;
+            }
+        }
+    }
+    let [first, second] = parts.each_ref().map(|key| quoted_key(key));
     format!("{first} ({row} {}) / {second} ({row} {})", line[0], line[1])
 }
 

@@ -277,6 +277,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             events: &mut events,
             cells: &mut Vec::new(),
             expired_writers: Default::default(),
+            call_writes: Vec::new(),
             tables: &mut Vec::new(),
             first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),

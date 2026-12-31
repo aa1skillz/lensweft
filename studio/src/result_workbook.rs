@@ -259,8 +259,8 @@ fn reason(locale: Locale, error: SheetError) -> io::Error {
             format!("{limit} ({maximum}). {action}")
         }
         SheetError::Name | SheetError::Kinds | SheetError::Comparison => say(
-            "This result could not be represented as an Excel workbook.",
-            "Không thể biểu diễn kết quả này dưới dạng sổ làm việc Excel.",
+            "This result could not be written as an Excel file.",
+            "Không thể ghi kết quả này thành tệp Excel.",
         )
         .to_owned(),
     };

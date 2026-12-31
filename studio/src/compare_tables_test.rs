@@ -1291,6 +1291,19 @@ fn compare_tables_shows_where_each_value_of_a_repeated_key_ends() {
     assert_eq!(shown(&["A", "B, C"]), "“A” + “B, C”");
 }
 
+#[test]
+fn compare_tables_names_invisible_characters_in_duplicate_keys() {
+    let rows = runtime_v1::DuplicateKeyRows {
+        right: false,
+        keys: [vec!["Nguyễn\u{a0}01".into()], vec!["Nguyễn 01".into()]],
+        lines: [3, 8],
+    };
+    assert_eq!(
+        run_results::duplicate_keys(&rows, Locale::En),
+        "“Nguyễn[U+00A0]01” (row 3) / “Nguyễn 01” (row 8)"
+    );
+}
+
 #[gpui::test]
 fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
     let directory = folder();
@@ -1638,6 +1651,39 @@ fn match_suggest_keeps_new_sources_when_an_old_preview_returns(app: &mut TestApp
 }
 
 #[gpui::test]
+fn compare_tables_waits_for_omissions_from_replacement_files(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let names: Vec<_> = (1..=16).map(|n| format!("v{n}")).collect();
+    let fixture = format!("id,{},amount\n0001{},100\n", names.join(","), ",x".repeat(16));
+    compare_fresh(&studio, cx, directory.path(), [&fixture, &fixture]);
+    wait_for_comparison(cx, "Left out of the second table (1) · amount");
+
+    let replacement = directory.path().join("replacement.csv");
+    std::fs::write(&replacement, fixture.replace("100", "999")).unwrap();
+    click(cx, "run-file-other-1");
+    assert!(cx.did_prompt_for_paths());
+    assert!(cx.debug_bounds("compare-left-out").is_none());
+    assert!(cx.debug_bounds("compare-accept-columns").is_none());
+    select_comparison_file(cx, &replacement);
+    wait_for_comparison(cx, "Left out of the second table (1) · amount");
+    click(cx, "compare-accept-columns");
+
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &replacement);
+    wait_for_comparison(cx, "Left out of the second table (1) · amount");
+    assert!(cx.debug_bounds("compare-accept-columns").is_some());
+
+    let narrow = directory.path().join("narrow.csv");
+    std::fs::write(&narrow, fixture.replace(",amount", "").replace(",100", "")).unwrap();
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &narrow);
+    wait_for_comparison(cx, "Left out of the second table (0)");
+    assert!(cx.debug_bounds("compare-accept-columns").is_none());
+}
+
+#[gpui::test]
 fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut TestAppContext) {
     use table_form::{Open, PairPart};
 
@@ -1662,7 +1708,22 @@ fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut Test
     click(cx, "table-form-apply");
     let run = run_comparison(&studio, cx);
     let exported = directory.path().join("comparison.xlsx");
+    // The one file that has all of a comparison comes first, and what sets
+    // values apart stands with the CSV file.
+    click(cx, "results-export-menu");
+    let entries = [
+        "run-export-workbook",
+        "run-export-copy",
+        "run-export-save",
+        "run-export-comma",
+        "run-export-tab",
+    ];
+    let entries = entries.map(|entry| cx.debug_bounds(entry).unwrap().top());
+    assert!(entries.is_sorted(), "{entries:?}");
     save_comparison_workbook(&studio, cx, &exported);
+    // It is said once, and the counts of the comparison keep their room.
+    assert!(cx.debug_bounds("studio-status").is_some());
+    assert!(cx.debug_bounds("run-export-status").is_none());
     let workbook = std::fs::read(&exported).unwrap();
     let read = |sheet: &str| read_comparison_worksheet(&workbook, sheet).1;
 
@@ -1779,9 +1840,11 @@ fn previous_comparison_workbook_labels_the_earlier_result_in_both_languages(app:
 fn the_threads_are_shown_as_the_person_chose(app: &mut TestAppContext) {
     use crate::studio::choices::Threads;
     let directory = folder();
+    let long = directory.path().canonicalize().unwrap();
+    let long = std::path::Path::new(long.to_str().unwrap().trim_start_matches(r"\\?\"));
     let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
     resize(cx, (1440., 900.));
-    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    compare_fresh(&studio, cx, long, COMPARE_INVOICES);
     wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
     click(cx, "table-form-apply");
     run_comparison(&studio, cx);
@@ -1813,4 +1876,64 @@ fn the_threads_are_shown_as_the_person_chose(app: &mut TestAppContext) {
     // A letter in a field is only a letter.
     keys(cx, "ctrl-k t");
     assert_eq!(chosen(cx), Threads::All);
+}
+
+#[test]
+fn compare_tables_names_canonically_equivalent_duplicate_key_spellings() {
+    let rows = runtime_v1::DuplicateKeyRows {
+        right: false,
+        keys: [vec!["Café!".into()], vec!["Cafe\u{301}!".into()]],
+        lines: [3, 8],
+    };
+    let words = run_results::duplicate_keys(&rows, Locale::En);
+    assert!(words.contains("Caf[U+00E9]!"), "{words}");
+    assert!(words.contains("Caf[U+0065][U+0301]!"), "{words}");
+}
+
+#[gpui::test]
+fn compare_tables_blocks_apply_before_replacement_omissions(app: &mut TestAppContext) {
+    let directory = folder();
+    let long = directory.path().canonicalize().unwrap();
+    let long = std::path::Path::new(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, long, COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+
+    let replacement = long.join("replacement.csv");
+    std::fs::write(&replacement, "invoice,amount_minor\n0001,12345\n").unwrap();
+    presses::delay_preview(&studio, cx);
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &replacement);
+    assert!(cx.debug_bounds("compare-left-out").is_none());
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form-apply").is_some());
+    assert!(says(cx, "Choose which columns to compare first."));
+}
+
+#[gpui::test]
+fn table_form_keeps_replacement_omissions_when_comparison_stops(app: &mut TestAppContext) {
+    let directory = folder();
+    let long = directory.path().canonicalize().unwrap();
+    let long = std::path::Path::new(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, long, COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+
+    let replacement = long.join("replacement.csv");
+    std::fs::write(
+        &replacement,
+        "invoice,amount_minor,AuditOnly\n0001,12345,note\n",
+    )
+    .unwrap();
+    presses::stop_preview_after_reads(&studio, cx);
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &replacement);
+
+    wait_for_comparison(cx, "Left out of the second table (1) · AuditOnly");
+    assert!(says(cx, "Stopped. You can press Apply without the rows."));
+    assert!(!says(cx, "2 same · 1 different"));
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
 }
