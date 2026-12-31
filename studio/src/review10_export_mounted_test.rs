@@ -109,7 +109,13 @@ fn review10_a_new_run_does_not_show_the_last_save_as_its_own(app: &mut TestAppCo
     r.test.simulate_new_path_selection(|_| Some(path.clone()));
     r.settle();
     assert!(path.exists());
-    assert!(r.test.debug_bounds("run-export-status").is_some());
+    let says = |r: &mut Review10| {
+        r.studio.read_with(r.test, |s, _| {
+            let table = { s.results.as_ref() }.and_then(|results| results.export_source());
+            s.result_export.feedback_for(table.unwrap()).is_some()
+        })
+    };
+    assert!(says(&mut r));
 
     // A run right after another one waits: Stop was in that place.
     r.test.executor().advance_clock(Duration::from_secs(1));
@@ -117,7 +123,7 @@ fn review10_a_new_run_does_not_show_the_last_save_as_its_own(app: &mut TestAppCo
         .update_in(r.test, |s, w, c| s.run_in_memory(None, w, c));
     r.test.run_until_parked();
     r.show_table("second");
-    let shown = r.test.debug_bounds("run-export-status").is_some();
+    let shown = says(&mut r);
     let text = r
         .studio
         .read_with(r.test, |s, _| s.result_export.feedback.clone());

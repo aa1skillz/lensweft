@@ -576,8 +576,8 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
         | ReadError::Unsupported
         | ReadError::Occupied => label(
             locale,
-            "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive or a network path.",
-            "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa hay đường dẫn mạng.",
+            "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive, a network path or a short name such as PROGRA~1.",
+            "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa, đường dẫn mạng hay tên rút gọn như PROGRA~1.",
         ),
     };
     text.to_owned()
