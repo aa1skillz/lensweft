@@ -138,7 +138,7 @@ fn deactivation_busy_and_drawers_never_publish(cx: &mut TestAppContext) {
         if width < 960. {
             cx.simulate_keystrokes("ctrl-alt-b");
             cx.run_until_parked();
-            assert!(cx.debug_bounds("right-panel-tabs").is_some());
+            assert!(cx.debug_bounds("properties-head").is_some());
             s.read_with(cx, |s, _| {
                 assert_eq!(s.workbench.drawer, None);
                 assert_eq!(s.workbench.persisted, 0);
@@ -146,7 +146,7 @@ fn deactivation_busy_and_drawers_never_publish(cx: &mut TestAppContext) {
             });
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
-            assert!(cx.debug_bounds("right-panel-tabs").is_none());
+            assert!(cx.debug_bounds("properties-head").is_none());
         }
         cx.simulate_keystrokes("ctrl-alt-f ctrl-b");
         s.read_with(cx, |s, _| {
@@ -330,8 +330,16 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
             cx.simulate_resize(size(px(width), px(512.)));
             cx.run_until_parked();
             let canvas = cx.debug_bounds("designer-scroll").unwrap();
-            let tabs = cx.debug_bounds("right-panel-tabs").unwrap();
-            assert!(canvas.right() <= tabs.left());
+            let tabs = cx.debug_bounds("properties-head").unwrap();
+            // It goes on under the panel. What it has for the flow does not.
+            assert_eq!(canvas.right(), px(width));
+            let free = cx.update(|w, c| {
+                s.read(c)
+                    .measure_shell(w, c.text_scale_factor())
+                    .layout
+                    .canvas
+            });
+            assert!(px((free.x + free.w) as f32) <= tabs.left());
             cx.update(|w, c| {
                 s.update(c, |s, _| {
                     for locale in [Locale::En, Locale::Vi] {

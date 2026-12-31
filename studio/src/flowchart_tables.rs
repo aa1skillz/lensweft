@@ -2,6 +2,7 @@
 //! rows each one had in the last run.
 use super::*;
 use crate::ui::parts::{Density, Parts};
+use lensweft_runtime::runtime_v1::CompareSummary;
 
 /// Leave the insertion point beside the two groups of badges.
 const BESIDE: f32 = 18.;
@@ -9,6 +10,74 @@ const HEIGHT: f32 = 20.;
 /// In a lane beside another one there is only the rest of the card's width.
 const LANE: f32 = 118.;
 const OPEN: f32 = 132.;
+/// One table with its rows has the canvas beside the line for itself.
+const ROOM: f32 = 260.;
+
+const CARD_COLUMNS: usize = 5;
+/// Where the rows begin, how high one is, and what is free below them.
+const CARD_HEAD: f32 = 52.;
+const CARD_LINE: f32 = 15.5;
+const CARD_FOOT: f32 = 5.;
+
+/// The height below the name of a card, and how far it is open.
+fn room_below(zoom: f32) -> (f32, f32) {
+    let room = 60. * zoom - CARD_HEAD - CARD_FOOT;
+    // Names without a value under them say nothing.
+    (room, ((room / CARD_LINE - 1.5) / 0.5).clamp(0., 1.))
+}
+
+/// What an open card holds below its name.
+pub(super) struct CardRows {
+    pub top: f32,
+    pub rows: AnyElement,
+}
+
+/// What a comparison found, in the place of its number of rows: eight rows may
+/// be five and three that have no partner. True: no row has one.
+fn compare_words(found: &CompareSummary, locale: Locale) -> (String, bool) {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let alone = found.only_left + found.only_right;
+    if results::none_matched(
+        found.same + found.different,
+        found.only_left,
+        found.only_right,
+    ) {
+        return (say("no row matched", "không hàng nào khớp").into(), true);
+    }
+    let parts = [
+        (found.different, say("different", "khác nhau")),
+        (alone, say("in one table only", "chỉ ở một bảng")),
+    ];
+    let parts: Vec<_> = { parts.into_iter() }
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, words)| format!("{} {words}", locale.quantity(count)))
+        .collect();
+    if parts.is_empty() {
+        return (say("no differences", "không có chỗ khác").into(), false);
+    }
+    (parts.join(" · "), false)
+}
+
+/// The names of the two tables that a step compares.
+fn compared(draft: &Draft, node: &Node) -> Option<[String; 2]> {
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let variables = draft.document().variables();
+    let counts = file_form::name_counts(variables);
+    let name = |side: &str| {
+        let lensweft_editor::Input::Variable(id) = step.bindings().inputs.get(side)? else {
+            return None;
+        };
+        let table = variables.iter().find(|variable| variable.id == *id)?;
+        Some(file_form::variable_label(table, &counts))
+    };
+    Some([name("left")?, name("right")?])
+}
 
 #[derive(IntoElement)]
 struct BadgeFocusTip {
@@ -64,6 +133,94 @@ fn tables(draft: &Draft, node: &Node) -> Vec<(Id, String)> {
 }
 
 impl Studio {
+    /// Close enough to read them, the card has room below its name for what the
+    /// step gave: the first rows that the run kept, or what a comparison found.
+    pub(super) fn card_opens(
+        &self,
+        draft: &Draft,
+        node: &Node,
+        zoom: f32,
+        theme: Theme,
+    ) -> Option<CardRows> {
+        let (room, open) = room_below(zoom);
+        if open <= 0. {
+            return None;
+        }
+        let shown = room / CARD_LINE;
+        let (id, _) = tables(draft, node).into_iter().next()?;
+        let (report, _) = self.last_run().filter(|_| !self.last_run_is_old())?;
+        let found = report.cells.iter().find(|cells| cells.node == *node.id());
+        let found = found.and_then(|cells| cells.compare.as_ref());
+        let lines: Vec<Vec<String>> = match (found, compared(draft, node)) {
+            (Some(found), Some([left, right])) => {
+                let say = |en, vi| self.locale.label(Msg::Source(en, vi));
+                let only = say("Only in", "Chỉ trong");
+                [
+                    (say("Different", "Khác nhau").into(), found.different),
+                    (format!("{only} {left}"), found.only_left),
+                    (format!("{only} {right}"), found.only_right),
+                    (say("Same", "Giống nhau").into(), found.same),
+                ]
+                .map(|(words, count)| vec![words, self.locale.quantity(count)])
+                .into_iter()
+                .fold(vec![Vec::new(), Vec::new()], |mut lines, column| {
+                    for (line, cell) in lines.iter_mut().zip(column) {
+                        line.push(cell);
+                    }
+                    lines
+                })
+            }
+            _ => {
+                let few = report.first_rows.get(node.id(), &id)?;
+                let line = |cells: &[lensweft_runtime::runtime_v1::ShortText]| {
+                    let cells = cells.iter().take(CARD_COLUMNS);
+                    cells
+                        .map(|cell| run_results::readable(&cell.text))
+                        .collect()
+                };
+                { std::iter::once(line(&few.columns)) }
+                    .chain(few.rows.iter().map(|row| line(row)))
+                    .collect()
+            }
+        };
+        let last = lines.len();
+        let selector = format!("flowchart-first-rows-{}", node.id().as_str());
+        let lines = lines.into_iter().enumerate().map(|(at, cells)| {
+            let cells = cells
+                .into_iter()
+                .map(|cell| div().flex_1().min_w_0().truncate().child(cell));
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .h(px(CARD_LINE))
+                // The next one comes as the room for it does.
+                .opacity((shown - at as f32).clamp(0., 1.).powi(3))
+                .when(at == 0, |line| line.text_color(rgb(theme.muted)))
+                .children(cells)
+        });
+        let many = (shown.ceil() as usize).min(last);
+        let rows = div()
+            .debug_selector(move || selector)
+            .absolute()
+            .left(px(10. * zoom))
+            .right(px(10. * zoom + 20.))
+            .top(px(CARD_HEAD))
+            .h(px(room.max(0.)))
+            .overflow_hidden()
+            .text_size(px(metrics::CAPTION))
+            .line_height(px(CARD_LINE))
+            .text_color(rgb(theme.ink))
+            .opacity(open)
+            .children(lines.take(many));
+        Some(CardRows {
+            // From the middle of the card to its top.
+            top: (60. * zoom - 34. * flowchart_paint::letters(zoom)) / 2. * (1. - open) + 8. * open,
+            rows: rows.into_any_element(),
+        })
+    }
+
     /// `line` is where the line leaves the card, at this zoom.
     pub(super) fn step_tables(
         &self,
@@ -83,6 +240,10 @@ impl Studio {
         if tables.is_empty() {
             return None;
         }
+        // Results stand open below with the same answer.
+        if draft.selected.as_ref() == Some(node.id()) && self.threads_into_results().is_some() {
+            return None;
+        }
         // The rows of a run from before a change say nothing about this step.
         let report = self
             .last_run()
@@ -96,6 +257,18 @@ impl Studio {
                 .find(|size| size.node == *node.id() && size.output == *table)?;
             Some(results::row_words(size.rows, self.locale))
         };
+        // Nothing came out of a step that failed.
+        if self.last_failed_step() == Some(node.id()) {
+            return None;
+        }
+        let found = report
+            .as_ref()
+            .filter(|_| tables.len() == 1)
+            .and_then(|report| {
+                let cells = report.cells.iter().find(|cells| cells.node == *node.id())?;
+                Some((cells.compare.clone()?, compared(draft, node)?))
+            });
+        let told = found.is_some() && room_below(zoom).1 > 0.;
         let alone = draft
             .document()
             .body()
@@ -103,19 +276,25 @@ impl Studio {
             .any(|one| one.id() == node.id());
         let selector = format!("flowchart-tables-{}", node.id().as_str());
         let caption = px(flowchart_paint::caption_size(metrics::CAPTION, zoom));
-        let width = px((if alone { OPEN } else { LANE }) * zoom);
+        let (whole, zoom) = (zoom, flowchart_paint::letters(zoom));
         let gap = px(BESIDE * zoom);
         let multiple = tables.len() > 1;
-        let (left, right) =
-            self.world_to_screen((line.0 / zoom, line.1 / zoom))
-                .map_or((width, width), |anchor| {
-                    let view = self.clear_view();
-                    let inset = gap + px(3.);
-                    (
-                        (anchor.x - view.left() - inset).clamp(px(0.), width),
-                        (view.right() - anchor.x - inset).clamp(px(0.), width),
-                    )
-                });
+        let width = match (alone, multiple) {
+            (false, _) => LANE,
+            (true, true) => OPEN,
+            (true, false) => ROOM,
+        };
+        let width = px(width * zoom);
+        let (left, right) = self
+            .world_to_screen((line.0 / whole, line.1 / whole))
+            .map_or((width, width), |anchor| {
+                let view = self.clear_view();
+                let inset = gap + px(3.);
+                (
+                    (anchor.x - view.left() - inset).clamp(px(0.), width),
+                    (view.right() - anchor.x - inset).clamp(px(0.), width),
+                )
+            });
         let compact = multiple && left.min(right) < px(72. * zoom);
         let on_left = left > right;
         let split = if compact {
@@ -141,14 +320,42 @@ impl Studio {
         let visible = if compact { 2 } else { tables.len() };
         for (at, (id, name)) in tables.into_iter().take(visible).enumerate() {
             let rows = rows(&id);
+            let ran = rows.is_some();
+            // The open card above says it with more words.
+            let rows = rows.filter(|_| !told);
+            let facts = found.as_ref().filter(|_| rows.is_some());
+            let (rows, unmatched) = match facts {
+                Some((found, _)) => {
+                    let (words, unmatched) = compare_words(found, self.locale);
+                    (Some(words), unmatched)
+                }
+                None => (rows, false),
+            };
             let selector = format!("flowchart-table-{}-{}", node.id().as_str(), id.as_str());
             let summary = extra.as_ref().filter(|_| at == 1);
-            let spoken = summary.cloned().unwrap_or_else(|| match &rows {
-                Some(rows) => format!("{name}. {rows}"),
-                None => name.clone(),
+            // Without room for both, as in a loop, what was found is worth more
+            // than the name of its table, and a name more than its rows.
+            let room = f32::from(if at < split { left } else { right });
+            let letters = name.chars().count() + rows.as_ref().map_or(0, |r| r.chars().count());
+            let tight = room < (letters as f32 * 6.5 + 30.) * zoom;
+            let short = tight && facts.is_some();
+            let shown = !multiple && (!tight || facts.is_some());
+            let spoken = summary.cloned().unwrap_or_else(|| match (&rows, facts) {
+                (Some(words), Some((found, tables))) => {
+                    let facts = {
+                        let tables = tables.each_ref().map(String::as_str);
+                        results::compare_counts(found, tables, self.locale).join(", ")
+                    };
+                    match unmatched {
+                        true => format!("{name}. {words}. {facts}"),
+                        false => format!("{name}. {facts}"),
+                    }
+                }
+                (Some(rows), None) => format!("{name}. {rows}"),
+                (None, _) => name.clone(),
             });
             let label = summary.map_or(name, |_| format!("+{extra_count}"));
-            let hint = if rows.is_some() {
+            let hint = if ran {
                 Msg::Source(
                     "Show the rows of the last run",
                     "Xem các dòng của lần chạy cuối",
@@ -160,7 +367,9 @@ impl Studio {
                 )
             };
             let tip = format!("{spoken} · {}", self.locale.label(hint));
+            let ink = self.thread_ink(&id, theme).unwrap_or(theme.muted);
             let (step, table) = (node.id().clone(), id);
+            let lit = table.clone();
             let item = button_base(theme, selector.clone())
                 .debug_selector({
                     let selector = selector.clone();
@@ -175,27 +384,30 @@ impl Studio {
                 .rounded(px(HEIGHT / 2. * zoom))
                 .bg(rgb(theme.canvas))
                 .hover(move |style| style.bg(rgb(theme.hover)))
+                .on_hover(cx.listener(move |s, on: &bool, _, cx| s.light_table(&lit, *on, cx)))
                 .tooltip(rail::status_tip(theme, &tip))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .gap(px(4. * zoom))
                 .when(summary.is_none(), |item| {
-                    item.child(
-                        Icon::Table
-                            .glyph(theme.muted)
-                            .size(px(12. * zoom))
-                            .flex_none(),
-                    )
+                    item.child(Icon::Table.glyph(ink).size(px(12. * zoom)).flex_none())
                 })
-                .child(
+                .children((!short).then(|| {
                     div()
                         .min_w_0()
                         .truncate()
+                        // Names that begin alike differ at their end.
+                        .text_ellipsis_middle()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.ink))
-                        .child(label),
-                )
-                .when(!multiple, |item| {
-                    item.children(rows.map(|rows| div().flex_none().child(rows)))
+                        .child(label)
+                }))
+                .when(shown, |item| {
+                    item.children(rows.map(|rows| {
+                        div()
+                            .flex_none()
+                            .when(unmatched, |rows| rows.text_color(rgb(theme.warning)))
+                            .child(rows)
+                    }))
                 });
             let (item, control) = self.canvas_control_on(item, selector, Some(node.id()), cx);
             let item = in_memory_run::pressed(item, cx, move |s, window, cx| {
@@ -219,7 +431,7 @@ impl Studio {
                 .absolute()
                 .left(px(line.0) - left - gap)
                 .top(px(
-                    line.1 + (crate::graph::Graph::MIDDLE - HEIGHT / 2.) * zoom
+                    line.1 + crate::graph::Graph::MIDDLE * whole - HEIGHT / 2. * zoom
                 ))
                 .h(px(HEIGHT * zoom))
                 .flex()
@@ -264,5 +476,27 @@ impl Studio {
         self.retire_branch_caller();
         self.open_rows_of_table(step, table, window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_opens_only_where_a_value_fits_below_the_names() {
+        assert_eq!(room_below(1.).1, 0.);
+        assert_eq!(room_below(1.2).1, 0.);
+        // At the closest there are the names and three rows.
+        let (room, open) = room_below(2.);
+        assert_eq!(open, 1.);
+        assert!(room >= 4. * CARD_LINE, "{room}");
+        // It opens steadily on the way there.
+        let mut before = 0.;
+        for zoom in (100..=200).map(|zoom| zoom as f32 / 100.) {
+            let (_, open) = room_below(zoom);
+            assert!(open >= before && open - before < 0.12, "{zoom}: {open}");
+            before = open;
+        }
     }
 }

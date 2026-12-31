@@ -707,7 +707,6 @@ impl Studio {
                     div()
                         .id("data-new-fields")
                         .debug_selector(|| "data-new-fields".into())
-                        .track_focus(&page.list_focus)
                         .track_scroll(&rows.scroll)
                         .flex()
                         .flex_1()
@@ -722,7 +721,7 @@ impl Studio {
                                 .flex_col()
                                 .gap_1()
                                 .pt_2()
-                                .when(compact, |row| row.pt_1())
+                                .when(compact, |row| row.pt_0().gap(px(2.)))
                                 .child(
                                     Parts::new(theme, Density::Comfortable)
                                         .heading(title)

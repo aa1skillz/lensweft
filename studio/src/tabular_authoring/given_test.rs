@@ -523,7 +523,7 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
                 .editable_mut()
                 .unwrap()
                 .select_steps(&id("navigate"), false, false);
-            s.show_properties_dock(w, c);
+            s.close_results(w, c);
             c.notify();
         });
         cx.run_until_parked();
@@ -606,7 +606,7 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         assert_eq!(presses::all_columns(&studio, cx), ["Invoice number"]);
         click(cx, "cancel-insert");
 
-        studio.update_in(cx, |s, w, c| s.show_properties_dock(w, c));
+        studio.update_in(cx, |s, w, c| s.close_results(w, c));
         cx.run_until_parked();
         click(cx, "file-edit-1");
         click(cx, "browser-target-test-id");

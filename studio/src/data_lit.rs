@@ -46,7 +46,7 @@ impl Studio {
     /// Only what a person chose in the list lights its steps up, and only when
     /// there is a step to light.
     pub(in crate::studio) fn lit_data(&self, draft: &Draft) -> Option<Lit> {
-        let page = self.data.0.as_deref().filter(|page| page.lit)?;
+        let page = { self.data.0.as_deref() }.filter(|page| page.lit && self.data_shows())?;
         let chosen = page.chosen.as_ref()?;
         let mut all = draft.document().variables().iter();
         let variable = all.find(|one| one.id == *chosen)?;

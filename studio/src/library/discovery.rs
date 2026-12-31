@@ -9,12 +9,10 @@ pub(in crate::studio) const EDIT_ONLY: Msg =
     Msg::Source("Can add · Cannot run yet", "Thêm được · Chưa chạy được");
 pub(in crate::studio) const LOCKED: Msg = Msg::Source("Cannot add yet", "Chưa thể thêm");
 
-/// The drawing of an action on the ground of its family.
-pub(in crate::studio) fn action_tile(entry: &Entry, quiet: bool, theme: Theme) -> Div {
-    let family = theme.tone(icons::family(entry.id));
-    tile_ground()
-        .when(!quiet, |tile| tile.bg(rgb(family.fill)))
-        .child(library_icon(entry).glyph(if quiet { theme.muted } else { family.ink }))
+/// The drawing of an action. The colour of its family comes on the card: a
+/// long list in five colours would outshine the workflow.
+pub(in crate::studio) fn action_tile(entry: &Entry, _quiet: bool, theme: Theme) -> Div {
+    tile_ground().child(library_icon(entry).glyph(theme.muted))
 }
 
 /// The same drawing for a table step, which has no row in the catalog list.

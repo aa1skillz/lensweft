@@ -29,7 +29,7 @@ impl Studio {
         let roomy = width >= ROOMY.0 && height >= ROOMY.1;
         // In the middle of what can be seen, like Start and End.
         let place = { div().absolute().left_0() }
-            .right(px(if steps { 0. } else { shell.control_edges().0 }))
+            .right_0()
             .flex()
             .justify_center();
         // Clear of the centred Start and End, and of the row in Steps.
@@ -38,7 +38,7 @@ impl Studio {
         } else if roomy {
             place.top(px(height / 2. + 84.))
         } else {
-            place.bottom(px(shell.control_edges().1
+            place.bottom(px(shell.canvas_bar()
                 + self.overview_bottom_height(shell)
                 + 12.))
         };

@@ -162,7 +162,7 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
             s.locale = locale;
             s.replace_document(Document::Editable(Box::new(fixture())), "Invoices", w, c);
             w.activate_window();
-            s.show_properties_dock(w, c);
+            s.close_results(w, c);
             c.notify();
         });
         cx.run_until_parked();
@@ -210,7 +210,7 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
                     .editable_mut()
                     .unwrap()
                     .select_steps(&id(step), false, false);
-                s.show_properties_dock(w, c);
+                s.close_results(w, c);
                 c.notify();
             });
             cx.run_until_parked();

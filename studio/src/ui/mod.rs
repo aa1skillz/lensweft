@@ -16,7 +16,7 @@ use gpui_component::Theme as KitTheme;
 use herogpui_components::{Input, InputState};
 use herogpui_theme::{Theme as HeroTheme, ThemeProvider};
 
-const KIT_SURFACE: &str = "LensweftKit";
+pub(crate) const KIT_SURFACE: &str = "LensweftKit";
 const LOCAL_TABLE_ESCAPE: &str = "LensweftLocalTableEscape";
 const KIT_WIDGETS: [&str; 3] = ["Input", "DataTable", "Dialog"];
 
@@ -113,6 +113,10 @@ pub(crate) fn init_studio_kit(cx: &mut App) {
         cx.set_global(StudioKitStartup(false));
         return;
     }
+    // A test looks at where things come to rest. The ones about the way there
+    // turn the motion on.
+    #[cfg(test)]
+    cx.set_reduce_motion(true);
     let keymap = cx.key_bindings();
     let original: Vec<_> = keymap.borrow().bindings().cloned().collect();
     gpui_component::init(cx);
@@ -148,10 +152,12 @@ fn project_studio_kit_theme(dark: bool, palette: Theme, cx: &mut App) {
         colors.ring = rgb(palette.focus).into();
         colors.primary = rgb(palette.ink).into();
         colors.primary_foreground = rgb(palette.accent_on).into();
-        colors.table = rgb(palette.canvas).into();
-        colors.table_head = rgb(palette.panel).into();
+        colors.table = rgb(palette.workspace).into();
+        colors.table_head = rgb(palette.workspace).into();
         colors.table_head_foreground = rgb(palette.ink).into();
-        colors.table_row_border = rgb(palette.border).into();
+        // The Kit draws the columns apart in the head with it too, so the rows
+        // bring their own line.
+        colors.table_row_border = gpui::transparent_black();
         colors.table_active = rgb(palette.selection).into();
         colors.table_active_border = rgb(palette.focus).into();
         colors.table_hover = rgb(palette.hover).into();
@@ -182,7 +188,7 @@ pub fn apply_theme(dark: bool, cx: &mut App) {
         .accent(rgb(colors.accent).into())
         .focus(rgb(colors.focus).into())
         .field(rgb(colors.workspace).into(), rgb(colors.ink).into())
-        .field_border(rgb(colors.control_outline).into())
+        .field_border(rgb(colors.field_edge).into())
         .field_placeholder(rgb(colors.muted).into())
         .field_radius(px(metrics::CONTROL_RADIUS))
         .build();
@@ -450,8 +456,11 @@ mod tests {
                 assert_eq!(kit.colors.foreground, hero.foreground);
                 assert_eq!(kit.colors.ring, hero.focus);
                 assert_eq!(kit.colors.ring, gpui::Hsla::from(rgb(expected.focus)));
-                assert_eq!(kit.colors.table, gpui::Hsla::from(rgb(expected.canvas)));
-                assert_eq!(kit.colors.table_head, gpui::Hsla::from(rgb(expected.panel)));
+                assert_eq!(kit.colors.table, gpui::Hsla::from(rgb(expected.workspace)));
+                assert_eq!(
+                    kit.colors.table_head,
+                    gpui::Hsla::from(rgb(expected.workspace))
+                );
                 assert_eq!(
                     kit.colors.table_active,
                     gpui::Hsla::from(rgb(expected.selection))
@@ -487,4 +496,26 @@ mod tests {
             );
         });
     }
+}
+
+/// What a screen reader is told, for a test that looks for words in it. The
+/// numbers that the platform gives the nodes and the time of the frame are not
+/// words: 20 digits hold "0001" now and then.
+#[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn spoken(tree: Option<String>) -> String {
+    let tree = tree.expect("the tree of the last frame");
+    let words = tree.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.starts_with("\"accesskit_id\"") && !line.starts_with("\"rendered_at\"")
+    });
+    words.collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+#[test]
+fn a_test_does_not_hear_the_numbers_of_the_nodes() {
+    let tree = "{\n  \"accesskit_id\": \"17000152\",\n  \"label\": \"Row 0002\"\n}";
+    let words = spoken(Some(tree.into()));
+    assert!(words.contains("0002") && !words.contains("0001"));
 }

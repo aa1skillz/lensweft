@@ -13,10 +13,24 @@ use std::{
 };
 
 const ROW: f32 = 40.;
-const WITH_FILES: f32 = 930.;
-const WITH_TIME: f32 = 700.;
+/// Below this the list has one line above its rows.
+const LOW: f32 = 240.;
+/// And below this none under them.
+const LOWEST: f32 = 150.;
+/// The room of the Details button in the head, which the rows leave free too:
+/// their numbers stand below their names.
+const DETAILS: f32 = 72.;
+/// In a low sheet the settings of the list stand beside it.
+const DETAILS_LOW: f32 = 112.;
+const WITH_FILES: f32 = 1020.;
+const WITH_TIME: f32 = 800.;
+const WITH_COUNTS: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
 const WITH_SEPARATE_TIMESTAMP: f32 = 380.;
+const ONLY_BY_NAME: Msg = Msg::Source(
+    "It is not certain that this file made this run. A copy, the file in an earlier place, or another workflow with this name can have made it.",
+    "Chưa chắc lượt này là của đúng tệp này. Nó có thể từ một bản sao, từ chỗ cũ của tệp, hoặc từ quy trình khác trùng tên.",
+);
 /// Another window can add a run at any time.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
@@ -49,6 +63,8 @@ impl OwnRuns {
 pub(super) struct RunList {
     /// Of this workflow, the newest first.
     runs: Rc<[Run]>,
+    /// Which of them are certain to be runs of this file.
+    sure: Rc<[bool]>,
     /// None until the file was read.
     recording: Option<bool>,
     problem: Option<Problem>,
@@ -334,6 +350,7 @@ impl RunList {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             runs: Rc::new([]),
+            sure: Rc::new([]),
             recording: None,
             problem: None,
             unsaved: Unsaved::default(),
@@ -368,15 +385,19 @@ impl RunList {
         )
     }
 
-    // Compare against the last complete success in the unfiltered history.
+    /// Compared with the last complete success in the unfiltered history, when
+    /// both are certain to be runs of this file.
     fn row_counts(
         &self,
         place: usize,
         locale: Locale,
     ) -> Vec<(&'static str, String, Option<String>)> {
         let run = &self.runs[place];
-        let before = self.runs[place + 1..]
-            .iter()
+        let sure = |at: &usize| self.sure.get(*at).copied().unwrap_or_default();
+        let before = (place + 1..self.runs.len())
+            .filter(|_| sure(&place))
+            .filter(sure)
+            .map(|at| &self.runs[at])
             .find(|run| run.end == End::Finished);
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let counts = [
@@ -469,8 +490,7 @@ impl Studio {
     }
 
     fn read_run_list(&mut self, cx: &mut Context<Self>) {
-        let name = self.workflow_name();
-        let Some((log, list)) = self.run_log.as_ref().zip(self.run_list.as_mut()) else {
+        let Some(log) = self.run_log.as_ref().filter(|_| self.run_list.is_some()) else {
             return;
         };
         // What the user just asked for shows already. The list from before that
@@ -479,13 +499,18 @@ impl Studio {
             return;
         }
         let snapshot = log.snapshot();
-        let mut runs = snapshot.runs;
-        // Every new workflow has the same name until it is saved, so the runs of
-        // others that never were are not taken for its own.
-        let (saved, own) = (self.document.path().is_some(), &self.own_runs);
-        runs.retain(|run| own.has(run) || (saved && run.workflow == name));
+        let owner = self.owner();
+        let runs = snapshot.runs.into_iter();
+        let (runs, sure): (Vec<_>, Vec<_>) = runs
+            .filter_map(|run| owner(&run).map(|sure| (run, sure)))
+            .unzip();
+        drop(owner);
+        let Some(list) = self.run_list.as_mut() else {
+            return;
+        };
         let today = Some(Clock::now().today);
         if *list.runs == *runs
+            && *list.sure == *sure
             && list.today == today
             && (list.recording, list.problem) == (snapshot.recording, snapshot.problem)
             && list.unsaved == snapshot.unsaved
@@ -495,7 +520,7 @@ impl Studio {
         // The chosen run stays chosen when a newer one comes.
         let chosen = list.shown().get(list.chosen).map(|&at| &list.runs[at]);
         let chosen = chosen.map(|run| run.started);
-        list.runs = runs.into();
+        (list.runs, list.sure) = (runs.into(), sure.into());
         list.today = today;
         // The choice between all and problems goes with the last run.
         list.only_problems &= !list.runs.is_empty();
@@ -654,7 +679,70 @@ impl Studio {
 
     /// Without a run in this window the earlier ones are the whole view.
     pub(in crate::studio) fn has_run_list(&self) -> bool {
-        self.run_log.is_some() && self.run_list.is_some()
+        self.run_log.is_some()
+    }
+
+    /// The list has a run of this workflow.
+    pub(in crate::studio) fn ran_before(&self) -> bool {
+        let owner = self.owner();
+        let log = self.run_log.as_ref();
+        log.is_some_and(|log| log.has(|run| owner(run).is_some()))
+    }
+
+    /// Reads the list for a workflow that opens. Its line comes when the
+    /// writing thread has answered.
+    pub(super) fn look_for_earlier_runs(&self, cx: &mut Context<Self>) {
+        let Some(log) = self.run_log.clone() else {
+            return;
+        };
+        log.refresh();
+        cx.spawn(async move |this, cx| {
+            // A disk that is slower than this shows it with the next change.
+            for _ in 0..20 {
+                cx.background_executor().timer(FIRST_LOOK).await;
+                if log.was_read() {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The list of earlier runs, also when this workflow has none.
+    pub(super) fn open_earlier_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_results(window, cx);
+        if self.results_sheet().is_some() {
+            self.choose_results_page(Page::Earlier, window, cx);
+        }
+    }
+
+    /// Whether a run is one of this workflow. None: it is not. A run of the
+    /// same file in the same place is, and one of this window from before the
+    /// workflow had a file: a copy of a file has its name and its ID. A run
+    /// keeps the place that it had, so after Save As the earlier ones are of
+    /// another file. What only the ID or the name says is `false`, and the list
+    /// shows that. Every new workflow has the same name until it is saved, so
+    /// the runs of others that never were are not taken for it.
+    fn owner(&self) -> impl Fn(&Run) -> Option<bool> {
+        let name = self.workflow_name();
+        let id = self.document.editable().map(|draft| draft.document().id());
+        let file = id.zip(self.document.path());
+        let place = file.map(|(id, path)| run_log::place_of(id, path));
+        move |run| {
+            let here = run.place.is_some() && run.place == place;
+            if self.own_runs.has(run) {
+                return Some(here || run.place.is_none());
+            }
+            let named = self.document.path().is_some() && run.workflow == name;
+            match (&run.flow, file) {
+                // Many workflows can have an ID from an example, so the ID
+                // alone gives a mark, and never hides a run.
+                (Some(flow), Some((id, _))) if flow == id => Some(here),
+                (Some(_), Some(_)) => None,
+                _ => named.then_some(false),
+            }
+        }
     }
 
     pub(in crate::studio) fn run_list_view(
@@ -692,9 +780,10 @@ impl Studio {
                 )))
                 .into_any_element();
         };
-        // Reserve the shortest dock for the list. Its storage controls and
-        // retention notice remain reachable from the header.
-        let tight = width < lower_panel::COMPACT_RESULTS_WIDTH && self.last_height < 380;
+        // A low sheet is for the list. Its storage controls and retention notice
+        // remain reachable from the header.
+        let room = self.sheet.height.get() as f32 - results_sheet::HEAD;
+        let tight = room < LOW;
         let shown = list.shown();
         let chosen = shown.get(list.chosen).copied();
         let retention = say(
@@ -758,7 +847,7 @@ impl Studio {
                 let only = at == 1;
                 let count = locale.quantity(count);
                 let selected = list.only_problems == only;
-                let choice = if tight {
+                let choice = if tight && width < WITH_ROWS {
                     let (label, full_name, count_id) = if only {
                         (
                             say("Issues", "Vấn đề"),
@@ -799,6 +888,13 @@ impl Studio {
                     }))
                     .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
             });
+        let mut filters = (!list.runs.is_empty()).then(|| {
+            parts
+                .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
+                .flex_none()
+                .when(tight, |filters| filters.gap(px(2.)).p(px(2.)))
+                .children(which)
+        });
         let narrow = width < WITH_ROWS;
         let head = div()
             .flex()
@@ -829,21 +925,11 @@ impl Studio {
                         .when(!narrow, |column| column.child(small(retention.into()))),
                 )
             })
-            .when(!list.runs.is_empty(), |head| {
-                head.child(
-                    parts
-                        .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
-                        .when_else(
-                            tight,
-                            |filters| filters.flex_1().gap(px(2.)).p(px(2.)),
-                            |filters| filters.flex_none(),
-                        )
-                        .children(which),
-                )
-            })
+            .children(filters.take_if(|_| !tight || shown.is_empty()))
             .when(tight && shown.is_empty(), |head| {
                 head.child(self.run_list_settings_button(list, theme, cx))
             });
+        let head = (!tight || shown.is_empty()).then_some(head);
         let why = chosen.and_then(|at| where_and_why(&list.runs[at], locale));
         // With the side panels docked, even a large window can have a
         // narrow results column. Keep comparisons available below the list.
@@ -883,7 +969,16 @@ impl Studio {
             .flex_1()
             .into_any_element()
         } else {
-            self.run_rows(list, shown, width, tight, theme, cx)
+            let rows = self.run_rows(list, shown, width, tight, theme, cx);
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                // Before the rows for the keyboard, and in the line above them.
+                .children(filters.map(|which| which.absolute().top_0().left(px(6.))))
+                .child(rows)
                 .into_any_element()
         };
         let main = div()
@@ -892,7 +987,7 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(head)
+            .children(head)
             .when(narrow && !tight, |main| {
                 let brief = say(
                     "Kept by name on this device for 90 days. No row data.",
@@ -901,7 +996,7 @@ impl Studio {
                 main.child(small(brief.into()).px_2().flex_none())
             })
             .child(body)
-            .children(why.filter(|_| !tight).map(|why| {
+            .children(why.filter(|_| room >= LOWEST).map(|why| {
                 small(why.clone().into())
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
@@ -936,15 +1031,19 @@ impl Studio {
         list: &RunList,
         shown: Vec<usize>,
         width: f32,
-        tight: bool,
+        // The line above the rows says which runs these are, not what the
+        // columns are.
+        low: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let tight = low && width < WITH_ROWS;
         let files = width >= WITH_FILES;
         let with_time = width >= WITH_TIME;
-        let counts = width >= WITH_ROWS;
+        let counts = width >= WITH_COUNTS;
+        let end = if low { DETAILS_LOW } else { DETAILS };
         let compact = width < WITH_SEPARATE_TIMESTAMP;
         let cell = |width: f32| div().flex_none().w(px(width)).truncate();
         let number = move |width: f32| cell(width).text_right();
@@ -967,11 +1066,10 @@ impl Studio {
             .px_4()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
+            .when(!low, |row| row.bg(rgb(theme.panel)))
             .text_size(px(metrics::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .when(compact, |row| row.px_2().gap_2())
-            .when(tight, |row| row.justify_end())
             .when(compact && !tight, |row| {
                 row.child(
                     div()
@@ -981,11 +1079,12 @@ impl Studio {
                         .child(say("When", "Thời điểm")),
                 )
             })
-            .when(!compact, |row| {
+            .when(!compact && !low, |row| {
                 row.child(cell(84.).child(say("Day", "Ngày")))
                     .child(cell(76.).child(say("Time", "Giờ")))
             })
-            .when(!tight, |row| {
+            .when(low, |row| row.child(div().flex_1()))
+            .when(!low, |row| {
                 row.child(
                     div()
                         .flex_1()
@@ -1000,17 +1099,31 @@ impl Studio {
                     .child(number(84.).child(say("Rows made", "Hàng ra")))
             })
             .when(with_time, |row| {
-                row.child(number(84.).child(say("Took", "Chạy trong")))
+                row.child(
+                    number(84.)
+                        .debug_selector(|| "run-list-took".into())
+                        .child(say("Took", "Chạy trong")),
+                )
             })
-            .child(in_memory_run::pressed(
-                details.flex_none(),
-                cx,
-                Self::open_run_details,
-            ))
-            .when(tight, |row| {
-                row.child(self.run_list_settings_button(list, theme, cx))
-            });
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .when(counts, |cell| cell.w(px(end)))
+                    .child(in_memory_run::pressed(
+                        details.flex_none(),
+                        cx,
+                        Self::open_run_details,
+                    ))
+                    .when(low, |cell| {
+                        cell.child(self.run_list_settings_button(list, theme, cx))
+                    }),
+            );
         let (runs, chosen) = (list.runs.clone(), list.chosen);
+        let sure = list.sure.clone();
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
             let clock = Clock::now();
@@ -1018,6 +1131,7 @@ impl Studio {
             range
                 .map(|at| {
                     let run = &runs[shown[at]];
+                    let by_name = !sure[shown[at]];
                     let (day, time) = clock.words(run.started, locale);
                     let (icon, tone, words) = ended(run, locale, theme);
                     let took = took_words(run.duration, locale);
@@ -1037,6 +1151,10 @@ impl Studio {
                     for fact in facts.into_iter().flatten() {
                         name.push_str(". ");
                         name.push_str(&fact);
+                    }
+                    if by_name {
+                        name.push_str(". ");
+                        name.push_str(locale.label(ONLY_BY_NAME));
                     }
                     // A day is said once, above its runs.
                     let first = at == 0 || day_of(at - 1) != day;
@@ -1103,7 +1221,22 @@ impl Studio {
                                             )
                                         })
                                         .child(div().truncate().child(words)),
-                                ),
+                                )
+                                .when(by_name, |ended| {
+                                    ended.child(
+                                        div()
+                                            .id(("run-list-by-name", at))
+                                            .debug_selector(move || {
+                                                format!("run-list-by-name-{at}")
+                                            })
+                                            .flex_none()
+                                            .tooltip(rail::status_tip(
+                                                theme,
+                                                locale.label(ONLY_BY_NAME),
+                                            ))
+                                            .child(Icon::Info.glyph(theme.muted)),
+                                    )
+                                }),
                         )
                         .when(files, |row| row.child(cell(200.).child(file)))
                         .when(counts, |row| {
@@ -1111,8 +1244,14 @@ impl Studio {
                                 .child(number(84.).children(made))
                         })
                         .when(with_time, |row| {
-                            row.child(number(84.).text_color(rgb(theme.muted)).child(took))
+                            row.child(
+                                number(84.)
+                                    .debug_selector(move || format!("run-list-took-{at}"))
+                                    .text_color(rgb(theme.muted))
+                                    .child(took),
+                            )
                         })
+                        .when(counts, |row| row.child(cell(end)))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(move |s, _, w, c| s.choose_run(at, w, c)))
                 })
@@ -1454,6 +1593,8 @@ impl Studio {
             spoken.push(format!("{title}: {rows}"));
             spoken.extend(change.clone());
         }
+        let by_name = (!list.sure[place]).then(|| locale.label(ONLY_BY_NAME));
+        spoken.extend(by_name.map(str::to_owned));
         let name = spoken[0].clone();
         div()
             .id("run-details")
@@ -1515,7 +1656,14 @@ impl Studio {
             })
             .children(counts.into_iter().map(|(title, rows, change)| {
                 let change = change.map(|change| small(change.into()));
-                block(title).child(line(rows)).children(change)
+                let rows = line(rows).debug_selector(|| "run-details-made".into());
+                block(title).child(rows).children(change)
+            }))
+            .children(by_name.map(|words| {
+                small(words.into())
+                    .flex_none()
+                    .whitespace_normal()
+                    .debug_selector(|| "run-details-by-name".into())
             }))
     }
 }

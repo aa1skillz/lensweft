@@ -35,13 +35,10 @@ fn focus_properties_splitter_resizes_the_dock_and_preserves_workspace_visibility
             s.open_results(w, c);
         });
         draw(test);
-        let properties = test.debug_bounds("right-properties-tab").unwrap();
-        test.simulate_click(properties.center(), Default::default());
-        draw(test);
         let (before, canvas) = test.update(|w, c| {
             let s = studio.read(c);
             let splitter = s.separators[Side::Right as usize].clone();
-            assert!(s.workbench.focus && s.lower_tab().is_none());
+            assert!(s.workbench.focus && !s.sheet.results);
             assert!(splitter.is_rendered(w));
             let before = (s.workbench.clone(), s.clear_view().size.width);
             w.focus(&splitter, c);
@@ -115,7 +112,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         assert_eq!(layout.panel(Side::Left).size, 248);
         assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
         assert_eq!(layout.panel(Side::Right).size, 440);
-        assert_eq!(layout.canvas.w, 360);
+        assert_eq!(layout.canvas.w, 376);
         assert!(s.separators[Side::Left as usize].is_rendered(w));
         assert!(s.document.editable().unwrap().view == View::Steps);
         let wire = s.document.editable().unwrap().workflow_bytes();
@@ -163,10 +160,9 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let closed = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(closed.panel(Side::Left).mode, Mode::Closed);
         assert_eq!(closed.panel(Side::Right), layout.panel(Side::Right));
-        // Only the ground around the sheets is left of the canvas.
-        let ground = crate::workbench::m::GUTTER;
-        assert_eq!(closed.side_strip_width(Side::Left), ground);
-        assert_eq!(closed.canvas.w, 624 - ground);
+        // The canvas goes to the edge of the window.
+        assert_eq!(closed.side_strip_width(Side::Left), 0);
+        assert_eq!(closed.canvas.w, 632);
         assert!(s.scroll.bounds().size.width > shrunken_aperture);
         assert!(s.trigger(Side::Left, w).is_focused(w));
     });

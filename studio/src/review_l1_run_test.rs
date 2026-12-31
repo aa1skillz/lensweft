@@ -85,7 +85,7 @@ mod review_l1 {
         let reason = cx.debug_bounds("run-results-business-reason");
         assert!(reason.is_some(), "control: the reason is on screen");
         assert!(
-            cx.debug_bounds("result-log").is_some(),
+            cx.debug_bounds("results-open-log").is_some(),
             "LOG_LOST: the run has one entry and the results do not mention it"
         );
     }
@@ -265,7 +265,7 @@ mod review_l1 {
             );
             cx.executor().advance_clock(Duration::from_millis(200));
             loop_draw(cx);
-            assert!(cx.debug_bounds("run-progress-step-w").is_some());
+            assert!(cx.debug_bounds("run-progress").is_some());
             assert!(!loop_tree(cx).contains(" s left"));
             resume.send(()).unwrap();
             assert_eq!(

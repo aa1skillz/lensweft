@@ -14,7 +14,8 @@ fn a_right_drawer_leaves_the_gap_beside_it() {
         assert_eq!(layout.drawer, Some(Side::Right));
         let drawer = layout.panel(Side::Right).size;
         assert!(drawer <= width - m::DRAWER_GAP, "{width}");
-        assert_eq!(layout.canvas.w, width - 2 * m::GUTTER, "{width}");
+        // The canvas goes on under the drawer, up to the edges of the window.
+        assert_eq!(layout.canvas.w, width, "{width}");
     }
 }
 

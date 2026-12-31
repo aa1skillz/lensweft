@@ -80,6 +80,8 @@ pub(crate) struct TableView {
     focus: FocusHandle,
     tools: [FocusHandle; 4],
     columns: Columns,
+    /// The columns of numbers, which are read from their end.
+    right: Vec<bool>,
     geometry: std::cell::Cell<Geometry>,
     offset: Point<Pixels>,
     pinned: usize,
@@ -113,6 +115,7 @@ impl TableView {
         cx: &mut Context<Self>,
     ) -> Self {
         let columns = Columns::new(model::initial_widths(source.as_ref()));
+        let right = model::right_columns(source.as_ref());
         let selection = (source.row_count() > 0 && source.column_count() > 0)
             .then(|| Selection::single(Cell::default()));
         let first = selection.map_or_else(String::new, |_| displayed(source.as_ref(), 0, 0));
@@ -141,6 +144,7 @@ impl TableView {
             focus: cx.focus_handle().tab_stop(true),
             tools: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             columns,
+            right,
             geometry: std::cell::Cell::new(Geometry::default()),
             offset: point(px(0.), px(0.)),
             pointer: None,
@@ -607,7 +611,7 @@ impl Render for TableView {
             rgb(if focus.is_focused(window) {
                 theme.focus
             } else {
-                theme.control_outline
+                theme.field_edge
             })
         };
         let locale = self.locale;

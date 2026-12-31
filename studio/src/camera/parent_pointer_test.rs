@@ -122,8 +122,8 @@ fn camera_footer_pointer_can_return_through_both_exact_authored_ancestors(
         exact_focus(&studio, cx, "inner");
         let a = cx.debug_bounds("view.flow-parent-if").unwrap();
         let b = cx.debug_bounds("view.flow-branch-return").unwrap();
-        // Both stand in the column, each as wide as every other button there.
-        assert!(a.bottom() <= b.top());
+        // One after the other, each as wide as every other button there.
+        assert!(a.right() <= b.left());
         assert!(a.size.width <= budget && b.size.width <= budget);
         click(
             cx,
@@ -142,12 +142,17 @@ fn camera_footer_pointer_can_return_through_both_exact_authored_ancestors(
 
         cx.simulate_resize(size(px(352.), px(320.)));
         draw(cx);
-        assert!(cx.debug_bounds("view.flow-parent-if").is_none());
-        assert!(cx.debug_bounds("view.flow-branch-return").is_none());
+        // The smallest window has them too, with every other button beside them.
+        let bar = cx.debug_bounds("camera-footer").unwrap();
+        for name in ["view.flow-parent-if", "zoom-in"] {
+            let button = cx.debug_bounds(name).unwrap();
+            assert_eq!(bar.intersect(&button), button, "{name}");
+        }
+        assert!(bar.left() >= px(0.) && bar.right() <= px(352.));
         cx.simulate_keystrokes("left");
         draw(cx);
         exact_focus(&studio, cx, "inner");
-        assert!(cx.debug_bounds("view.flow-branch-return").is_none());
+        assert!(cx.debug_bounds("view.flow-branch-return").is_some());
         cx.simulate_keystrokes("alt-right");
         draw(cx);
         exact_focus(&studio, cx, "actual-else");

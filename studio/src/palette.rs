@@ -69,6 +69,7 @@ pub(super) enum Command {
     EditStep,
     RenameStep,
     ShowData,
+    EarlierRuns,
     FindStep,
     StepNumbers,
     CopySteps,
@@ -165,6 +166,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.show-data",
         Msg::Source("Show data", "Xem dữ liệu"),
         "result table rows output kết quả bảng hàng",
+    ),
+    (
+        EarlierRuns,
+        "run.earlier",
+        Msg::Source("Earlier runs", "Lượt chạy trước"),
+        "history log results runs lịch sử nhật ký kết quả",
     ),
     (
         CopySteps,
@@ -817,6 +824,7 @@ impl Studio {
                 // Step by step took its place. Its code goes away on its own.
                 Debugger => cfg!(test),
                 ShowData => self.step_with_data().is_some(),
+                EarlierRuns => draft.is_some() && self.has_run_list(),
                 RunUpTo => self.run_target().is_some(),
                 SelectAll => draft.is_some_and(|d| !d.root().nodes.is_empty()),
                 Fold | Unfold | FoldOthers | UnfoldAll => {
@@ -942,13 +950,6 @@ impl Studio {
                     self.set_notice(Msg::SearchStale, true);
                     return;
                 }
-                // The form goes back to the workflow, not to what hides it.
-                let restore = if self.page_open() {
-                    self.leave_results(window, cx);
-                    self.focus.clone()
-                } else {
-                    restore
-                };
                 self.insert_at(target, Some(restore), window, cx)
             }
             TestPortableText | TestPortableSplit => {
@@ -1002,26 +1003,6 @@ impl Studio {
         if self.blocked(cx) {
             return;
         }
-        // The other commands act on what the results hide.
-        if !matches!(
-            command,
-            Undo | RedoIfEdit
-                | FindStep
-                | StepNumbers
-                | Save
-                | SaveAs
-                | New
-                | Open
-                | Home
-                | Test
-                | RunAll
-                | RunUpTo
-                | Data
-                | Appearance
-                | ExecutionSettings
-        ) {
-            self.leave_results(window, cx);
-        }
         match command {
             Debugger => self.open_debugger(window, cx),
             RunAll => self.run_as(Reach::All, None, window, cx),
@@ -1033,7 +1014,7 @@ impl Studio {
                     cx.notify();
                 }
             },
-            Data => self.toggle_data(window, cx),
+            Data => self.bring_data(window, cx),
             Variables => self.open_variables(window, cx),
             Test => {
                 if self.reason(Test).is_some() {
@@ -1106,6 +1087,7 @@ impl Studio {
             EditStep => self.edit_step(window, cx),
             RenameStep => self.start_step_name(window, cx),
             ShowData => self.show_step_data(window, cx),
+            EarlierRuns => self.open_earlier_runs(window, cx),
             FindStep => self.find_step(window, cx),
             StepNumbers => {
                 self.choose(|choices| choices.numbers = !choices.numbers);

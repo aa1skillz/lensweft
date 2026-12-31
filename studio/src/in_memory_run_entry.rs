@@ -2,7 +2,7 @@
 //! names, times and counts only: no value, no path and no text of an error.
 use super::{Draft, Locale, files::Files};
 use crate::{
-    run_log::{End, Error, Files as FileNames, Keeper, Receipt, Run, Step},
+    run_log::{End, Error, Files as FileNames, Keeper, Receipt, Run, Step, place_of},
     studio::Document,
 };
 use lensweft_editor::{Action, Id, Input, Node, Scalar};
@@ -69,8 +69,12 @@ pub(super) struct Entry {
     log: Option<Rc<Keeper>>,
     receipt: Option<Receipt>,
     workflow: String,
+    flow: Option<Id>,
+    place: Option<u64>,
     files: FileNames,
+    export_names: HashMap<Id, String>,
     started: SystemTime,
+    utc_offset_seconds: Option<i32>,
     clock: Instant,
 }
 
@@ -218,12 +222,25 @@ fn rows(draft: &Draft, report: &RunReport) -> (Option<u64>, Option<u64>) {
 impl Entry {
     pub(super) fn begin(document: &Document, files: &Files) -> Self {
         let title = document.title();
+        let started = SystemTime::now();
+        let utc_offset_seconds = jiff::Timestamp::try_from(started).ok().and_then(|stamp| {
+            let zone = jiff::tz::TimeZone::try_system().ok()?;
+            Some(zone.to_offset(stamp).seconds())
+        });
+        let flow = { document.editable() }.map(|draft| draft.document().id().clone());
         Self {
             log: None,
             receipt: None,
             workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
+            place: flow
+                .as_ref()
+                .zip(document.path())
+                .map(|(flow, path)| place_of(flow, path)),
+            flow,
             files: FileNames::of(files.names(), files.any_folder()),
-            started: SystemTime::now(),
+            export_names: files.export_names(),
+            started,
+            utc_offset_seconds,
             clock: Instant::now(),
         }
     }
@@ -234,6 +251,14 @@ impl Entry {
 
     pub(super) fn started(&self) -> SystemTime {
         self.started
+    }
+
+    pub(super) fn utc_offset_seconds(&self) -> Option<i32> {
+        self.utc_offset_seconds
+    }
+
+    pub(super) fn take_export_names(&mut self) -> HashMap<Id, String> {
+        std::mem::take(&mut self.export_names)
     }
 
     /// The run begins. Before that nothing goes into the list.
@@ -247,6 +272,8 @@ impl Entry {
         let run = Run {
             pending: None,
             workflow: self.workflow.clone(),
+            flow: self.flow.clone(),
+            place: self.place,
             started: self.started,
             duration: Default::default(),
             end: End::Failed,
@@ -320,6 +347,8 @@ impl Entry {
         let run = Run {
             pending: None,
             workflow: std::mem::take(&mut self.workflow),
+            flow: self.flow.take(),
+            place: self.place,
             started: self.started,
             duration: self.clock.elapsed(),
             end,

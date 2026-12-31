@@ -289,7 +289,7 @@ fn loop_keyboard_author_save_reopen_run(app: &mut TestAppContext) {
 
         run(cx);
         // A low window shows the results in place of the steps.
-        if cx.debug_bounds("results-page").is_some() {
+        if cx.debug_bounds("results-sheet").is_some() {
             cx.simulate_keystrokes("escape");
             draw(cx);
         }

@@ -112,7 +112,7 @@ mod review7 {
                 assert_eq!(report.log.entries.len(), 1);
             });
             // The log is all that this run gave, so it is what opens.
-            let place = ["results-page", "results-sheet"].map(|id| cx.debug_bounds(id));
+            let place = ["results-sheet", "results-sheet"].map(|id| cx.debug_bounds(id));
             assert!(place.iter().any(Option::is_some));
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(tree(cx).contains("L1 synthetic message"));
@@ -253,30 +253,26 @@ mod review7 {
             studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
             finish(cx);
             studio.read_with(cx, |s, c| assert!(s.in_memory.is_none() && !s.blocked(c)));
-            let low = viewport.1 < 640.;
-            let shown = if low { "results-page" } else { "results-sheet" };
-            let area = cx.debug_bounds(shown).expect("the results");
+            let shown = "results-sheet";
+            assert!(cx.debug_bounds(shown).is_some());
+            let area = cx.debug_bounds("results-dock").expect("the results");
             assert!(area.right() <= px(viewport.0) && area.bottom() <= px(viewport.1));
             let canvas = cx.debug_bounds("designer-scroll").unwrap();
-            assert!(canvas.size.width > px(0.) && canvas.right() <= area.left());
+            assert!(canvas.size.height > px(0.) && canvas.bottom() <= area.top());
             // The keys of the flowchart do nothing on the text of a result.
             keys(cx, "delete");
-            let close = cx.debug_bounds("toggle-properties").unwrap();
-            assert!(close.bottom() <= area.top() && close.right() <= area.right());
+            let close = cx.debug_bounds("results-toggle").unwrap();
+            assert_eq!(area.intersect(&close), close);
             cx.simulate_click(close.center(), Modifiers::default());
             settle(cx);
             assert!(cx.debug_bounds(shown).is_none());
-            assert!(cx.debug_bounds("right-panel-tabs").is_none());
-            cx.update(|w, c| assert!(studio.read(c).properties_trigger.is_focused(w)));
+            cx.update(|w, c| assert!(studio.read(c).sheet.bar.is_focused(w)));
             keys(cx, "enter");
-            let tab = cx.debug_bounds("lower-results").unwrap();
-            cx.simulate_click(tab.center(), Modifiers::default());
-            settle(cx);
             assert!(cx.debug_bounds(shown).is_some());
             cx.update(|w, c| assert!(studio.read(c).results_have_keys(w, c)));
             keys(cx, "escape");
             assert!(cx.debug_bounds("results-sheet").is_none());
-            assert!(cx.debug_bounds("results-page").is_none());
+            assert!(cx.debug_bounds("results-sheet").is_none());
             cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
             studio.read_with(cx, |s, _| {
                 assert!(s.last_report().is_some());

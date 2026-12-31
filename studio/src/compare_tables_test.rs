@@ -381,11 +381,11 @@ fn compare_tables_reruns_keep_the_results_list_choice(app: &mut TestAppContext) 
 
     run_comparison(&studio, cx);
     assert!(cx.debug_bounds("results-list").is_none());
-    click(cx, "results-toggle-list");
+    crate::studio::results::tests::choose_entry(cx, "results-toggle-list");
     assert!(cx.debug_bounds("results-list").is_some());
     run_comparison(&studio, cx);
     assert!(cx.debug_bounds("results-list").is_some());
-    click(cx, "results-toggle-list");
+    crate::studio::results::tests::choose_entry(cx, "results-toggle-list");
     assert!(cx.debug_bounds("results-list").is_none());
     run_comparison(&studio, cx);
     assert!(cx.debug_bounds("results-list").is_none());
@@ -429,6 +429,210 @@ fn compare_tables_read_csv_preview_names_the_column_with_a_long_header(app: &mut
     assert!(says(cx, "Shorten it in the header row."));
 }
 
+/// The result of a comparison is read in pairs. The plain table is one press
+/// away, and the choice stays for the next run.
+#[gpui::test]
+fn compare_tables_results_open_on_the_differences(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    let rows = run_comparison(&studio, cx);
+    assert_eq!(rows.len(), 3);
+    // Both names are said, and a row of one table is not an empty value.
+    for words in [
+        "Unpaid and Ledger, matched by",
+        "amount_minor: Unpaid 25000, Ledger 24999, different",
+        "amount_minor: 30000",
+        "Only in Unpaid",
+        "Only in Ledger",
+        "Same: 2",
+    ] {
+        assert!(says(cx, words), "{words}");
+    }
+    // A short table takes the room of its rows, and shows all of them.
+    let last = cx.debug_bounds("difference-row-2").unwrap();
+    let grid = cx.debug_bounds("result-rows").unwrap();
+    assert!(grid.contains(&last.center()) && last.bottom() <= grid.bottom());
+    assert!(grid.bottom() - last.bottom() < px(20.), "{grid:?} {last:?}");
+    // Equal rows are a number: the table does not hold them.
+    assert!(cx.debug_bounds("difference-kind-0").is_some());
+    click(cx, "difference-kind-3");
+    assert!(cx.debug_bounds("difference-row-2").is_some());
+    click(cx, "difference-kind-1");
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+    assert!(cx.debug_bounds("difference-row-1").is_none());
+    assert!(says(cx, "amount_minor: 30000") && !says(cx, "Ledger 24999"));
+    click(cx, "difference-all");
+    assert!(cx.debug_bounds("difference-row-2").is_some());
+
+    crate::studio::results::tests::choose_entry(cx, "result-view-table");
+    assert!(cx.debug_bounds("difference-row-0").is_none());
+    assert!(cx.debug_bounds("result-row-cell-0-1").is_some());
+    // Whatever is on screen, the same table is saved and copied.
+    assert_eq!(run_comparison(&studio, cx), rows);
+    assert!(cx.debug_bounds("result-row-cell-0-1").is_some(), "it is remembered");
+    crate::studio::results::tests::choose_entry(cx, "result-view-differences");
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+}
+
+/// The table that the steps end in leads the list, and the dock gives the rows
+/// its whole width, below the list.
+#[gpui::test]
+fn compare_tables_result_leads_the_data_above_its_rows(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let names = studio.read_with(cx, |s, _| {
+        let variables = s.document.editable().unwrap().document().variables();
+        let of = |name: &str| variables.iter().find(|one| one.name == name).unwrap();
+        ["Differences", "Unpaid", "Ledger"].map(|name| of(name).id.as_str().to_owned())
+    });
+    click(cx, "data-tab");
+    let ids = names.clone();
+    let rows = names.map(|id| {
+        let name: &'static str = Box::leak(format!("data-item-{id}").into_boxed_str());
+        cx.debug_bounds(name).unwrap()
+    });
+    assert!(rows[0].bottom() <= rows[1].top() && rows[1].bottom() <= rows[2].top());
+    // What there is to know stands below the chosen name, in the same column.
+    let answer: &'static str = Box::leak(format!("data-item-{}", ids[0]).into_boxed_str());
+    click(cx, answer);
+    if cx.debug_bounds("data-detail").is_none() {
+        click(cx, answer);
+    }
+    let page = cx.debug_bounds("data-page").unwrap();
+    let detail = cx.debug_bounds("data-detail").unwrap();
+    assert!(cx.debug_bounds(answer).unwrap().bottom() <= detail.top());
+    // The step that gave it is one press away.
+    assert!(cx.debug_bounds("data-from-0").unwrap().right() <= page.right());
+}
+
+/// Eight rows without a partner are no eight differences. The form, the line on
+/// the canvas and the result all say it, and the result leads back to the step.
+#[gpui::test]
+fn compare_tables_says_first_that_no_row_matched(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let files = [
+        "invoice,amount_minor\nHD-1101,12000\nHD-1102,25000\n",
+        "invoice,amount_minor\nHD-1201,12000\n",
+    ];
+    compare_fresh(&studio, cx, directory.path(), files);
+    wait_for_comparison(cx, "0 same · 0 different · 2 only in Unpaid · 1 only in Ledger");
+    assert!(says(cx, "No row matched. Check the columns to match by."));
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    assert!(says(cx, "No row matched"));
+    assert!(cx.debug_bounds("differences-unmatched").is_some());
+    assert!(says(cx, "Check the column to match by: invoice."));
+    // Nothing was compared, so no column can be "none different".
+    assert!(!says(cx, "none different"));
+    let notice = cx.debug_bounds("differences-unmatched").unwrap();
+    let grid = cx.debug_bounds("difference-row-0").unwrap();
+    assert!(notice.bottom() < grid.top());
+    // The form of the step would open behind the full view.
+    keys(cx, "ctrl-enter");
+    if cx.debug_bounds("result-full-table").is_some() {
+        assert!(cx.debug_bounds("differences-unmatched").is_some());
+        assert!(cx.debug_bounds("differences-edit-step").is_none());
+        keys(cx, "escape");
+    }
+    // It opens the step that compared, whatever is chosen meanwhile.
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = None;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "differences-edit-step");
+    settle(cx);
+    assert!(cx.debug_bounds("table-form").is_some());
+}
+
+/// The full view is wider than the pane, and all columns in it get their heads.
+#[gpui::test]
+fn compare_tables_full_view_draws_the_head_of_every_column(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let files = wide_comparison_files();
+    let files = files.each_ref().map(String::as_str);
+    compare_fresh(&studio, cx, directory.path(), files);
+    let counts = "1 same · 1 different · 1 only in Unpaid · 1 only in Ledger";
+    wait_for_comparison(cx, counts);
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    keys(cx, "ctrl-enter");
+    let heads = (0..26).filter_map(|at| {
+        let name: &'static str = Box::leak(format!("difference-head-{at}").into_boxed_str());
+        cx.debug_bounds(name)
+    });
+    let right = heads.map(|head| f32::from(head.right())).fold(0., f32::max);
+    assert!(right > 1400., "the heads end at {right}");
+}
+
+/// The full view shows the same differences, and holds the keyboard.
+#[gpui::test]
+fn compare_tables_full_view_keeps_the_differences_and_the_keyboard(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    click(cx, "difference-kind-1");
+    let grid = studio.read_with(cx, |s, c| {
+        s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
+    });
+    cx.update(|w, c| w.focus(&grid, c));
+    keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("result-full-table").is_some());
+    assert!(cx.debug_bounds("runtime-v1-run").is_none());
+    // The kind that was chosen stays chosen, and the grid has the keyboard.
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+    assert!(cx.debug_bounds("difference-row-1").is_none());
+    assert!(says(cx, "Unpaid and Ledger, matched by"));
+    cx.update(|w, _| assert!(grid.is_focused(w)));
+    // Tab goes round this screen, both ways, and passes the way out.
+    let close = studio.read_with(cx, |s, _| {
+        let table = s.results.as_ref().unwrap().table_view.as_ref();
+        table.unwrap().close.clone()
+    });
+    for key in ["tab", "shift-tab"] {
+        let mut seen = 0;
+        let mut closes = false;
+        loop {
+            keys(cx, key);
+            seen += 1;
+            cx.update(|w, c| assert!(w.focused(c).is_some_and(|f| f.is_rendered(w))));
+            closes |= cx.update(|w, _| close.is_focused(w));
+            if cx.update(|w, _| grid.is_focused(w)) {
+                break;
+            }
+            assert!(seen < 20, "{key} does not come back");
+        }
+        assert!(closes && seen >= 6, "{key}: {seen}");
+    }
+    // The search belongs to the plain table.
+    keys(cx, "ctrl-f");
+    cx.update(|w, _| assert!(grid.is_focused(w)));
+    crate::studio::results::tests::choose_entry(cx, "result-view-table");
+    assert!(cx.debug_bounds("difference-row-0").is_none());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("result-full-table").is_none());
+    assert!(cx.debug_bounds("result-row-cell-0-1").is_some());
+    // What was open before is gone, so the keyboard goes to what is there.
+    cx.update(|w, c| assert!(w.focused(c).is_some_and(|f| f.is_rendered(w))));
+}
+
 #[gpui::test]
 fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
     let directory = folder();
@@ -464,7 +668,7 @@ fn compare_tables_from_empty_preview_and_run(app: &mut TestAppContext) {
         ]
     );
     let exported = directory.path().join("differences.csv");
-    click(cx, "run-export-save");
+    crate::studio::results::tests::choose_entry(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| Some(exported.clone()));
     for _ in 0..200 {
@@ -606,6 +810,10 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
     let depth = studio.read_with(cx, |s, _| {
         s.document.editable().unwrap().editor().undo_depth()
     });
+    // Properties says which table is which, and what makes a pair.
+    for words in ["First table: Unpaid", "Second table: Ledger", "Matched by: "] {
+        assert!(says(cx, words), "{words}");
+    }
     click(cx, "saved-table-edit");
     assert!(says(cx, "Unpaid") && says(cx, "Ledger") && says(cx, "amount_minor"));
     click(cx, "compare-all");
@@ -898,12 +1106,11 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     let wire: Wire = serde_json::from_slice(&bytes(&studio, cx)).unwrap();
     let first = wire["body"][2]["inputs"]["left"]["id"].as_str().unwrap();
     let source = Box::leak(format!("data-item-{first}").into_boxed_str());
-    click(cx, "lower-data");
+    click(cx, "data-tab");
     click(cx, source);
     click(cx, "data-rename");
     cx.simulate_input("Outstanding invoices awaiting payment");
     keys(cx, "enter");
-    click(cx, "right-properties-tab");
     click(cx, "saved-table-edit");
     wait_for_comparison(cx, "1 only in Outstanding invoices awaiting payment");
     assert!(says(cx, "First table"));
@@ -1126,6 +1333,105 @@ fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
     });
 }
 
+/// The cloth, the threads and the open cards all say what the run gave, each
+/// in its place, and all of it works with the keyboard.
+#[gpui::test]
+fn compare_tables_cloth_threads_and_open_cards_go_together(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let steps = studio.read_with(cx, |s, _| {
+        let body = s.document.editable().unwrap().document().body();
+        body.iter().map(|node| node.id().clone()).collect::<Vec<_>>()
+    });
+    let choose = |cx: &mut VisualTestContext, at: usize| {
+        studio.update(cx, |s, c| {
+            let draft = s.document.editable_mut().unwrap();
+            draft.select_steps(&steps[at], false, false);
+            c.notify();
+        });
+        settle(cx);
+    };
+
+    // The keys go from thread to thread, and each says what it is.
+    let grid = studio.read_with(cx, |s, c| {
+        s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
+    });
+    cx.update(|w, c| w.focus(&grid, c));
+    for _ in 0..12 {
+        if says(cx, "Difference 1 of 1, invoice 0002, 1 column") {
+            break;
+        }
+        keys(cx, "shift-tab right");
+    }
+    assert!(says(cx, "Difference 1 of 1, invoice 0002, 1 column"));
+    keys(cx, "right");
+    assert!(says(cx, "Only in Unpaid, 1 of 1, invoice 0003"));
+    keys(cx, "right");
+    assert!(says(cx, "Only in Ledger, 1 of 1, invoice 0005"));
+    keys(cx, "left left");
+    assert!(says(cx, "Difference 1 of 1, invoice 0002, 1 column"));
+
+    // The threads go into Results only from the step whose result is there.
+    choose(cx, 2);
+    assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), Some(2));
+    // A table has its colour only while its thread is there.
+    let theme = studio.read_with(cx, |s, _| s.theme());
+    let first = |s: &Studio| {
+        let draft = s.document.editable().unwrap();
+        let mut tables = draft.document().variables().iter();
+        tables.find(|one| one.name == "Unpaid").unwrap().id.clone()
+    };
+    let ink = |s: &Studio, _: &App| s.thread_ink(&first(s), theme);
+    assert_eq!(studio.read_with(cx, ink), Some(theme.yarn().tables[0]));
+    choose(cx, 0);
+    assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), None);
+    assert_eq!(studio.read_with(cx, ink), None);
+
+    // Closed, they glide down before they are gone.
+    studio.update(cx, |s, c| {
+        s.sheet.glides = true;
+        c.set_reduce_motion(false);
+    });
+    choose(cx, 2);
+    studio.update_in(cx, |s, w, c| s.close_results(w, c));
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), None);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.update(|_, c| c.set_reduce_motion(true));
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_none());
+
+    // Close enough, each card opens into its rows, inside of itself.
+    let rows = |step: usize| -> &'static str {
+        format!("flowchart-first-rows-{}", steps[step].as_str()).leak()
+    };
+    let card = |cx: &mut VisualTestContext, step: usize| {
+        studio.read_with(cx, |s, _| {
+            let name = format!("node-{}", steps[step].as_str());
+            s.canvas_controls.borrow()[&name].bounds.get()
+        })
+    };
+    assert!((0..3).all(|step| cx.debug_bounds(rows(step)).is_none()));
+    let apart = card(cx, 1).top() - card(cx, 0).top();
+    for _ in 0..10 {
+        studio.update_in(cx, |s, w, c| s.change_zoom(Some(0.1), w, c));
+        settle(cx);
+    }
+    for step in 0..3 {
+        let (card, rows) = (card(cx, step), cx.debug_bounds(rows(step)).unwrap());
+        assert_eq!(card.intersect(&rows), rows, "step {step}");
+    }
+    // The flow keeps its shape: nothing is pushed away by what opens.
+    let now = card(cx, 1).top() - card(cx, 0).top();
+    assert!((now - apart * 2.).abs() < px(1.), "{apart:?} {now:?}");
+}
+
 #[gpui::test]
 fn match_suggest_key_rule_values_and_undo(app: &mut TestAppContext) {
     use lensweft_editor::workflow::typed_join::{JoinCompare, saved_compare};
@@ -1329,4 +1635,140 @@ fn match_suggest_keeps_new_sources_when_an_old_preview_returns(app: &mut TestApp
     assert!(!says(cx, "Match by Order = Code"));
     presses::press(cx, "match-use-key");
     wait_for_comparison(cx, "2 same");
+}
+
+#[gpui::test]
+fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut TestAppContext) {
+    use table_form::{Open, PairPart};
+
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh_named(
+        &studio,
+        cx,
+        directory.path(),
+        ["Hóa đơn.csv", "Sổ cái.csv"],
+        [
+            "invoice,amount,first_note\n0001,12,ok\n0002,25,seen\n0003,30,=1+2\n",
+            "invoice,amount,second_note\n0001,12,ok\n0002,26,seen\n0004,72,Đã trả\n",
+        ],
+    );
+    wait_for_comparison(cx, "1 same · 1 different");
+    presses::press(cx, "pair-1-options");
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(0)), 2);
+    presses::choose(&studio, cx, Open::Pair(1, PairPart::Reading(1)), 2);
+    wait_for_comparison(cx, "1 same · 1 different");
+    click(cx, "table-form-apply");
+    let run = run_comparison(&studio, cx);
+    let exported = directory.path().join("comparison.xlsx");
+    save_comparison_workbook(&studio, cx, &exported);
+    let workbook = std::fs::read(&exported).unwrap();
+    let read = |sheet: &str| read_comparison_worksheet(&workbook, sheet).1;
+
+    let summary = read("Summary");
+    assert!(summary.contains(&vec!["First source".into(), "Hóa đơn.csv".into()]));
+    assert!(summary.contains(&vec!["Second source".into(), "Sổ cái.csv".into()]));
+    assert!(summary.iter().any(|row| row[1] == "first_note"));
+    assert!(summary.iter().any(|row| row[1] == "second_note"));
+    let differences = read("Differences");
+    assert_eq!(&differences[0][..3], &run[0][..3]);
+    assert_eq!(differences[0][3], "1");
+    assert_eq!(read("Only in Hóa đơn.csv"), [["0003", "30", "=1+2"]]);
+    assert_eq!(read("Only in Sổ cái.csv"), [["0004", "72", "Đã trả"]]);
+
+    if let Some(path) = std::env::var_os("LENSWEFT_TEST_WORKBOOK_SAMPLE") {
+        std::fs::write(path, workbook).unwrap();
+    }
+}
+
+
+fn save_comparison_workbook(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &std::path::Path) {
+    crate::studio::results::tests::choose_entry(cx, "run-export-workbook");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(path.to_path_buf()));
+    for _ in 0..200 {
+        if studio.read_with(cx, |s, _| s.result_export.active.is_none()) {
+            break;
+        }
+        comparison_pause(cx);
+    }
+}
+
+fn read_comparison_worksheet(workbook: &[u8], sheet: &str) -> (String, Vec<Vec<String>>) {
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"export","name":"Read workbook","revision":1,
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"}],
+            "body":[{"id":"reader","kind":"action","action":"excel.read_file","version":1,
+                "inputs":{
+                    "path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}},
+                    "sheet":{"kind":"literal","value":{"type":"Text","value":sheet}}
+                },
+                "outputs":{"table":"table"}}]
+        }))
+        .unwrap();
+        let mut report = crate::studio::result_export::tests::run_fixture(workbook, &wire);
+        assert_eq!(report.terminal, lensweft_runtime::runtime_v1::Terminal::Succeeded, "{sheet}");
+        let (_, lensweft_runtime::runtime_v1::Value::Table(table)) = report.outputs.pop().unwrap() else {
+            panic!("workbook sheet {sheet} should give a table");
+        };
+        let first = table.columns().next().unwrap().name.to_owned();
+        let rows = table.rows().iter().map(|row| row.cells().to_vec()).collect();
+        (first, rows)
+}
+
+#[gpui::test]
+fn previous_comparison_workbook_labels_the_earlier_result_in_both_languages(app: &mut TestAppContext) {
+    use crate::studio::{
+        result_export::tests::read_report,
+        results::{Item, tests::choose_entry},
+    };
+
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, directory.path(), COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let last_output = studio.read_with(cx, |s, _| s.last_report().unwrap().outputs.len() - 1);
+    let selected_previous =
+        |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                s.results.as_ref().unwrap().item == Some(Item::Previous(last_output))
+            })
+        };
+    studio.update_in(cx, |s, w, c| {
+        let mut failed = read_report(b"Item\nTea\n", vec![]);
+        failed.terminal = runtime_v1::Terminal::Failed(runtime_v1::Failure::Limit);
+        failed.outputs.clear();
+        failed.tables.clear();
+        s.replace_report(failed, w, c);
+    });
+    settle(cx);
+    choose_entry(cx, "results-toggle-list");
+    click(cx, "result-problem");
+    for _ in 0..=last_output + 3 {
+        if selected_previous(cx) {
+            break;
+        }
+        keys(cx, "down");
+    }
+    assert!(selected_previous(cx));
+    for (locale, sheet, prefix) in [
+        (Locale::En, "Summary", "Earlier result · "),
+        (Locale::Vi, "Tổng quan", "Kết quả của lượt chạy trước · "),
+    ] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.results_change_language(w, c);
+        });
+        settle(cx);
+        let file = directory.path().join(format!("{sheet}.xlsx"));
+        save_comparison_workbook(&studio, cx, &file);
+        let workbook = std::fs::read(file).unwrap();
+        let (first_line, _) = read_comparison_worksheet(&workbook, sheet);
+        assert!(first_line.starts_with(prefix), "{first_line}");
+    }
 }

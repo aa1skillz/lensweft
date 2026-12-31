@@ -1054,7 +1054,6 @@ impl Studio {
         // The workbench is absent from the dispatch tree until the next frame.
         c.on_next_frame(w, move |this, w, c| {
             this.reveal_binding(w, c);
-            this.reveal_step_menu_button(w, c);
             c.on_next_frame(w, move |this, w, c| {
                 if focus.is_focused(w) && !focus.is_rendered(w) {
                     w.focus(&this.focus, c);
