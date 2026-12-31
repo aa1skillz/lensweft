@@ -28,8 +28,8 @@ const WITH_COUNTS: f32 = 700.;
 const WITH_ROWS: f32 = 600.;
 const WITH_SEPARATE_TIMESTAMP: f32 = 380.;
 const ONLY_BY_NAME: Msg = Msg::Source(
-    "Found by the name of the workflow. Another one with this name can have made this run.",
-    "Tìm theo tên quy trình. Một quy trình khác trùng tên cũng có thể đã tạo lượt chạy này.",
+    "It is not certain that this file made this run. A copy, the file in an earlier place, or another workflow with this name can have made it.",
+    "Chưa chắc lượt này là của đúng tệp này. Nó có thể từ một bản sao, từ chỗ cũ của tệp, hoặc từ quy trình khác trùng tên.",
 );
 /// Another window can add a run at any time.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -63,6 +63,8 @@ impl OwnRuns {
 pub(super) struct RunList {
     /// Of this workflow, the newest first.
     runs: Rc<[Run]>,
+    /// Which of them are certain to be runs of this file.
+    sure: Rc<[bool]>,
     /// None until the file was read.
     recording: Option<bool>,
     problem: Option<Problem>,
@@ -348,6 +350,7 @@ impl RunList {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             runs: Rc::new([]),
+            sure: Rc::new([]),
             recording: None,
             problem: None,
             unsaved: Unsaved::default(),
@@ -382,15 +385,19 @@ impl RunList {
         )
     }
 
-    // Compare against the last complete success in the unfiltered history.
+    /// Compared with the last complete success in the unfiltered history, when
+    /// both are certain to be runs of this file.
     fn row_counts(
         &self,
         place: usize,
         locale: Locale,
     ) -> Vec<(&'static str, String, Option<String>)> {
         let run = &self.runs[place];
-        let before = self.runs[place + 1..]
-            .iter()
+        let sure = |at: &usize| self.sure.get(*at).copied().unwrap_or_default();
+        let before = (place + 1..self.runs.len())
+            .filter(|_| sure(&place))
+            .filter(sure)
+            .map(|at| &self.runs[at])
             .find(|run| run.end == End::Finished);
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let counts = [
@@ -483,7 +490,6 @@ impl Studio {
     }
 
     fn read_run_list(&mut self, cx: &mut Context<Self>) {
-        let name = self.workflow_name();
         let Some(log) = self.run_log.as_ref().filter(|_| self.run_list.is_some()) else {
             return;
         };
@@ -493,13 +499,18 @@ impl Studio {
             return;
         }
         let snapshot = log.snapshot();
-        let mut runs = snapshot.runs;
-        runs.retain(|run| self.is_own(run, &name));
+        let owner = self.owner();
+        let runs = snapshot.runs.into_iter();
+        let (runs, sure): (Vec<_>, Vec<_>) = runs
+            .filter_map(|run| owner(&run).map(|sure| (run, sure)))
+            .unzip();
+        drop(owner);
         let Some(list) = self.run_list.as_mut() else {
             return;
         };
         let today = Some(Clock::now().today);
         if *list.runs == *runs
+            && *list.sure == *sure
             && list.today == today
             && (list.recording, list.problem) == (snapshot.recording, snapshot.problem)
             && list.unsaved == snapshot.unsaved
@@ -509,7 +520,7 @@ impl Studio {
         // The chosen run stays chosen when a newer one comes.
         let chosen = list.shown().get(list.chosen).map(|&at| &list.runs[at]);
         let chosen = chosen.map(|run| run.started);
-        list.runs = runs.into();
+        (list.runs, list.sure) = (runs.into(), sure.into());
         list.today = today;
         // The choice between all and problems goes with the last run.
         list.only_problems &= !list.runs.is_empty();
@@ -673,10 +684,9 @@ impl Studio {
 
     /// The list has a run of this workflow.
     pub(in crate::studio) fn ran_before(&self) -> bool {
-        let name = self.workflow_name();
-        self.run_log
-            .as_ref()
-            .is_some_and(|log| log.has(|run| self.is_own(run, &name)))
+        let owner = self.owner();
+        let log = self.run_log.as_ref();
+        log.is_some_and(|log| log.has(|run| owner(run).is_some()))
     }
 
     /// Reads the list for a workflow that opens. Its line comes when the
@@ -707,24 +717,31 @@ impl Studio {
         }
     }
 
-    /// Two files can have one name, so the ID in the file has to be the same
-    /// too. Every new workflow has the same name until it is saved, so the runs
-    /// of others that never were are not taken for its own.
-    fn is_own(&self, run: &Run, name: &str) -> bool {
-        let same_file = || {
-            let id = self.document.editable().map(|draft| draft.document().id());
-            self.document.path().is_some()
-                && run.workflow == name
-                && (run.flow.is_none() || run.flow.as_ref() == id)
-        };
-        self.own_runs.has(run) || same_file()
-    }
-
-    /// The entry has no ID that belongs to one workflow only, so this can also
-    /// be a run of another one with the same name. The list says so.
-    fn only_by_name(&self, run: &Run) -> bool {
-        let shared = onboarding::is_shared_id;
-        !self.own_runs.has(run) && run.flow.as_ref().is_none_or(shared)
+    /// Whether a run is one of this workflow. None: it is not. A run of this
+    /// window is, and one of the same file in the same place: a copy of a file
+    /// has its name and its ID. What only the ID or the name says is `false`,
+    /// and the list shows that. Every new workflow has the same name until it
+    /// is saved, so the runs of others that never were are not taken for it.
+    fn owner(&self) -> impl Fn(&Run) -> Option<bool> {
+        let name = self.workflow_name();
+        let id = self.document.editable().map(|draft| draft.document().id());
+        let file = id.zip(self.document.path());
+        let place = file.map(|(id, path)| run_log::place_of(id, path));
+        move |run| {
+            if self.own_runs.has(run) {
+                return Some(true);
+            }
+            let named = self.document.path().is_some() && run.workflow == name;
+            match (&run.flow, file) {
+                (Some(flow), Some((id, _))) if flow == id => {
+                    let sure = run.place.is_some() && run.place == place;
+                    // Many workflows can have an ID from an example.
+                    (sure || named || !onboarding::is_shared_id(id)).then_some(sure)
+                }
+                (Some(_), Some(_)) => None,
+                _ => named.then_some(false),
+            }
+        }
     }
 
     pub(in crate::studio) fn run_list_view(
@@ -1105,7 +1122,7 @@ impl Studio {
                     }),
             );
         let (runs, chosen) = (list.runs.clone(), list.chosen);
-        let by_name: Vec<bool> = runs.iter().map(|run| self.only_by_name(run)).collect();
+        let sure = list.sure.clone();
         let count = shown.len();
         let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
             let clock = Clock::now();
@@ -1113,7 +1130,7 @@ impl Studio {
             range
                 .map(|at| {
                     let run = &runs[shown[at]];
-                    let by_name = by_name[shown[at]];
+                    let by_name = !sure[shown[at]];
                     let (day, time) = clock.words(run.started, locale);
                     let (icon, tone, words) = ended(run, locale, theme);
                     let took = took_words(run.duration, locale);
@@ -1575,7 +1592,7 @@ impl Studio {
             spoken.push(format!("{title}: {rows}"));
             spoken.extend(change.clone());
         }
-        let by_name = self.only_by_name(run).then(|| locale.label(ONLY_BY_NAME));
+        let by_name = (!list.sure[place]).then(|| locale.label(ONLY_BY_NAME));
         spoken.extend(by_name.map(str::to_owned));
         let name = spoken[0].clone();
         div()

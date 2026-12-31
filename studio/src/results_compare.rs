@@ -296,4 +296,4 @@ impl Results {
 
 #[cfg(test)]
 #[path = "results_compare_test.rs"]
-mod tests;
+pub(super) mod tests;

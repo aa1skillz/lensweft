@@ -80,6 +80,17 @@ fn fixture(a: &str, b: &str, steps: Vec<Json>) -> (Draft, RunReport) {
     (Draft::new(editor), report)
 }
 
+/// The threads of a comparison of these keys, all with other values.
+pub(in crate::studio) fn strands(a: &[usize], b: &[usize]) -> Strands {
+    let table = |keys: &[usize], value: &str| {
+        let rows = keys.iter().map(|key| format!("{key},{value}\n"));
+        format!("key,value\n{}", rows.collect::<String>())
+    };
+    let (draft, report) = fixture(&table(a, "x"), &table(b, "y"), vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    capture(&draft, &report)[&0].strands.clone()
+}
+
 #[test]
 fn states_counts_and_explicit_output_indices_with_equal_rows_included_or_omitted() {
     for mode in ["all", "different"] {
@@ -318,20 +329,25 @@ fn comparison_window(
     gpui::Entity<super::super::Studio>,
     &mut gpui::VisualTestContext,
 ) {
+    window_of(app, "key,value\n1,a\n2,b\n", "key,value\n2,B\n1,A\n")
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn window_of<'a>(
+    app: &'a mut gpui::TestAppContext,
+    a: &str,
+    b: &str,
+) -> (
+    gpui::Entity<super::super::Studio>,
+    &'a mut gpui::VisualTestContext,
+) {
     use super::super::{Document, DraftPin, Studio, results::Ended};
     use gpui::{px, size};
     use lensweft_runtime::run_control::RunIdentity;
     use std::{num::NonZeroU64, time::Duration};
 
-    let (draft, report) = fixture(
-        "key,value\n1,a\n2,b\n",
-        "key,value\n2,B\n1,A\n",
-        vec![comparison("all")],
-    );
+    let (draft, report) = fixture(a, b, vec![comparison("all")]);
     assert_eq!(report.terminal, Terminal::Succeeded);
-    let facts = capture(&draft, &report);
-    assert_eq!(facts[&0].strands.get(0).unwrap().rows, [Some(0), Some(1)]);
-    assert_eq!(facts[&0].strands.get(1).unwrap().rows, [Some(1), Some(0)]);
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -403,29 +419,65 @@ fn crossed_threads_open_the_row_at_the_pointer(app: &mut gpui::TestAppContext) {
 
 #[cfg(all(target_os = "linux", debug_assertions))]
 #[gpui::test]
-fn a_new_language_leaves_the_comparison_as_it_was(app: &mut gpui::TestAppContext) {
-    use super::super::{Locale, results::Page};
+fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
+    use super::super::{Locale, Studio, results::Page};
 
-    let (studio, cx) = comparison_window(app);
+    let rows = |sign: &str| {
+        let rows = (1..60).map(|row| format!("{row},{sign}{}\n", 1000 * row));
+        format!("key,value\n0,0\n{}", rows.collect::<String>())
+    };
+    let (studio, cx) = window_of(app, &rows(""), &rows("-"));
     draw(cx);
     assert!(cx.debug_bounds("difference-cloth").is_some());
-    let looked = |s: &super::super::Studio, c: &gpui::App| {
-        s.results.as_ref().unwrap().differences().unwrap().looked(c)
+    let press = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        cx.simulate_click(at.center(), Default::default());
+        draw(cx);
     };
+    press(cx, "difference-kind-0");
+    press(cx, "difference-row-2");
+    let peeked = Id::new("read_a").unwrap();
     studio.update_in(cx, |s, w, c| {
-        let shown = s.results.as_ref().unwrap().differences().unwrap();
-        shown.look_again((Some(RowState::Different), Some(1)), c);
-        s.choose_results_page(Page::Steps, w, c);
-        s.locale = Locale::Vi;
-        s.results_change_language(w, c);
+        s.choose_run_step(&peeked, w, c);
         s.choose_results_page(Page::Results, w, c);
     });
     draw(cx);
-    assert!(
-        cx.debug_bounds("difference-cloth").is_some(),
-        "the same comparison has lost its differences and its threads"
-    );
-    studio.read_with(cx, |s, c| {
-        assert_eq!(looked(s, c), (Some(RowState::Different), Some(1)));
-    });
+    let looked = |s: &Studio, c: &gpui::App| {
+        let results = s.results.as_ref().unwrap();
+        let tables = results.tables().map(|rows| rows.looked(c));
+        let tables: Vec<_> = tables.collect();
+        (results.differences().unwrap().looked(c), tables)
+    };
+    for (plain, locale) in [
+        (false, Locale::Vi),
+        (false, Locale::En),
+        (true, Locale::Vi),
+        (true, Locale::En),
+    ] {
+        studio.update_in(cx, |s, _, c| {
+            s.plain_comparison = plain;
+            for rows in s.results.as_ref().unwrap().tables() {
+                rows.look_at(4, 56., c);
+            }
+            c.notify();
+        });
+        draw(cx);
+        let before = studio.read_with(cx, looked);
+        assert_eq!(before.0, (Some(RowState::Different), Some(2)));
+        assert_eq!(before.1, [(Some(4), 56.); 2], "all rows and the first ones");
+        studio.update_in(cx, |s, w, c| {
+            s.choose_results_page(Page::Steps, w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.results_change_language(w, c);
+        });
+        draw(cx);
+        assert_eq!(studio.read_with(cx, looked), before);
+        studio.update_in(cx, |s, w, c| s.choose_results_page(Page::Results, w, c));
+        draw(cx);
+        assert_eq!(studio.read_with(cx, looked), before);
+        assert_eq!(cx.debug_bounds("difference-cloth").is_some(), !plain);
+        let says = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert_eq!(says.contains("khác nhau"), locale == Locale::Vi);
+    }
 }

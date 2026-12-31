@@ -102,3 +102,39 @@ fn without_the_pairs_only_the_rows_of_the_result_are_known() {
     assert!(!rows.is_known());
     assert_eq!(rows.sizes, [2, 2]);
 }
+
+#[test]
+fn a_press_finds_the_thread_that_is_drawn_nearest() {
+    let size = (400., HEIGHT);
+    let kinds = [Same, Different, OnlyFirst, OnlySecond];
+    let states = (0..20).map(|at| kinds[at % 4]).collect();
+    // The second table begins with rows from farther down.
+    let moved = |by: usize| {
+        let rows: Vec<_> = (0..20).collect();
+        let other: Vec<_> = (0..20).map(|row| (row + by) % 20).collect();
+        let strands = super::super::results_compare::tests::strands(&rows, &other);
+        assert!(matches!(strands, Strands::Pairs(_)));
+        Weave::new(strands, false)
+    };
+    for cloth in [moved(7), moved(1), weave(states, false)] {
+        let gap = cloth.gap(size.0);
+        let lines: Vec<_> = (0..20)
+            .map(|at| cloth.line(&cloth.strand(at).unwrap(), gap, (EDGE, HEIGHT - EDGE)))
+            .collect();
+        for x in (4..396).step_by(5) {
+            for y in [10., 17., MIDDLE, 41., HEIGHT - 10.] {
+                let to = |line: &Vec<_>| away(line, (x as f32, y));
+                let near = lines.iter().map(to).fold(f32::MAX, f32::min);
+                let Some(found) = cloth.at((x as f32, y), size) else {
+                    assert!(near > gap, "{x} {y}");
+                    continue;
+                };
+                // A loose thread is also found in the empty place behind its end.
+                let whole = matches!(cloth.strand(found).unwrap().state, Same | Different);
+                if whole || to(&lines[found]) <= gap / 2. {
+                    assert!(to(&lines[found]) < near + 0.02, "{x} {y}: {found}");
+                }
+            }
+        }
+    }
+}

@@ -498,6 +498,41 @@ impl RowsView {
         });
     }
 
+    /// The chosen row, and how far it is scrolled down.
+    #[cfg(test)]
+    pub(crate) fn looked(&self, cx: &App) -> (Option<usize>, f32) {
+        let table = self.table.read(cx);
+        let down = table
+            .vertical_scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y;
+        (table.selected_row(), -f32::from(down))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn look_at(&self, row: usize, down: f32, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            table.set_selected_row(row, cx);
+            let scroll = table.vertical_scroll_handle.0.borrow();
+            scroll
+                .base_handle
+                .set_offset(gpui::point(px(0.), px(-down)));
+        });
+    }
+
+    /// The head of a list, which has one column and no name of its own.
+    pub(crate) fn rename(&self, name: &str, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            if let Cells::Few { names, .. } = &mut table.delegate_mut().cells {
+                *names = vec![name.to_owned()];
+            }
+            table.refresh(cx);
+        });
+    }
+
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.table.focus_handle(cx)
     }

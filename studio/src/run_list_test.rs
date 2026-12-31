@@ -1,10 +1,16 @@
 use super::*;
 use crate::run_log::{Files, Keeper, Step};
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
-use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+use lensweft_editor::{
+    EditorSession, WorkflowDocument,
+    workflow::{OpenedWorkflow, WorkflowDraft},
+};
 
 const FLOW: &str = "Unpaid orders";
 const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// The place of the file that `listed` opens.
+const HERE: u64 = 1;
 
 fn run(workflow: &str, ago: Duration, end: End) -> Run {
     let failed = matches!(end, End::Failed);
@@ -12,6 +18,7 @@ fn run(workflow: &str, ago: Duration, end: End) -> Run {
         pending: None,
         workflow: workflow.into(),
         flow: Some(Id::new("flow").unwrap()),
+        place: Some(HERE),
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,
@@ -50,7 +57,11 @@ fn listed(
         let file = kept.path().join(format!("{FLOW}.lwflow"));
         s.document.editable_mut().unwrap().save_as(&file).unwrap();
         let log = Keeper::open(kept.path().into());
-        for run in runs {
+        let file = s.document.path().unwrap();
+        for mut run in runs {
+            if run.place == Some(HERE) {
+                run.place = Some(run_log::place_of(run.flow.as_ref().unwrap(), file));
+            }
             log.record(run);
         }
         s.run_log = Some(log.into());
@@ -141,7 +152,10 @@ fn the_runs_of_this_workflow_are_listed_and_the_keyboard_walks_them(app: &mut Te
     let runs = vec![
         run(FLOW, HOUR * 50, End::Finished),
         run(FLOW, HOUR * 26, End::Failed),
-        run("another", HOUR, End::Finished),
+        Run {
+            flow: Some(Id::new("another").unwrap()),
+            ..run("another", HOUR, End::Finished)
+        },
         run(FLOW, HOUR * 25, End::Stopped),
     ];
     let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
@@ -902,6 +916,7 @@ fn two_files_with_one_name_have_separate_runs(app: &mut TestAppContext) {
 fn a_run_that_is_found_only_by_its_name_says_so(app: &mut TestAppContext) {
     let older = |ago, flow: Option<&str>| Run {
         flow: flow.map(|id| Id::new(id).unwrap()),
+        place: flow.map(|_| HERE),
         ..run(FLOW, HOUR * ago, End::Finished)
     };
     let runs = vec![older(1, Some("flow")), older(2, None)];
@@ -919,6 +934,68 @@ fn a_run_that_is_found_only_by_its_name_says_so(app: &mut TestAppContext) {
     press(cx, "run-list-row-1");
     press(cx, "run-list-details");
     assert!(cx.debug_bounds("run-details-by-name").is_some());
+}
+
+/// A copy has the name and the ID of its original. Its list shows the runs of
+/// both, says which are not certain, and compares only certain ones.
+#[gpui::test]
+fn the_runs_of_a_copied_file_are_marked_and_measure_nothing(app: &mut TestAppContext) {
+    let runs = vec![
+        run(FLOW, HOUR * 9, End::Finished),
+        run(FLOW, HOUR * 5, End::Finished),
+    ];
+    let (studio, kept, cx) = listed(app, (1440., 900.), runs);
+    open(&studio, cx);
+    assert!(says(cx, "4 fewer than the last time it succeeded"));
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    let copy = kept.path().join("B").join(format!("{FLOW}.lwflow"));
+    std::fs::create_dir(copy.parent().unwrap()).unwrap();
+    std::fs::copy(kept.path().join(format!("{FLOW}.lwflow")), &copy).unwrap();
+    let show = |file: &std::path::Path, cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            let opened = lensweft_editor::workflow::open(file).unwrap();
+            let OpenedWorkflow::Editable(draft) = opened else {
+                panic!("a copy that cannot be edited")
+            };
+            s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+        });
+        open(&studio, cx);
+        look(&studio, cx);
+    };
+    show(&copy, cx);
+    let by_name = |cx: &mut VisualTestContext| {
+        [
+            "run-list-by-name-0",
+            "run-list-by-name-1",
+            "run-list-by-name-2",
+        ]
+        .map(|id| cx.debug_bounds(id).is_some())
+    };
+    assert_eq!(by_name(cx), [true, true, false]);
+    assert!(
+        !says(cx, "than the last time it succeeded"),
+        "two of a file"
+    );
+    // Its own run comes, with nothing certain before it.
+    studio.update(cx, |s, _| {
+        let mut own = run(FLOW, HOUR, End::Finished);
+        let path = s.document.path().unwrap();
+        own.place = Some(run_log::place_of(own.flow.as_ref().unwrap(), path));
+        s.run_log.as_ref().unwrap().record(own);
+    });
+    look(&studio, cx);
+    assert_eq!(by_name(cx), [false, true, true]);
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    assert!(
+        !says(cx, "than the last time it succeeded"),
+        "of another file"
+    );
+    // A file that was moved and got another name keeps its runs, with the mark.
+    let moved = kept.path().join("B").join("Orders of May.lwflow");
+    std::fs::rename(&copy, &moved).unwrap();
+    show(&moved, cx);
+    assert_eq!(by_name(cx), [true; 3]);
 }
 
 #[test]

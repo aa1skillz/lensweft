@@ -98,6 +98,7 @@ fn thousands_stand_apart_only_in_numbers() {
 fn a_long_value_says_that_it_goes_on_and_shows_where_it_differs() {
     // Every letter has a mark of its own, so it is two signs and one character.
     let same = "e\u{301}".repeat(LOOKED_AT);
+    let clean_pair = |a: &str, b: &str| shown_pair(a, b, true).map(|one| one.text);
     let [first, second] = clean_pair(&format!("{same}A tail"), &format!("{same}B tail"));
     assert_ne!(first, second);
     for (text, end) in [(&first, "A tail"), (&second, "B tail")] {
@@ -120,4 +121,48 @@ fn a_long_value_says_that_it_goes_on_and_shows_where_it_differs() {
     // One text is the beginning of the other.
     let [first, second] = clean_pair(&same, &format!("{same}!"));
     assert_eq!(format!("{first}!"), second);
+}
+
+#[test]
+fn a_difference_without_ink_has_a_sign() {
+    let shown = |a: &str, b: &str| shown_pair(a, b, true).map(|one| (one.text, one.hidden));
+    for (first, second, one, two) in [
+        ("a\tb", "a b", "a→b", "a·b"),
+        ("K-01 ", "K-01", "K-01·", "K-01"),
+        ("K-01", "K-01\u{a0}", "K-01", "K-01NBSP"),
+        ("\u{200f}A", "\u{200e}A", "RLMA", "LRMA"),
+        ("\u{202e}A", "\u{2066}A", "RLOA", "LRIA"),
+        ("a\u{200b}b", "ab", "aZWSPb", "ab"),
+        ("a\u{7}b", "a b", "aU+0007b", "a·b"),
+        // The tab is the first difference, and there are more.
+        ("a\tb x", "a b y", "a→b x", "a·b y"),
+        // One more blank than the other has.
+        ("a  b", "a b", "a ·b", "a b"),
+    ] {
+        let [(a, _), (b, _)] = shown(first, second);
+        assert_eq!([a.as_str(), &b], [one, two], "{first:?} / {second:?}");
+    }
+    // Where words differ a blank between them is only a blank.
+    for (first, second) in [
+        ("Food", "Food Hall"),
+        ("a b", "a c"),
+        ("a b", "axb"),
+        ("", "x"),
+    ] {
+        let [(a, x), (b, y)] = shown(first, second);
+        assert_eq!([a.as_str(), &b, &x, &y], [first, second, "", ""]);
+    }
+    // The engine takes them for equal, so nothing is to be explained.
+    let [one, two] = shown_pair("a\tb", "a b", false);
+    assert_eq!((one.text, two.text), ("a b".into(), "a b".into()));
+}
+
+#[test]
+fn a_sign_far_inside_a_long_text_is_in_sight_and_keeps_its_place() {
+    let same = "word ".repeat(LOOKED_AT);
+    let both = [format!("{same}x\ty"), format!("{same}x y")];
+    for (one, sign) in shown_pair(&both[0], &both[1], true).iter().zip(["→", "·"]) {
+        assert!(one.text.starts_with('…') && one.text.chars().count() < 60);
+        assert_eq!(&one.text[one.signs.clone()], sign, "{}", one.text);
+    }
 }

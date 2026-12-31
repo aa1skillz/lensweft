@@ -1,13 +1,15 @@
 //! The local list of runs: which workflow ran, when, for how long, how it ended
 //! and at which step, with the names of its files and how many rows it had. It
 //! never holds values, rows, file contents, input values, log texts, error texts
-//! or file paths, and nothing in it grants or resumes a run.
+//! or file paths, and nothing in it grants or resumes a run. Where the file of the
+//! workflow was is a fingerprint only: it says "the same place" and not which.
 //!
 //! A run only hands an entry over. One thread per window owns the file, so a
 //! slow, locked, full or damaged disk delays and fails nothing but the list.
 use lensweft_editor::Id;
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
@@ -161,6 +163,9 @@ pub(crate) struct Run {
     /// The ID in the file of the workflow. Two files can have one name. None in
     /// an entry from before the list kept it.
     pub(crate) flow: Option<Id>,
+    /// Where that file was, from `place_of`. A copy of a file has its name and
+    /// its ID. None when it was not saved yet, and in an older entry.
+    pub(crate) place: Option<u64>,
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
     pub(crate) end: End,
@@ -422,6 +427,23 @@ pub(crate) fn name_of(workflow: &str) -> String {
     tidy(workflow)
 }
 
+/// The fingerprint of a workflow's file: its ID and its whole path.
+pub(crate) fn place_of(flow: &Id, path: &Path) -> u64 {
+    let mut hash = Sha256::new();
+    hash.update(flow.as_str());
+    hash.update([0]);
+    // Windows finds one file by its name in capitals and in small letters.
+    if cfg!(windows) {
+        hash.update(path.to_string_lossy().to_lowercase());
+    } else {
+        hash.update(path.as_os_str().as_encoded_bytes());
+    }
+    let hash: [u8; 32] = hash.finalize().into();
+    hash[..8]
+        .iter()
+        .fold(0, |all, &byte| all << 8 | u64::from(byte))
+}
+
 /// The start and the name with which this run is in the list.
 pub(crate) fn key_of(started: SystemTime, workflow: &str) -> (SystemTime, String) {
     (stored_time(started), tidy(workflow))
@@ -471,6 +493,7 @@ impl Run {
             pending: self.pending,
             workflow: tidy(&self.workflow),
             flow: self.flow,
+            place: self.place,
             started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
             end: self.end,
@@ -512,6 +535,9 @@ impl Run {
         if let Some(id) = &self.flow {
             value["workflow_id"] = json!(id.as_str());
         }
+        if let Some(place) = self.place {
+            value["workflow_place"] = json!(place);
+        }
         // Keep the original provisional field name so earlier rows still load.
         if let Some(id) = self.pending {
             value["pending_python"] = json!(id);
@@ -533,7 +559,8 @@ impl Run {
             return Err(Problem::Damaged);
         }
         let flow = value.get("workflow_id");
-        let extra = [authored, pending.is_some(), flow.is_some()];
+        let place = value.get("workflow_place").map(number).transpose()?;
+        let extra = [authored, pending.is_some(), flow.is_some(), place.is_some()];
         fields(
             value,
             11 + extra.into_iter().map(usize::from).sum::<usize>(),
@@ -563,6 +590,7 @@ impl Run {
             flow: flow
                 .map(|id| Id::new(text(id)?).map_err(|_| Problem::Damaged))
                 .transpose()?,
+            place,
             started: UNIX_EPOCH
                 .checked_add(Duration::from_millis(number(&value["started"])?))
                 .ok_or(Problem::Damaged)?,
@@ -1021,6 +1049,7 @@ mod tests {
             pending: None,
             workflow: workflow.into(),
             flow: None,
+            place: None,
             started: UNIX_EPOCH + Duration::from_millis(started),
             // Real entries arrive after their end, never before it.
             duration: Duration::ZERO,
@@ -1111,6 +1140,23 @@ mod tests {
         assert_eq!(Run::decode(&wire), Err(Problem::Damaged));
         wire["end"] = json!("stopped");
         assert_eq!(Run::decode(&wire), Err(Problem::Newer));
+    }
+
+    #[test]
+    fn the_place_of_a_workflow_is_kept_without_its_path() {
+        let [flow, other] = ["flow", "other"].map(|id| Id::new(id).unwrap());
+        let [a, b] = ["/secret/A/x.lwflow", "/secret/B/x.lwflow"].map(Path::new);
+        assert_eq!(place_of(&flow, a), place_of(&flow, a));
+        assert_ne!(place_of(&flow, a), place_of(&flow, b));
+        assert_ne!(place_of(&flow, a), place_of(&other, a));
+        let run = Run {
+            place: Some(place_of(&flow, a)),
+            flow: Some(flow),
+            ..at(now(), "x")
+        };
+        let wire = run.encode();
+        assert!(!wire.to_string().contains("secret"));
+        assert_eq!(Run::decode(&wire), Ok(run.stored()));
     }
 
     #[test]
