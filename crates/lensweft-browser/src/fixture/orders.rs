@@ -855,10 +855,12 @@ fn trusted_shop(mode: Mode, check: impl FnOnce(&Site, &Counts)) {
         .current_dir(root.path())
         .spawn()
         .unwrap();
-    let end = Instant::now() + Duration::from_secs(15);
+    // PowerShell compiles the server first, which can be slow on a busy runner.
+    let end = Instant::now() + Duration::from_secs(40);
     let port = root.path().join("port");
     while !port.is_file() {
-        assert!(server.try_wait().unwrap().is_none() && Instant::now() < end);
+        assert!(server.try_wait().unwrap().is_none(), "HTTPS fixture ended");
+        assert!(Instant::now() < end, "HTTPS fixture is not ready");
         thread::sleep(Duration::from_millis(50));
     }
     site.origin = Origin::tls_fixture(std::fs::read_to_string(port).unwrap().parse().unwrap());
