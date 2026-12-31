@@ -57,6 +57,9 @@ impl Menu {
                 FocusCameraNavigation,
                 LayoutPreview,
                 StepNumbers,
+                ThreadsOfStep,
+                AllThreads,
+                NoThreads,
             ],
             Self::Layout => &[Vertical, Horizontal, OneLine],
             // The step or the place itself says what it offers.
@@ -557,6 +560,11 @@ impl Studio {
                 )));
             }
         }
+        if cmd.threads().is_some()
+            && let Some(reason) = self.threads_reason()
+        {
+            return Some(self.locale.label(reason));
+        }
         if cmd == Cmd::LayoutPreview
             && let Some(reason) = self.layout_preview_reason()
         {
@@ -755,7 +763,10 @@ impl Studio {
                             || i > 0 && is_fold(cmd) && !is_fold(entries[i - 1])
                     }
                     Menu::Place => cmd == Cmd::SelectAll,
-                    Menu::Layout => matches!(cmd, Cmd::RevealSelected | Cmd::LayoutPreview),
+                    Menu::Layout => matches!(
+                        cmd,
+                        Cmd::RevealSelected | Cmd::LayoutPreview | Cmd::ThreadsOfStep
+                    ),
                     Menu::Zoom => cmd == Cmd::ActualSize,
                     _ => false,
                 };
@@ -776,13 +787,20 @@ impl Studio {
                         self.flow_shape() == Some(cmd)
                     }
                     Cmd::StepNumbers => self.choices.numbers,
+                    Cmd::ThreadsOfStep | Cmd::AllThreads | Cmd::NoThreads => {
+                        cmd.threads() == Some(self.choices.threads)
+                    }
                     Cmd::Fit => menu == Menu::Zoom && self.camera == Camera::Fit,
                     Cmd::ActualSize => self.shows_actual_size(),
                     Cmd::AboutStep => self.step_details_open(),
                     _ => false,
                 };
                 let shape = at_shapes && i < 3;
-                let shortcut = cmd.shortcut();
+                // One key goes through the three, so it stands at the next one.
+                let shortcut = match cmd.threads() {
+                    Some(threads) if threads == self.choices.threads.next() => "T",
+                    _ => cmd.shortcut(),
+                };
                 let reveal = matches!(
                     cmd,
                     Cmd::RevealSelected
@@ -812,7 +830,7 @@ impl Studio {
                     ElementId::from(("menu-command", i))
                 };
                 let item = button_base(theme, item_id)
-                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || cmd == Cmd::LayoutPreview, |d| {
+                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || cmd == Cmd::LayoutPreview || cmd.threads().is_some(), |d| {
                         d.debug_selector(move || cmd.id().into())
                     })
                     .when(menu == Menu::Step, |d| {
