@@ -34,7 +34,7 @@ fn saved(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     let file = folder.path().join("rows.lwflow");
     std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
     studio.update_in(cx, |s, w, c| {
-        s.load_file(file, w, c);
+        s.load_fixture(file, w, c);
         let status = s.status_text();
         let draft = s.document.editable_mut();
         let draft = draft.unwrap_or_else(|| panic!("an open workflow: {status:?}"));

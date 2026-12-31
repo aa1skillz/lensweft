@@ -1,11 +1,9 @@
-//! Draft only. The entire adapter lives in the test harness, with no runtime caller.
-//! Seeing the browser use our profile cannot exclude a second profile.
-//! Offline revocation checks use only cached information, so a revoked
-//! certificate may pass. If the first CreateProcessW hangs, the launcher
-//! can retain a Job handle until that call returns.
-//! A built-in background page can use the network outside the tab's Fetch
-//! interception. Only browser-wide proxy and host-resolver rules constrain
-//! that traffic. B1 does not prove one-origin isolation. Never use it live.
+//! Synthetic, test-only adapter. No workflow or live server admission.
+//! Edge/Chrome major >= 136. Authenticode and additional signer revocation
+//! checks start offline. Unknown status after one bounded retry fails.
+//! Browser TLS verification stays enabled without overrides.
+//! A hung first CreateProcessW can retain a Job handle. Browser switches
+//! are not an OS firewall. See README.md for evidence limits.
 #![cfg(test)]
 
 use serde_json::Value;
@@ -13,14 +11,24 @@ use std::io::{BufRead, Read};
 
 #[cfg(windows)]
 mod fixture;
+mod origin;
+use origin::Origin;
+mod revocation;
 mod session;
 #[cfg(windows)]
 mod windows;
 
 type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Error {
+    Request {
+        kind: &'static str,
+        class: OriginClass,
+    },
+    Revoked,
+    RevocationUnknown,
+    RevocationTimeout,
     Protocol,
     Limit,
     Missing,
@@ -42,6 +50,18 @@ enum Error {
         url_class: &'static str,
         stage: &'static str,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OriginClass {
+    Same,
+    Other,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
 }
 
 const MAX_FRAME: u64 = 4 << 20;

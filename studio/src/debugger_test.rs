@@ -27,7 +27,7 @@ fn debugger_marks_and_navigates_the_editor_without_a_runtime(cx: &mut TestAppCon
     let sample = dir.path().join("debug.lwflow");
     std::fs::copy(provenance(), &sample).unwrap();
     let initial = studio.update_in(cx, |s, w, c| {
-        s.load_file(sample.clone(), w, c);
+        s.load_fixture(sample.clone(), w, c);
         w.focus(&s.search_trigger, c);
         s.document.editable().unwrap().workflow_bytes()
     });
@@ -70,7 +70,7 @@ fn debugger_marks_and_navigates_the_editor_without_a_runtime(cx: &mut TestAppCon
         assert!(!d.is_dirty());
     });
     let wire = std::fs::read(&sample).unwrap();
-    studio.update_in(cx, |s, w, c| s.load_file(sample.clone(), w, c));
+    studio.update_in(cx, |s, w, c| s.load_fixture(sample.clone(), w, c));
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.debugger_marks.1.is_empty());
@@ -92,7 +92,7 @@ fn debugger_rejects_same_revision_replacement_and_shares_the_real_variables_surf
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
         let sample = provenance();
-        s.load_file(sample.clone(), w, c);
+        s.load_fixture(sample.clone(), w, c);
         s.open_debugger(w, c);
         // Simulate a stale callback on a different Draft instance. Normal
         // replacement proactively drops the panel instead.
@@ -142,7 +142,7 @@ fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut T
     cx.simulate_resize(size(px(320.), px(352.)));
     let wire = studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
-        s.load_file(provenance(), w, c);
+        s.load_fixture(provenance(), w, c);
         s.set_wave_k_observation(Some(reader.observation()), c);
         s.open_debugger(w, c);
         s.document.editable().unwrap().workflow_bytes()
@@ -239,7 +239,7 @@ fn live_operation_detail_returns_to_same_session_and_works_without_an_editable_d
     std::fs::write(&path, b"{\"schema_version\":2}").unwrap();
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
-        s.load_file(path.clone(), w, c);
+        s.load_fixture(path.clone(), w, c);
         assert!(s.document.editable().is_none());
         s.set_wave_k_observation(Some(reader.observation()), c);
         s.open_live_presentation(None, w, c);
@@ -318,7 +318,7 @@ fn review7_waiting_for_an_action_does_not_say_that_no_step_is_running(cx: &mut T
         cx.simulate_accessibility_activation();
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
-            s.load_file(provenance(), w, c);
+            s.load_fixture(provenance(), w, c);
             s.set_wave_k_observation(Some(reader.observation()), c);
             s.open_debugger(w, c);
         });

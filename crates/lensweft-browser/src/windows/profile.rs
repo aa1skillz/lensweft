@@ -30,14 +30,35 @@ fn pin_directory(path: &Path) -> std::io::Result<File> {
 }
 
 fn recover_one(path: &Path, name: &str) -> std::io::Result<()> {
-    let directory = pin_directory(path)?;
+    let directory = match pin_directory(path) {
+        Ok(dir) => dir,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Ok(())
+        }
+        Err(e) => return Err(e),
+    };
     let marker = path.join(MARKER);
     // Only a crashed owner releases this exclusive lease without removing the marker.
-    let lease = File::options()
+    let lease = match File::options()
         .read(true)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&marker)?;
+        .open(&marker)
+    {
+        Ok(lease) => lease,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) =>
+        {
+            return Ok(())
+        }
+        Err(e) => return Err(e),
+    };
     if lease.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(());
     }
@@ -52,7 +73,13 @@ fn recover_one(path: &Path, name: &str) -> std::io::Result<()> {
             fs::remove_dir_all(data)?
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Ok(()),
+        _ => return Err(std::io::ErrorKind::InvalidData.into()),
+    }
+    // Preserve the marker if there are unexpected siblings.
+    for entry in fs::read_dir(path)? {
+        if entry?.file_name() != MARKER {
+            return Err(std::io::ErrorKind::DirectoryNotEmpty.into());
+        }
     }
     drop(lease);
     fs::remove_file(marker)?;
@@ -61,12 +88,9 @@ fn recover_one(path: &Path, name: &str) -> std::io::Result<()> {
     fs::remove_dir(path)
 }
 
-fn recover(root: &Path) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+fn recover(root: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -75,13 +99,41 @@ fn recover(root: &Path) {
             .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
         {
             // Locked leftovers retain their marker for a later start.
-            let _ = recover_one(&path, name);
+            recover_one(&path, name)?;
+        }
+    }
+    Ok(())
+}
+
+// Serialize only directory scans and the final marker/root removal across
+// owners. A scan pins directories against deletion, so dropping the lease
+// before taking this lock would race a new owner's recovery.
+pub(super) fn directory_lock(root: &Path) -> std::io::Result<File> {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        match File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(0)
+            .open(root.join("lensweft-b1.lock"))
+        {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                    && Instant::now() < end =>
+            {
+                thread::sleep(Duration::from_millis(10))
+            }
+            result => return result,
         }
     }
 }
 
 pub(super) fn create(root: &Path) -> std::io::Result<Profile> {
-    recover(root);
+    let _guard = directory_lock(root)?;
+    recover(root)?;
     let dir = tempfile::Builder::new()
         .prefix(PREFIX)
         .rand_bytes(16)
@@ -121,11 +173,11 @@ fn locked_leftover_is_retried_independently() {
         .open(path.join("data/locked"))
         .unwrap();
     drop(stale._lease);
-    let next = create(root.path()).unwrap();
+    assert!(create(root.path()).is_err());
     assert!(path.join(MARKER).is_file());
     drop(lock);
     let _again = create(root.path()).unwrap();
-    assert!(!path.exists() && next.dir.path().is_dir());
+    assert!(!path.exists());
 }
 
 #[test]

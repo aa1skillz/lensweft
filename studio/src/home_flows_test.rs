@@ -149,7 +149,7 @@ pub(super) fn at_home(
 ) {
     studio.update_in(cx, |s, w, c| {
         for path in files.iter().rev() {
-            s.change_recents(RecentEdit::Visit(path, preferences::now(), None));
+            s.change_recents(RecentEdit::Visit(path, preferences::now(), None), c);
         }
         let log = Keeper::open(dir.join("log"));
         runs.into_iter().for_each(|run| log.record(run));

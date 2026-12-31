@@ -26,17 +26,29 @@ fn policy(v: &Vendor, mut query: impl FnMut(HKEY, *const u16, u32) -> u32) -> Re
 
 pub(super) fn no_override(v: &Vendor) -> Result<()> {
     // SAFETY: constant terminated keys; presence only, never read the value.
-    policy(v, |h, k, flags| unsafe {
-        RegGetValueW(
-            h,
-            k,
-            w!("UserDataDir"),
-            flags | RRF_RT_ANY | RRF_NOEXPAND,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-        )
-    })
+    for name in [
+        w!("UserDataDir"),
+        w!("ProxySettings"),
+        w!("ProxyMode"),
+        w!("ProxyServer"),
+        w!("ProxyBypassList"),
+        w!("ProxyPacUrl"),
+        w!("WebRtcIPHandling"),
+        w!("QuicAllowed"),
+    ] {
+        policy(v, |h, k, flags| unsafe {
+            RegGetValueW(
+                h,
+                k,
+                name,
+                flags | RRF_RT_ANY | RRF_NOEXPAND,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn accepted(v: &Vendor, org: &str, major: u32) -> bool {
@@ -92,6 +104,7 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
         ..Default::default()
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let mut revocation = Err(Error::Launch);
     let mut org = [0u16; 128];
     // SAFETY: all WinTrust pointers are borrowed only until STATEACTION_CLOSE.
     unsafe {
@@ -103,7 +116,12 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
                 .as_mut()
                 .and_then(|p| WTHelperGetProvSignerFromChain(p, 0, 0, 0).as_mut())
                 .and_then(|s| WTHelperGetProvCertFromChain(s, 0).as_ref())
-                .filter(|c| !c.pCert.is_null())
+                .filter(|c| {
+                    if let Some(cert) = c.pCert.as_ref() {
+                        revocation = check_signer(cert);
+                    }
+                    revocation.is_ok()
+                })
                 .map_or(0, |c| {
                     CertGetNameStringW(
                         c.pCert,
@@ -119,6 +137,7 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
         };
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
+        revocation?;
         if n < 2 || n as usize >= org.len() {
             return Err(Error::Launch);
         }
@@ -241,4 +260,69 @@ fn recycled_pid_is_not_the_browser() {
     assert!(same_process(&entry, 42, started));
     entry.ProcessStartTime.dwLowDateTime += 1;
     assert!(!same_process(&entry, 42, started));
+}
+
+use crate::revocation::{verify, Status};
+
+fn check_signer(cert: &CERT_CONTEXT) -> Result<()> {
+    let cached = signer_check(cert, true);
+    if cached != Status::Unknown {
+        return cached.result();
+    }
+    // SAFETY: the duplicate has its own reference, independent of WinTrust
+    // state closure. Only the worker uses it and releases it even on timeout.
+    let owned = unsafe { CertDuplicateCertificateContext(cert) };
+    if owned.is_null() {
+        return Err(Error::RevocationUnknown);
+    }
+    let address = owned.expose_provenance();
+    verify(cached, Duration::from_secs(10), move || unsafe {
+        let ptr = std::ptr::with_exposed_provenance::<CERT_CONTEXT>(address);
+        let status = signer_check(&*ptr, false);
+        CertFreeCertificateContext(ptr);
+        status
+    })
+}
+
+fn signer_check(cert: &CERT_CONTEXT, offline: bool) -> Status {
+    let flags = if offline {
+        CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
+    } else {
+        CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT
+    };
+    let params = CERT_CHAIN_PARA {
+        cbSize: size_of::<CERT_CHAIN_PARA>() as u32,
+        dwUrlRetrievalTimeout: 10000,
+        ..Default::default()
+    };
+    let mut chain = null_mut();
+    // SAFETY: the caller holds the signer reference throughout this call.
+    // Free the separately acquired chain exactly once.
+    unsafe {
+        if CertGetCertificateChain(
+            null_mut(),
+            cert,
+            null(),
+            cert.hCertStore,
+            &params,
+            flags | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+            null(),
+            &mut chain,
+        ) == 0
+            || chain.is_null()
+        {
+            return Status::Unknown;
+        }
+        let status = (*chain).TrustStatus.dwErrorStatus;
+        CertFreeCertificateChain(chain);
+        if status & CERT_TRUST_IS_REVOKED != 0 {
+            Status::Revoked
+        } else if status & (CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION)
+            != 0
+        {
+            Status::Unknown
+        } else {
+            Status::Good
+        }
+    }
 }

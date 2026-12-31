@@ -168,6 +168,8 @@ impl Studio {
         let blocks = blocks
             .into_iter()
             .filter(|cmd| self.block_reason(*cmd).is_none());
+        let subflow = self.subflow_reason().is_none().then_some(Cmd::MakeSubflow);
+        let blocks = blocks.chain(subflow);
         let block = { self.document.editable() }.is_some_and(|d| d.chosen_block().is_some());
         let folds = folds.into_iter().flatten();
         let folds = folds.filter(|_| block || !self.has_step_group());

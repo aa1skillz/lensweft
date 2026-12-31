@@ -3,6 +3,7 @@
 use super::run_presentation::PresentationPreference;
 use super::*;
 use crate::{catalog::Msg, run_log::Keeper};
+use gpui::FutureExt as _;
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
@@ -80,7 +81,7 @@ pub(crate) struct Store {
 
 #[path = "preferences_recents.rs"]
 mod history;
-pub(super) use history::{RecentEdit, RecentStore, Recents, now};
+pub(super) use history::{PendingEdit, RecentEdit, RecentStore, Recents, now};
 
 fn lock_error(error: fs::TryLockError) -> Access {
     match error {
@@ -242,12 +243,6 @@ impl Store {
         self.dir.join("read-steps")
     }
 
-    #[cfg(not(test))]
-    pub(crate) fn local() -> Result<Self, ()> {
-        Self::load(Self::local_dir()?)
-    }
-
-    #[cfg(not(test))]
     fn local_dir() -> Result<PathBuf, ()> {
         #[cfg(windows)]
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -357,25 +352,43 @@ impl Store {
         })
     }
 
-    fn restore(&self, studio: &mut Studio, cx: &mut App) {
+    fn restore(&self, studio: &mut Studio, changed: &Startup, cx: &mut App) {
         for (side, key) in DOCKS {
+            let (open_changed, size_changed) = changed.docks[side as usize];
             let pref = &mut studio.workbench.prefs[side as usize];
-            if let Some(value) = self.data["docks"][key]["open"].as_bool() {
+            if !open_changed && let Some(value) = self.data["docks"][key]["open"].as_bool() {
                 pref.open = value;
             }
-            if let Some(value) = self.data["docks"][key]["size"].as_i64() {
+            if !size_changed && let Some(value) = self.data["docks"][key]["size"].as_i64() {
                 pref.size = value as i32;
             }
         }
-        studio.locale = self.data["locale"]
-            .as_str()
-            .and_then(Locale::from_code)
-            .unwrap_or_default();
-        studio.choices = choices::Choices::read(&self.data);
-        if let Some(density) = self.data["density"].as_str() {
+        let mut view = json!({
+            "view": self.data.get("view").cloned().unwrap_or(Value::Null)
+        });
+        if !changed.view.is_empty() {
+            if !view["view"].is_object() {
+                view["view"] = json!({});
+            }
+            for (key, value) in &changed.view {
+                view["view"][key] = value.clone();
+            }
+        }
+        studio.choices = choices::Choices::read(&view);
+        if !changed.locale {
+            studio.locale = self.data["locale"]
+                .as_str()
+                .and_then(Locale::from_code)
+                .unwrap_or_default();
+        }
+        if !changed.density
+            && let Some(density) = self.data["density"].as_str()
+        {
             studio.comfortable = density == "comfortable";
         }
-        if let Some(theme) = self.data["theme"].as_str() {
+        if !changed.theme
+            && let Some(theme) = self.data["theme"].as_str()
+        {
             studio.follows_system_theme = self.data[THEME_SOURCE] == SYSTEM;
             if !studio.follows_system_theme {
                 studio.apply_theme(theme == "dark", cx);
@@ -529,18 +542,273 @@ impl Store {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Startup {
+    loading: bool,
+    docks: [(bool, bool); 2],
+    locale: bool,
+    density: bool,
+    theme: bool,
+    view: serde_json::Map<String, Value>,
+    run_presentation: Option<PresentationPreference>,
+}
+
+type Loaded = Result<Store, ()>;
+
+pub(crate) struct StartupRead {
+    dir: Result<PathBuf, ()>,
+    source: PreferenceSource,
+}
+
+enum PreferenceSource {
+    Ready(Loaded),
+    Pending {
+        answer: futures_channel::oneshot::Receiver<Loaded>,
+        started: std::time::Instant,
+    },
+}
+
+impl StartupRead {
+    pub(crate) fn local(options: &mut gpui::WindowOptions, cx: &App) -> Self {
+        Self::new(Store::local_dir(), options, cx)
+    }
+
+    fn new(dir: Result<PathBuf, ()>, options: &mut gpui::WindowOptions, cx: &App) -> Self {
+        let source = match &dir {
+            Ok(dir) => PreferenceSource::start(dir.clone()),
+            Err(()) => PreferenceSource::Ready(Err(())),
+        };
+        if let PreferenceSource::Ready(store) = &source {
+            placement::configure(options, store, cx);
+        }
+        Self { dir, source }
+    }
+}
+
+impl PreferenceSource {
+    fn start(dir: PathBuf) -> Self {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let started = Instant::now();
+        let (ready, wait) = mpsc::channel();
+        let (send, mut answer) = futures_channel::oneshot::channel();
+        let worker = std::thread::Builder::new()
+            .name("studio-preference-read".into())
+            .spawn(move || {
+                let _ = send.send(Store::load(dir));
+                let _ = ready.send(());
+            });
+        if worker.is_err() {
+            return Self::Ready(Err(()));
+        }
+        let _ = wait.recv_timeout(Duration::from_millis(200).saturating_sub(started.elapsed()));
+        match answer.try_recv() {
+            Ok(Some(store)) => Self::Ready(store),
+            Ok(None) => Self::Pending { answer, started },
+            Err(_) => Self::Ready(Err(())),
+        }
+    }
+}
+
 impl Studio {
-    pub(super) fn run_presentation_preference(&self) -> PresentationPreference {
-        self.preferences
+    pub(crate) fn start_preferences(
+        &mut self,
+        read: StartupRead,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match read.source {
+            PreferenceSource::Ready(source) => {
+                self.install_preferences(source.ok(), window, cx);
+                let access = self.preference_access();
+                if access != Access::Writable {
+                    self.set_notice(access.notice(), true);
+                }
+            }
+            PreferenceSource::Pending { answer, started } => {
+                let executor = cx.background_executor().clone();
+                let remaining =
+                    std::time::Duration::from_secs(10).saturating_sub(started.elapsed());
+                self.await_preferences(
+                    async move {
+                        answer
+                            .with_timeout(remaining, &executor)
+                            .await
+                            .ok()?
+                            .ok()?
+                            .ok()
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+        if let Ok(dir) = read.dir {
+            self.load_history_from(dir, window, cx);
+        }
+    }
+
+    fn install_preferences(&mut self, source: Option<Store>, window: &Window, cx: &mut App) {
+        self.startup_prefs.loading = false;
+        if let Some(mut store) = source {
+            store.initial = Some(window.window_bounds());
+            store.restore(self, &self.startup_prefs.clone(), cx);
+            self.preferences = Some(store);
+        }
+    }
+
+    fn await_preferences(
+        &mut self,
+        answer: impl std::future::Future<Output = Option<Store>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.startup_prefs.loading = true;
+        let notice = self.notice_epoch;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                let locale = s.locale;
+                s.install_preferences(result, w, c);
+                if s.locale != locale {
+                    s.look_at_recents(w, c);
+                    s.results_change_language(w, c);
+                }
+                let access = s.preference_access();
+                if access != Access::Writable && notice == s.notice_epoch {
+                    s.set_notice(access.notice(), true);
+                }
+                s.save_startup_edits(c);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_startup_edits(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self
+            .preferences
             .as_ref()
-            .map(Store::run_presentation)
-            .unwrap_or_default()
+            .filter(|s| s.access == Access::Writable)
+        else {
+            return;
+        };
+        let changed = &self.startup_prefs;
+        let mut next = store.data.clone();
+        if changed.locale {
+            next["locale"] = self.locale.code().into();
+        }
+        if changed.density {
+            next["density"] = if self.comfortable {
+                "comfortable"
+            } else {
+                "compact"
+            }
+            .into();
+        }
+        if changed.theme {
+            next["theme"] = if self.dark { "dark" } else { "light" }.into();
+            if self.follows_system_theme {
+                next[THEME_SOURCE] = SYSTEM.into();
+            } else if let Some(data) = next.as_object_mut() {
+                data.remove(THEME_SOURCE);
+            }
+        }
+        for (side, key) in DOCKS {
+            let pref = self.workbench.pref(side);
+            let (open, size) = changed.docks[side as usize];
+            if open {
+                next["docks"][key]["open"] = pref.open.into();
+            }
+            if size {
+                next["docks"][key]["size"] = pref.size.into();
+            }
+        }
+        if !changed.view.is_empty() && !next["view"].is_object() {
+            next["view"] = json!({});
+        }
+        for (key, value) in &changed.view {
+            next["view"][key] = value.clone();
+        }
+        if let Some(value) = changed.run_presentation {
+            next[RUN_PRESENTATION] = value.key().into();
+        }
+        if next == store.data {
+            return;
+        }
+        let mut store = self.preferences.take().expect("writable preferences");
+        self.startup_prefs.loading = true;
+        let save = cx.background_spawn(async move {
+            if let Err(reason) = store.commit(next, |stage, bytes| stage.write_all(bytes)) {
+                store.access = reason;
+            }
+            store
+        });
+        cx.spawn(async move |this, cx| {
+            let store = save.await;
+            let _ = this.update(cx, |s, c| {
+                let access = store.access;
+                s.preferences = Some(store);
+                s.startup_prefs.loading = false;
+                if access != Access::Writable {
+                    s.set_notice(access.notice(), true);
+                }
+                // An edit made during publication is a later change and is
+                // compared with the version just published.
+                s.save_startup_edits(c);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_local_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_notice(Access::Unavailable.notice(), true);
+        if !cfg!(test)
+            && let Ok(dir) = Store::local_dir()
+        {
+            self.load_history_from(dir, window, cx);
+        }
+    }
+
+    fn load_history_from(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_log = Some(Keeper::open(dir.clone()).into());
+        self.begin_recent_history_load();
+        let history = self.read_disk(&self.disk_readers.startup, cx, move || {
+            RecentStore::load(dir)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let history = history.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                s.finish_recent_history_load(history, c);
+                s.look_at_recents(w, c);
+                s.refresh_loaded_recents(w, c);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn run_presentation_preference(&self) -> PresentationPreference {
+        self.startup_prefs.run_presentation.unwrap_or_else(|| {
+            self.preferences
+                .as_ref()
+                .map(Store::run_presentation)
+                .unwrap_or_default()
+        })
     }
 
     pub(super) fn save_run_presentation(&mut self, value: PresentationPreference) {
         if self.run_presentation_preference() == value {
             return;
         }
+        if self.startup_prefs.loading || self.preferences.is_none() {
+            self.startup_prefs.run_presentation = Some(value);
+            return;
+        }
+        self.startup_prefs.run_presentation = None;
         let result = self
             .preferences
             .as_mut()
@@ -559,6 +827,19 @@ impl Studio {
     pub(super) fn choose(&mut self, change: impl FnOnce(&mut choices::Choices)) {
         let before = self.choices.clone();
         change(&mut self.choices);
+        if self.startup_prefs.loading && self.choices != before {
+            let (mut old, mut new) = (Value::Null, Value::Null);
+            before.write(&mut old);
+            self.choices.write(&mut new);
+            if let Some(fields) = new["view"].as_object() {
+                self.startup_prefs.view.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, value)| old["view"].get(key) != Some(*value))
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+            }
+        }
         let store = self.preferences.as_mut();
         // When nothing can be kept, the user was told so at the start.
         let store = store.filter(|store| store.access == Access::Writable);
@@ -577,15 +858,16 @@ impl Studio {
             .map_or(Access::Unavailable, |s| s.access)
     }
 
+    #[cfg(test)]
     pub(super) fn attach_preferences(&mut self, source: Result<Store, ()>, cx: &mut App) {
         let directory = source.as_ref().ok().map(|store| store.dir.clone());
-        #[cfg(not(test))]
-        let directory = directory.or_else(|| Store::local_dir().ok());
         if let Some(dir) = directory {
             self.run_log = Some(Keeper::open(dir.clone()).into());
             self.attach_recents(RecentStore::load(dir));
         }
-        self.preferences = source.ok().inspect(|store| store.restore(self, cx));
+        self.preferences = source
+            .ok()
+            .inspect(|store| store.restore(self, &Startup::default(), cx));
         let access = self.preference_access();
         if access != Access::Writable {
             self.set_notice(access.notice(), true);
@@ -594,9 +876,25 @@ impl Studio {
 
     pub(crate) fn accept_layout(&mut self, next: State) {
         let changed = next.persisted != self.workbench.persisted;
+        if changed && self.startup_prefs.loading {
+            for (side, _) in DOCKS {
+                let (old, new) = (self.workbench.pref(side), next.pref(side));
+                let edits = &mut self.startup_prefs.docks[side as usize];
+                edits.0 |= old.open != new.open;
+                edits.1 |= old.size != new.size;
+            }
+        }
         self.workbench = next;
         if changed {
             self.save_preferences(false);
+        }
+    }
+
+    pub(super) fn note_appearance_edit(&mut self, locale: bool, density: bool, theme: bool) {
+        if self.startup_prefs.loading {
+            self.startup_prefs.locale |= locale;
+            self.startup_prefs.density |= density;
+            self.startup_prefs.theme |= theme;
         }
     }
 

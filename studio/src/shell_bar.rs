@@ -225,7 +225,11 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let text = self.status_text();
-        if self.toast.hidden || text.trim().is_empty() || shell.layout.drawer.is_some() {
+        if self.has_open_notice()
+            || self.toast.hidden
+            || text.trim().is_empty()
+            || shell.layout.drawer.is_some()
+        {
             return None;
         }
         if let Notice::Heard(text) = &self.status {

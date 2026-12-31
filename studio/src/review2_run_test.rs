@@ -74,7 +74,7 @@ fn review2_setup(
     studio.update_in(test, |s, w, c| {
         s.locale = Locale::En;
         w.activate_window();
-        s.load_file(path, w, c);
+        s.load_fixture(path, w, c);
         assert!(s.document.editable().is_some(), "opens for editing");
     });
     test.run_until_parked();
