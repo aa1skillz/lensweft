@@ -116,12 +116,21 @@ impl ConsoleLine {
     }
 
     fn read(secret: bool) -> Result<Self> {
-        struct Mode(HANDLE, u32);
+        struct Mode(HANDLE, u32, bool);
+        impl Mode {
+            fn restore(&mut self) -> Result<()> {
+                // SAFETY: the borrowed standard console handle is still open.
+                if unsafe { SetConsoleMode(self.0, self.1) } == 0 {
+                    return Err(CONSOLE_ERROR);
+                }
+                self.2 = true;
+                Ok(())
+            }
+        }
         impl Drop for Mode {
             fn drop(&mut self) {
-                // SAFETY: the borrowed standard console handle is still open.
-                unsafe {
-                    SetConsoleMode(self.0, self.1);
+                if !self.2 {
+                    let _ = self.restore();
                 }
             }
         }
@@ -138,7 +147,7 @@ impl ConsoleLine {
             if console == INVALID_HANDLE_VALUE || GetConsoleMode(console, &mut mode) == 0 {
                 return Err(CONSOLE_ERROR);
             }
-            let _restore = Mode(console, mode);
+            let mut restore = secret.then(|| Mode(console, mode, false));
             if secret
                 && SetConsoleMode(
                     console,
@@ -147,14 +156,17 @@ impl ConsoleLine {
             {
                 return Err(CONSOLE_ERROR);
             }
-            if ReadConsoleW(
+            let read = ReadConsoleW(
                 console,
                 line.data.as_mut_ptr().cast(),
                 line.data.len() as u32,
                 &mut count,
                 std::ptr::null(),
-            ) == 0
-            {
+            );
+            if let Some(mode) = &mut restore {
+                mode.restore()?;
+            }
+            if read == 0 {
                 return Err(CONSOLE_ERROR);
             }
         }
