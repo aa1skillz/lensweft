@@ -13,6 +13,7 @@ use lensweft_editor::workflow::{
 use lensweft_editor::Scalar;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use unicode_normalization::UnicodeNormalization;
 
 pub(super) mod compare;
 
@@ -39,18 +40,15 @@ pub(super) struct Joined {
 
 /// One cell of a key. Equal ones belong together.
 #[derive(Eq, Hash, PartialEq)]
-enum Part<'t> {
+pub(super) enum Part<'t> {
     Text(Cow<'t, str>),
     Number(ExactNumber<'t>),
     Day(Day),
 }
 
 #[derive(Clone, Copy)]
-enum Read {
-    Text {
-        ignore_case: bool,
-        ignore_spaces: bool,
-    },
+pub(super) enum Read {
+    Text(JoinCompare),
     Number(NumberFormat),
     Day(Pattern),
 }
@@ -92,20 +90,63 @@ pub(super) fn text_part(cell: &str, ignore_case: bool, ignore_spaces: bool) -> C
     }
 }
 
+fn nfc(text: Cow<'_, str>) -> Cow<'_, str> {
+    if text.is_ascii() {
+        text
+    } else {
+        Cow::Owned(text.nfc().collect())
+    }
+}
+
+pub(super) fn text_key(cell: &str, rule: JoinCompare) -> Cow<'_, str> {
+    let JoinCompare::Text {
+        ignore_case,
+        ignore_spaces,
+        normalize_nfc,
+        ignore_leading_zeros,
+    } = rule
+    else {
+        unreachable!("text reader requires a text rule");
+    };
+    if !normalize_nfc && !ignore_leading_zeros {
+        return text_part(cell, ignore_case, ignore_spaces);
+    }
+    let text = text_part(cell, false, ignore_spaces);
+    if ignore_leading_zeros
+        && text.len() > 1
+        && text.starts_with('0')
+        && text.bytes().all(|b| b.is_ascii_digit())
+    {
+        let start = text
+            .bytes()
+            .position(|b| b != b'0')
+            .unwrap_or(text.len() - 1);
+        return match text {
+            Cow::Borrowed(text) => Cow::Borrowed(&text[start..]),
+            Cow::Owned(mut text) => {
+                text.drain(..start);
+                Cow::Owned(text)
+            }
+        };
+    }
+    let text = if normalize_nfc { nfc(text) } else { text };
+    if ignore_case {
+        let folded = Cow::Owned(folded(&text));
+        if normalize_nfc {
+            nfc(folded)
+        } else {
+            folded
+        }
+    } else {
+        text
+    }
+}
+
 impl Read {
-    fn sides(compare: JoinCompare) -> Result<[Self; 2], Failure> {
+    pub(super) fn sides(compare: JoinCompare) -> Result<[Self; 2], Failure> {
         let day = |pattern: &str| Pattern::token(pattern).map(Self::Day);
         Ok(match compare {
-            JoinCompare::Text {
-                ignore_case,
-                ignore_spaces,
-            } => {
-                let text = Self::Text {
-                    ignore_case,
-                    ignore_spaces,
-                };
-                [text, text]
-            }
+            JoinCompare::Text { .. } => [Self::Text(compare); 2],
             JoinCompare::Number { left, right } => [Self::Number(left), Self::Number(right)],
             JoinCompare::Date { left, right } => [day(left.as_str())?, day(right.as_str())?],
         })
@@ -114,11 +155,8 @@ impl Read {
     /// The value of a cell, and none for a cell that never has a partner.
     fn part<'t>(self, cell: &'t str, count: &mut KeyCells) -> Option<Part<'t>> {
         let part = match self {
-            Self::Text {
-                ignore_case,
-                ignore_spaces,
-            } => {
-                let text = text_part(cell, ignore_case, ignore_spaces);
+            Self::Text(rule) => {
+                let text = text_key(cell, rule);
                 if text.is_empty() {
                     count.empty += 1;
                     return None;
@@ -135,7 +173,7 @@ impl Read {
 
 /// The key of one row. Every cell is read, so that the counts are of whole
 /// columns.
-fn key<'t>(
+pub(super) fn key<'t>(
     row: &'t Row,
     reads: &[(usize, Read)],
     counts: &mut [KeyCells],

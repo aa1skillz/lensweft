@@ -153,7 +153,7 @@ impl CompareTables {
             }
         }
         for (i, v) in self.values.iter().enumerate() {
-            if !exact_label_token(&v.label) {
+            if v.compare.has_compare_key_rules() || !exact_label_token(&v.label) {
                 return Err(at(E::Shape, i));
             }
             // A row that differs only here carries just this label, so it must
@@ -241,7 +241,7 @@ impl CompareTables {
                     Some(JoinPair {
                         left: column_from_json(&p["left"])?,
                         right: column_from_json(&p["right"])?,
-                        compare: JoinCompare::from_json(&p["compare"])?,
+                        compare: JoinCompare::from_json(&p["compare"], true)?,
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -262,7 +262,7 @@ impl CompareTables {
                     Some(CompareValue {
                         left: column_from_json(&v["left"])?,
                         right: column_from_json(&v["right"])?,
-                        compare: JoinCompare::from_json(&v["compare"])?,
+                        compare: JoinCompare::from_json(&v["compare"], false)?,
                         label: v["label"].as_str()?.into(),
                         left_name: v["left_name"].as_str()?.into(),
                         right_name: v["right_name"].as_str()?.into(),

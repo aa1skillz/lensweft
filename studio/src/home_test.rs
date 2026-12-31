@@ -285,13 +285,15 @@ fn the_keyboard_walks_the_bar_the_entries_recent_and_templates(app: &mut TestApp
     keys(cx, "ctrl-k");
     assert_eq!(at(cx), "search");
     let mut seen = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         keys(cx, "tab");
         seen.push(at(cx));
     }
     assert_eq!(
         seen,
-        ["place 0", "other", "other", "row 0", "run 0", "start 0"]
+        [
+            "place 0", "other", "other", "other", "row 0", "run 0", "start 0"
+        ]
     );
     keys(cx, "down right down");
     assert_eq!(at(cx), "start 2");

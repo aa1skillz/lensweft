@@ -58,6 +58,8 @@ fn apply(name: &str, compare: bool) -> Result<(), TypedJoinApplyIssue> {
         compare: JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: false,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         },
     }];
     let target = TypedTableTarget::Insert {
