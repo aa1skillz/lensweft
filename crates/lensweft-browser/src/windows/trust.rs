@@ -26,17 +26,29 @@ fn policy(v: &Vendor, mut query: impl FnMut(HKEY, *const u16, u32) -> u32) -> Re
 
 pub(super) fn no_override(v: &Vendor) -> Result<()> {
     // SAFETY: constant terminated keys; presence only, never read the value.
-    policy(v, |h, k, flags| unsafe {
-        RegGetValueW(
-            h,
-            k,
-            w!("UserDataDir"),
-            flags | RRF_RT_ANY | RRF_NOEXPAND,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-        )
-    })
+    for name in [
+        w!("UserDataDir"),
+        w!("ProxySettings"),
+        w!("ProxyMode"),
+        w!("ProxyServer"),
+        w!("ProxyBypassList"),
+        w!("ProxyPacUrl"),
+        w!("WebRtcIPHandling"),
+        w!("QuicAllowed"),
+    ] {
+        policy(v, |h, k, flags| unsafe {
+            RegGetValueW(
+                h,
+                k,
+                name,
+                flags | RRF_RT_ANY | RRF_NOEXPAND,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn accepted(v: &Vendor, org: &str, major: u32) -> bool {
@@ -103,7 +115,7 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
                 .as_mut()
                 .and_then(|p| WTHelperGetProvSignerFromChain(p, 0, 0, 0).as_mut())
                 .and_then(|s| WTHelperGetProvCertFromChain(s, 0).as_ref())
-                .filter(|c| !c.pCert.is_null())
+                .filter(|c| c.pCert.as_ref().is_some_and(cached_signer_check))
                 .map_or(0, |c| {
                     CertGetNameStringW(
                         c.pCert,
@@ -241,4 +253,51 @@ fn recycled_pid_is_not_the_browser() {
     assert!(same_process(&entry, 42, started));
     entry.ProcessStartTime.dwLowDateTime += 1;
     assert!(!same_process(&entry, 42, started));
+}
+
+// WinVerifyTrust still decides signature trust. Additionally ask the chain
+// engine for cached revocation evidence, including intermediates. Lack of
+// cached data is permitted, an explicit revocation is not.
+fn signer_status(status: u32) -> bool {
+    status & CERT_TRUST_IS_REVOKED == 0
+}
+
+fn cached_signer_check(cert: &CERT_CONTEXT) -> bool {
+    let params = CERT_CHAIN_PARA {
+        cbSize: size_of::<CERT_CHAIN_PARA>() as u32,
+        ..Default::default()
+    };
+    let mut chain = null_mut();
+    // SAFETY: the signer and its store remain live until WinTrust state close.
+    // Free the separately acquired chain exactly once.
+    unsafe {
+        if CertGetCertificateChain(
+            null_mut(),
+            cert,
+            null(),
+            cert.hCertStore,
+            &params,
+            CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL
+                | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
+                | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+            null(),
+            &mut chain,
+        ) == 0
+            || chain.is_null()
+        {
+            return false;
+        }
+        let status = (*chain).TrustStatus.dwErrorStatus;
+        CertFreeCertificateChain(chain);
+        signer_status(status)
+    }
+}
+
+#[test]
+fn cached_revocation_beats_unknown_status() {
+    assert!(signer_status(CERT_TRUST_REVOCATION_STATUS_UNKNOWN));
+    assert!(!signer_status(CERT_TRUST_IS_REVOKED));
+    assert!(!signer_status(
+        CERT_TRUST_IS_REVOKED | CERT_TRUST_REVOCATION_STATUS_UNKNOWN
+    ));
 }

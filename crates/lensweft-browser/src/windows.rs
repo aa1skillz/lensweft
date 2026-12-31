@@ -22,6 +22,7 @@ use windows_sys::Win32::{
     System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
+mod audit;
 mod profile;
 mod trust;
 
@@ -282,6 +283,7 @@ fn cleanup(job: &OwnedHandle, path: &Path) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Stop {
+    job: std::sync::Weak<OwnedHandle>,
     request: mpsc::Sender<()>,
     done: Arc<OnceLock<Result<()>>>,
     pub profile: PathBuf,
@@ -325,6 +327,7 @@ fn supervise(
     let done = Arc::new(OnceLock::new());
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Stop {
+        job: Arc::downgrade(&job),
         cancelled: cancelled.clone(),
         request,
         done: done.clone(),
