@@ -4,8 +4,9 @@ use futures_channel::oneshot;
 use gpui::{AppContext, ExternalPaths};
 use inspect::{Cancel, Outcome, Question, Source, Table, kinds};
 use lensweft_editor::{InsertionSlot, workflow::typed_join::JoinCompare};
+use lensweft_runtime::csv::DataTable;
 use std::sync::Arc;
-use table_form::matching::{Advice, Choice};
+use table_form::matching::{self, Advice, Choice, Cloth};
 
 #[path = "drop_files/author.rs"]
 mod author;
@@ -13,12 +14,17 @@ mod author;
 mod inspect;
 #[path = "drop_files/view.rs"]
 mod view;
+pub(super) use view::Hint;
 
 #[cfg(test)]
 #[path = "drop_files/tests.rs"]
 mod tests;
 
-pub(super) const COMPARE: Msg = Msg::Source("Compare two files", "So sánh hai tệp");
+pub(super) const AFTER_THE_RUN: Msg = Msg::Source(
+    "Drop the files again when the run has ended.",
+    "Hãy thả lại các tệp khi lượt chạy kết thúc.",
+);
+const COMPARE: Msg = Msg::Source("Compare two files", "So sánh hai tệp");
 const COUNT: Msg = Msg::Source(
     "Choose one or two files for a drop, or exactly two to compare.",
     "Thả một hoặc hai tệp, hoặc chọn đúng hai tệp để so sánh.",
@@ -83,6 +89,12 @@ enum Pick {
     Separator(usize, lensweft_runtime::csv::Delimiter),
     Sheet(usize, String),
     Apply(Vec<Choice>),
+    /// Ties more rows, or not.
+    Rule,
+    /// The value of this pair as text and not as a number, or back again.
+    AsText([String; 2]),
+    /// Shows the columns that are left out, or folds them.
+    LeftOut,
     ReviewKey,
     UseSuggestion,
     KeyColumn(usize, String),
@@ -98,14 +110,29 @@ pub(super) struct Visit {
     advice: Option<Advice>,
     question: Option<Question>,
     manual_left: Option<String>,
+    /// What was read, for a key that the user chooses.
+    data: Arc<Vec<DataTable>>,
+    /// Which rows find each other by the suggested key, and with its rule.
+    cloths: [Option<Cloth>; 2],
+    ruled: bool,
+    /// The key that the user chose, and what it finds. That is counted away
+    /// from the window, so it can come later.
+    manual: Option<(Choice, Option<Cloth>)>,
+    as_text: Vec<[String; 2]>,
+    shows_left_out: Option<bool>,
     page: view::Page,
 }
 
 impl Visit {
-    fn suggested_values(&self) -> &[Choice] {
-        self.advice
-            .as_ref()
-            .map_or(&[], |advice| advice.values.as_slice())
+    /// The values to compare, each as the user left it.
+    fn suggested_values(&self) -> Vec<Choice> {
+        let values = self.advice.iter().flat_map(|advice| &advice.values);
+        values
+            .map(|(names, how)| match self.as_text.contains(names) {
+                true => (names.clone(), inspect::EXACT),
+                false => (names.clone(), *how),
+            })
+            .collect()
     }
 
     fn has_suggestion(&self) -> bool {
@@ -208,6 +235,8 @@ impl Studio {
         }
         if let Some(destination) = self.intake_destination(gap, cx) {
             self.start_intake(paths.paths().to_vec(), false, destination, window, cx);
+        } else if { self.in_memory.as_ref() }.is_some_and(in_memory_run::Panel::is_running) {
+            self.intake_notice(AFTER_THE_RUN, cx);
         }
     }
 
@@ -224,12 +253,13 @@ impl Studio {
                 .into_iter()
                 .zip(kinds)
                 .map(|(path, kind)| Source::new(path, kind))
-                .collect()
+                .collect::<Result<Vec<_>, _>>()
         });
         let sources = match sources {
             Ok(sources) => sources,
             Err(words) => return self.intake_notice(words, cx),
         };
+        let page = view::Page::reading(&sources, self.locale, cx);
         self.drop_visit = Some(Visit {
             token: Rc::new(()),
             destination,
@@ -240,7 +270,13 @@ impl Studio {
             advice: None,
             question: None,
             manual_left: None,
-            page: view::Page::reading(self.locale, cx),
+            data: Arc::default(),
+            cloths: [None, None],
+            ruled: false,
+            manual: None,
+            as_text: Vec::new(),
+            shows_left_out: None,
+            page,
         });
         self.inspect_intake(window, cx);
     }
@@ -249,7 +285,7 @@ impl Studio {
         let Some(visit) = self.drop_visit.as_mut() else {
             return;
         };
-        visit.page = view::Page::reading(self.locale, cx);
+        visit.page = view::Page::reading(&visit.sources, self.locale, cx);
         visit.page.focus(window, cx);
         let mut sources = visit.sources.clone();
         let cancel = visit.cancel.clone();
@@ -293,10 +329,12 @@ impl Studio {
                                 cx,
                             );
                         }
-                        Ok(Outcome::Ready { tables, advice }) => {
+                        Ok(Outcome::Ready(ready)) => {
                             visit.question = None;
-                            visit.tables = tables;
-                            visit.advice = advice;
+                            visit.tables = ready.tables;
+                            visit.advice = ready.advice;
+                            visit.data = Arc::new(ready.data);
+                            visit.cloths = ready.cloths;
                             if visit.tables.len() == 1 {
                                 studio.apply_intake(vec![], window, cx);
                                 return;
@@ -364,6 +402,21 @@ impl Studio {
                 self.inspect_intake(window, cx);
             }
             Pick::Apply(key) => self.apply_intake(key, window, cx),
+            Pick::Rule | Pick::AsText(_) | Pick::LeftOut => {
+                match &pick {
+                    Pick::AsText(names) => {
+                        match visit.as_text.iter().position(|text| text == names) {
+                            Some(at) => _ = visit.as_text.remove(at),
+                            None => visit.as_text.push(names.clone()),
+                        }
+                    }
+                    Pick::LeftOut => visit.shows_left_out = Some(!visit.page.shows_left_out()),
+                    _ => visit.ruled = !visit.ruled,
+                }
+                visit.page = view::Page::review(visit, self.locale, cx);
+                visit.page.focus_same(&pick, window, cx);
+                cx.notify();
+            }
             Pick::ReviewKey => {
                 visit.manual_left = None;
                 visit.page = view::Page::key(visit, 0, self.locale, cx);
@@ -372,6 +425,7 @@ impl Studio {
             }
             Pick::UseSuggestion => {
                 visit.manual_left = None;
+                visit.manual = None;
                 visit.page = view::Page::review(visit, self.locale, cx);
                 visit.page.focus(window, cx);
                 cx.notify();
@@ -384,20 +438,65 @@ impl Studio {
             }
             Pick::KeyColumn(_, column) => {
                 if let Some(left) = visit.manual_left.take() {
-                    let key = vec![([left, column], inspect::EXACT)];
-                    visit.page = view::Page::review_manual(visit, key, self.locale, cx);
+                    visit.manual = Some((([left, column], inspect::EXACT), None));
+                    visit.page = view::Page::review(visit, self.locale, cx);
                     visit.page.focus(window, cx);
+                    self.count_manual_key(window, cx);
                     cx.notify();
                 }
             }
         }
     }
 
+    /// What the chosen key finds is seen before anything is added.
+    fn count_manual_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(visit) = self.drop_visit.as_ref() else {
+            return;
+        };
+        let Some((key, None)) = visit.manual.clone() else {
+            return;
+        };
+        let (data, cancel) = (visit.data.clone(), visit.cancel.clone());
+        let token = visit.token.clone();
+        let wanted = key.clone();
+        let task = cx.background_spawn(async move {
+            match data.as_slice() {
+                [left, right] => matching::cloth([left, right], &[key], cancel.flag()),
+                _ => None,
+            }
+        });
+        cx.spawn_in(window, async move |studio, cx| {
+            let found = task.await;
+            studio
+                .update_in(cx, |studio, window, cx| {
+                    let locale = studio.locale;
+                    let Some(visit) = studio.drop_visit.as_mut() else {
+                        return;
+                    };
+                    // Another key, or other files, came in between.
+                    let same = Rc::ptr_eq(&visit.token, &token) && visit.page.is_review();
+                    match &mut visit.manual {
+                        Some((key, cloth)) if same && *key == wanted => *cloth = found,
+                        _ => return,
+                    }
+                    let held = visit.page.focused(window);
+                    visit.page = view::Page::review(visit, locale, cx);
+                    match held {
+                        Some(pick) => visit.page.focus_same(&pick, window, cx),
+                        None => visit.page.focus(window, cx),
+                    }
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
     fn apply_intake(&mut self, key: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(visit) = self.drop_visit.as_mut() else {
             return;
         };
-        visit.page = view::Page::reading(self.locale, cx);
+        visit.page = view::Page::reading(&visit.sources, self.locale, cx);
         visit.page.focus(window, cx);
         let sources = visit.sources.clone();
         let cancel = visit.cancel.clone();
@@ -437,6 +536,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<(), Msg> {
         let values = visit.suggested_values();
+        let values = values.as_slice();
         match &visit.destination {
             Destination::Canvas { gap, .. } => {
                 let draft = self.document.editable_mut().ok_or(STALE)?;
@@ -469,9 +569,12 @@ impl Studio {
                 if self.nothing_open {
                     self.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
                     self.intake_published(visit, &ids, window, cx);
+                    if !key.is_empty() {
+                        self.allow_one_run(Self::intake_files(visit, &ids), window, cx);
+                    }
                 } else {
                     let choices = Self::intake_files(visit, &ids);
-                    let locale = self.locale;
+                    let (locale, compares) = (self.locale, !key.is_empty());
                     let options = gpui::WindowOptions {
                         titlebar: Some(gpui::TitlebarOptions {
                             title: Some("Lensweft Studio".into()),
@@ -491,8 +594,11 @@ impl Studio {
                                 window,
                                 cx,
                             );
-                            studio.read_file_choices.extend(choices);
+                            studio.read_file_choices.extend(choices.clone());
                             studio.focus_selection(window, cx);
+                            if compares {
+                                studio.allow_one_run(choices, window, cx);
+                            }
                             studio
                         })
                     });

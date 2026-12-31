@@ -438,6 +438,35 @@ impl<'a> Search<'a> {
         Ok(out)
     }
 
+    /// Read the keys with the reader of Compare itself.
+    fn read(
+        &self,
+        pairs: &[(Pair, JoinCompare)],
+        collision: impl Fn(usize, usize, usize) -> bool,
+    ) -> Result<Counts, Cancelled> {
+        let mut reads = [Vec::new(), Vec::new()];
+        for (positions, compare) in pairs {
+            let sides = typed_join::Read::sides(*compare).map_err(|_| Cancelled)?;
+            for side in 0..2 {
+                reads[side].push((positions[side], sides[side]));
+            }
+        }
+        // Compare records diagnostic counts as it reads each key. Only the
+        // key and its paired row positions matter for this check.
+        let mut counts = vec![
+            KeyCells {
+                column: String::new(),
+                compare: CellCompare::Text { ignore_case: false },
+                empty: 0,
+                unfit: 0,
+            };
+            pairs.len()
+        ];
+        self.count(collision, |side, row| {
+            typed_join::key(&self.tables[side].rows[row], &reads[side], &mut counts)
+        })
+    }
+
     fn exact(&self, columns: &[Pair]) -> Result<Counts, Cancelled> {
         self.count(
             |_, _, _| false,
@@ -506,10 +535,14 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        // An amount and a date can meet a few rows more than the number of the
+        // order does. One column that finds most rows is still the better name.
+        let most = self.rows[0].min(self.rows[1]).div_ceil(2);
         keys.sort_by_cached_key(|k| {
             Reverse((
                 k.matched > 0,
                 k.duplicates == [0, 0],
+                k.columns.len() == 1 && k.matched >= most,
                 k.matched,
                 Reverse(k.columns.len()),
                 // Stable sort preserves the shortlist's value evidence
@@ -832,6 +865,73 @@ pub fn suggest_with_first(
     })
 }
 
+/// Two rows with one key, or one row without a partner, by their places.
+pub type Partners = [Option<u32>; 2];
+
+/// Which rows find each other, read as Compare reads them.
+pub struct Matched {
+    /// First the rows of the first table in their order, then those that only
+    /// the second one has. Empty when a key occurs twice: Compare refuses that.
+    pub partners: Vec<Partners>,
+    pub matched: usize,
+    /// How many rows of each table were looked at.
+    pub rows: [usize; 2],
+    /// How many keys occur more than once in each table.
+    pub duplicates: [usize; 2],
+}
+
+/// Where each row finds its partner under these rules. A long table is looked
+/// at only as far as a suggestion does.
+pub fn partners(
+    tables: [&DataTable; 2],
+    pairs: &[(Pair, JoinCompare)],
+    cancel: &AtomicBool,
+) -> Option<Matched> {
+    let widths = tables.map(|t| t.columns.len());
+    if pairs.is_empty()
+        || pairs.len() > MAX_JOIN_PAIRS
+        || pairs.iter().any(|(p, _)| (0..2).any(|s| p[s] >= widths[s]))
+    {
+        return None;
+    }
+    let all = tables.map(|t| t.rows.len());
+    let whole = all.iter().all(|&n| n <= MAX_RULE_ROWS);
+    let rows = if whole { all } else { all.map(|n| n.min(ROWS)) };
+    let search = Search {
+        tables,
+        rows,
+        widths,
+        cancel,
+        deadline: Some(Instant::now() + RULE_TIME),
+    };
+    let counts = search.read(pairs, |_, _, _| false).ok()?;
+    if counts.duplicates != [0, 0] {
+        return Some(Matched {
+            partners: Vec::new(),
+            matched: counts.matches.len(),
+            rows,
+            duplicates: counts.duplicates,
+        });
+    }
+    let mut partner = vec![None; rows[0]];
+    let mut taken = vec![false; rows[1]];
+    for &[first, second] in &counts.matches {
+        partner[first] = u32::try_from(second).ok();
+        taken[second] = true;
+    }
+    let place = |row: usize| u32::try_from(row).ok();
+    let first = { partner.into_iter().enumerate() }.map(|(row, partner)| [place(row), partner]);
+    let alone = { taken.into_iter().enumerate() }
+        .filter(|(_, taken)| !taken)
+        .map(|(row, _)| [None, place(row)]);
+    Some(Matched {
+        partners: first.chain(alone).collect(),
+        matched: counts.matches.len(),
+        rows,
+        duplicates: [0, 0],
+    })
+}
+
 /// Check a proposed rule against the same readers used by Compare. A gain
 /// requires more matches, no lost pairs, and no duplicate keys.
 pub fn rule_gain(
@@ -921,36 +1021,18 @@ fn check_rule_change(
         }
     }
     let count = |changed: bool| {
-        let mut reads = [Vec::new(), Vec::new()];
-        for (i, (positions, original)) in pairs.iter().enumerate() {
-            let compare = if changed && i == at { rule } else { *original };
-            let sides = typed_join::Read::sides(compare).ok()?;
-            for side in 0..2 {
-                reads[side].push((positions[side], sides[side]));
-            }
+        let mut pairs = pairs.to_vec();
+        if changed {
+            pairs[at].1 = rule;
         }
-        // Compare records diagnostic counts as it reads each key. Only the
-        // key and its paired row positions matter for this check.
-        let mut counts = vec![
-            KeyCells {
-                column: String::new(),
-                compare: CellCompare::Text { ignore_case: false },
-                empty: 0,
-                unfit: 0,
-            };
-            pairs.len()
-        ];
         search
-            .count(
-                |side, first, second| {
-                    if !changed || !leading_zeros {
-                        return false;
-                    }
-                    let [a, b] = [first, second].map(|row| search.cell(side, row, positions[side]));
-                    text_key(a, original) != text_key(b, original)
-                },
-                |side, row| typed_join::key(&tables[side].rows[row], &reads[side], &mut counts),
-            )
+            .read(&pairs, |side, first, second| {
+                if !changed || !leading_zeros {
+                    return false;
+                }
+                let [a, b] = [first, second].map(|row| search.cell(side, row, positions[side]));
+                text_key(a, original) != text_key(b, original)
+            })
             .ok()
     };
     let after = count(true)?;

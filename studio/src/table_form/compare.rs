@@ -2,12 +2,15 @@
 use super::*;
 #[path = "compare_offer.rs"]
 mod offer;
+#[path = "rule_offer.rs"]
+mod rule_offer;
 use crate::ui::parts::Button;
 use lensweft_editor::workflow::column_identity::authoring_provider::SavedColumn;
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareStatus, CompareTables, CompareValue, MAX_COMPARE_VALUES, saved_compare,
 };
 use lensweft_runtime::runtime_v1::suggest::ColumnMatches;
+pub(in crate::studio) use rule_offer::{Asked, RuleOffer};
 use std::{cell::Cell, collections::HashSet};
 
 pub(in crate::studio) const NAME: Msg = Msg::Source("Compare tables", "So sánh bảng");

@@ -67,6 +67,8 @@ mod debugger;
 mod disk_conflict;
 #[path = "drop_files.rs"]
 mod drop_files;
+#[path = "dropped_run.rs"]
+mod dropped_run;
 #[path = "empty_workflow.rs"]
 mod empty_workflow;
 #[path = "flow_summary.rs"]
@@ -634,7 +636,9 @@ pub struct Studio {
     /// The program has just started: there is no workflow to go back to.
     nothing_open: bool,
     drop_visit: Option<drop_files::Visit>,
-    drop_hint: Option<(bool, Msg)>,
+    drop_hint: Option<drop_files::Hint>,
+    /// The comparison of two dropped files is on its way to its first run.
+    unasked: Option<dropped_run::Unasked>,
     drop_chooser: Option<Rc<()>>,
     compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
@@ -672,6 +676,9 @@ pub struct Studio {
     fake_python: Option<python_run::LocalHost>,
     #[cfg(test)]
     fake_web: Option<web_run::FakeWeb>,
+    /// How long the disk takes to answer about a file.
+    #[cfg(test)]
+    fake_slow_disk: std::time::Duration,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
@@ -1040,6 +1047,7 @@ impl Studio {
         let returning = Cell::new(false);
         cx.observe_window_activation(window, move |this, window, cx| {
             if window.is_window_active() {
+                this.settle_one_run(window, cx);
                 if returning.replace(false) {
                     this.check_disk(window, cx);
                     this.refresh_document_connections(cx);
@@ -1109,6 +1117,7 @@ impl Studio {
             nothing_open: false,
             drop_visit: None,
             drop_hint: None,
+            unasked: None,
             drop_chooser: None,
             compare_files_focus: cx.focus_handle().tab_stop(true),
             settings: None,
@@ -1146,6 +1155,8 @@ impl Studio {
             fake_python: None,
             #[cfg(test)]
             fake_web: None,
+            #[cfg(test)]
+            fake_slow_disk: std::time::Duration::ZERO,
             results: None,
             in_memory_generation: 0,
             python_trial: false,
@@ -1636,6 +1647,7 @@ impl Studio {
         self.home = None;
         self.nothing_open = false;
         self.step_name = None;
+        self.unasked = None;
         self.in_memory = None;
         self.results = None;
         self.sheet = results_sheet::Sheet::new(cx);

@@ -447,7 +447,10 @@ impl Studio {
                             // away again it would be a flash.
                             .on_mouse_down(MouseButton::Left, still)
                             .on_mouse_down(MouseButton::Right, still)
-                            .child(TabPlace::Below.wrap(dialog)),
+                            // Files that were dropped a moment ago ask nothing.
+                            .when(!self.asks_nothing(panel), |place| {
+                                place.child(TabPlace::Below.wrap(dialog))
+                            }),
                     ),
             )
             .into_any_element()
@@ -584,7 +587,8 @@ impl Studio {
         let first = panel.inputs.len();
         let files = self.run_file_rows(&panel.files, theme, c);
         let files = files.into_iter().enumerate();
-        let files_note = || self.run_file_heading(&panel.files, theme);
+        let files_note =
+            || self.run_file_heading(&panel.files, self.starts_by_itself(panel), theme);
         let files = files.map(|(row, file)| {
             // The note stands by the files, not above a question about a value.
             let body = div().flex().flex_col().gap_2().child(file);

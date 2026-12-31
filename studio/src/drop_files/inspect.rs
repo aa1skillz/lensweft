@@ -91,6 +91,10 @@ impl Default for Cancel {
 }
 
 impl Cancel {
+    pub fn flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+
     pub fn stop(&self) {
         self.flag.store(true, Ordering::Relaxed);
         self.stop.stop();
@@ -124,10 +128,15 @@ pub(super) enum Question {
 
 pub(super) enum Outcome {
     Ask(Question),
-    Ready {
-        tables: Vec<Table>,
-        advice: Option<Advice>,
-    },
+    Ready(Box<Ready>),
+}
+
+pub(super) struct Ready {
+    pub tables: Vec<Table>,
+    pub advice: Option<Advice>,
+    pub data: Vec<DataTable>,
+    /// What the suggested key finds, and with its rule.
+    pub cloths: [Option<Cloth>; 2],
 }
 
 pub(super) fn inspect(
@@ -203,8 +212,23 @@ pub(super) fn inspect(
         }
         _ => None,
     };
+    let cloths = match (data.as_slice(), &advice) {
+        ([left, right], Some(advice)) => {
+            let rule = advice.rule.as_ref().map(|(_, keys)| keys.as_slice());
+            [Some(advice.keys.as_slice()), rule].map(|keys| {
+                let keys = keys.filter(|keys| !keys.is_empty())?;
+                matching::cloth([left, right], keys, &cancel.flag)
+            })
+        }
+        _ => [None, None],
+    };
     verify_with(sources, control, deadline)?;
-    Ok(Outcome::Ready { tables, advice })
+    Ok(Outcome::Ready(Box::new(Ready {
+        tables,
+        advice,
+        data,
+        cloths,
+    })))
 }
 
 pub(super) fn read_pair<T: Send>(
