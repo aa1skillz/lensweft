@@ -54,6 +54,11 @@ const REGISTRY: &[(&str, u32, Family)] = &[
         Web,
     ),
     (
+        lensweft_catalog::HTTP_REQUEST_ID,
+        lensweft_catalog::HTTP_TABLE_VERSION,
+        Web,
+    ),
+    (
         lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
         lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
         Script,
