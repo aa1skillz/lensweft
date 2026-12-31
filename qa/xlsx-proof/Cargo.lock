@@ -690,6 +690,8 @@ name = "xlsx-proof"
 version = "0.0.0"
 dependencies = [
  "calamine",
+ "lensweft-catalog",
+ "lensweft-editor",
  "lensweft-reconciliation",
  "lensweft-runtime",
  "lensweft-wait",
