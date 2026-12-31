@@ -694,6 +694,12 @@ class Coverage(unittest.TestCase):
         self.assertIn("vars.CI_V2_QUALIFICATION_PROFILE || 'shadow'", candidate)
         self.assertIn("default: shadow", candidate)
 
+    def test_gate_downloads_the_plan_into_the_folder_it_reads(self):
+        workflow = (policy.ROOT / ".github/workflows/ci-v2.yml").read_text()
+        name = "ci-v2-plan-${{ github.run_attempt }}"
+        self.assertIn(f"          name: {name}\n          path: qualification/{name}\n"
+                      "          digest-mismatch: error\n", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
