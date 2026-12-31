@@ -243,7 +243,17 @@ fn details<'a>(
             let _ = write!(detail, "\n{target}");
         }
         let _ = write!(detail, "\n{connection} · {name}");
-        if repeat.each {
+        if need.pages.is_some() || !repeat.each {
+            let max = locale
+                .quantity((repeat.max * need.max_requests()).min(runtime_v1::MAX_EXECUTED_STEPS));
+            let _ = match locale {
+                Locale::En => write!(detail, "\nUp to {max} requests to this server in this run."),
+                Locale::Vi => write!(
+                    detail,
+                    "\nTối đa {max} yêu cầu tới máy chủ này trong lượt chạy."
+                ),
+            };
+        } else if repeat.each {
             let max = locale.quantity(repeat.max);
             let _ = match locale {
                 Locale::En => write!(
@@ -342,6 +352,22 @@ pub(super) fn problem(problem: WebProblem, locale: Locale) -> String {
         WebProblem::NotText => (
             "Ask the server for text or JSON with a valid character encoding.",
             "Hãy yêu cầu máy chủ trả về văn bản hoặc JSON với bảng mã hợp lệ.",
+        ),
+        WebProblem::JsonList => (
+            "The response is invalid JSON or the list path does not select an array.",
+            "Phản hồi là JSON không hợp lệ hoặc đường dẫn danh sách không chọn một mảng.",
+        ),
+        WebProblem::PageSize => (
+            "The response has more rows than the configured full-page size.",
+            "Phản hồi có nhiều dòng hơn số dòng đã đặt cho một trang đầy.",
+        ),
+        WebProblem::PageLimit => (
+            "Reached the request limit before the end of the list. No table was produced.",
+            "Đã đến giới hạn yêu cầu trước khi hết danh sách. Chưa tạo bảng.",
+        ),
+        WebProblem::RowLimit => (
+            "The response exceeds the row limit. No table was produced.",
+            "Phản hồi vượt giới hạn số dòng. Chưa tạo bảng.",
         ),
         WebProblem::Status(status) => {
             return match locale {

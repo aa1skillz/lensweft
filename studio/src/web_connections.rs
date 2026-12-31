@@ -170,7 +170,7 @@ fn uses_connection(
         nodes.iter().any(|node| {
             match node {
                 Node::Action { action: action @ Action::Catalog(node), .. }
-                    if (action.id(), action.version()) == (lensweft_catalog::HTTP_REQUEST_ID, lensweft_catalog::HTTP_GET_VERSION) =>
+                    if action.id() == lensweft_catalog::HTTP_REQUEST_ID && lensweft_catalog::is_http_get_version(action.version()) =>
                     matches!(node.bindings().inputs.get("connection"), Some(lensweft_editor::Input::Text(value)) if id.is_none_or(|id| value == id.as_str())),
                 _ => node.arms().any(|(_, arm)| in_body(arm, id)),
             }

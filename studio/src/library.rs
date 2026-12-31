@@ -68,7 +68,9 @@ impl Entry {
 
 /// Preserve the original selector when only one profile has a row.
 pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
-    if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
+    if entry.version == lensweft_catalog::HTTP_TABLE_VERSION && entry.http_get()
+        || entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some()
+    {
         format!("{prefix}-{}@{}", entry.id, entry.version)
     } else {
         format!("{prefix}-{}", entry.id)
@@ -1416,6 +1418,10 @@ mod tests {
                     (
                         lensweft_catalog::HTTP_REQUEST_ID,
                         lensweft_catalog::HTTP_GET_VERSION,
+                    ),
+                    (
+                        lensweft_catalog::HTTP_REQUEST_ID,
+                        lensweft_catalog::HTTP_TABLE_VERSION,
                     ),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),

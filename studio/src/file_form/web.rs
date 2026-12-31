@@ -3,6 +3,10 @@ use super::*;
 use lensweft_connections::{ConnectionId, Host, SavedConnection};
 use lensweft_editor::{InsertionSlot, PriorTextTarget};
 
+#[path = "web/table.rs"]
+mod table;
+pub(super) use table::Form as ProjectionForm;
+
 const ANONYMOUS: Msg = Msg::Source("No connection", "Không dùng kết nối");
 const MANAGE: Msg = Msg::Source("Manage connections", "Quản lý kết nối");
 const BAD_HOST: Msg = Msg::Source(
@@ -24,9 +28,13 @@ const BAD_CONNECTION: Msg = Msg::Source(
 
 pub(super) fn field(field: &Field, key: &str) -> bool {
     field.key == key
-        && crate::catalog::http_fields()
-            .iter()
-            .any(|f| std::ptr::eq(f, field))
+        && [
+            lensweft_catalog::HTTP_GET_VERSION,
+            lensweft_catalog::HTTP_TABLE_VERSION,
+        ]
+        .into_iter()
+        .flat_map(crate::catalog::http_fields)
+        .any(|f| std::ptr::eq(f, field))
 }
 
 pub(super) struct ConnectionField {
@@ -85,6 +93,9 @@ pub(super) struct RowSettings<'a> {
     pub slot: &'a InsertionSlot,
     pub vars: &'a [Variable],
     pub current: Option<&'a Bindings>,
+    pub entry: &'static Entry,
+    pub theme: Theme,
+    pub locale: Locale,
     pub can_manage: bool,
 }
 
@@ -99,6 +110,9 @@ pub(super) fn configure(
         slot,
         vars,
         current,
+        entry,
+        theme,
+        locale,
         can_manage,
     } = settings;
     let value = current.and_then(|saved| saved.inputs.get(row.field.key));
@@ -133,7 +147,7 @@ pub(super) fn configure(
                 .prior_produced_text_sources(
                     target,
                     lensweft_catalog::HTTP_REQUEST_ID,
-                    lensweft_catalog::HTTP_GET_VERSION,
+                    entry.version,
                     row.field,
                     current.and_then(|saved| saved.outputs.get("text")),
                 )
@@ -154,7 +168,12 @@ pub(super) fn configure(
                 .map_or(0, |pos| pos + 1);
             ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
         }
-        "text" => {}
+        "text" | "table" => {}
+        "projection" => {
+            row.choices.clear();
+            row.input = None;
+            row.projection = Some(table::Form::new(value, theme, locale, cx));
+        }
         _ => {
             row.choices.clear();
             row.index = 0;
@@ -180,9 +199,21 @@ impl BindingForm {
         {
             return Err(stale);
         }
-        let [server, _, connection, _, output] = self.rows.as_slice() else {
-            return Err(stale);
-        };
+        let server = self
+            .rows
+            .iter()
+            .find(|r| r.field.key == "host")
+            .ok_or(stale)?;
+        let connection = self
+            .rows
+            .iter()
+            .find(|r| r.field.key == "connection")
+            .ok_or(stale)?;
+        let output = self
+            .rows
+            .iter()
+            .find(|r| r.field.role == FieldRole::Output)
+            .ok_or(stale)?;
         let mut bindings = Bindings::default();
         for (index, row) in self.rows.iter().enumerate() {
             let change = self
@@ -245,6 +276,23 @@ impl BindingForm {
                 }
                 _ => {}
             }
+        }
+        if let Some(projection) =
+            lensweft_editor::web_table::Projection::from_input(bindings.inputs.get("projection"))
+            && let Some(pages) = projection.pages
+            && let Some(Input::Text(path)) = bindings.inputs.get("path")
+            && pages.path(path, pages.max_pages - 1).is_none()
+        {
+            let index = self
+                .rows
+                .iter()
+                .position(|row| row.field.key == "path")
+                .ok_or(stale)?;
+            self.focus_refused_row(index, window, cx);
+            return Err(locale.label(Msg::Source(
+                "Remove the paging parameter from the path. The step adds it to each request.",
+                "Bỏ tham số phân trang khỏi đường dẫn. Bước sẽ tự thêm vào từng yêu cầu.",
+            )));
         }
         let action = Action::catalog(self.entry.id, self.entry.version, bindings)
             .map_err(|_| locale.label(Msg::BindingUnavailable))?;

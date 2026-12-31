@@ -309,7 +309,17 @@ pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
         let table = file_form::variable_label_with_duplicate(table, duplicate);
         return Some(compare_column_words(&table, column, problem, locale));
     }
-    advice(report.terminal, locale)
+    let detail = advice(report.terminal, locale)?;
+    if let NativeTerminal::Failed(Failure::Web(_)) = report.terminal
+        && let Some(lensweft_runtime::runtime_v1::Phase::WebPage { number, .. }) =
+            report.events.last().map(|event| event.phase)
+    {
+        return Some(match locale {
+            Locale::En => format!("Request {number}. {detail}"),
+            Locale::Vi => format!("Yêu cầu {number}. {detail}"),
+        });
+    }
+    Some(detail)
 }
 
 /// What to do about a step that the run would refuse.

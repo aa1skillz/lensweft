@@ -1195,6 +1195,10 @@ mod tests {
             ("data.map_columns", 1),
             (
                 lensweft_catalog::HTTP_REQUEST_ID,
+                lensweft_catalog::HTTP_TABLE_VERSION,
+            ),
+            (
+                lensweft_catalog::HTTP_REQUEST_ID,
                 lensweft_catalog::HTTP_GET_VERSION,
             ),
             ("data.join", lensweft_catalog::COMPARE_VERSION),
@@ -1523,6 +1527,13 @@ mod tests {
         check(cx, "data.lookup", "library-data.lookup");
         cx.simulate_keystrokes("up");
         check(cx, "data.map_columns", "library-data.map_columns");
+        cx.simulate_keystrokes("up");
+        check_versioned(
+            cx,
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_TABLE_VERSION,
+            "library-http.request@3",
+        );
         cx.simulate_keystrokes("up");
         check_versioned(
             cx,

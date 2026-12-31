@@ -575,6 +575,11 @@ static ENTRIES: std::sync::LazyLock<[Entry; 106]> = std::sync::LazyLock::new(|| 
             lensweft_catalog::HTTP_GET_VERSION,
             Group::Data,
         ),
+        pure::version(
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_TABLE_VERSION,
+            Group::Data,
+        ),
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
@@ -1439,12 +1444,9 @@ pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
     Some([path, record])
 }
 
-pub(crate) fn http_fields() -> &'static [Field] {
-    let entry = resolve(
-        lensweft_catalog::HTTP_REQUEST_ID,
-        Some(lensweft_catalog::HTTP_GET_VERSION),
-    )
-    .expect("HTTP GET descriptor");
+pub(crate) fn http_fields(version: u32) -> &'static [Field] {
+    let entry =
+        resolve(lensweft_catalog::HTTP_REQUEST_ID, Some(version)).expect("HTTP GET descriptor");
     let Kind::Action(action) = &entry.kind else {
         unreachable!("HTTP GET is an action");
     };
@@ -1452,13 +1454,22 @@ pub(crate) fn http_fields() -> &'static [Field] {
 }
 
 pub fn binding_label(field: &Field) -> Option<Msg> {
-    if http_fields().iter().any(|one| std::ptr::eq(one, field)) {
+    if [
+        lensweft_catalog::HTTP_GET_VERSION,
+        lensweft_catalog::HTTP_TABLE_VERSION,
+    ]
+    .into_iter()
+    .flat_map(http_fields)
+    .any(|one| std::ptr::eq(one, field))
+    {
         return Some(match field.key {
             "host" => Msg::Source("HTTPS server", "Máy chủ HTTPS"),
             "path" => Msg::Source("Path and query", "Đường dẫn và truy vấn"),
             "connection" => Msg::Source("Connection", "Kết nối"),
             "timeout" => Msg::Source("Timeout (seconds)", "Thời gian chờ (giây)"),
             "text" => Msg::Source("Response text", "Văn bản phản hồi"),
+            "table" => Msg::Source("Response table", "Bảng phản hồi"),
+            "projection" => Msg::Source("JSON to table", "Chuyển JSON thành bảng"),
             _ => return None,
         });
     }
@@ -1906,11 +1917,8 @@ pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
 
 impl Entry {
     pub(crate) fn http_get(&self) -> bool {
-        (self.id, self.version)
-            == (
-                lensweft_catalog::HTTP_REQUEST_ID,
-                lensweft_catalog::HTTP_GET_VERSION,
-            )
+        self.id == lensweft_catalog::HTTP_REQUEST_ID
+            && lensweft_catalog::is_http_get_version(self.version)
     }
 
     pub fn fields(&self) -> impl Iterator<Item = &'static Field> {
@@ -3115,6 +3123,11 @@ mod tests {
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 SET_VARIABLE_ID if entry.version == 3 => 3,
                 "data.join" => lensweft_catalog::COMPARE_VERSION,
+                lensweft_catalog::HTTP_REQUEST_ID
+                    if entry.version == lensweft_catalog::HTTP_TABLE_VERSION =>
+                {
+                    lensweft_catalog::HTTP_TABLE_VERSION
+                }
                 lensweft_catalog::HTTP_REQUEST_ID => lensweft_catalog::HTTP_GET_VERSION,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
@@ -3316,6 +3329,18 @@ mod tests {
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
+                lensweft_catalog::HTTP_REQUEST_ID
+                    if entry.version == lensweft_catalog::HTTP_TABLE_VERSION =>
+                {
+                    &[
+                        Input("host"),
+                        Input("path"),
+                        Input("connection"),
+                        Input("timeout"),
+                        Input("projection"),
+                        Output("table"),
+                    ]
+                }
                 lensweft_catalog::HTTP_REQUEST_ID => &[
                     Input("host"),
                     Input("path"),
