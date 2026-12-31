@@ -60,41 +60,23 @@ fn shortened(cell: &str) -> String {
 
 /// Keep the first differing character visible when the common prefix is long.
 pub(in crate::runtime_v1::table) fn duplicate_spellings(cells: [&str; 2]) -> [String; 2] {
-    use std::fmt::Write as _;
-
-    let mut chars = cells.map(str::chars);
-    let mut common = 0;
-    let different = loop {
-        let pair = chars.each_mut().map(Iterator::next);
-        if pair[0] != pair[1] || pair[0].is_none() {
-            break pair;
-        }
-        common += 1;
-    };
-    // ASCII graphics have a visible spelling. Use code points at a differing
-    // space, control or Unicode character that could render identically.
-    let reveal = different
-        .into_iter()
-        .flatten()
-        .any(|ch| !ch.is_ascii_graphic());
+    let common = cells[0]
+        .chars()
+        .zip(cells[1].chars())
+        .take_while(|(a, b)| a == b)
+        .count();
     let start = if cells[0] != cells[1] && common >= 100 {
         common - 50
     } else {
         0
     };
     cells.map(|cell| {
-        let mut excerpt = String::new();
-        if start != 0 {
-            excerpt.push('…');
+        if start == 0 {
+            return shortened(cell);
         }
+        let mut excerpt = String::from("…");
         let mut chars = cell.chars().skip(start);
-        for (offset, ch) in chars.by_ref().take(100).enumerate() {
-            if reveal && start + offset == common {
-                let _ = write!(excerpt, "[U+{:04X}]", u32::from(ch));
-            } else {
-                excerpt.push(ch);
-            }
-        }
+        excerpt.extend(chars.by_ref().take(100));
         if chars.next().is_some() {
             excerpt.push('…');
         }
@@ -622,16 +604,5 @@ mod tests {
             assert!(notes.compare.is_none());
             assert!(calls.get() <= data.rows.len());
         }
-    }
-
-    #[test]
-    fn duplicate_excerpts_disclose_an_invisible_first_difference() {
-        let prefix = "x".repeat(105);
-        let suffix = "x".repeat(110);
-        let first = format!("{prefix}\u{a0}{suffix}01");
-        let second = format!("{prefix} {suffix}1");
-        let [first, second] = duplicate_spellings([&first, &second]);
-        assert!(first.contains("[U+00A0]"), "{first}");
-        assert!(second.contains("[U+0020]"), "{second}");
     }
 }

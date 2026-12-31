@@ -1084,6 +1084,18 @@ fn compare_tables_shows_where_each_value_of_a_repeated_key_ends() {
     assert_eq!(shown(&["A", "B, C"]), "“A” + “B, C”");
 }
 
+#[test]
+fn compare_tables_names_invisible_characters_in_duplicate_keys() {
+    let rows = runtime_v1::DuplicateKeyRows {
+        keys: [vec!["Nguyễn\u{a0}01".into()], vec!["Nguyễn 01".into()]],
+        lines: [3, 8],
+    };
+    assert_eq!(
+        run_results::duplicate_keys(&rows, Locale::En),
+        "“Nguyễn[U+00A0]01” (row 3) / “Nguyễn 01” (row 8)"
+    );
+}
+
 #[gpui::test]
 fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
     let directory = folder();

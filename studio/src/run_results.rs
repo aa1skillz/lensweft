@@ -622,7 +622,25 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
 pub(super) fn quoted_key(parts: &[String]) -> String {
     let quoted: Vec<_> = parts
         .iter()
-        .map(|part| format!("“{}”", readable(part)))
+        .map(|part| {
+            use std::fmt::Write as _;
+            let mut shown = String::from("“");
+            for ch in part.chars() {
+                if crate::value_preview::unsafe_format(ch)
+                    || (ch != ' ' && ch.is_whitespace())
+                    || matches!(
+                        ch,
+                        '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                    )
+                {
+                    let _ = write!(shown, "[U+{:04X}]", u32::from(ch));
+                } else {
+                    shown.push(ch);
+                }
+            }
+            shown.push('”');
+            shown
+        })
         .collect();
     quoted.join(" + ")
 }
