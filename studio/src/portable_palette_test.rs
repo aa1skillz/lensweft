@@ -28,7 +28,7 @@ fn portable_text_runs_only_on_explicit_command_and_leaves_draft_unchanged(cx: &m
     let literal = include_bytes!("../samples/test-portable-text.lwflow");
     std::fs::write(&path, literal).unwrap();
     let original = studio.update_in(cx, |s, window, cx| {
-        s.load_file(path.clone(), window, cx);
+        s.load_fixture(path.clone(), window, cx);
         window.focus(&s.search_trigger, cx);
         let draft = s.document.editable().unwrap();
         assert!(!draft.is_dirty());

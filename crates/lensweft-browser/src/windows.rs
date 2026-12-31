@@ -1,6 +1,6 @@
 //! A private suspended parent owns the only inheritable handles. Like the
 //! Python launcher, it enters the job atomically, before any code executes.
-use super::{Error, Result};
+use super::{Error, Origin, Result};
 use std::{
     fs::File,
     mem::{size_of, size_of_val},
@@ -22,8 +22,11 @@ use windows_sys::Win32::{
     System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
 };
 
+mod audit;
 mod profile;
 mod trust;
+pub mod watchdog;
+use watchdog::{phase, Phase};
 
 #[derive(Clone, Copy)]
 pub enum Vendor {
@@ -161,13 +164,16 @@ fn launch(
     exe: &Path,
     profile: &Path,
     headless: bool,
+    origin: &Origin,
     cancelled: &AtomicBool,
 ) -> Result<(File, File)> {
+    phase(Phase::Trust);
     let _pins = trust::pin(&vendor, exe)?;
     trust::no_override(&vendor)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Stopped);
     }
+    phase(Phase::Launch);
     let (input, writer) = pipe()?;
     let (reader, output) = pipe()?;
     let job = supervisor.upgrade().ok_or(Error::Stopped)?;
@@ -191,9 +197,14 @@ fn launch(
         }
     }
     let mode = if headless { "--headless=new" } else { "" };
+    let privacy = match vendor {
+        Vendor::Edge => "--inprivate",
+        Vendor::Chrome => "--incognito",
+    };
     let dir = profile.to_str().ok_or(Error::Launch)?;
+    let network = origin.switches();
     let args = format!(
-        r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding --proxy-server=http://blocked.invalid:80 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --disable-quic about:blank"#,
+        r#"{mode} {privacy} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding {network} about:blank"#,
         remote[0] as usize, remote[1] as usize
     );
     trust::no_override(&vendor)?;
@@ -226,6 +237,7 @@ fn launch(
         }
     }
     drop(job);
+    phase(Phase::Profile);
     let mut created = FILETIME::default();
     // SAFETY: process is still owned and all four time outputs are writable.
     let pid = unsafe {
@@ -280,6 +292,7 @@ fn cleanup(job: &OwnedHandle, path: &Path) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Stop {
+    job: std::sync::Weak<OwnedHandle>,
     request: mpsc::Sender<()>,
     done: Arc<OnceLock<Result<()>>>,
     pub profile: PathBuf,
@@ -292,7 +305,7 @@ impl Stop {
         let end = Instant::now() + Duration::from_secs(6);
         while Instant::now() < end {
             if let Some(result) = self.done.get() {
-                return *result;
+                return result.clone();
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -300,10 +313,11 @@ impl Stop {
     }
 }
 
-pub fn start(vendor: Vendor, headless: bool) -> Result<(Stop, File, File)> {
+pub fn start(vendor: Vendor, headless: bool, origin: &Origin) -> Result<(Stop, File, File)> {
+    let origin = origin.clone();
     let exe = vendor.installed().ok_or(Error::Launch)?;
     supervise(Duration::from_secs(25), move |job, path, cancelled| {
-        launch(job, vendor, &exe, &path, headless, &cancelled)
+        launch(job, vendor, &exe, &path, headless, &origin, &cancelled)
     })
 }
 
@@ -313,7 +327,16 @@ fn supervise(
         + Send
         + 'static,
 ) -> Result<(Stop, File, File)> {
-    let profile = profile::create(&std::env::temp_dir()).map_err(|_| Error::Launch)?;
+    phase(Phase::Recovery);
+    let deadline = Instant::now() + timeout;
+    let (ready, prepared) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = ready.send(profile::create(&std::env::temp_dir()));
+    });
+    let profile = prepared
+        .recv_timeout(timeout)
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Cleanup)?;
     let dir = profile.dir;
     let lease = profile._lease;
     let job = Arc::new(job()?);
@@ -322,6 +345,7 @@ fn supervise(
     let done = Arc::new(OnceLock::new());
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Stop {
+        job: Arc::downgrade(&job),
         cancelled: cancelled.clone(),
         request,
         done: done.clone(),
@@ -337,13 +361,24 @@ fn supervise(
     thread::spawn(move || {
         let _ = rx.recv_timeout(Duration::from_secs(90));
         cancelled.store(true, Ordering::Release);
+        phase(Phase::Cleanup);
         let result = cleanup(&job, &dir.path().join("data"));
         drop(job);
-        drop(lease);
-        let closed = dir.close().map_err(|_| Error::Cleanup);
-        let _ = done.set(result.and(closed));
+        let closed = match result.and_then(|_| {
+            profile::directory_lock(&std::env::temp_dir()).map_err(|_| Error::Cleanup)
+        }) {
+            Ok(_guard) => {
+                drop(lease);
+                dir.close().map_err(|_| Error::Cleanup)
+            }
+            Err(error) => {
+                let _ = dir.keep();
+                Err(error)
+            }
+        };
+        let _ = done.set(closed);
     });
-    match started.recv_timeout(timeout) {
+    match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok((r, w))) => Ok((stop, r, w)),
         failure => {
             stop.stop()?;

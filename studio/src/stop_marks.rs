@@ -1,7 +1,7 @@
 //! The steps before which a run always stops. A mark belongs to this computer
 //! and not to the workflow, so it is no edit: nothing is there to save or undo.
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Where the pointer finds the dot, and how large it is.
 const ZONE: (f32, f32) = (18., 28.);
@@ -14,6 +14,15 @@ pub(super) const NO_STOP: Msg = Msg::Source(
     "Không dừng trước bước này nữa",
 );
 pub(super) const STOPS: Msg = Msg::Source("A run stops here", "Lần chạy dừng ở đây");
+
+/// The marks of all files, as they are on this computer.
+#[derive(Default)]
+pub(super) struct Kept {
+    store: Option<preferences::MarkStore>,
+    known: HashMap<PathBuf, Vec<String>>,
+    pending: Vec<(PathBuf, Vec<String>)>,
+    writing: bool,
+}
 
 impl Draft {
     /// A step that is gone keeps its mark, so that Undo brings back both.
@@ -70,36 +79,97 @@ impl Studio {
         }
         let marks = draft.marks_in_use();
         self.stops_changed(marks);
-        self.keep_marks();
+        self.keep_marks(cx);
         cx.notify();
     }
 
+    /// The disk is read and written away from the window.
+    pub(super) fn load_marks(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let store = preferences::MarkStore::new(dir);
+        self.marks_kept.store = Some(store.clone());
+        let read = self.read_disk(&self.disk_readers.marks, cx, move || store.all());
+        cx.spawn(async move |this, cx| {
+            let Some(mut found) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |s, c| {
+                // What was marked in the meantime is newer.
+                found.extend(s.marks_kept.known.drain());
+                s.marks_kept.known = found;
+                s.recall_marks();
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub(super) fn attach_marks(&mut self, dir: PathBuf) {
+        let store = preferences::MarkStore::new(dir);
+        self.marks_kept.known = store.all();
+        self.marks_kept.store = Some(store);
+    }
+
     /// For the file as it is saved. Before that they last as long as it is open.
-    pub(super) fn keep_marks(&mut self) {
-        let (Some(store), Some(path)) = (&self.mark_store, self.document.path()) else {
-            return;
-        };
-        let Some(draft) = self.document.editable() else {
+    pub(super) fn keep_marks(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), Some(draft)) = (self.document.path(), self.document.editable()) else {
             return;
         };
         let steps = draft.marks_in_use().into_iter();
         let mut steps: Vec<_> = steps.map(|id| id.as_str().to_owned()).collect();
         steps.sort();
-        if store.of(path) != steps
-            && let Err(reason) = store.keep(path, steps)
+        let path = path.to_path_buf();
+        let kept = &mut self.marks_kept;
+        if kept
+            .known
+            .get(&path)
+            .map_or(steps.is_empty(), |known| *known == steps)
         {
-            self.set_notice(reason.notice(), true);
+            return;
         }
+        kept.known.insert(path.clone(), steps.clone());
+        kept.pending.retain(|(one, _)| *one != path);
+        kept.pending.push((path, steps));
+        self.write_marks(cx);
     }
 
-    pub(super) fn recall_marks(&mut self) {
-        let (Some(store), Some(path)) = (&self.mark_store, self.document.path()) else {
+    fn write_marks(&mut self, cx: &mut Context<Self>) {
+        let kept = &mut self.marks_kept;
+        let Some(store) = kept.store.clone().filter(|_| !kept.writing) else {
             return;
         };
-        let marks = store.of(path);
+        if kept.pending.is_empty() {
+            return;
+        }
+        kept.writing = true;
+        let changes = std::mem::take(&mut kept.pending);
+        let write = self.read_disk(&self.disk_readers.marks, cx, move || {
+            changes
+                .into_iter()
+                .try_for_each(|(path, steps)| store.keep(&path, steps))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            let _ = this.update(cx, |s, c| {
+                s.marks_kept.writing = false;
+                if let Err(reason) = result.unwrap_or(Err(preferences::Access::Unavailable)) {
+                    s.set_notice(reason.notice(), true);
+                }
+                s.write_marks(c);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The marks of the file that is open now.
+    pub(super) fn recall_marks(&mut self) {
+        let marks = { self.document.path() }.and_then(|path| self.marks_kept.known.get(path));
+        let marks = marks.cloned().unwrap_or_default();
         if let Some(draft) = self.document.editable_mut() {
             let marks = marks.iter().filter_map(|id| Id::new(id).ok());
-            draft.marks = marks.filter(|id| draft.node(id).is_some()).collect();
+            let marks: Vec<_> = marks.filter(|id| draft.node(id).is_some()).collect();
+            draft.marks.extend(marks);
         }
     }
 

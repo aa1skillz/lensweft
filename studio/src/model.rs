@@ -131,11 +131,14 @@ pub enum Document {
 
 impl Document {
     pub fn open(path: PathBuf) -> Result<Self, WorkflowError> {
-        match workflow::column_identity::saved::open_for_authoring(&path)? {
-            OpenedWorkflow::Editable(workflow) => {
-                Ok(Self::Editable(Box::new(Draft::new(workflow))))
-            }
-            OpenedWorkflow::ReadOnly(workflow) => Ok(Self::ReadOnly { path, workflow }),
+        let workflow = workflow::column_identity::saved::open_for_authoring(&path)?;
+        Ok(Self::from_opened(path, workflow))
+    }
+
+    pub(crate) fn from_opened(path: PathBuf, workflow: OpenedWorkflow) -> Self {
+        match workflow {
+            OpenedWorkflow::Editable(workflow) => Self::Editable(Box::new(Draft::new(workflow))),
+            OpenedWorkflow::ReadOnly(workflow) => Self::ReadOnly { path, workflow },
         }
     }
 

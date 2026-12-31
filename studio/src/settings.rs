@@ -642,16 +642,17 @@ impl Studio {
             return;
         };
         if apply && settings.page == Page::Appearance {
-            let stops_following = self.follows_system_theme && settings.theme_chosen;
-            let changed = stops_following
-                || (self.locale, self.dark, self.comfortable)
-                    != (settings.locale, settings.dark, settings.comfortable);
+            let locale = self.locale != settings.locale;
+            let density = self.comfortable != settings.comfortable;
+            let theme =
+                self.dark != settings.dark || self.follows_system_theme && settings.theme_chosen;
+            self.note_appearance_edit(locale, density, theme);
             self.locale = settings.locale;
             self.comfortable = settings.comfortable;
             self.follows_system_theme &= !settings.theme_chosen;
             self.apply_theme(settings.dark, cx);
             self.results_change_language(window, cx);
-            if changed {
+            if locale || density || theme {
                 self.save_preferences(true);
             }
         }

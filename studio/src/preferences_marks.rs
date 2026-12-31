@@ -1,6 +1,7 @@
 //! Where a run stops, kept for each workflow file on this computer. It holds
 //! only the place of the file and the ids of its steps, never a name or a value.
 use super::*;
+use std::collections::HashMap;
 
 const FILE: &str = "stop-marks.json";
 const LOCK: &str = "stop-marks.lock";
@@ -12,6 +13,7 @@ const STEPS: usize = 500;
 /// The file, and its marked steps.
 type Entries = Vec<(PathBuf, Vec<String>)>;
 
+#[derive(Clone)]
 pub(in crate::studio) struct MarkStore {
     dir: PathBuf,
 }
@@ -38,12 +40,16 @@ impl MarkStore {
         Self { dir }
     }
 
-    /// A file that cannot be read has no marks: a run then goes through.
-    pub(in crate::studio) fn of(&self, file: &Path) -> Vec<String> {
+    /// The marked steps of each file. A store that cannot be read has no marks:
+    /// a run then goes through.
+    pub(in crate::studio) fn all(&self) -> HashMap<PathBuf, Vec<String>> {
         let entries = read(&self.dir).map(|(entries, _)| entries);
-        let mut entries = entries.unwrap_or_default().into_iter();
-        let entry = entries.find(|(path, _)| path == file);
-        entry.map(|(_, steps)| steps).unwrap_or_default()
+        entries.unwrap_or_default().into_iter().collect()
+    }
+
+    #[cfg(test)]
+    fn of(&self, file: &Path) -> Vec<String> {
+        self.all().remove(file).unwrap_or_default()
     }
 
     pub(in crate::studio) fn keep(&self, file: &Path, steps: Vec<String>) -> Result<(), Access> {

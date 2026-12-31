@@ -320,3 +320,55 @@ fn the_mark_of_a_deleted_step_comes_back_with_it_and_goes_to_no_other(app: &mut 
         assert!(draft.fresh_authored_id("read", revision) != id);
     });
 }
+
+#[gpui::test]
+fn marks_are_kept_for_the_file_on_this_computer(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    let [one, two] = ["one.lwflow", "two.lwflow"].map(|name| {
+        let file = folder.path().join(name);
+        std::fs::write(&file, quiet()).unwrap();
+        file
+    });
+    let (studio, cx) = mount(app, (1440., 900.), quiet());
+    let first = Id::new("first").unwrap();
+    let open = |cx: &mut VisualTestContext, file: &std::path::Path| {
+        let file = file.to_path_buf();
+        studio.update_in(cx, |s, w, c| s.load_fixture(file, w, c));
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            s.document.editable().unwrap().stops_before(&first)
+        })
+    };
+    // As when the app starts: the disk answers after the file is open.
+    let start = |cx: &mut VisualTestContext| {
+        studio.update(cx, |s, c| {
+            s.marks_kept = Default::default();
+            s.load_marks(store.clone(), c);
+        });
+    };
+    start(cx);
+    assert!(!open(cx, &one));
+    choose(&studio, cx, "first");
+    press(cx, "f9");
+    assert!(!open(cx, &two), "the other file has the same step");
+    assert!(open(cx, &one));
+    let kept = std::fs::read_to_string(store.join("stop-marks.json")).unwrap();
+    assert!(
+        kept.contains("one.lwflow") && !kept.contains("Trim"),
+        "{kept}"
+    );
+    assert_eq!(
+        std::fs::read(&one).unwrap(),
+        quiet(),
+        "the workflow has no mark"
+    );
+    start(cx);
+    assert!(open(cx, &one));
+    // Taken away, and gone the next time as well.
+    choose(&studio, cx, "first");
+    press(cx, "f9");
+    start(cx);
+    assert!(!open(cx, &one));
+}

@@ -27,6 +27,9 @@ use crate::{
     ui::{self, ActionSearch},
 };
 
+#[path = "ui_disk.rs"]
+mod ui_disk;
+
 #[path = "smart_layout_preview.rs"]
 mod smart_layout_preview;
 
@@ -487,6 +490,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
+        KeyBinding::new("escape", Dismiss, Some("DiskOpenNotice")),
         // GPUI resolves bindings before raw key listeners can see is_held.
         KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
@@ -637,6 +641,10 @@ pub struct Studio {
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    opening: Option<ui_disk::Opening>,
+    disk_readers: ui_disk::Readers,
+    open_notice_focus: FocusHandle,
+    close_open_notice_focus: FocusHandle,
     read_only_controls: [FocusHandle; 3],
     disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
@@ -702,6 +710,8 @@ pub struct Studio {
     /// How long the disk takes to answer about a file.
     #[cfg(test)]
     fake_slow_disk: std::time::Duration,
+    #[cfg(test)]
+    fake_slow_preview: Option<(PathBuf, std::time::Duration)>,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
@@ -722,7 +732,7 @@ pub struct Studio {
     layout_trigger: FocusHandle,
     subflow_canvas: Option<subflow_canvas::Visit>,
     /// Where a run stops, kept on this computer.
-    mark_store: Option<preferences::MarkStore>,
+    marks_kept: stop_marks::Kept,
     open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
@@ -789,6 +799,7 @@ pub struct Studio {
     library_trigger: FocusHandle,
     workbench: State,
     preferences: Option<preferences::Store>,
+    startup_prefs: preferences::Startup,
     separators: [FocusHandle; 3],
     last_width: i32,
     last_height: i32,
@@ -1048,6 +1059,7 @@ impl Studio {
         Self::with_preferences(window, cx, preferences::Store::local())
     }
 
+    #[cfg(test)]
     pub(crate) fn with_preferences(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1056,6 +1068,12 @@ impl Studio {
         if let Ok(store) = &mut source {
             store.initial = Some(window.window_bounds());
         }
+        let mut studio = Self::with_defaults(window, cx);
+        studio.attach_preferences(source, cx);
+        studio
+    }
+
+    pub(crate) fn with_defaults(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dark = system_is_dark(window);
         ui::apply_theme(dark, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -1112,8 +1130,9 @@ impl Studio {
                 .unwrap_or(true)
         });
         let binding_scroll = binding_lens::Anchors::new();
-        let mut studio = Self {
+        Self {
             preferences: None,
+            startup_prefs: Default::default(),
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
             document_session: Rc::new(()),
@@ -1130,6 +1149,10 @@ impl Studio {
             web_catalog: Default::default(),
             result_export: result_export::Job::default(),
             open_file_request: None,
+            opening: None,
+            disk_readers: Default::default(),
+            open_notice_focus: cx.focus_handle().tab_stop(true),
+            close_open_notice_focus: cx.focus_handle().tab_stop(true),
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),
             disk_conflict: None,
@@ -1188,6 +1211,8 @@ impl Studio {
             fake_web: None,
             #[cfg(test)]
             fake_slow_disk: std::time::Duration::ZERO,
+            #[cfg(test)]
+            fake_slow_preview: None,
             results: None,
             in_memory_generation: 0,
             python_trial: false,
@@ -1202,7 +1227,7 @@ impl Studio {
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
             subflow_canvas: None,
-            mark_store: None,
+            marks_kept: stop_marks::Kept::default(),
             open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
@@ -1280,9 +1305,7 @@ impl Studio {
             notice_epoch: 0,
             toast: Default::default(),
             error: false,
-        };
-        studio.attach_preferences(source, cx);
-        studio
+        }
     }
 
     fn theme(&self) -> Theme {
@@ -1373,6 +1396,8 @@ impl Studio {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
+        self.abandon_open();
+        cx.notify();
         // Keep staged child text until the user explicitly applies or cancels.
         if self.editing_child() {
             return false;
@@ -1617,58 +1642,6 @@ impl Studio {
         .detach();
     }
 
-    fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.load_file_with_outcome(path, window, cx);
-    }
-
-    fn load_file_with_outcome(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.load_recent_or_file(path, None, window, cx)
-    }
-
-    fn load_recent_or_file(
-        &mut self,
-        path: PathBuf,
-        relocated_from: Option<&Path>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editing_child() {
-            return false;
-        }
-        match Document::open(path) {
-            Ok(document) => {
-                let title = document.title();
-                let status = match document {
-                    Document::Editable(_) => {
-                        Notice::Heard(self.locale.format(Pattern::Opened { title }).into())
-                    }
-                    Document::ReadOnly { .. } => {
-                        Notice::Detail(self.locale.format(Pattern::OpenedReadOnly { title }).into())
-                    }
-                };
-                self.replace_document(document, "", window, cx);
-                self.status = status;
-                self.recall_marks();
-                self.remember_opened(relocated_from);
-                true
-            }
-            Err(error) => {
-                self.set_status(
-                    self.locale.format(Pattern::OpenFailed {
-                        error: error.to_string(),
-                    }),
-                    true,
-                );
-                false
-            }
-        }
-    }
-
     fn replace_document(
         &mut self,
         document: Document,
@@ -1679,6 +1652,7 @@ impl Studio {
         if self.editing_child() {
             return;
         }
+        self.abandon_open();
         self.subflow_canvas = None;
         self.home = None;
         self.nothing_open = false;
@@ -1916,7 +1890,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &App) {
+    fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &mut Context<Self>) {
         self.disk_check = Rc::new(());
         match result {
             Ok(()) => {
@@ -1927,7 +1901,7 @@ impl Studio {
                     }),
                     false,
                 );
-                self.remember_workflow();
+                self.remember_workflow(cx);
             }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 // These bytes are in place, so nothing on disk is in the way.
@@ -6195,6 +6169,7 @@ impl Render for Studio {
             .relative()
             .size_full()
             .child(frame)
+            .children(self.open_disk_notice(cx))
             .children(zoom.map(|zoom| deferred(zoom).with_priority(4)))
             .children(
                 self.web_manager

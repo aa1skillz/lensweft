@@ -84,7 +84,7 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow");
     std::fs::copy(sample, &path).unwrap();
     studio.update_in(cx, |s, w, c| {
-        s.load_file(path.clone(), w, c);
+        s.load_fixture(path.clone(), w, c);
         s.document.editable_mut().unwrap().selected = Some(Id::new("replace").unwrap());
         w.focus(&s.file_focus[1], c);
         c.notify();
@@ -100,7 +100,7 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
     cx.simulate_keystrokes("ctrl-s");
     studio.update_in(cx, |s, w, c| {
         assert!(!s.document.editable().unwrap().is_dirty());
-        s.load_file(path.clone(), w, c);
+        s.load_fixture(path.clone(), w, c);
         s.document.editable_mut().unwrap().selected = Some(Id::new("replace").unwrap());
         s.focus_where_used(0, w, c);
         c.notify();
@@ -148,7 +148,7 @@ fn variables_open_data_lens_without_a_step_and_jump_to_the_exact_binding(cx: &mu
     cx.simulate_resize(size(px(640.), px(430.)));
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow");
     let wire = studio.update_in(cx, |s, w, c| {
-        s.load_file(sample.clone(), w, c);
+        s.load_fixture(sample.clone(), w, c);
         let draft = s.document.editable_mut().unwrap();
         draft.selected = None;
         let wire = draft.workflow_bytes();
@@ -210,7 +210,7 @@ fn unbound_declaration_has_no_jump_and_stale_selection_cannot_navigate(cx: &mut 
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, w, c| {
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow");
-        s.load_file(sample, w, c);
+        s.load_fixture(sample, w, c);
         s.locale = Locale::Vi;
         s.open_variables(w, c);
     });
@@ -520,7 +520,7 @@ fn dv21_lens_ownership_survives_duplicate_labels_without_inspecting_values(
         let source = Id::new("src").unwrap();
         let prior_lens = studio.update_in(cx, |s, w, c| {
             s.locale = locale;
-            s.load_file(same.clone(), w, c);
+            s.load_fixture(same.clone(), w, c);
             let draft = s.document.editable_mut().unwrap();
             draft.selected = Some(node.clone());
             let lens = inspect(draft, 0).unwrap();
@@ -550,7 +550,7 @@ fn dv21_lens_ownership_survives_duplicate_labels_without_inspecting_values(
         // Fault injection only: normal load drops the prior mounted panel.
         studio.update_in(cx, |s, w, c| {
             let old = s.binding_lens.take().unwrap();
-            s.load_file(same.clone(), w, c);
+            s.load_fixture(same.clone(), w, c);
             assert!(s.binding_lens.is_none());
             let draft = s.document.editable_mut().unwrap();
             draft.selected = Some(node.clone());
