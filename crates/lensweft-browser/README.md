@@ -89,9 +89,9 @@ exactly once, with its exact value or an allowed plain value, and no other. Refr
 and 307/308 are refused.
 
 The caller-pages fixture exercises an unnamed login submit input, empty
-hidden values and decorative descendants. The orders table uses a single
-leading row of named headers and may have an input filter row immediately
-after it. Multiple or mixed header rows return an error.
+hidden values and decorative descendants. The orders table requires a single
+header row, assigns unique names to empty headers, and accepts one filter row
+immediately before or after the header. Total rows are read as data.
 
 The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
 failed in `get_policy_and_form_query`. The test reused a remembered form

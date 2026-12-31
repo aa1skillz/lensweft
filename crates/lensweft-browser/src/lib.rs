@@ -166,7 +166,57 @@ struct Table {
     rows: Vec<Vec<String>>,
 }
 
-// A leading TH row, an optional input filter row, then rectangular TD rows.
+#[cfg(any(test, windows))]
+#[derive(Default)]
+struct CellText {
+    raw: String,
+    visible: String,
+    has_control: bool,
+    has_other_content: bool,
+}
+
+#[cfg(any(test, windows))]
+impl CellText {
+    fn collect(&mut self, node: &Value, visible: bool) -> Result<()> {
+        let tag = node["nodeName"].as_str().ok_or(Error::Protocol)?;
+        if tag == "TABLE" {
+            return Err(Error::Shape);
+        }
+        if visible {
+            match tag {
+                "INPUT" => {
+                    let kind = session::actions::attr(node, "type").unwrap_or("text");
+                    if kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio") {
+                        self.has_other_content = true;
+                    } else {
+                        self.has_control = true;
+                    }
+                }
+                "SELECT" | "TEXTAREA" | "BUTTON" => self.has_control = true,
+                "#text" | "#comment" | "DIV" | "SPAN" | "LABEL" | "SCRIPT" | "STYLE" => {}
+                _ => self.has_other_content = true,
+            }
+        }
+        if tag == "#text" {
+            let value = node["nodeValue"].as_str().ok_or(Error::Protocol)?;
+            self.raw.push_str(value);
+            if self.raw.len() > 8192 {
+                return Err(Error::Limit);
+            }
+            if visible {
+                self.visible.push_str(value);
+            }
+        }
+        let visible =
+            visible && !matches!(tag, "SCRIPT" | "STYLE" | "SELECT" | "TEXTAREA" | "BUTTON");
+        for child in children(node)? {
+            self.collect(child, visible)?;
+        }
+        Ok(())
+    }
+}
+
+// One TH row, an optional adjacent filter row, and rectangular TD rows.
 #[cfg(any(test, windows))]
 fn table(node: &Value) -> Result<Table> {
     if node["nodeName"] != "TABLE" {
@@ -188,6 +238,7 @@ fn table(node: &Value) -> Result<Table> {
         rows: vec![],
     };
     let mut bytes = 0;
+    let mut leading_filter_width = None;
     for (index, line) in lines.into_iter().enumerate() {
         if line["nodeName"] != "TR" {
             return Err(Error::Shape);
@@ -197,8 +248,10 @@ fn table(node: &Value) -> Result<Table> {
             return Err(Error::Limit);
         }
         let mut row = Vec::new();
+        let mut header = !cells.is_empty();
+        let mut data = true;
         let mut filter = false;
-        let mut filter_only = index == 1;
+        let mut filter_only = index == 0 || (index == 1 && leading_filter_width.is_none());
         for cell in cells {
             let attrs = cell["attributes"].as_array().ok_or(Error::Protocol)?;
             if !attrs.len().is_multiple_of(2) {
@@ -209,38 +262,53 @@ fn table(node: &Value) -> Result<Table> {
                     return Err(Error::Merged);
                 }
             }
-            let value = text(cell)?;
-            if filter_only {
-                match children(cell)? {
-                    [] => {}
-                    [input]
-                        if input["nodeName"] == "INPUT"
-                            && matches!(
-                                session::actions::attr(input, "type"),
-                                None | Some("text" | "search")
-                            ) =>
-                    {
-                        filter = true;
-                    }
-                    _ => filter_only = false,
-                }
+            let mut content = CellText::default();
+            for child in children(cell)? {
+                content.collect(child, true)?;
             }
-            bytes += value.len();
+            let value = content.visible.trim();
+            filter |= content.has_control;
+            filter_only &= !content.has_other_content && value.is_empty();
+            bytes += content.raw.trim().len();
             if bytes > 1 << 20 {
                 return Err(Error::Limit);
             }
-            if index == 0 {
-                if cell["nodeName"] != "TH" || value.is_empty() || row.contains(&value) {
-                    return Err(Error::Header);
-                }
-            } else if cell["nodeName"] != "TD" {
+            header &= cell["nodeName"] == "TH";
+            data &= cell["nodeName"] == "TD";
+            row.push(value.to_owned());
+        }
+        if result.columns.is_empty() {
+            if index == 0 && data && filter_only && filter {
+                leading_filter_width = Some(row.len());
+                continue;
+            }
+            if !header {
+                return Err(Error::Header);
+            }
+            if leading_filter_width.is_some_and(|width| width != row.len()) {
                 return Err(Error::Shape);
             }
-            row.push(value);
-        }
-        if index == 0 {
+            let mut names = std::collections::HashSet::new();
+            for name in row.iter().filter(|name| !name.is_empty()) {
+                if !names.insert(name.clone()) {
+                    return Err(Error::Header);
+                }
+            }
+            for (column, name) in row
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, name)| name.is_empty())
+            {
+                let base = format!("Column {}", column + 1);
+                *name = base.clone();
+                let mut suffix = 2;
+                while !names.insert(name.clone()) {
+                    *name = format!("{base} ({suffix})");
+                    suffix += 1;
+                }
+            }
             result.columns = row;
-        } else if row.len() != result.columns.len() {
+        } else if !data || row.len() != result.columns.len() {
             return Err(Error::Shape);
         } else if !(filter_only && filter) {
             result.rows.push(row);
@@ -308,8 +376,6 @@ fn exact_match_and_complete_table() {
     rejects(&doc, Error::Limit);
     doc["children"][1] = json!({"nodeName":"TR"});
     rejects(&doc, Error::Shape);
-    doc["children"][0] = row("TH", " ");
-    rejects(&doc, Error::Header);
     let header = row("TH", "Mã");
     let cell = &header["children"][0];
     doc["children"][0] = json!({"nodeName":"TR","childNodeCount":2,"children":[cell,cell]});
@@ -317,6 +383,121 @@ fn exact_match_and_complete_table() {
     doc["children"][0] = row("TH", "Mã");
     doc["children"][0]["childNodeCount"] = json!(2);
     rejects(&doc, Error::Protocol);
+}
+
+#[test]
+fn table_with_filter_controls_and_unnamed_columns() {
+    use serde_json::json;
+    fn node(tag: &str, children: Vec<Value>) -> Value {
+        json!({"nodeName":tag,"attributes":[],"childNodeCount":children.len(),"children":children})
+    }
+    fn txt(value: &str) -> Value {
+        json!({"nodeName":"#text","nodeValue":value})
+    }
+
+    let filter = node(
+        "TR",
+        vec![
+            node("TD", vec![node("DIV", vec![node("INPUT", vec![])])]),
+            node(
+                "TD",
+                vec![
+                    node("SELECT", vec![node("OPTION", vec![txt("Any")])]),
+                    node("SCRIPT", vec![txt("ignored")]),
+                ],
+            ),
+            node(
+                "TD",
+                vec![node("SPAN", vec![node("BUTTON", vec![txt("Search")])])],
+            ),
+        ],
+    );
+    let header = node(
+        "TR",
+        vec![
+            node("TH", vec![]),
+            node("TH", vec![txt("Column 1")]),
+            node("TH", vec![txt("Column 1 (2)")]),
+        ],
+    );
+    let checkbox = json!({"nodeName":"INPUT","attributes":["type","CHECKBOX"]});
+    let data = node(
+        "TR",
+        vec![
+            node("TD", vec![checkbox.clone()]),
+            node(
+                "TD",
+                vec![
+                    txt("Order"),
+                    node("STYLE", vec![txt("ignored")]),
+                    node("TEXTAREA", vec![txt("ignored")]),
+                ],
+            ),
+            node("TD", vec![txt("4")]),
+        ],
+    );
+    let total = node(
+        "TR",
+        vec![
+            node("TD", vec![]),
+            node("TD", vec![txt("Total")]),
+            node("TD", vec![txt("4")]),
+        ],
+    );
+    for prefix in [
+        [filter.clone(), header.clone()],
+        [header.clone(), filter.clone()],
+    ] {
+        let mut rows = prefix.to_vec();
+        rows.extend([data.clone(), total.clone(), filter.clone()]);
+        let parsed = table(&node("TABLE", vec![node("TBODY", rows)])).unwrap();
+        assert_eq!(parsed.columns, ["Column 1 (3)", "Column 1", "Column 1 (2)"]);
+        assert_eq!(
+            parsed.rows,
+            [["", "Order", "4"], ["", "Total", "4"], ["", "", ""]]
+        );
+    }
+    assert_eq!(text(&filter["children"][2]).unwrap(), "Search");
+    for adjacent in [
+        node(
+            "TR",
+            vec![
+                node("TD", vec![checkbox]),
+                node("TD", vec![]),
+                node("TD", vec![]),
+            ],
+        ),
+        data,
+    ] {
+        assert_eq!(
+            table(&node("TABLE", vec![header.clone(), adjacent]))
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+    }
+    let nested = node("TR", vec![node("TD", vec![node("TABLE", vec![])]); 3]);
+    assert_eq!(
+        table(&node("TABLE", vec![header.clone(), nested])).err(),
+        Some(Error::Shape)
+    );
+    assert_eq!(
+        table(&node(
+            "TABLE",
+            vec![filter.clone(), filter.clone(), header.clone()]
+        ))
+        .err(),
+        Some(Error::Header)
+    );
+    assert_eq!(
+        table(&node(
+            "TABLE",
+            vec![filter, node("TR", vec![node("TH", vec![])])]
+        ))
+        .err(),
+        Some(Error::Shape)
+    );
 }
 
 #[test]
