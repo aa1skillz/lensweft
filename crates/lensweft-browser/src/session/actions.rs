@@ -113,8 +113,15 @@ impl Session {
             }
             i = parent as usize;
         }
+        self.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled":true}),
+            end,
+        )?;
         self.call("DOM.focus", key, end)?;
-        let focused = self.resolve(&Target::Css(":focus"), end, 0)?;
+        let focused = self
+            .resolve(&Target::Css(":focus"), end, 0)
+            .inspect_err(|e| eprintln!("focus confirmation {e}"))?;
         if focused["backendNodeId"] != id {
             return Err(Error::Inactive);
         }
@@ -126,7 +133,8 @@ impl Session {
         let node = self.resolve(&target, end, 0)?;
         editable(&node, false)?;
         self.remember_form(&node, end)?;
-        self.focus(&node, end)?;
+        self.focus(&node, end)
+            .inspect_err(|e| eprintln!("field focus {e}"))?;
         self.key("a", 65, 2, end)?;
         if text.is_empty() {
             self.key("Backspace", 8, 0, end)?;
@@ -138,7 +146,7 @@ impl Session {
             json!({"computedStyles":[]}),
             end,
         )?;
-        if live_value(&snapshot, &node)? != text {
+        if live_value(&snapshot, &node).inspect_err(|e| eprintln!("value lookup {e}"))? != text {
             return Err(Error::Readback);
         }
         self.verify_document(end)
@@ -172,7 +180,8 @@ impl Session {
             _ => return Err(Error::Ambiguous(matches.len())),
         };
         self.remember_form(&node, end)?;
-        self.focus(&node, end)?;
+        self.focus(&node, end)
+            .inspect_err(|e| eprintln!("field focus {e}"))?;
         self.key("Home", 36, 0, end)?;
         for _ in 0..chosen {
             self.key("ArrowDown", 40, 0, end)?;
@@ -378,16 +387,19 @@ impl Session {
     ) -> Login {
         let end = Instant::now() + Duration::from_secs(12);
         let prepare = || -> Result<()> {
-            self.fill(user.0, user.1)?;
+            self.fill(user.0, user.1)
+                .inspect_err(|e| eprintln!("user field {e}"))?;
             let submit = self.resolve(&button, end, 0)?;
             if self.destination(&submit, end)?.method != "POST" {
                 return Err(Error::WrongControl);
             }
-            self.focus(&submit, end)?;
+            self.focus(&submit, end)
+                .inspect_err(|e| eprintln!("button focus {e}"))?;
             let node = self.resolve(&password, end, 0)?;
             editable(&node, true)?;
             self.remember_form(&node, end)?;
-            self.focus(&node, end)?;
+            self.focus(&node, end)
+                .inspect_err(|e| eprintln!("field focus {e}"))?;
             self.key("a", 65, 2, end)?;
             self.verify_document(end)?;
             self.insert_secret(secret, end)
@@ -459,7 +471,8 @@ impl Session {
                 return Err(Error::Inactive);
             }
         } else {
-            self.focus(&node, end)?;
+            self.focus(&node, end)
+                .inspect_err(|e| eprintln!("field focus {e}"))?;
         }
         let route = self.destination(&node, end)?;
         self.verify_document(end)?;
