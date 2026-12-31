@@ -275,13 +275,11 @@ impl<'a> WebStep<'a> {
                     None => address(&self.server, path),
                 }
                 .ok_or(WebProblem::Address)?;
-                if pages.is_some() {
-                    progress(Phase::WebPage {
-                        number: index + 1,
-                        max,
-                        rows: table.len(),
-                    });
-                }
+                progress(Phase::WebPage {
+                    number: index + 1,
+                    max,
+                    rows: table.len(),
+                });
                 let answer = self.get(
                     node,
                     &target,
