@@ -365,7 +365,15 @@ impl Studio {
                         let mark = in_memory_run::run_summary::TerminalMark::Failed;
                         flowchart_card::RunMark {
                             kind: "inside",
-                            label: mark.label(self.locale),
+                            // Nothing opens it from here, so its word tells
+                            // where the run stopped.
+                            label: match node {
+                                Node::Call { .. } => self.locale.label(Msg::Source(
+                                    "Stopped inside this subflow",
+                                    "Dừng ở bên trong quy trình con này",
+                                )),
+                                _ => mark.label(self.locale),
+                            },
                             glyph: mark.glyph(theme),
                             ended: true,
                         }

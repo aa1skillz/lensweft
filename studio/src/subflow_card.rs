@@ -132,7 +132,11 @@ pub(super) fn reaches(document: &WorkflowDocument, call: &Node) -> Vec<Reached> 
 /// What a card that runs a subflow passes on to the next card, or a step to a
 /// card that runs one: only what the next one uses. After the last step it is
 /// what the workflow gives.
-pub(super) fn passed_on(draft: &Draft, node: &Node) -> Vec<(Id, String, Scalar)> {
+pub(super) fn passed_on(
+    draft: &Draft,
+    node: &Node,
+    uses: &HashMap<&Id, data_page::Uses<'_>>,
+) -> Vec<(Id, String, Scalar)> {
     let Some((steps, at)) = draft.root().locate(node.id()) else {
         return Vec::new();
     };
@@ -143,7 +147,6 @@ pub(super) fn passed_on(draft: &Draft, node: &Node) -> Vec<(Id, String, Scalar)>
     }
     let document = draft.document();
     let made = results::made_by(node);
-    let uses = data_page::uses(document);
     let next_steps = next.map(|next| subflow_steps::all(std::slice::from_ref(next)));
     let variables = document.variables();
     let counts = file_form::name_counts(variables);
@@ -249,8 +252,8 @@ impl Studio {
     /// a dotted line, and how many more there are.
     pub(super) fn reached_beside(
         &self,
-        draft: &Draft,
         node: &Node,
+        reached: &[Reached],
         // The middle of the right edge of the card, at this zoom.
         edge: (f32, f32),
         zoom: f32,
@@ -262,7 +265,6 @@ impl Studio {
         if !flowchart_paint::show_detail(zoom) {
             return None;
         }
-        let reached = reaches(draft.document(), node);
         let first = reached.first()?.clone();
         let more = reached.len() - 1;
         let letters = flowchart_paint::letters(zoom);
@@ -341,10 +343,9 @@ impl Studio {
     }
 
     /// The same for a screen reader, with the card itself.
-    pub(super) fn reached_aloud(&self, draft: &Draft, node: &Node) -> Option<String> {
-        let reached = reaches(draft.document(), node);
+    pub(super) fn reached_aloud(&self, reached: &[Reached]) -> Option<String> {
         let mut names: Vec<&str> = Vec::new();
-        for one in &reached {
+        for one in reached {
             let name = one.aloud(self.locale);
             if !names.contains(&name) {
                 names.push(name);

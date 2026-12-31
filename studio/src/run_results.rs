@@ -699,19 +699,51 @@ pub(super) fn duplicate_keys(
         }
     }
     let [first, second] = parts.each_ref().map(|key| quoted_key(key));
+    if first == second {
+        return match locale {
+            Locale::En => format!("{first} (rows {} and {})", line[0], line[1]),
+            Locale::Vi => format!("{first} (hàng {} và {})", line[0], line[1]),
+        };
+    }
     format!("{first} ({row} {}) / {second} ({row} {})", line[0], line[1])
 }
 
 /// Why a comparison stopped, with the rows to look for.
-pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> String {
+pub(super) fn repeated_key_words(
+    table: &str,
+    columns: &[&str],
+    key: &str,
+    locale: Locale,
+) -> String {
+    let columns: Vec<_> = columns.iter().map(|name| excerpt(name, false)).collect();
+    let what = match (columns.is_empty(), locale) {
+        (true, Locale::En) => "key".into(),
+        (true, Locale::Vi) => "khóa".into(),
+        (false, _) => columns.join(" + "),
+    };
     match locale {
         Locale::En => format!(
-            "{table} has more than one row with key {key}. Correct the file, or open the step and add another match column."
+            "{table} has the same {what} in more than one row: {key}. Compare tables needs each {what} once. Correct the file, or add another match column in the step."
         ),
         Locale::Vi => format!(
-            "{table} có nhiều dòng với khóa {key}. Hãy sửa tệp, hoặc mở bước này và thêm cột ghép."
+            "{table} có nhiều hàng trùng {what}: {key}. So sánh bảng cần mỗi {what} chỉ có một hàng. Hãy sửa tệp, hoặc thêm một cột ghép trong bước."
         ),
     }
+}
+
+/// The run does not say which rows a join found.
+pub(super) fn repeated_join_key(both: bool, locale: Locale) -> String {
+    let words = match both {
+        false => Msg::Source(
+            "The second table has the same key in more than one row, and Join tables needs each key once there. Correct the file, or choose in the step what happens with such rows.",
+            "Bảng thứ hai có nhiều hàng trùng khóa, mà Nối bảng cần mỗi khóa chỉ có một hàng ở đó. Hãy sửa tệp, hoặc chọn trong bước cách xử lý các hàng như vậy.",
+        ),
+        true => Msg::Source(
+            "One of the tables has the same key in more than one row, and this Join needs each key once in both. Correct the file.",
+            "Một trong hai bảng có nhiều hàng trùng khóa, mà bước Nối bảng này cần mỗi khóa chỉ có một hàng ở cả hai bảng. Hãy sửa tệp.",
+        ),
+    };
+    locale.label(words).to_owned()
 }
 
 pub(super) fn compare_column_words(

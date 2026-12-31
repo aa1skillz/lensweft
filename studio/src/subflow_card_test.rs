@@ -91,8 +91,9 @@ fn a_card_names_only_what_its_steps_really_reach() {
 #[test]
 fn a_name_stands_on_a_line_only_where_the_value_goes_on() {
     let draft = fixture(file("december.csv"));
+    let uses = data_page::uses(draft.document());
     let names = |id: &str| -> Vec<_> {
-        { passed_on(&draft, step(&draft, id)).into_iter() }
+        { passed_on(&draft, step(&draft, id), &uses).into_iter() }
             .map(|(_, name, ty)| (name, ty))
             .collect()
     };

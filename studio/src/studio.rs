@@ -844,6 +844,8 @@ enum NodePresentation {
         passed: bool,
         /// Farther from the window than [`AWAY`].
         away: bool,
+        /// What the steps of its subflow reach.
+        reached: Vec<subflow_card::Reached>,
     },
 }
 
@@ -3608,10 +3610,7 @@ impl Studio {
                     Self::property_value(locale.label(library::control_description(*kind)), theme)
                         .into_any_element(),
                 ),
-                Node::Call { .. } => (
-                    locale.label(Msg::Source("Subflow", "Quy trình con")),
-                    self.call_properties(draft, node, theme, cx),
-                ),
+                Node::Call { .. } => ("", self.call_properties(draft, node, theme, cx)),
                 Node::IfV2 { condition, .. } => (
                     locale.label(match condition {
                         lensweft_editor::IfV2Condition::Rules(_) => Msg::ConditionTitle,
@@ -4168,7 +4167,11 @@ impl Studio {
         // What runs a subflow shows its steps, and where a run stopped in them.
         let inside = self.inside(draft, node);
         let stopped = { inside.as_ref() }.and_then(|inside| inside.stopped.clone());
-        let reached = { inside.as_ref() }.and_then(|_| self.reached_aloud(draft, node));
+        let reached = match &presentation {
+            NodePresentation::Flow { reached, .. } => self.reached_aloud(reached),
+            NodePresentation::Step { .. } => { inside.as_ref() }
+                .and_then(|_| self.reached_aloud(&subflow_card::reaches(draft.document(), node))),
+        };
         for words in stopped.iter().chain(&reached) {
             accessible_label.push_str(". ");
             accessible_label.push_str(words);
@@ -4704,6 +4707,18 @@ impl Studio {
             };
             beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
         };
+        // Both go through the whole workflow, so once for all cards.
+        let uses = data_page::uses(draft.document());
+        let mut reached: HashMap<&Id, Vec<subflow_card::Reached>> = graph
+            .items
+            .iter()
+            .filter_map(|item| match item.kind {
+                Kind::Node(node @ Node::Call { .. }, _) => {
+                    Some((node.id(), subflow_card::reaches(draft.document(), node)))
+                }
+                _ => None,
+            })
+            .collect();
         let tables: Vec<_> = graph
             .items
             .iter()
@@ -4715,7 +4730,8 @@ impl Studio {
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
                     );
-                    self.step_tables(draft, node, (line.0 * z, line.1 * z), z, theme, cx)
+                    let line = (line.0 * z, line.1 * z);
+                    self.step_tables(draft, node, &uses, (line, z), theme, cx)
                 }
                 _ => None,
             })
@@ -4723,10 +4739,10 @@ impl Studio {
         let threads = self
             .in_memory
             .is_none()
-            .then(|| self.step_threads(draft, &graph.items, z, theme, cx))
+            .then(|| self.step_threads(draft, &graph.items, &uses, z, theme, cx))
             .flatten();
         // Beside the cards of the main way only: the ways of an If have no room.
-        let reached: Vec<_> = graph
+        let beside: Vec<_> = graph
             .items
             .iter()
             .filter(|item| {
@@ -4740,7 +4756,7 @@ impl Studio {
                         (item.origin.0 + item.size.0) * z,
                         (item.origin.1 + item.size.1 / 2.) * z,
                     );
-                    self.reached_beside(draft, node, edge, z, theme)
+                    self.reached_beside(node, &reached[node.id()], edge, z, theme)
                 }
                 _ => None,
             })
@@ -4870,6 +4886,7 @@ impl Studio {
                             ordinal,
                             passed: is_passed(item.arm),
                             away: far(item.origin, item.size),
+                            reached: reached.remove(node.id()).unwrap_or_default(),
                         },
                         theme,
                         cx,
@@ -4962,7 +4979,7 @@ impl Studio {
             (frames, connectors),
             { threads.into_iter() }
                 .chain(tables)
-                .chain(reached)
+                .chain(beside)
                 .chain(items)
                 .chain(tags),
         )
