@@ -74,6 +74,8 @@ mod drop_files;
 mod dropped_run;
 #[path = "empty_workflow.rs"]
 mod empty_workflow;
+#[path = "faces.rs"]
+mod faces;
 #[path = "flow_summary.rs"]
 mod flow_summary;
 #[path = "home.rs"]
@@ -733,6 +735,7 @@ pub struct Studio {
     subflow_canvas: Option<subflow_canvas::Visit>,
     /// Where a run stops, kept on this computer.
     marks_kept: stop_marks::Kept,
+    faces: faces::Faces,
     open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
@@ -1228,6 +1231,7 @@ impl Studio {
             layout_trigger: cx.focus_handle().tab_stop(true),
             subflow_canvas: None,
             marks_kept: stop_marks::Kept::default(),
+            faces: faces::Faces::new(cx),
             open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
@@ -2723,7 +2727,13 @@ impl Studio {
 
     /// The left panel, the workflow and Properties, with Results below the last
     /// two.
-    fn workbench_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+    fn workbench_body(
+        &self,
+        shell: &Shell,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let layout = &shell.layout;
         let right = layout.panel(Side::Right).mode == Mode::Docked;
         div()
@@ -2763,14 +2773,14 @@ impl Studio {
                                     .min_w_0()
                                     .min_h_0()
                                     .child(match &self.document {
-                                        Document::Editable(draft) => div()
+                                        Document::Editable(_) => div()
                                             .relative()
                                             .flex()
                                             .flex_col()
                                             .flex_1()
                                             .min_h_0()
                                             .min_w_0()
-                                            .child(self.designer(draft, shell, theme, cx))
+                                            .child(self.canvas_face(shell, window, cx))
                                             .into_any_element(),
                                         Document::ReadOnly { path, workflow } => self
                                             .read_only_view(
@@ -4010,7 +4020,17 @@ impl Studio {
 
     /// What a step does, in one line, and the same for a screen reader where that
     /// says less.
-    fn step_words(&self, draft: &Draft, node: &Node) -> (String, Option<String>) {
+    fn step_words(&self, draft: &Draft, node: &Node) -> Rc<(String, Option<String>)> {
+        // The line of a loop also says how far a run is.
+        if matches!(node, Node::ForEach { .. }) {
+            return Rc::new(self.step_words_now(draft, node));
+        }
+        flowchart_node_output::known_words(draft, node, self.locale, || {
+            self.step_words_now(draft, node)
+        })
+    }
+
+    fn step_words_now(&self, draft: &Draft, node: &Node) -> (String, Option<String>) {
         let words;
         let mut aloud = None;
         let detail = match node {
@@ -4101,8 +4121,8 @@ impl Studio {
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
         let step_height = self.step_row_height();
-        let (detail, aloud) = self.step_words(draft, node);
-        let detail = detail.as_str();
+        let step_words = self.step_words(draft, node);
+        let (detail, aloud) = (step_words.0.as_str(), &step_words.1);
         let named = flowchart_node_output::known(draft, node, self.locale);
         let output = named.as_deref().map(flowchart_node_output::Named::caption);
         let narrow_card =
@@ -4836,6 +4856,17 @@ impl Studio {
                 }
                 _ => {}
             }
+            if far(item.origin, item.size)
+                && let Some(place) = self.far_place(&item.kind, ((x, y), (w, h)), cx)
+            {
+                if let Kind::Node(node, _) = item.kind {
+                    authored_ordinal += 1;
+                    if folds.holds(node) {
+                        authored_ordinal += steps_fold::steps_inside(node);
+                    }
+                }
+                return place;
+            }
             let is_end = matches!(item.kind, Kind::End);
             let ahead = match item.kind {
                 Kind::Node(node, _) => stands_back(node),
@@ -5019,6 +5050,42 @@ impl Studio {
                 .chain(dots)
                 .chain(tags),
         )
+    }
+
+    /// What is far from the window keeps its place for the keyboard and no more.
+    /// None: it is drawn whole, for a screen reader or because it has the
+    /// keyboard there.
+    fn far_place(
+        &self,
+        kind: &Kind<'_>,
+        ((x, y), (w, h)): ((f32, f32), (f32, f32)),
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (key, node, target) = match kind {
+            Kind::Node(node, _) if self.step_name_input(node.id(), cx).is_none() => (
+                format!("node-{}", node.id().as_str()),
+                Some(node.id()),
+                None,
+            ),
+            Kind::Slot(target) => (target.key(), None, Some(target)),
+            Kind::Branch(_) | Kind::Join if self.faces.reader.passes(None) => {
+                return Some(gpui::Empty.into_any_element());
+            }
+            _ => return None,
+        };
+        let place = div().id(SharedString::from(key.clone()));
+        let (place, control) = self.canvas_control_on(place, key.clone(), node, cx);
+        if !self.faces.reader.passes(Some(&control.focus)) {
+            return None;
+        }
+        if let Some(target) = target
+            && let Some(control) = self.canvas_controls.borrow_mut().get_mut(&key)
+        {
+            control.target = Some(target.clone());
+        }
+        // The bounds of a card are those within its edge.
+        let place = place.border_1().absolute().left(px(x)).top(px(y));
+        Some(place.w(px(w)).h(px(h)).into_any_element())
     }
 
     fn flowchart_terminal(start: bool, label: SharedString, z: f32, theme: Theme) -> AnyElement {
@@ -6144,7 +6211,14 @@ impl Studio {
 }
 
 impl Render for Studio {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.frame_face()
+    }
+}
+
+impl Studio {
+    /// Everything in the window.
+    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.note_who_moved_the_focus(window, cx);
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);
@@ -6176,10 +6250,9 @@ impl Render for Studio {
                     .clone()
                     .map(|manager| deferred(manager).with_priority(3)),
             )
+            .into_any_element()
     }
-}
 
-impl Studio {
     /// The focus outline belongs to the keyboard. What a press reached keeps
     /// none, also when a key comes after it.
     fn note_who_moved_the_focus(&mut self, window: &Window, cx: &App) {
@@ -6287,9 +6360,6 @@ impl Studio {
             && !csv_step::eligible(draft)
         {
             draft.step = None;
-        }
-        for control in self.canvas_controls.get_mut().values_mut() {
-            control.drawn = false;
         }
         let theme = self.theme();
         let draft = self.document.editable();
@@ -6684,7 +6754,7 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.workbench_body(&shell, theme, cx))
+                            .child(self.workbench_body(&shell, theme, window, cx))
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
@@ -6727,9 +6797,6 @@ impl Studio {
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
                 |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
-        self.canvas_controls
-            .get_mut()
-            .retain(|_, control| control.drawn);
         if let Some(panel) = &self.binding_lens {
             self.contextual_binding_lens(panel, root, theme, window, cx)
                 .into_any_element()

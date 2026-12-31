@@ -134,7 +134,7 @@ impl Studio {
         let inside = self.inside(draft, node);
         let words = match flowchart_node_output::known(draft, node, self.locale) {
             Some(named) => named.line(),
-            None => self.step_words(draft, node).0,
+            None => self.step_words(draft, node).0.clone(),
         };
         div()
             .size_full()
