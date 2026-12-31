@@ -1,4 +1,4 @@
-//! A new workbook with one sheet. The first row has the names of the columns.
+//! Streaming workbook writer. Each sheet starts with the names of its columns.
 //! Text is always text: no cell of it can run as a formula.
 use crate::{
     csv::DataTable,
@@ -6,11 +6,16 @@ use crate::{
     workbook::{MAX_COLUMN, MAX_ROW, MAX_UNPACKED_CELLS},
 };
 use lensweft_editor::{Date, Scalar};
-use std::io::{self, BufWriter, Seek, Write};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    fmt::Write as _,
+    io::{self, BufWriter, Seek, Write},
+};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 /// Excel's own limit for the text of one cell, in UTF-16 units.
-const MAX_CELL: usize = 32_767;
+pub(super) const MAX_CELL: usize = 32_767;
 const MAX_SHEET_NAME: usize = 31;
 /// Excel keeps no more digits of a number.
 const MAX_DIGITS: usize = 15;
@@ -44,6 +49,8 @@ pub enum SheetError {
     Name,
     /// Not one kind for each column.
     Kinds,
+    /// A comparison snapshot does not match its result table.
+    Comparison,
     /// More rows or columns than a sheet has.
     Sheet,
     /// The text of a cell is longer than Excel allows. Rows count from the
@@ -71,11 +78,8 @@ impl From<zip::result::ZipError> for SheetError {
 
 /// The same table always gives the same bytes. A cell that is no number or no
 /// date in a column of that kind stays text, and the result counts such cells.
-/// An empty cell stays empty and is not counted.
-///
-/// After an error `out` can hold a damaged workbook that still opens as an
-/// archive: write to a temporary file and throw it away. A step that reads the
-/// workbook does not see empty rows at the end of the table.
+/// Write to a temporary file and publish on success. An error during writing
+/// can leave a damaged workbook in `out`.
 pub fn write_workbook(
     table: &DataTable,
     kinds: &[CellKind],
@@ -83,55 +87,160 @@ pub fn write_workbook(
     out: impl Write + Seek,
     check: &dyn Fn() -> io::Result<()>,
 ) -> Result<usize, SheetError> {
-    if !is_sheet_name(sheet) {
-        return Err(SheetError::Name);
-    }
     if kinds.len() != table.columns.len() {
         return Err(SheetError::Kinds);
     }
-    if table.rows.len() >= MAX_ROW as usize || kinds.len() > MAX_COLUMN as usize {
-        return Err(SheetError::Sheet);
+    write_sheets(
+        &[Sheet {
+            name: sheet,
+            header: &table.columns,
+            rows: table.rows.len(),
+            read: &|at, cells| {
+                cells.extend(table.rows[at].cells.iter().zip(kinds).map(|(text, &kind)| {
+                    SheetCell {
+                        text: Cow::Borrowed(text),
+                        kind,
+                        changed: false,
+                    }
+                }));
+            },
+        }],
+        out,
+        check,
+    )
+}
+
+pub(super) struct SheetCell<'a> {
+    pub text: Cow<'a, str>,
+    pub kind: CellKind,
+    pub changed: bool,
+}
+
+impl<'a> SheetCell<'a> {
+    pub fn text(text: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            text: text.into(),
+            kind: CellKind::Text,
+            changed: false,
+        }
     }
-    check()?;
+}
+
+pub(super) type ReadRow<'a> = dyn Fn(usize, &mut Vec<SheetCell<'a>>) + 'a;
+
+/// The row source is replayed to validate and measure before any ZIP is written.
+/// Each call appends one row to a reusable, initially empty buffer.
+pub(super) struct Sheet<'a> {
+    pub name: &'a str,
+    pub header: &'a [String],
+    pub rows: usize,
+    pub read: &'a ReadRow<'a>,
+}
+
+impl<'a> Sheet<'a> {
+    fn row(&self, at: usize, cells: &mut Vec<SheetCell<'a>>) {
+        cells.clear();
+        if at == 0 {
+            cells.extend(self.header.iter().map(|s| SheetCell::text(s.as_str())));
+        } else {
+            (self.read)(at - 1, cells);
+        }
+    }
+}
+
+pub(super) fn write_sheets(
+    sheets: &[Sheet<'_>],
+    out: impl Write + Seek,
+    check: &dyn Fn() -> io::Result<()>,
+) -> Result<usize, SheetError> {
+    let mut names = HashSet::new();
+    let mut widths = Vec::new();
+    let mut cells = Vec::new();
+    for sheet in sheets {
+        check()?;
+        if !is_sheet_name(sheet.name) || !names.insert(sheet.name.to_lowercase()) {
+            return Err(SheetError::Name);
+        }
+        if sheet.rows >= MAX_ROW as usize || sheet.header.len() > MAX_COLUMN as usize {
+            return Err(SheetError::Sheet);
+        }
+        let mut width = vec![10; sheet.header.len()];
+        for row in 0..=sheet.rows {
+            check()?;
+            sheet.row(row, &mut cells);
+            if cells.len() != width.len() {
+                return Err(SheetError::Kinds);
+            }
+            for (column, (cell, width)) in cells.iter().zip(&mut width).enumerate() {
+                if cell.text.len() > MAX_CELL && cell.text.encode_utf16().count() > MAX_CELL {
+                    return Err(SheetError::Cell { row, column });
+                }
+                let longest = cell
+                    .text
+                    .lines()
+                    .map(|s| s.chars().take(57).count())
+                    .max()
+                    .unwrap_or(0);
+                *width = (*width).max(longest + 3);
+            }
+        }
+        widths.push(width);
+    }
+
     let mut zip = ZipWriter::new(out);
-    // No time of day, or the same table would give other bytes each time.
-    let options = SimpleFileOptions::default();
-    let mut name = String::new();
-    escape(sheet, &mut name);
-    for (part, content) in [
-        ("[Content_Types].xml", CONTENT_TYPES.to_owned()),
-        ("_rels/.rels", PACKAGE.to_owned()),
-        ("xl/workbook.xml", WORKBOOK.replace("{name}", &name)),
-        ("xl/_rels/workbook.xml.rels", PARTS.to_owned()),
-        ("xl/styles.xml", STYLES.to_owned()),
-    ] {
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (part, content) in package(sheets) {
+        check()?;
         zip.start_file(part, options)?;
         zip.write_all(DECLARATION.as_bytes())?;
         zip.write_all(content.as_bytes())?;
     }
-    zip.start_file("xl/worksheets/sheet1.xml", options)?;
-    let mut rows = Rows {
-        out: BufWriter::with_capacity(64 * 1024, &mut zip),
-        line: String::new(),
-        size: 0,
-    };
-    rows.line.push_str(DECLARATION);
-    rows.line.push_str(SHEET);
-    let header = vec![CellKind::Text; kinds.len()];
-    let mut unfit = rows.add(0, &table.columns, &header)?;
-    for (at, row) in table.rows.iter().enumerate() {
+    let mut unfit = 0;
+    let mut decoded = 0;
+    for (at, (sheet, widths)) in sheets.iter().zip(widths).enumerate() {
         check()?;
-        unfit += rows.add(at + 1, &row.cells, kinds)?;
+        zip.start_file(format!("xl/worksheets/sheet{}.xml", at + 1), options)?;
+        let mut rows = Rows {
+            out: BufWriter::with_capacity(64 * 1024, &mut zip),
+            line: String::new(),
+            size: decoded,
+        };
+        rows.line.push_str(DECLARATION);
+        rows.line.push_str(SHEET);
+        if !widths.is_empty() {
+            rows.line.push_str("<cols>");
+            for (at, width) in widths.into_iter().enumerate() {
+                let column = at + 1;
+                write!(
+                    rows.line,
+                    r#"<col min="{column}" max="{column}" width="{width}" customWidth="1"/>"#
+                )
+                .expect("writing to String");
+            }
+            rows.line.push_str("</cols>");
+        }
+        rows.line.push_str("<sheetData>");
+        for row in 0..=sheet.rows {
+            check()?;
+            sheet.row(row, &mut cells);
+            unfit += rows.add(row, &cells, check)?;
+        }
+        rows.line.push_str("</sheetData>");
+        if let Some(last) = sheet.header.len().checked_sub(1) {
+            rows.line.push_str("<autoFilter ref=\"A1:");
+            letters(last, &mut rows.line);
+            write!(rows.line, "{}\"/>", sheet.rows + 1).expect("writing to String");
+        }
+        rows.line.push_str("</worksheet>");
+        rows.send()?;
+        rows.out.flush()?;
+        decoded = rows.size;
     }
-    rows.line.push_str("</sheetData></worksheet>");
-    rows.send()?;
-    rows.out.flush()?;
-    drop(rows);
     let mut out = zip.finish()?;
     check()?;
-    let size = out.stream_position()?;
-    let within = Quantity::FileBytes.within(size, MAX_TABLE_FILE_BYTES);
-    within.map_err(SheetError::OverLimit)?;
+    Quantity::FileBytes
+        .within(out.stream_position()?, MAX_TABLE_FILE_BYTES)
+        .map_err(SheetError::OverLimit)?;
     out.flush()?;
     Ok(unfit)
 }
@@ -146,41 +255,44 @@ impl<W: Write> Rows<W> {
     fn add(
         &mut self,
         row: usize,
-        cells: &[String],
-        kinds: &[CellKind],
+        cells: &[SheetCell<'_>],
+        check: &dyn Fn() -> io::Result<()>,
     ) -> Result<usize, SheetError> {
         let mut unfit = 0;
-        self.line.push_str(&format!("<row r=\"{}\">", row + 1));
-        for (column, (text, kind)) in cells.iter().zip(kinds).enumerate() {
-            if text.is_empty() {
+        write!(self.line, "<row r=\"{}\">", row + 1).expect("writing to String");
+        for (column, cell) in cells.iter().enumerate() {
+            if cell.text.is_empty() && !cell.changed && row != 0 {
                 continue;
             }
-            if text.len() > MAX_CELL && text.encode_utf16().count() > MAX_CELL {
-                return Err(SheetError::Cell { row, column });
-            }
+            let day = (cell.kind == CellKind::Date)
+                .then(|| day_number(&cell.text))
+                .flatten();
+            let style = match (row == 0, cell.changed, day.is_some()) {
+                (true, _, _) => 2,
+                (_, true, false) => 3,
+                (_, true, true) => 4,
+                (_, false, true) => 1,
+                _ => 0,
+            };
             let line = &mut self.line;
             line.push_str("<c r=\"");
             letters(column, line);
-            line.push_str(&(row + 1).to_string());
-            match kind {
-                CellKind::Number if is_number(text) => {
-                    line.push_str(&format!("\"><v>{text}</v></c>"));
-                    continue;
-                }
-                CellKind::Date => {
-                    if let Some(day) = day_number(text) {
-                        line.push_str(&format!("\" s=\"1\"><v>{day}</v></c>"));
-                        continue;
-                    }
-                }
-                _ => {}
+            write!(line, "{}\"", row + 1).expect("writing to String");
+            if style != 0 {
+                write!(line, " s=\"{style}\"").expect("writing to String");
             }
-            unfit += usize::from(*kind != CellKind::Text);
-            line.push_str("\" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
-            escape(text, line);
-            line.push_str("</t></is></c>");
-            // One row can hold a lot of text.
+            if let Some(day) = day {
+                write!(line, "><v>{day}</v></c>").expect("writing to String");
+            } else if cell.kind == CellKind::Number && is_number(&cell.text) {
+                write!(line, "><v>{}</v></c>", cell.text).expect("writing to String");
+            } else {
+                unfit += usize::from(cell.kind != CellKind::Text && !cell.text.is_empty());
+                line.push_str(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+                escape(&cell.text, line);
+                line.push_str("</t></is></c>");
+            }
             if line.len() > 64 * 1024 {
+                check()?;
                 self.send()?;
             }
         }
@@ -191,12 +303,71 @@ impl<W: Write> Rows<W> {
 
     fn send(&mut self) -> Result<(), SheetError> {
         self.size += self.line.len();
-        let within = Quantity::DecodedBytes.within(self.size as u64, MAX_UNPACKED_CELLS);
-        within.map_err(SheetError::OverLimit)?;
+        Quantity::DecodedBytes
+            .within(self.size as u64, MAX_UNPACKED_CELLS)
+            .map_err(SheetError::OverLimit)?;
         self.out.write_all(self.line.as_bytes())?;
         self.line.clear();
         Ok(())
     }
+}
+
+/// A display name for a group, with room for a suffix when the sources have
+/// the same name (including after cleaning or truncation).
+pub(super) fn group_name(prefix: &str, source: &str, suffix: &str) -> String {
+    let mut name = String::new();
+    let mut left = MAX_SHEET_NAME - suffix.len();
+    let source = source.replace("_x", "-x");
+    for ch in prefix.chars().chain(source.chars()) {
+        if ch.len_utf16() > left {
+            break;
+        }
+        name.push(
+            if ch.is_control() || r":\/?*[]".contains(ch) || matches!(ch, '\u{fffe}' | '\u{ffff}') {
+                ' '
+            } else {
+                ch
+            },
+        );
+        left -= ch.len_utf16();
+    }
+    name.trim_end_matches(|ch: char| ch.is_whitespace() || ch == '\'')
+        .to_owned()
+        + suffix
+}
+
+fn package(sheets: &[Sheet<'_>]) -> [(&'static str, String); 5] {
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut types = TYPES.to_owned();
+    let mut book = format!(
+        r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}"><bookViews><workbookView/></bookViews><sheets>"#
+    );
+    let mut parts = PARTS.to_owned();
+    let mut name = String::new();
+    for (at, sheet) in sheets.iter().enumerate() {
+        let id = at + 1;
+        name.clear();
+        escape(sheet.name, &mut name);
+        write!(
+            book,
+            r#"<sheet name="{name}" sheetId="{id}" r:id="rId{id}"/>"#
+        )
+        .expect("writing to String");
+        write!(types, r#"<Override PartName="/xl/worksheets/sheet{id}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#).expect("writing to String");
+        write!(parts, r#"<Relationship Id="rId{id}" Type="{OFFICE}/worksheet" Target="worksheets/sheet{id}.xml"/>"#).expect("writing to String");
+    }
+    write!(
+        parts,
+        r#"<Relationship Id="styles" Type="{OFFICE}/styles" Target="styles.xml"/></Relationships>"#
+    )
+    .expect("writing to String");
+    [
+        ("[Content_Types].xml", types + "</Types>"),
+        ("_rels/.rels", PACKAGE.to_owned()),
+        ("xl/workbook.xml", book + "</sheets></workbook>"),
+        ("xl/_rels/workbook.xml.rels", parts),
+        ("xl/styles.xml", STYLES.to_owned()),
+    ]
 }
 
 /// `A` for the first column, `AA` for the 27th.
@@ -209,7 +380,7 @@ fn letters(column: usize, out: &mut String) {
 
 /// A number in the usual form, of which Excel keeps every digit. `007` is a
 /// code and not a number.
-fn is_number(text: &str) -> bool {
+pub(super) fn is_number(text: &str) -> bool {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let (whole, part) = match unsigned.split_once('.') {
         Some((whole, part)) => (whole, Some(part)),
@@ -226,7 +397,7 @@ fn is_number(text: &str) -> bool {
 
 /// How Excel counts days. It has a day that never was in February 1900, so
 /// earlier dates would be shown wrong.
-fn day_number(text: &str) -> Option<i64> {
+pub(super) fn day_number(text: &str) -> Option<i64> {
     let (year, month, day) = Date::from_wire(text)?.components();
     // Years from March, so that a leap day is the last day of its year.
     let (year, month) = (i64::from(year), i64::from(month));
@@ -277,11 +448,11 @@ fn escape(text: &str, out: &mut String) {
     }
 }
 
-const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#;
+const TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#;
 const PACKAGE: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
-const WORKBOOK: &str = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="{name}" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
-const PARTS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
-/// Style 1 is a date. The others are what Excel asks of every workbook.
-const STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
-const SHEET: &str =
-    r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#;
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const PARTS: &str =
+    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#;
+/// Styles 1–4 are date, header, changed, and changed date.
+const STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF0C7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
+const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>"#;

@@ -34,10 +34,11 @@ pub use regex_sample::{
     preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
     MAX_REGEX_SAMPLE_TEXT_BYTES,
 };
+pub(crate) mod comparison_snapshot;
 mod reads;
 mod recipe;
 mod registry;
-mod table;
+pub(crate) mod table;
 mod text_compare;
 mod text_transform;
 mod web;
@@ -437,6 +438,7 @@ pub struct CompareSummary {
     /// One for each compared column with cells that could not be read, in the
     /// order of the pairs, the first table before the second.
     pub unread: Vec<UnreadCells>,
+    pub(crate) snapshot: Option<Arc<comparison_snapshot::ComparisonSnapshot>>,
 }
 
 impl CompareSummary {
@@ -456,6 +458,7 @@ impl std::fmt::Debug for CompareSummary {
             changed,
             pairs,
             unread,
+            snapshot: _,
         } = self;
         f.debug_struct("CompareSummary")
             .field("same", same)
@@ -585,6 +588,29 @@ impl StepCells {
             total -= kept(step);
             if let Some(summary) = &mut step.compare {
                 summary.pairs = None;
+            }
+        }
+        let snapshot_bytes =
+            |summary: &CompareSummary| summary.snapshot.as_ref().map_or(0, |s| s.bytes);
+        let mut others: Vec<_> = steps
+            .iter_mut()
+            .filter(|step| step.node != *node)
+            .filter_map(|step| Some((step.latest, step.compare.as_mut()?)))
+            .filter(|(_, summary)| snapshot_bytes(summary) != 0)
+            .collect();
+        others.sort_by_key(|(latest, _)| *latest);
+        let mut total = compare.as_ref().map_or(0, snapshot_bytes)
+            + others
+                .iter()
+                .map(|(_, summary)| snapshot_bytes(summary))
+                .sum::<usize>();
+        for (_, summary) in others {
+            if total <= comparison_snapshot::MAX_SOURCE_BYTES {
+                break;
+            }
+            total -= snapshot_bytes(summary);
+            if let Some(snapshot) = &mut summary.snapshot {
+                Arc::make_mut(snapshot).cut();
             }
         }
         let Some(step) = steps.iter_mut().find(|step| &step.node == node) else {

@@ -1461,6 +1461,8 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
     };
     studio.update_in(cx, |s, w, c| {
         let ended = Ended {
+            started: std::time::UNIX_EPOCH,
+            export_names: Default::default(),
             pin: s.results.as_ref().unwrap().pin.clone(),
             identity: s.results.as_ref().unwrap().identity,
             report: RunReport {
@@ -1511,6 +1513,8 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
         s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
         s.show_ended_run(
             Ended {
+                started: std::time::UNIX_EPOCH,
+                export_names: Default::default(),
                 pin: DraftPin::current(s).unwrap(),
                 ..ended
             },

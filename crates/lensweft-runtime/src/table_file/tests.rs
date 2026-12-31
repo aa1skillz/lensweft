@@ -41,8 +41,13 @@ fn workbook(table: &DataTable, kinds: &[CellKind], sheet: &str) -> (Vec<u8>, usi
 
 fn refused(table: &DataTable, sheet: &str) -> SheetError {
     let kinds = vec![CellKind::Text; table.columns.len()];
-    let out = Cursor::new(Vec::new());
-    write_workbook(table, &kinds, sheet, out, &|| Ok(())).unwrap_err()
+    let mut out = Cursor::new(Vec::new());
+    let error = write_workbook(table, &kinds, sheet, &mut out, &|| Ok(())).unwrap_err();
+    assert!(
+        out.into_inner().is_empty(),
+        "Excel limits are checked before writing"
+    );
+    error
 }
 
 /// Texts that a file can lose, change or run.

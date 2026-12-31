@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 mod alphabet;
 mod columns;
-mod decimal;
+pub(crate) mod decimal;
 mod filter;
 mod group;
 mod join;

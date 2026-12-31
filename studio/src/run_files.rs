@@ -472,6 +472,33 @@ impl Files {
         chosen.collect()
     }
 
+    /// Basenames for direct readers of a chosen file in this run.
+    pub(in crate::studio) fn export_names(&self) -> HashMap<Id, String> {
+        let mut names = HashMap::new();
+        for row in &self.rows {
+            let Choice::Ready(chosen) = &row.choice else {
+                continue;
+            };
+            let Some(name) = chosen
+                .path
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            for step in &row.steps {
+                if step.place.calls.is_empty()
+                    && matches!(step.access, Access::Content { .. })
+                    && !row.want.folder
+                {
+                    names.insert(step.place.node.clone(), name.to_owned());
+                }
+            }
+        }
+        names
+    }
+
     pub(in crate::studio) fn any_folder(&self) -> bool {
         self.rows.iter().any(|row| row.want.folder)
     }

@@ -70,6 +70,7 @@ pub(super) struct Entry {
     receipt: Option<Receipt>,
     workflow: String,
     files: FileNames,
+    export_names: HashMap<Id, String>,
     started: SystemTime,
     clock: Instant,
 }
@@ -223,6 +224,7 @@ impl Entry {
             receipt: None,
             workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
             files: FileNames::of(files.names(), files.any_folder()),
+            export_names: files.export_names(),
             started: SystemTime::now(),
             clock: Instant::now(),
         }
@@ -234,6 +236,10 @@ impl Entry {
 
     pub(super) fn started(&self) -> SystemTime {
         self.started
+    }
+
+    pub(super) fn take_export_names(&mut self) -> HashMap<Id, String> {
+        std::mem::take(&mut self.export_names)
     }
 
     /// The run begins. Before that nothing goes into the list.
