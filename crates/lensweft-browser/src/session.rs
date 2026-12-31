@@ -219,6 +219,14 @@ impl Session {
         // before any further event can arrive, even during a detach response.
         s.primary = id.into();
         let background = s.startup_background.take().ok_or(Error::Protocol)?;
+        // The original profile is Chromium's default context. An InPrivate
+        // startup tab must be the sole page and outside that context.
+        let contexts = s.call("Target.getBrowserContexts", json!({}), end)?;
+        if identifier(&contexts["defaultBrowserContextId"])?
+            == identifier(&target["browserContextId"])?
+        {
+            return Err(Error::Navigation("normal profile"));
+        }
         s.built_in_count = background.len();
         for session in background {
             // This is a browser command, never routed to the extension.
@@ -675,9 +683,10 @@ fn replay(late: bool) {
                     detached += 1;
                     json!({})
                 }
+                "Target.getBrowserContexts" => json!({"defaultBrowserContextId":"normal"}),
                 "Target.getTargets" => {
                     assert!(guarded);
-                    json!({"targetInfos":[{"targetId":"t","type":"page","url":"about:blank"}]})
+                    json!({"targetInfos":[{"targetId":"t","type":"page","url":"about:blank","browserContextId":"private"}]})
                 }
                 "Target.attachToTarget" => {
                     assert!(detached == 2 && params["targetId"] == "t");

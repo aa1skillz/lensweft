@@ -193,10 +193,14 @@ fn launch(
         }
     }
     let mode = if headless { "--headless=new" } else { "" };
+    let privacy = match vendor {
+        Vendor::Edge => "--inprivate",
+        Vendor::Chrome => "--incognito",
+    };
     let dir = profile.to_str().ok_or(Error::Launch)?;
     let network = origin.switches();
     let args = format!(
-        r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding {network} about:blank"#,
+        r#"{mode} {privacy} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding {network} about:blank"#,
         remote[0] as usize, remote[1] as usize
     );
     trust::no_override(&vendor)?;
@@ -318,7 +322,15 @@ fn supervise(
         + Send
         + 'static,
 ) -> Result<(Stop, File, File)> {
-    let profile = profile::create(&std::env::temp_dir()).map_err(|_| Error::Launch)?;
+    let deadline = Instant::now() + timeout;
+    let (ready, prepared) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = ready.send(profile::create(&std::env::temp_dir()));
+    });
+    let profile = prepared
+        .recv_timeout(timeout)
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Cleanup)?;
     let dir = profile.dir;
     let lease = profile._lease;
     let job = Arc::new(job()?);
@@ -346,10 +358,15 @@ fn supervise(
         let result = cleanup(&job, &dir.path().join("data"));
         drop(job);
         drop(lease);
-        let closed = dir.close().map_err(|_| Error::Cleanup);
+        let closed = if result.is_ok() {
+            dir.close().map_err(|_| Error::Cleanup)
+        } else {
+            let _ = dir.keep();
+            Err(Error::Cleanup)
+        };
         let _ = done.set(result.and(closed));
     });
-    match started.recv_timeout(timeout) {
+    match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok((r, w))) => Ok((stop, r, w)),
         failure => {
             stop.stop()?;

@@ -18,6 +18,7 @@ pub struct Site {
     origin: Origin,
     denied: TcpListener,
     hits: Arc<AtomicUsize>,
+    cookies: Arc<AtomicBool>,
     monitor: Option<thread::JoinHandle<()>>,
     unexpected: Arc<AtomicUsize>,
     quit: Arc<AtomicBool>,
@@ -70,7 +71,9 @@ impl Site {
                 }
             }
         });
+        let cookies = Arc::new(AtomicBool::new(false));
         let site = Self {
+            cookies: cookies.clone(),
             hits,
             monitor: Some(monitor),
             origin,
@@ -105,6 +108,13 @@ impl Site {
                     line.clear();
                     if input.read_line(&mut line).unwrap_or(0) == 0 {
                         break;
+                    }
+                    if second
+                        && line.to_ascii_lowercase().starts_with("cookie:")
+                        && line.contains(&format!("session={COOKIE}"))
+                        && line.contains(&format!("persistent={COOKIE}"))
+                    {
+                        cookies.store(true, Ordering::Release);
                     }
                 }
                 if line != "\r\n" {
@@ -264,6 +274,7 @@ enum Attack {
     Refresh,
     Plain,
     Download,
+    Cookies,
 }
 
 impl Attack {
@@ -282,6 +293,10 @@ impl Attack {
             Self::Image => format!("<img src='{target}'>"),
             Self::Refresh => format!("<meta http-equiv=refresh content='0;url={target}'>"),
             Self::Plain => "<link rel=icon href='data:,'><p>control</p>".into(),
+            Self::Cookies => {
+                extra=format!("Set-Cookie: session={COOKIE}; Path=/; HttpOnly\r\nSet-Cookie: persistent={COOKIE}; Path=/; Max-Age=86400; HttpOnly\r\n");
+                "<p>cookies</p>".into()
+            }
             Self::Download => {
                 extra = "Content-Disposition: attachment; filename=fixture.txt\r\n".into();
                 "fixture".into()
@@ -373,4 +388,112 @@ fn concurrent_edge_sessions_and_recovery() {
     b.close().unwrap();
     first.verify();
     second.verify();
+}
+
+const COOKIE: &str = "SyntheticCookieMarker8B43EA2";
+
+fn scan_profile(path: &std::path::Path) {
+    use std::os::windows::fs::MetadataExt;
+    let meta = path.symlink_metadata().unwrap();
+    assert_eq!(
+        meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+        0
+    );
+    if meta.is_dir() {
+        for entry in path.read_dir().unwrap() {
+            scan_profile(&entry.unwrap().path());
+        }
+        return;
+    }
+    let bytes = std::fs::read(path).unwrap();
+    let mut tokens = vec![COOKIE];
+    if path.file_name().unwrap() == "Cookies" {
+        // Chromium stores host_key in plaintext, even for encrypted values.
+        // Reject any occurrence, including deleted rows and unused pages.
+        tokens.push("localhost");
+    }
+    for token in tokens {
+        let wide: Vec<_> = token.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for needle in [token.as_bytes(), wide.as_slice()] {
+            assert!(!bytes.windows(needle.len()).any(|part| part == needle));
+        }
+    }
+}
+
+#[test]
+fn hard_owner_exit_leaves_no_cookie_marker() {
+    use std::{fs, process::Command};
+    const MODE: &str = "LENSWEFT_SYNTHETIC_COOKIE_CHILD";
+    if let Ok(mode) = std::env::var(MODE) {
+        let site = Site::serve(Attack::Cookies);
+        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        session.go(0, Ready::Complete).unwrap();
+        session.go(1, Ready::Complete).unwrap();
+        assert!(site.cookies.load(Ordering::Acquire));
+        session.stop.audit().unwrap();
+        if mode == "kill" {
+            fs::write(
+                std::env::temp_dir().join("ready"),
+                session.stop.profile.file_name().unwrap().as_encoded_bytes(),
+            )
+            .unwrap();
+            thread::sleep(Duration::from_secs(75));
+            panic!("owner was not killed");
+        }
+        session.close().unwrap();
+        site.verify();
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let spawn = |mode: &str| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fixture::hard_owner_exit_leaves_no_cookie_marker",
+            ])
+            .env(MODE, mode)
+            .env("TEMP", root)
+            .env("TMP", root)
+            .spawn()
+            .unwrap()
+    };
+    let mut child = spawn("kill");
+    let end = Instant::now() + Duration::from_secs(65);
+    while !root.join("ready").is_file() {
+        assert!(child.try_wait().unwrap().is_none());
+        if Instant::now() >= end {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("cookie probe timeout");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let name = fs::read_to_string(root.join("ready")).unwrap();
+    assert!(
+        name.starts_with("lensweft-b1-")
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    );
+    let path = root.join(name);
+    assert!(path.join("data/Default").is_dir());
+    thread::sleep(Duration::from_secs(1));
+    scan_profile(&path);
+    let mut next = spawn("recover");
+    let end = Instant::now() + Duration::from_secs(75);
+    loop {
+        if let Some(status) = next.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if Instant::now() >= end {
+            next.kill().unwrap();
+            next.wait().unwrap();
+            panic!("restart timeout");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!path.try_exists().unwrap());
 }
