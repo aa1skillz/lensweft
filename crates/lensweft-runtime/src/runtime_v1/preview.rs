@@ -19,6 +19,7 @@ use std::{
 #[derive(Default)]
 pub struct StepPreview {
     kept: Option<Kept>,
+    prefix_verified: bool,
     /// The loops around the step, when the last call ran on kept tables and so
     /// has no event of them.
     pub(super) reused: Vec<(Id, usize)>,
@@ -39,9 +40,22 @@ impl StepPreview {
         }
     }
 
+    /// A prefix table whose contributing versions were verified during this
+    /// attempt, even if the target step was interrupted.
+    #[must_use]
+    pub fn verified_table(&self, id: &Id) -> Option<&DataTable> {
+        self.prefix_verified.then(|| self.table(id)).flatten()
+    }
+
+    pub(super) fn begin_attempt(&mut self) {
+        self.prefix_verified = false;
+        self.reused.clear();
+    }
+
     /// Forget everything, to read the files again.
     pub fn clear(&mut self) {
         self.kept = None;
+        self.prefix_verified = false;
     }
 
     /// Run the last step of `plan`, which was cut after it, on what the steps
@@ -71,6 +85,7 @@ impl StepPreview {
                 && verify_versions(files, &check, kept.files.iter())
         });
         let mut kept = if let Some(kept) = kept {
+            self.prefix_verified = true;
             self.reused.clone_from(&kept.rounds);
             let spent = budget
                 .charge(kept.bytes)
@@ -92,14 +107,16 @@ impl StepPreview {
             if !way.is_none_or(|(id, branch)| trace.took(id, branch)) {
                 return Ok((Flow::Next, HashMap::new()));
             }
-            if observed.changed.get() {
+            let versions = observed.versions.into_inner();
+            let check = || budget.poll().map_err(ReadError::Wait);
+            if observed.changed.get() || !verify_versions(files, &check, versions.iter()) {
                 budget.check()?;
                 return Err(Failure::File(ReadError::Changed));
             }
-            let versions = observed.versions.into_inner();
+            self.prefix_verified = !observed.unknown.get();
             Kept {
                 made_from,
-                cacheable: !observed.unknown.get() && versions.len() <= 256,
+                cacheable: self.prefix_verified && versions.len() <= 256,
                 files: versions,
                 place,
                 values,
@@ -129,7 +146,8 @@ impl StepPreview {
             .collect();
         kept.values.extend(covered);
         if let Err(error) = budget.check() {
-            // The next visit still verifies these prefix versions before reuse.
+            // The prefix was complete before the interruption. The next visit
+            // still checks its versions before reusing it.
             self.kept = Some(kept);
             return Err(error);
         }

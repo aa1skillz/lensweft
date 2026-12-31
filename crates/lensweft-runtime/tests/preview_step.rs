@@ -54,7 +54,7 @@ struct Form {
     kept: StepPreview,
     stop: StopSignal,
     stop_after: Option<String>,
-    change_after: Option<(&'static str, bool)>,
+    change_on: Option<(&'static str, Phase, bool)>,
 }
 
 impl Form {
@@ -70,7 +70,7 @@ impl Form {
             kept: StepPreview::default(),
             stop: StopSignal::default(),
             stop_after: None,
-            change_after: None,
+            change_on: None,
         }
     }
 
@@ -106,11 +106,15 @@ impl Form {
             let selection = self.files.selection.get();
             let changed = Cell::new(false);
             let deliver = |update: StepUpdate| {
-                if self.change_after.is_some_and(|(node, repeat)| {
-                    update.event.node.as_str() == node
-                        && update.event.phase == Phase::Completed
-                        && (!changed.replace(true) || repeat)
-                }) {
+                if self
+                    .change_on
+                    .as_ref()
+                    .is_some_and(|(node, phase, repeat)| {
+                        update.event.node.as_str() == *node
+                            && update.event.phase == *phase
+                            && (!changed.replace(true) || *repeat)
+                    })
+                {
                     let mut text = self.files.text.borrow_mut();
                     *text = if text.len() == "word,id\na,22\n".len() {
                         "word,id\na,1\n"
@@ -593,7 +597,7 @@ fn preview_never_publishes_two_versions_of_the_same_path() {
         read("first", path, "raw"),
         read("second", path, "out"),
     ]);
-    form.change_after = Some(("first", true));
+    form.change_on = Some(("second", Phase::Started, true));
     let result = form.show(&wire, vec![], "second");
     assert_eq!(
         result.report.terminal,
@@ -609,9 +613,89 @@ fn preview_retries_when_a_cached_input_changes_before_publication() {
     let mut form = Form::new();
     let wire = of(vec![read("read", r"C:\choice.csv", "raw"), keep("a")]);
     assert!(form.show(&wire, vec![], "keep").reached);
-    form.change_after = Some(("keep", false));
+    form.change_on = Some(("keep", Phase::Completed, false));
     let result = form.show(&wire, vec![], "keep");
     assert_eq!(result.report.terminal, Terminal::Succeeded);
     assert_eq!(output(&result.report, "some"), ["word|id", "a|22"]);
     assert_eq!(form.reads(), 2);
+}
+
+fn preview_with(wire: &[u8], files: &dyn FileHost, deliver: &dyn Fn(StepUpdate)) -> PartialRun {
+    let key = run_key(wire);
+    let request = Request {
+        workflow: wire,
+        workflow_id: &key.workflow_id,
+        revision: key.revision,
+        revision_hash: key.revision_hash,
+        generation: key.generation,
+        inputs: &HashMap::new(),
+        control: &StopSignal::default().control(),
+        deadline: Deadline::after(Duration::from_secs(45)).unwrap(),
+    };
+    let host = Host {
+        files,
+        ..Host::default()
+    };
+    preview_step(
+        request,
+        host,
+        &id("keep"),
+        1,
+        &mut StepPreview::default(),
+        deliver,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_preview_retry_reads_the_new_version_inside_a_granted_folder() {
+    use lensweft_runtime::file_grants::FileGrants;
+
+    let directory = folder::Folder::new();
+    let path = directory.file("read.csv", b"word,id\na,1\n");
+    let mut source = read("read", &path, "raw");
+    source["inputs"]["path"] = from("item");
+    let wire = of(vec![text("path", words(&path), "item"), source, keep("a")]);
+    let mut grants = FileGrants::for_run(run_key(&wire));
+    grants.grant_inside(
+        id("read"),
+        folder::pick_folder(&folder::plain(&directory.root)).unwrap(),
+    );
+
+    let replaced = Cell::new(false);
+    let result = preview_with(&wire, &grants, &|update| {
+        if update.event.node == id("read")
+            && update.event.phase == Phase::Completed
+            && !replaced.replace(true)
+        {
+            let replacement = directory.file("new.csv", b"word,id\na,22\n");
+            std::fs::rename(replacement, &path).unwrap();
+        }
+    });
+    assert!(replaced.get());
+    assert_eq!(result.report.terminal, Terminal::Succeeded);
+    assert_eq!(output(&result.report, "some"), ["word|id", "a|22"]);
+}
+
+#[test]
+fn a_preview_retry_shares_the_first_attempts_time_budget() {
+    let form = Form::new();
+    let wire = of(vec![read("read", r"C:\choice.csv", "raw"), keep("a")]);
+    let start = Instant::now();
+    let tries = Cell::new(0);
+    let result = preview_with(&wire, &form.files, &|update| {
+        if update.event.node != id("keep") || update.event.phase != Phase::Started {
+            return;
+        }
+        tries.set(tries.get() + 1);
+        if tries.get() == 1 {
+            std::thread::sleep(Duration::from_secs(28).saturating_sub(start.elapsed()));
+            *form.files.text.borrow_mut() = "word,id\na,22\n";
+        } else {
+            std::thread::sleep(Duration::from_secs(31).saturating_sub(start.elapsed()));
+        }
+    });
+    assert_eq!(tries.get(), 2);
+    assert_eq!(result.report.terminal, Terminal::TimedOut);
+    assert!(result.report.outputs.is_empty());
 }

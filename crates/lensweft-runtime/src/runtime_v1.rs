@@ -2485,9 +2485,11 @@ pub fn preview_step(
     kept: &mut StepPreview,
     deliver: &dyn Fn(StepUpdate),
 ) -> PartialRun {
+    let deadline = work_deadline(request.deadline);
     let mut around = Vec::new();
     let mut attempt = |kept: &mut StepPreview| {
-        kept.reused.clear();
+        host.files.begin_preview_attempt();
+        kept.begin_attempt();
         around.clear();
         run_inner(
             request,
@@ -2495,6 +2497,7 @@ pub fn preview_step(
             Some(deliver),
             &mut Extent::Preview {
                 step,
+                deadline,
                 selection,
                 kept,
                 around: &mut around,
@@ -2539,6 +2542,7 @@ enum Extent<'a> {
     UpTo(&'a Id, &'a mut Vec<Id>),
     Preview {
         step: &'a Id,
+        deadline: Result<Deadline, Failure>,
         selection: u64,
         kept: &'a mut StepPreview,
         around: &'a mut Vec<Id>,
@@ -2672,6 +2676,11 @@ fn run_inner(
     run_session(request, host, sink, extent, None)
 }
 
+fn work_deadline(requested: Deadline) -> Result<Deadline, Failure> {
+    let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
+    Ok(requested.extended(Duration::ZERO, cap.expires_at()))
+}
+
 fn run_session(
     request: Request<'_>,
     host: Host<'_>,
@@ -2715,12 +2724,10 @@ fn run_session(
         outputs: Vec::new(),
     };
     let result = (|| {
-        let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
-        let deadline = if request.deadline.expires_at() < cap.expires_at() {
-            request.deadline
-        } else {
-            cap
-        };
+        let deadline = match extent {
+            Extent::Preview { deadline, .. } => *deadline,
+            _ => work_deadline(request.deadline),
+        }?;
         let mut budget = Budget {
             control: request.control,
             deadline,

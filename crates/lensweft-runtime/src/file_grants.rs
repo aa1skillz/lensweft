@@ -154,6 +154,14 @@ fn info(file: &SelectedFile, check: &ReadCheck<'_>) -> Result<FileInfo, ReadErro
 }
 
 impl FileHost for FileGrants {
+    fn begin_preview_attempt(&self) {
+        for grant in self.files.borrow_mut().values_mut() {
+            if let Held::Inside(_, seen) = &mut grant.held {
+                seen.clear();
+            }
+        }
+    }
+
     fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool {
         run == &self.run
             && self

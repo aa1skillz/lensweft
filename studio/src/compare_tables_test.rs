@@ -1851,3 +1851,30 @@ fn compare_tables_blocks_apply_before_replacement_omissions(app: &mut TestAppCon
     assert!(cx.debug_bounds("table-form-apply").is_some());
     assert!(says(cx, "Choose which columns to compare first."));
 }
+
+#[gpui::test]
+fn table_form_keeps_replacement_omissions_when_comparison_stops(app: &mut TestAppContext) {
+    let directory = folder();
+    let long = directory.path().canonicalize().unwrap();
+    let long = std::path::Path::new(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, long, COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different");
+
+    let replacement = long.join("replacement.csv");
+    std::fs::write(
+        &replacement,
+        "invoice,amount_minor,AuditOnly\n0001,12345,note\n",
+    )
+    .unwrap();
+    presses::stop_preview_after_reads(&studio, cx);
+    click(cx, "run-file-other-1");
+    select_comparison_file(cx, &replacement);
+
+    wait_for_comparison(cx, "Left out of the second table (1) · AuditOnly");
+    assert!(says(cx, "Stopped. You can press Apply without the rows."));
+    assert!(!says(cx, "2 same · 1 different"));
+    click(cx, "table-form-apply");
+    assert!(cx.debug_bounds("table-form").is_none());
+}

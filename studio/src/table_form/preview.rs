@@ -197,6 +197,8 @@ pub(super) struct Preview {
     /// How long a test lets the work take.
     #[cfg(test)]
     pub(super) hold: Duration,
+    #[cfg(test)]
+    pub(super) stop_after_reads: bool,
 }
 
 impl Drop for Preview {
@@ -227,6 +229,8 @@ struct Job {
     /// The step is code of the user: any kind of value comes out of it.
     script: bool,
     longest: Duration,
+    #[cfg(test)]
+    stop_after_reads: bool,
 }
 
 /// The workflows to run, the step and its tables.
@@ -330,7 +334,18 @@ impl Job {
                 script: crate::script::runner(),
                 stepper: None,
             };
-            let run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
+            #[cfg(test)]
+            let deliver = |update: lensweft_runtime::runtime_v1::StepUpdate| {
+                if self.stop_after_reads
+                    && update.event.node == self.step
+                    && update.event.phase == lensweft_runtime::runtime_v1::Phase::Started
+                {
+                    self.stop.stop();
+                }
+            };
+            #[cfg(not(test))]
+            let deliver = |_| {};
+            let run = preview_step(request, host, &self.step, self.selection, kept, &deliver);
             let here = run.report.rejected_node.as_ref() == Some(&self.step);
             if let Some(guess) = &self.guess
                 && (here || matches!(run.report.terminal, Terminal::Succeeded))
@@ -462,6 +477,8 @@ impl Preview {
             left: Vec::new(),
             #[cfg(test)]
             hold: Duration::ZERO,
+            #[cfg(test)]
+            stop_after_reads: false,
         }
     }
 
@@ -505,7 +522,6 @@ impl Preview {
     pub(super) fn halt(&mut self) {
         self.cancel_match.store(true, Ordering::Relaxed);
         self.stop.stop();
-        self.compare_left_out = None;
         self.left = self.files.iter().flat_map(Files::opening).collect();
         let words = if self.script {
             CODE_STOPPED
@@ -1446,6 +1462,8 @@ impl Studio {
         let job = Job {
             script,
             longest: time.map_or(LONGEST, |time| time + LONGEST),
+            #[cfg(test)]
+            stop_after_reads: preview.stop_after_reads,
             wires,
             grants,
             workflow,
@@ -1470,16 +1488,21 @@ impl Studio {
             hold.await;
             let ending = job.run(&mut kept);
             let evidence = comparison.and_then(|ids| {
-                if !matches!(
+                let compare_finished = matches!(
                     ending,
                     Ending::Made(_)
                         | Ending::Duplicate(..)
                         | Ending::CompareColumn(..)
                         | Ending::Failed(_, true)
-                ) {
-                    return None;
-                }
-                let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.table(id)) else {
+                );
+                let tables = ids.each_ref().map(|id| {
+                    if compare_finished {
+                        kept.table(id)
+                    } else {
+                        kept.verified_table(id)
+                    }
+                });
+                let [Some(left), Some(right)] = tables else {
                     return None;
                 };
                 let tables = [left, right];
@@ -1487,7 +1510,9 @@ impl Studio {
                 Some(ComparisonEvidence {
                     left_out,
                     too_many,
-                    advice: matching::with_current_rules(tables, &current, locale, &cancel),
+                    advice: compare_finished
+                        .then(|| matching::with_current_rules(tables, &current, locale, &cancel))
+                        .flatten(),
                 })
             });
             // A probe exists only to read the two inputs, never to show a
@@ -1587,17 +1612,16 @@ impl Studio {
             return;
         }
         preview.kept = Some(kept);
-        // The user did not wait, and what came in the same moment does not
-        // change that.
-        if matches!(preview.state, State::Stopped(_)) {
-            return;
-        }
+        let stopped = matches!(preview.state, State::Stopped(_));
         if !Rc::ptr_eq(&preview.visit, visit) {
-            let newest = preview.visit.clone();
-            self.make_preview(&newest, window, cx);
+            if !stopped {
+                let newest = preview.visit.clone();
+                self.make_preview(&newest, window, cx);
+            }
             return;
         }
-        if let Kind::Join(join) = &mut form.kind
+        if (!stopped || evidence.is_some())
+            && let Kind::Join(join) = &mut form.kind
             && let Some(compare) = &mut join.comparison
         {
             preview.cancel_match.store(true, Ordering::Relaxed);
@@ -1606,7 +1630,14 @@ impl Studio {
                 (Some(evidence.left_out), evidence.advice)
             });
             preview.compare_left_out = left_out;
-            compare.advice = advice.map(Rc::new);
+            if !stopped {
+                compare.advice = advice.map(Rc::new);
+            }
+        }
+        // A stopped preview can finish checking the column choices.
+        if stopped {
+            cx.notify();
+            return;
         }
         if let Ending::Guessed(found) = ending {
             if let Some(join) = form.join_mut() {
@@ -1646,7 +1677,8 @@ impl Studio {
             .row_focus(cx)
             .is_some_and(|focus| focus.contains_focused(window, cx));
         (preview.state, preview.shown) = match ending {
-            Ending::Stopped | Ending::Guessed(_) | Ending::Tried(_) => return,
+            Ending::Stopped => (State::Stopped(NOT_WAITED), None),
+            Ending::Guessed(_) | Ending::Tried(_) => return,
             Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
                 (State::Stopped(TOO_LONG), None)
             }

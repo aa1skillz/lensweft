@@ -280,3 +280,14 @@ pub(in crate::studio) fn delay_preview(studio: &Entity<Studio>, cx: &mut VisualT
         form.preview.hold = Duration::from_secs(2);
     });
 }
+
+/// Stop the preview when the comparison step starts.
+pub(in crate::studio) fn stop_preview_after_reads(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+) {
+    studio.update(cx, |s, _| {
+        let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
+        form.preview.stop_after_reads = true;
+    });
+}

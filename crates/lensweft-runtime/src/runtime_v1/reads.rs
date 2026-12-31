@@ -140,6 +140,9 @@ impl FileVersion {
 
 /// The host's side of every read. Nothing else in a run opens a file.
 pub trait FileHost {
+    /// Start a preview attempt with fresh observations under the same grants.
+    fn begin_preview_attempt(&self) {}
+
     /// Asked for every read step of the plan, in untaken branches too, before
     /// any step runs. `false` refuses the run.
     fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool;
