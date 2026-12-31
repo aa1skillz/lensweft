@@ -42,7 +42,6 @@ pub struct Pages {
     offset: bool,
     pub max_pages: usize,
     pub pause_ms: u64,
-    pub short_page: Option<usize>,
     pub stop_status: Option<u16>,
 }
 
@@ -110,13 +109,6 @@ impl Pages {
         }
         let farthest = if offset { MAX_ROWS } else { max_pages - 1 };
         start.checked_add(u32::try_from(farthest).ok()?)?;
-        let short_page = match object.get("short_page") {
-            Some(value) => {
-                let size = usize::try_from(value.as_u64()?).ok()?;
-                Some((1..=MAX_ROWS).contains(&size).then_some(size)?)
-            }
-            None => None,
-        };
         let stop_status = match object.get("stop_status") {
             Some(value) => {
                 let status = u16::try_from(value.as_u64()?).ok()?;
@@ -133,7 +125,6 @@ impl Pages {
                     | "stride"
                     | "max_pages"
                     | "pause_ms"
-                    | "short_page"
                     | "stop_status"
             )
         }) {
@@ -145,7 +136,6 @@ impl Pages {
             offset,
             max_pages,
             pause_ms,
-            short_page,
             stop_status,
         })
     }

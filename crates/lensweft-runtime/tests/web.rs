@@ -1184,11 +1184,10 @@ fn web_table_page_seven_failure_and_limits_publish_no_table() {
 }
 
 #[test]
-fn web_table_offset_short_page_and_stop_between_requests() {
+fn web_table_offset_and_stop_between_requests() {
     let mut options = pages(4, 0);
     options["mode"] = json!("offset");
     options["stride"] = json!(2);
-    options["short_page"] = json!(2);
     let wire = web_table(&options, 10, ORDERS_PATH);
     let web = Web::new(&[
         Ok((200, test_page(1, 1))),
@@ -1314,17 +1313,43 @@ fn http_table_retry_shares_request_limit() {
 }
 
 #[test]
-fn http_table_page_number_does_not_end_on_a_short_first_page() {
-    let mut options = pages(4, 0);
-    options["short_page"] = json!(100);
+fn http_table_reads_past_short_middle_pages_in_both_modes() {
+    for (mode, increments) in [("page", [0, 1, 2, 3]), ("offset", [0, 2, 3, 4])] {
+        let mut options = pages(4, 0);
+        options["mode"] = json!(mode);
+        let web = Web::new(&[
+            Ok((200, r#"{"orders":[{"id":1},{"id":2}]}"#)),
+            Ok((200, r#"{"orders":[{"id":3}]}"#)),
+            Ok((200, r#"{"orders":[{"id":4}]}"#)),
+            Ok((200, r#"{"orders":[]}"#)),
+        ]);
+        let report = web.run(&web_table(&options, 10, ORDERS_PATH), None, 2_000);
+        assert_eq!(report.terminal, Terminal::Succeeded, "{mode}");
+        let [(_, Value::Table(table))] = report.outputs.as_slice() else {
+            panic!("expected an orders table");
+        };
+        let ids: Vec<_> = table
+            .rows()
+            .iter()
+            .map(|row| row.cells()[0].as_str())
+            .collect();
+        assert_eq!(ids, ["1", "2", "3", "4"], "{mode}");
+        assert_eq!(web.sent().len(), increments.len(), "{mode}");
+        for (sent, increment) in web.sent().iter().zip(increments) {
+            assert!(sent.contains(&format!("&page={increment}")), "{mode}");
+        }
+    }
+}
+
+#[test]
+fn http_table_accepts_pages_that_differ_only_in_an_unmapped_field() {
     let web = Web::new(&[
-        Ok((200, test_page(1, 1))),
-        Ok((200, test_page(2, 1))),
+        Ok((200, r#"{"orders":[{"id":1,"extra":"first"}]}"#)),
+        Ok((200, r#"{"orders":[{"id":1,"extra":"second"}]}"#)),
         Ok((200, r#"{"orders":[]}"#)),
     ]);
-    let report = web.run(&web_table(&options, 10, ORDERS_PATH), None, 2_000);
+    let report = web.run(&web_table(&pages(3, 0), 10, ORDERS_PATH), None, 2_000);
     assert_eq!(report.terminal, Terminal::Succeeded);
-    assert_eq!(web.sent().len(), 3);
     assert!(matches!(&report.outputs[0].1, Value::Table(table) if table.rows().len() == 2));
 }
 

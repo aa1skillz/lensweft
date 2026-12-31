@@ -61,7 +61,7 @@ Use the [Definition of Done](../governance/QUALITY_GATES.md#definition-of-done):
 
 ## Read web results into a table
 
-Choose the JSON list and map columns by field path. When the service caps a page, offset mode advances by the number of rows received. A short page can end the read after a full page of the declared size has been observed. Set a terminal status explicitly if the service uses one after the first page.
+Choose the JSON list and map columns by field path. When the service caps a page, offset mode advances by the number of rows received. Reading ends at an empty page or an explicitly configured terminal HTTP status after the first page.
 
 The request, response-size, and timeout limits apply across pages and retries of the step in the run. Records can move between pages if the server changes the list during the read.
 

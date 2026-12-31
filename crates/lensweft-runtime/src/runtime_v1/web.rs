@@ -17,11 +17,7 @@ use lensweft_editor::{
 };
 use lensweft_wait::Deadline;
 use lensweft_web::{Address, Answer, Limits, WebError, MAX_ADDRESS_BYTES};
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write,
-    time::Duration,
-};
+use std::{collections::HashMap, fmt::Write, time::Duration};
 
 /// The largest answer that a step takes.
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
@@ -103,8 +99,6 @@ pub enum WebProblem {
     JsonList,
     IncompletePage(u16),
     RepeatedPage,
-    /// A page contained more rows than its declared short-page size.
-    PageSize,
     /// The last allowed request did not establish the end of the list.
     PageLimit,
     RowLimit,
@@ -319,8 +313,6 @@ impl<'a> WebStep<'a> {
                     bytes: MAX_ANSWER_BYTES,
                     deadline: Deadline::after(self.time).expect("validated web timeout"),
                 });
-            let mut seen = HashSet::new();
-            let mut saw_full = false;
             for index in 0..max {
                 budget.check()?;
                 let rows = table.len();
@@ -380,21 +372,8 @@ impl<'a> WebStep<'a> {
                     }
                     Ok(())
                 })?;
-                let short = pages.and_then(|p| p.short_page);
-                if short.is_some_and(|size| count > size) {
-                    return Err(WebProblem::PageSize.into());
-                }
                 if pages.is_none() || count == 0 {
                     return Ok(table.finish(notes));
-                }
-                if !seen.insert(table.page_fingerprint(rows)) {
-                    return Err(WebProblem::RepeatedPage.into());
-                }
-                if let Some(size) = short {
-                    if saw_full && count < size {
-                        return Ok(table.finish(notes));
-                    }
-                    saw_full |= count == size;
                 }
                 let can_continue = budget.web_limits[&key].requests < max;
                 if let Some(pages) = pages.filter(|p| p.pause_ms > 0 && can_continue) {

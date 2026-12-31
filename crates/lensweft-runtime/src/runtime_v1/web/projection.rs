@@ -15,12 +15,15 @@ use lensweft_editor::{
     Date,
 };
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 pub(super) struct Table<'a> {
     projection: &'a Projection,
     rows: Vec<Row>,
     counts: Vec<KeyCells>,
     text_bytes: usize,
+    seen: HashSet<[u8; 32]>,
 }
 
 impl<'a> Table<'a> {
@@ -53,6 +56,7 @@ impl<'a> Table<'a> {
             rows: Vec::new(),
             counts,
             text_bytes,
+            seen: HashSet::new(),
         }
     }
 
@@ -80,6 +84,20 @@ impl<'a> Table<'a> {
             return Err(WebProblem::RowLimit.into());
         }
         Quantity::TableCells.within((total * self.counts.len()) as u64, MAX_TABLE_CELLS)?;
+        if self.projection.pages.is_some() && !rows.is_empty() {
+            let mut hash = Sha256::new();
+            // Frame each complete JSON row. The parser already normalizes object
+            // key order, so formatting differences cannot disguise a repeat.
+            for row in rows {
+                check()?;
+                let row = row.to_string();
+                hash.update(row.len().to_le_bytes());
+                hash.update(row.as_bytes());
+            }
+            if !self.seen.insert(hash.finalize().into()) {
+                return Err(WebProblem::RepeatedPage.into());
+            }
+        }
         for row in rows {
             check()?;
             let mut cells = Vec::with_capacity(self.counts.len());
@@ -109,18 +127,6 @@ impl<'a> Table<'a> {
             });
         }
         Ok(rows.len())
-    }
-
-    pub(super) fn page_fingerprint(&self, from: usize) -> [u8; 32] {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        for row in &self.rows[from..] {
-            for cell in row.cells.iter() {
-                hash.update(cell.len().to_le_bytes());
-                hash.update(cell.as_bytes());
-            }
-        }
-        hash.finalize().into()
     }
 
     pub(super) fn finish(self, notes: &mut StepNotes) -> (Vec<Value>, usize) {

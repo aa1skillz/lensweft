@@ -7,7 +7,7 @@ use lensweft_editor::{
 use serde_json::{Value, json};
 
 const SAMPLE_CHOICES: usize = 12;
-const SETTINGS: [(&str, &str, &str, &str); 8] = [
+const SETTINGS: [(&str, &str, &str, &str); 7] = [
     ("max_rows", "Row limit", "Giới hạn số dòng", "20000"),
     (
         "mode",
@@ -28,12 +28,6 @@ const SETTINGS: [(&str, &str, &str, &str); 8] = [
         "Pause between requests (ms)",
         "Nghỉ giữa các yêu cầu (ms)",
         "100",
-    ),
-    (
-        "short_page",
-        "Full-page size before a short page (optional)",
-        "Số dòng của trang đầy trước trang ngắn (tùy chọn)",
-        "",
     ),
     (
         "stop_status",
@@ -247,10 +241,8 @@ impl Form {
                 "mode":mode, "parameter":setting(2), "start":number(3)?,
                 "max_pages":number(4)?, "pause_ms":number(5)?,
             });
-            for index in [6, 7] {
-                if !setting(index).is_empty() {
-                    pages[SETTINGS[index].0] = json!(number(index)?);
-                }
+            if !setting(6).is_empty() {
+                pages["stop_status"] = json!(number(6)?);
             }
             config["pages"] = pages;
         }

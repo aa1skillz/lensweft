@@ -369,12 +369,8 @@ pub(super) fn problem(problem: WebProblem, locale: Locale) -> String {
             };
         }
         WebProblem::RepeatedPage => (
-            "The server repeated a page. Check whether it uses the configured paging parameter.",
-            "Máy chủ lặp lại một trang. Kiểm tra máy chủ có dùng tham số phân trang đã cấu hình không.",
-        ),
-        WebProblem::PageSize => (
-            "The response has more rows than the configured full-page size.",
-            "Phản hồi có nhiều dòng hơn số dòng đã đặt cho một trang đầy.",
+            "The server returned the same page twice. Check whether it uses the configured paging parameter.",
+            "Máy chủ trả cùng một trang hai lần. Kiểm tra máy chủ có dùng tham số phân trang đã cấu hình không.",
         ),
         WebProblem::PageLimit => (
             "Reached the request limit before the end of the list. No table was produced.",
