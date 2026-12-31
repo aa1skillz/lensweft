@@ -294,7 +294,12 @@ fn normalize(n: &mut Value) {
         o.retain(|key, _| {
             matches!(
                 key.as_str(),
-                "nodeName" | "backendNodeId" | "attributes" | "children" | "nodeValue"
+                "nodeName"
+                    | "backendNodeId"
+                    | "attributes"
+                    | "childNodeCount"
+                    | "children"
+                    | "nodeValue"
             )
         });
     }
