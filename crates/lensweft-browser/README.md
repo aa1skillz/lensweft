@@ -46,7 +46,9 @@ from a prior refusal and hit Changed before reaching the charset check.
 The fixture now reloads the page between attempts on different forms.
 The [second attempt on the corrected source](https://github.com/aa1skillz/lensweft/actions/runs/52972712918/attempts/2)
 passed serially. With default threads, `edge_pipe_orders_and_independent_stop`
-returned Stopped while checking for Ambiguous(400).
+returned Stopped while checking for Ambiguous(400). The log shows a full event
+queue: a query on many cells brings one DOM event per node. The reader now
+drops DOM events, which the session never reads, before the queue.
 
 Use `begin_set` on a fresh read before opening the editor. An existing
 mark returns AlreadyThere before intent. `press_set` consumes that check.

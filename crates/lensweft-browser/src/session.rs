@@ -192,6 +192,9 @@ impl Session {
                     let _ = input.try_send(Err(error));
                     break;
                 }
+                if msg.as_ref().is_ok_and(unread) {
+                    continue;
+                }
                 let delivery = input.try_send(msg);
                 let full = matches!(delivery, Err(mpsc::TrySendError::Full(_)));
                 if delivery.is_err() {
@@ -1400,6 +1403,31 @@ fn lost(msg: &Value, session: &str, primary: &str) -> bool {
             msg["sessionId"] == session || msg.get("sessionId").is_none()
         }
         _ => false,
+    }
+}
+
+// A query on a page with hundreds of cells brings one DOM event per node. The
+// session reads the tree only through replies, so these events must not fill
+// the bounded queue, which would revoke a healthy browser.
+fn unread(msg: &Value) -> bool {
+    msg.get("id").is_none()
+        && msg["method"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("DOM."))
+}
+
+#[test]
+fn only_document_events_skip_the_queue() {
+    assert!(unread(&json!({"method":"DOM.setChildNodes","params":{}})));
+    for msg in [
+        json!({"id":7,"result":{}}),
+        json!({"id":7,"method":"DOM.setChildNodes"}),
+        json!({"method":"Fetch.requestPaused","params":{}}),
+        json!({"method":"Target.attachedToTarget","params":{}}),
+        json!({"method":"Network.webSocketCreated","params":{}}),
+        json!({"method":"Page.downloadWillBegin","params":{}}),
+    ] {
+        assert!(!unread(&msg));
     }
 }
 
