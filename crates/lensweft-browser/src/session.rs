@@ -39,9 +39,9 @@ pub struct Session {
     pub built_in_count: usize,
     main: String,
     pending: Option<String>,
-    pub blocked: usize,
+    pub blocked: Vec<Error>,
     lifecycle: Vec<(String, String)>,
-    pages: [String; 2],
+    origin: Origin,
     loaded: Option<(usize, String)>,
 }
 
@@ -124,13 +124,16 @@ fn validate_node(n: &Value, full: bool) -> Result<()> {
 impl Session {
     #[cfg(windows)]
     pub fn open(vendor: Vendor, headless: bool, site: &fixture::Site) -> Result<Self> {
-        Self::connect(windows::start(vendor, headless)?, site.pages())
+        Self::connect(
+            windows::start(vendor, headless, &site.origin)?,
+            site.origin.clone(),
+        )
     }
 
     #[cfg(windows)]
     fn connect(
         (stop, read, mut write): (Stop, std::fs::File, std::fs::File),
-        pages: [String; 2],
+        origin: Origin,
     ) -> Result<Self> {
         let (tx, out) = mpsc::sync_channel::<Vec<u8>>(16);
         let (input, rx) = mpsc::sync_channel(32);
@@ -151,13 +154,13 @@ impl Session {
                 }
             }
         });
-        Self::configure(tx, rx, pages, stop.cancelled.clone(), stop)
+        Self::configure(tx, rx, origin, stop.cancelled.clone(), stop)
     }
 
     fn configure(
         tx: mpsc::SyncSender<Vec<u8>>,
         rx: mpsc::Receiver<Result<Value>>,
-        pages: [String; 2],
+        origin: Origin,
         cancelled: Arc<AtomicBool>,
         #[cfg(windows)] stop: Stop,
     ) -> Result<Self> {
@@ -175,15 +178,20 @@ impl Session {
             built_in_count: 0,
             main: String::new(),
             pending: None,
-            blocked: 0,
+            blocked: vec![],
             lifecycle: vec![],
-            pages,
+            origin,
             loaded: None,
         };
         let end = Instant::now() + Duration::from_secs(20);
         let guard = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
             "filter":[{"type":"browser","exclude":true},{"type":"tab","exclude":true},{}]});
         s.call("Target.setAutoAttach", guard.clone(), end)?;
+        s.call(
+            "Browser.setDownloadBehavior",
+            json!({"behavior":"deny","eventsEnabled":true}),
+            end,
+        )?;
         // Claim the sole startup page in our own private pipe. No second
         // unguarded tab and no adoption of an existing user's browser.
         let targets = s.call(
@@ -220,6 +228,7 @@ impl Session {
         s.call("Target.setAutoAttach", guard, end)?;
         for (method, params) in [
             ("Page.enable", json!({})),
+            ("Network.enable", json!({})),
             ("Page.setLifecycleEventsEnabled", json!({"enabled":true})),
             (
                 "Emulation.setScriptExecutionDisabled",
@@ -320,6 +329,9 @@ impl Session {
                 self.stop.stop()?;
                 return Err(refusal(check, info, waiting, stage));
             }
+            if msg["method"] == "Browser.downloadWillBegin" {
+                return Err(Error::Navigation("download"));
+            }
             if !self.session.is_empty() && msg["sessionId"] != self.session {
                 continue;
             }
@@ -336,11 +348,30 @@ impl Session {
                     if admit(p, &self.main, &mut self.pending) {
                         self.send("Fetch.continueRequest", json!({"requestId":id}))?;
                     } else {
-                        self.blocked += 1;
+                        if self.blocked.len() >= 64 {
+                            return Err(Error::Limit);
+                        }
+                        let kind = if p.get("redirectedRequestId").is_some() {
+                            "redirect"
+                        } else if p["resourceType"] == "Document" {
+                            "navigation"
+                        } else if p["resourceType"] == "Image" {
+                            "image"
+                        } else {
+                            "resource"
+                        };
+                        let error = Error::Request {
+                            kind,
+                            host: origin::refused_host(identifier(&p["request"]["url"])?),
+                        };
+                        self.blocked.push(error.clone());
                         self.send(
                             "Fetch.failRequest",
                             json!({"requestId":id,"errorReason":"BlockedByClient"}),
                         )?;
+                        if matches!(kind, "redirect" | "navigation") {
+                            return Err(error);
+                        }
                     }
                 }
                 Some("Page.lifecycleEvent") if p["frameId"] == self.main => {
@@ -353,6 +384,16 @@ impl Session {
                     ));
                     return Ok(msg);
                 }
+                Some("Network.webSocketCreated") => {
+                    self.cancelled.store(true, Ordering::Release);
+                    #[cfg(windows)]
+                    self.stop.stop()?;
+                    return Err(Error::Request {
+                        kind: "websocket",
+                        host: origin::refused_host(identifier(&p["url"])?),
+                    });
+                }
+                Some("Page.downloadWillBegin") => return Err(Error::Navigation("download")),
                 Some("Page.frameAttached") => return Err(Error::Navigation("frame attached")),
                 Some("Page.windowOpen") => return Err(Error::Navigation("window open")),
                 Some("Inspector.detached") => return Err(Error::Navigation("inspector detached")),
@@ -384,11 +425,7 @@ impl Session {
     pub fn go(&mut self, page: usize, ready: Ready) -> Result<()> {
         self.loaded = None;
         let end = Instant::now() + Duration::from_secs(12);
-        let url = self
-            .pages
-            .get(page)
-            .ok_or(Error::Navigation("unknown page"))?
-            .clone();
+        let url = self.origin.page(page)?;
         self.lifecycle.clear();
         self.pending = Some(url.clone());
         let nav = self.call("Page.navigate", json!({"url":url}), end);
@@ -396,6 +433,9 @@ impl Session {
         let nav = nav?;
         if !allowed {
             return Err(Error::Navigation("request not admitted"));
+        }
+        if nav["isDownload"] == true {
+            return Err(Error::Navigation("download"));
         }
         if nav.get("errorText").is_some() {
             return Err(Error::Navigation("navigate error"));
@@ -430,7 +470,7 @@ impl Session {
         let frame = &tree["frameTree"]["frame"];
         if frame["id"] != self.main
             || frame["loaderId"] != *loader
-            || frame["url"] != self.pages[*page]
+            || frame["url"] != self.origin.page(*page)?
         {
             self.loaded = None;
             return Err(Error::Navigation("document changed"));
@@ -559,14 +599,16 @@ fn replay(late: bool) {
     let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(16);
     let (reply, rx) = mpsc::sync_channel(32);
     let cancelled = Arc::new(AtomicBool::new(false));
-    let url = "http://127.0.0.1:1234/orders";
+    let url = "http://localhost:1234/orders";
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
         let mut detached = 0;
         let mut guarded = false;
+        let mut protections = std::collections::BTreeSet::new();
         let mut pending_nav = None;
         let mut blocked = false;
         let mut loader = "new";
+        let mut current = url.to_owned();
         while let Ok(bytes) = commands.recv_timeout(Duration::from_secs(2)) {
             let cmd = frame(&mut bytes.as_slice()).unwrap();
             let mut response = json!({"id":cmd["id"],"sessionId":cmd["sessionId"]});
@@ -590,6 +632,28 @@ fn replay(late: bool) {
                     reply.send(Ok(component(1, false))).unwrap();
                     json!({})
                 }
+                method @ ("Browser.setDownloadBehavior"
+                | "Emulation.setScriptExecutionDisabled"
+                | "Network.enable"
+                | "Network.setBypassServiceWorker"
+                | "Fetch.enable") => {
+                    match method {
+                        "Browser.setDownloadBehavior" => assert!(
+                            cmd.get("sessionId").is_none()
+                                && params["behavior"] == "deny"
+                                && params["eventsEnabled"] == true
+                        ),
+                        "Emulation.setScriptExecutionDisabled" => assert!(params["value"] == true),
+                        "Network.setBypassServiceWorker" => assert!(params["bypass"] == true),
+                        "Fetch.enable" => assert!(
+                            params["patterns"]
+                                == json!([{"urlPattern":"*","requestStage":"Request"}])
+                        ),
+                        _ => {}
+                    }
+                    protections.insert(method.to_owned());
+                    json!({})
+                }
                 "Target.detachFromTarget" => {
                     assert!(cmd.get("sessionId").is_none());
                     assert!(params["sessionId"] == format!("extension-{detached}"));
@@ -605,19 +669,24 @@ fn replay(late: bool) {
                     json!({"sessionId":"s"})
                 }
                 "Page.getFrameTree" => {
-                    json!({"frameTree":{"frame":{"id":"f","loaderId":loader,"url":url}}})
+                    json!({"frameTree":{"frame":{"id":"f","loaderId":loader,"url":current}}})
                 }
                 "Page.navigate" if late => {
                     reply.send(Ok(component(2, false))).unwrap();
                     break;
                 }
                 "Page.navigate" => {
+                    assert_eq!(protections.len(), 5);
                     loader = "new";
+                    current = params["url"].as_str().unwrap().to_owned();
                     pending_nav = Some(cmd["id"].clone());
-                    for (id, route) in [("x", "http://127.0.0.1:1235/orders"), ("ok", url)] {
+                    for (id, route) in [
+                        ("x", "http://127.0.0.1:1235/orders"),
+                        ("ok", current.as_str()),
+                    ] {
                         event(
                             "Fetch.requestPaused",
-                            json!({"requestId":id,"frameId":"f","resourceType":"Document","request":{"method":"GET","url":route}}),
+                            json!({"requestId":id,"frameId":"f","resourceType":if id=="ok" {"Document"} else {"Image"},"request":{"method":"GET","url":route}}),
                         );
                     }
                     continue;
@@ -668,7 +737,7 @@ fn replay(late: bool) {
         }
         done.send(blocked).unwrap();
     });
-    let mut s = Session::configure(tx, rx, [url.into(), url.into()], cancelled.clone()).unwrap();
+    let mut s = Session::configure(tx, rx, test_origin(), cancelled.clone()).unwrap();
     assert_eq!(s.built_in_count, 2);
     if late {
         assert!(matches!(
@@ -684,7 +753,13 @@ fn replay(late: bool) {
         return;
     }
     s.go(0, Ready::Complete).unwrap();
-    assert_eq!(s.blocked, 1);
+    assert_eq!(
+        s.blocked,
+        [Error::Request {
+            kind: "image",
+            host: Some("127.0.0.1".into())
+        }]
+    );
     assert_eq!(
         s.wait(Target::Css("#null"), Duration::from_secs(1)),
         Err(Error::Protocol)
@@ -733,7 +808,7 @@ fn extra_startup_target_revokes_session_before_discovery() {
     for id in ["first", "extra"] {
         reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":id,"type":"page","url":"about:blank"}}}))).unwrap();
     }
-    let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
+    let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
     assert_second_page(result);
     assert!(cancelled.load(Ordering::Acquire));
     let first = commands.try_recv().unwrap();
@@ -748,16 +823,16 @@ fn existing_second_tab_closes_the_browser_job() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
     let single = Session::connect(
-        windows::start(Vendor::Edge, true).unwrap(),
-        Default::default(),
+        windows::start(Vendor::Edge, true, &test_origin()).unwrap(),
+        test_origin(),
     )
     .unwrap();
     single.close().unwrap();
-    let (stop, read, mut write) = windows::start(Vendor::Edge, true).unwrap();
+    let (stop, read, mut write) = windows::start(Vendor::Edge, true, &test_origin()).unwrap();
     let profile = stop.profile.clone();
     // The pipe processes this request before the guard. No external navigation.
     write.write_all(b"{\"id\":900,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}\0").unwrap();
-    let result = Session::connect((stop, read, write), Default::default());
+    let result = Session::connect((stop, read, write), test_origin());
     assert_second_page(result);
     assert!(!profile.try_exists().unwrap());
 }
@@ -811,7 +886,7 @@ fn refused_first_page_does_not_count_as_an_extra_tab() {
     let (reply, rx) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":"first","type":"page","url":"edge://private.invalid/"}}}))).unwrap();
-    let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
+    let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
     assert_eq!(
         result.err(),
         Some(Error::Target {
@@ -847,9 +922,71 @@ fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
         for event in events {
             reply.send(Ok(event)).unwrap();
         }
-        let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
+        let result = Session::configure(tx, rx, test_origin(), cancelled.clone());
         assert!(matches!(result,Err(Error::Target{check,..}) if check==expected));
         assert!(cancelled.load(Ordering::Acquire));
+        assert_eq!(commands.try_iter().count(), 1);
+    }
+}
+
+fn test_origin() -> Origin {
+    Origin::fixture("127.0.0.1:1234".parse().unwrap())
+}
+
+#[test]
+fn refused_requests_disclose_only_the_host() {
+    for url in [
+        "https://name:password@other.test:9443/private?q=secret#body",
+        "wss://other.test?token",
+    ] {
+        assert_eq!(origin::refused_host(url).as_deref(), Some("other.test"));
+    }
+    for url in [
+        "file:///private",
+        "data:text/plain,secret",
+        "https://bad\\host/private",
+    ] {
+        assert_eq!(origin::refused_host(url), None);
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn pipe_rejects_download_socket_and_each_worker_kind() {
+    let mut cases = vec![
+        (
+            json!({"method":"Browser.downloadWillBegin","params":{"url":"https://other.test/private"}}),
+            Error::Navigation("download"),
+        ),
+        (
+            json!({"method":"Network.webSocketCreated","params":{"url":"wss://other.test/private?token"}}),
+            Error::Request {
+                kind: "websocket",
+                host: Some("other.test".into()),
+            },
+        ),
+    ];
+    for kind in ["worker", "shared_worker", "service_worker"] {
+        let mut event = component(0, true);
+        event["params"]["targetInfo"]["type"] = json!(kind);
+        cases.push((
+            event,
+            Error::Target {
+                check: "attachment type",
+                kind,
+                waiting_for_debugger: Some(true),
+                url_class: "chrome-extension",
+                stage: "first",
+            },
+        ));
+    }
+    for (event, expected) in cases {
+        let (tx, commands) = mpsc::sync_channel(4);
+        let (reply, rx) = mpsc::sync_channel(4);
+        reply.send(Ok(event)).unwrap();
+        drop(reply);
+        let result = Session::configure(tx, rx, test_origin(), Arc::new(AtomicBool::new(false)));
+        assert_eq!(result.err(), Some(expected));
         assert_eq!(commands.try_iter().count(), 1);
     }
 }

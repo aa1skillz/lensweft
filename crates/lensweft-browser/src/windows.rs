@@ -1,6 +1,6 @@
 //! A private suspended parent owns the only inheritable handles. Like the
 //! Python launcher, it enters the job atomically, before any code executes.
-use super::{Error, Result};
+use super::{Error, Origin, Result};
 use std::{
     fs::File,
     mem::{size_of, size_of_val},
@@ -161,6 +161,7 @@ fn launch(
     exe: &Path,
     profile: &Path,
     headless: bool,
+    origin: &Origin,
     cancelled: &AtomicBool,
 ) -> Result<(File, File)> {
     let _pins = trust::pin(&vendor, exe)?;
@@ -192,8 +193,9 @@ fn launch(
     }
     let mode = if headless { "--headless=new" } else { "" };
     let dir = profile.to_str().ok_or(Error::Launch)?;
+    let network = origin.switches();
     let args = format!(
-        r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding --proxy-server=http://blocked.invalid:80 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --disable-quic about:blank"#,
+        r#"{mode} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding {network} about:blank"#,
         remote[0] as usize, remote[1] as usize
     );
     trust::no_override(&vendor)?;
@@ -292,7 +294,7 @@ impl Stop {
         let end = Instant::now() + Duration::from_secs(6);
         while Instant::now() < end {
             if let Some(result) = self.done.get() {
-                return *result;
+                return result.clone();
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -300,10 +302,11 @@ impl Stop {
     }
 }
 
-pub fn start(vendor: Vendor, headless: bool) -> Result<(Stop, File, File)> {
+pub fn start(vendor: Vendor, headless: bool, origin: &Origin) -> Result<(Stop, File, File)> {
+    let origin = origin.clone();
     let exe = vendor.installed().ok_or(Error::Launch)?;
     supervise(Duration::from_secs(25), move |job, path, cancelled| {
-        launch(job, vendor, &exe, &path, headless, &cancelled)
+        launch(job, vendor, &exe, &path, headless, &origin, &cancelled)
     })
 }
 

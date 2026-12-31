@@ -15,7 +15,7 @@ use std::{
 };
 
 pub struct Site {
-    pages: [String; 2],
+    pub origin: Origin,
     denied: TcpListener,
     unexpected: Arc<AtomicUsize>,
     quit: Arc<AtomicBool>,
@@ -28,10 +28,6 @@ impl Drop for Site {
 }
 
 impl Site {
-    pub fn pages(&self) -> [String; 2] {
-        self.pages.clone()
-    }
-
     fn new() -> Self {
         let bind = || {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -40,13 +36,12 @@ impl Site {
         };
         let listener = bind();
         let denied = bind();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let pages = [format!("{origin}/orders"), format!("{origin}/next")];
+        let origin = Origin::fixture(listener.local_addr().unwrap());
         let probe = denied.local_addr().unwrap();
         let quit = Arc::new(AtomicBool::new(false));
         let unexpected = Arc::new(AtomicUsize::new(0));
         let site = Self {
-            pages,
+            origin,
             denied,
             unexpected: unexpected.clone(),
             quit: quit.clone(),
@@ -147,7 +142,7 @@ fn exercise(vendor: Vendor, headless: bool) {
     let page = Instant::now();
     s.go(0, Ready::Complete).unwrap();
     let loaded = page.elapsed();
-    assert!(s.blocked >= 2);
+    assert!(s.blocked.len() >= 2);
     s.wait(Css("#orders"), Duration::from_secs(2)).unwrap();
     assert!(s.read_text(Role("heading", "Đơn hàng")).unwrap() == "Đơn hàng");
     assert_eq!(
