@@ -41,7 +41,7 @@ const MAX_PENDING_BLOCK_REPLIES: usize = 64;
 #[cfg(any(test, windows))]
 const INCOMING: usize = 128;
 // The browser can pause a burst of its own requests at once and each needs an
-// answer before the writer thread runs. Hold a full incoming queue twice over.
+// answer queued before the writer thread runs. Hold a full incoming queue twice over.
 #[cfg(any(test, windows))]
 const OUTGOING: usize = 2 * INCOMING;
 
@@ -1626,7 +1626,7 @@ fn late_block_reply_during_go() {
 
 #[cfg(not(windows))]
 #[test]
-fn burst_of_paused_requests_is_refused_before_the_writer_runs() {
+fn refusals_for_a_burst_are_queued_before_the_writer_runs() {
     let (mut session, commands, reply) = scripted_session();
     for _ in 1..INCOMING {
         reply
