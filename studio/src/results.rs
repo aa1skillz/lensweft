@@ -19,6 +19,8 @@ pub(super) use view::{
 };
 #[path = "results_menu.rs"]
 pub(super) mod results_menu;
+#[path = "results_shown_first.rs"]
+mod shown_first;
 #[path = "results_view.rs"]
 mod view;
 pub(super) use view::INSET;
@@ -450,39 +452,7 @@ impl Results {
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
         let kept = previous.iter().flat_map(|old| 0..old.report.outputs.len());
         items.extend(kept.map(Item::Previous));
-        // Use the last writer, even if an earlier step wrote a named Output.
-        // Within a step, prefer a declared Output, then its first table.
-        let explicit: HashSet<_> = draft
-            .document()
-            .variables()
-            .iter()
-            .filter(|variable| variable.scope == lensweft_editor::Scope::Output)
-            .map(|variable| &variable.id)
-            .collect();
-        let mut step_positions = HashMap::new();
-        let mut writers = HashMap::new();
-        for (at, table) in report.tables.iter().enumerate() {
-            if !table.overwritten_in_loop {
-                step_positions.insert(&table.node, at);
-                writers.insert(&table.output, &table.node);
-            }
-        }
-        let final_table = report
-            .outputs
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, value))| matches!(value, Value::Table(_)))
-            .max_by_key(|(at, (id, _))| {
-                let step = writers.get(id).map(|node| step_positions[node]);
-                // Fall back to output order when there is no table provenance.
-                let order = if step.is_some() {
-                    report.outputs.len() - at
-                } else {
-                    *at
-                };
-                (step, explicit.contains(id), order)
-            })
-            .map(|(at, _)| Item::Output(at));
+        let final_table = shown_first::table(draft, &report).map(Item::Output);
         // The user asked for this step.
         let chosen = until.as_ref().and_then(|until| {
             let at = { report.tables.iter() }.rposition(|table| table.node == until.step)?;

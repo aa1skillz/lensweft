@@ -647,7 +647,7 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     std::fs::write(&path, bytes).unwrap();
     let selected = lensweft_editor::Id::new("left").unwrap();
     studio.update(cx, |this, cx| {
-        this.load_file(path.clone(), window, cx);
+        this.load_fixture(path.clone(), window, cx);
         this.document.editable_mut().unwrap().selected = Some(selected.clone());
     });
     let original = draft(studio, cx).document().clone();
@@ -792,7 +792,7 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
 
     // Reopen the saved revision, independent of the subsequent in-memory Undo.
     studio.update(cx, |this, cx| {
-        this.load_file(path.clone(), window, cx);
+        this.load_fixture(path.clone(), window, cx);
         this.document.editable_mut().unwrap().selected = Some(selected.clone());
     });
     let reopened = draft(studio, cx);
@@ -839,7 +839,7 @@ fn begin_catalog_node(
           "outputs":{"text":"dest"}}]
     }"#;
     std::fs::write(&path, fixture).unwrap();
-    studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
+    studio.update(cx, |this, cx| this.load_fixture(path.clone(), window, cx));
     window.refresh();
     window.draw(cx).clear(cx);
     let opened = draft(studio, cx);
@@ -979,14 +979,14 @@ fn finish_catalog_node(
     assert_eq!(undone.document().body(), original.body());
     assert_eq!(undone.document().revision(), 9);
     assert!(!undone.editor().can_undo());
-    studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
+    studio.update(cx, |this, cx| this.load_fixture(path.clone(), window, cx));
     assert_eq!(draft(studio, cx).document(), &saved);
 
     exercise_file_variables(studio, window, cx);
     exercise_csv_variables(studio, window, cx);
     let future = fixture.replace(r#""version":1"#, r#""version":2"#);
     std::fs::write(&path, &future).unwrap();
-    studio.update(cx, |this, cx| this.load_file(path.clone(), window, cx));
+    studio.update(cx, |this, cx| this.load_fixture(path.clone(), window, cx));
     apply_other_language(studio, window, cx);
     studio.update(cx, |this, cx| this.add_library_result(7, window, cx));
     press(window, cx, &["ctrl-s", "ctrl-z", "a"]);

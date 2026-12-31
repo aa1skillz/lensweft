@@ -58,6 +58,31 @@ pub(in crate::studio) enum RecentEdit<'a> {
     Forget(&'a [PathBuf]),
 }
 
+pub(in crate::studio) enum PendingEdit {
+    Visit(PathBuf, u64, Option<PathBuf>),
+    Forget(Vec<PathBuf>),
+}
+
+impl From<RecentEdit<'_>> for PendingEdit {
+    fn from(edit: RecentEdit<'_>) -> Self {
+        match edit {
+            RecentEdit::Visit(path, time, old) => {
+                Self::Visit(path.into(), time, old.map(Path::to_owned))
+            }
+            RecentEdit::Forget(paths) => Self::Forget(paths.into()),
+        }
+    }
+}
+
+impl PendingEdit {
+    pub(in crate::studio) fn borrow(&self) -> RecentEdit<'_> {
+        match self {
+            Self::Visit(path, time, old) => RecentEdit::Visit(path, *time, old.as_deref()),
+            Self::Forget(paths) => RecentEdit::Forget(paths),
+        }
+    }
+}
+
 impl RecentEdit<'_> {
     pub(in crate::studio) fn apply(&self, entries: &mut Recents) {
         match self {

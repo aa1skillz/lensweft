@@ -920,7 +920,7 @@ impl Studio {
     }
 
     /// The same without a mark in the list.
-    pub(super) fn show_running_node(&self, node: &Id, w: &mut Window) {
+    pub(in crate::studio) fn show_running_node(&self, node: &Id, w: &mut Window) {
         let controls = self.canvas_controls.borrow();
         let control = controls.get(&format!("node-{}", node.as_str()));
         let control = control.filter(|control| control.drawn && control.focus.is_rendered(w));

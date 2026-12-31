@@ -528,6 +528,9 @@ impl Studio {
         if matches!(cmd, Cmd::MakeBlock | Cmd::TakeApart) {
             return self.block_reason(cmd);
         }
+        if cmd == Cmd::MakeSubflow {
+            return self.subflow_reason();
+        }
         if cmd == Cmd::RunUpTo && self.run_target().is_none() {
             return Some(self.locale.label(CHOOSE_ONE));
         }
@@ -2078,7 +2081,7 @@ mod tests {
                 s.open_menu(Menu::File, w, c);
                 assert!(s.menu.is_none() && matches!(s.camera, Camera::Actual));
                 s.file_busy = false;
-                s.load_file(
+                s.load_fixture(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .join("../crates/lensweft-editor/tests/fixtures/future.lwflow"),
                     w,

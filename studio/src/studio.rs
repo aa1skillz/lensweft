@@ -27,6 +27,9 @@ use crate::{
     ui::{self, ActionSearch},
 };
 
+#[path = "ui_disk.rs"]
+mod ui_disk;
+
 #[path = "smart_layout_preview.rs"]
 mod smart_layout_preview;
 
@@ -101,6 +104,8 @@ mod step_summary;
 mod subflow_canvas;
 #[path = "subflow_card.rs"]
 mod subflow_card;
+#[path = "subflow_make.rs"]
+mod subflow_make;
 #[path = "subflow_steps.rs"]
 mod subflow_steps;
 #[path = "typed_condition_editor.rs"]
@@ -481,6 +486,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
+        KeyBinding::new("escape", Dismiss, Some("DiskOpenNotice")),
         // GPUI resolves bindings before raw key listeners can see is_held.
         KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
@@ -631,6 +637,10 @@ pub struct Studio {
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    opening: Option<ui_disk::Opening>,
+    disk_readers: ui_disk::Readers,
+    open_notice_focus: FocusHandle,
+    close_open_notice_focus: FocusHandle,
     read_only_controls: [FocusHandle; 3],
     disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
@@ -652,6 +662,7 @@ pub struct Studio {
     unasked: Option<dropped_run::Unasked>,
     /// What the run log knows this version of the workflow by.
     body_seen: RefCell<Option<(DraftPin, Option<u64>)>>,
+    subflow_refused: Option<subflow_make::Refused>,
     /// The card of Home that grows into this workflow, or takes it back.
     zoom: Option<home::Zoom>,
     zooms: usize,
@@ -695,6 +706,8 @@ pub struct Studio {
     /// How long the disk takes to answer about a file.
     #[cfg(test)]
     fake_slow_disk: std::time::Duration,
+    #[cfg(test)]
+    fake_slow_preview: Option<(PathBuf, std::time::Duration)>,
     /// Native Read CSV choices attached to steps in this open workflow.
     read_file_choices: HashMap<Id, lensweft_runtime::RememberedFile>,
     /// The last run that ended, until the next one starts.
@@ -780,6 +793,7 @@ pub struct Studio {
     library_trigger: FocusHandle,
     workbench: State,
     preferences: Option<preferences::Store>,
+    startup_prefs: preferences::Startup,
     separators: [FocusHandle; 3],
     last_width: i32,
     last_height: i32,
@@ -1039,6 +1053,7 @@ impl Studio {
         Self::with_preferences(window, cx, preferences::Store::local())
     }
 
+    #[cfg(test)]
     pub(crate) fn with_preferences(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1047,6 +1062,12 @@ impl Studio {
         if let Ok(store) = &mut source {
             store.initial = Some(window.window_bounds());
         }
+        let mut studio = Self::with_defaults(window, cx);
+        studio.attach_preferences(source, cx);
+        studio
+    }
+
+    pub(crate) fn with_defaults(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dark = system_is_dark(window);
         ui::apply_theme(dark, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -1103,8 +1124,9 @@ impl Studio {
                 .unwrap_or(true)
         });
         let binding_scroll = binding_lens::Anchors::new();
-        let mut studio = Self {
+        Self {
             preferences: None,
+            startup_prefs: Default::default(),
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             document: Document::Editable(Box::new(Draft::sample())),
             document_session: Rc::new(()),
@@ -1121,6 +1143,10 @@ impl Studio {
             web_catalog: Default::default(),
             result_export: result_export::Job::default(),
             open_file_request: None,
+            opening: None,
+            disk_readers: Default::default(),
+            open_notice_focus: cx.focus_handle().tab_stop(true),
+            close_open_notice_focus: cx.focus_handle().tab_stop(true),
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),
             disk_conflict: None,
@@ -1137,6 +1163,7 @@ impl Studio {
             drop_hint: None,
             unasked: None,
             body_seen: RefCell::default(),
+            subflow_refused: None,
             zoom: None,
             zooms: 0,
             drop_chooser: None,
@@ -1178,6 +1205,8 @@ impl Studio {
             fake_web: None,
             #[cfg(test)]
             fake_slow_disk: std::time::Duration::ZERO,
+            #[cfg(test)]
+            fake_slow_preview: None,
             results: None,
             in_memory_generation: 0,
             python_trial: false,
@@ -1269,9 +1298,7 @@ impl Studio {
             notice_epoch: 0,
             toast: Default::default(),
             error: false,
-        };
-        studio.attach_preferences(source, cx);
-        studio
+        }
     }
 
     fn theme(&self) -> Theme {
@@ -1362,6 +1389,8 @@ impl Studio {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
+        self.abandon_open();
+        cx.notify();
         // Keep staged child text until the user explicitly applies or cancels.
         if self.editing_child() {
             return false;
@@ -1606,57 +1635,6 @@ impl Studio {
         .detach();
     }
 
-    fn load_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.load_file_with_outcome(path, window, cx);
-    }
-
-    fn load_file_with_outcome(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.load_recent_or_file(path, None, window, cx)
-    }
-
-    fn load_recent_or_file(
-        &mut self,
-        path: PathBuf,
-        relocated_from: Option<&Path>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editing_child() {
-            return false;
-        }
-        match Document::open(path) {
-            Ok(document) => {
-                let title = document.title();
-                let status = match document {
-                    Document::Editable(_) => {
-                        Notice::Heard(self.locale.format(Pattern::Opened { title }).into())
-                    }
-                    Document::ReadOnly { .. } => {
-                        Notice::Detail(self.locale.format(Pattern::OpenedReadOnly { title }).into())
-                    }
-                };
-                self.replace_document(document, "", window, cx);
-                self.status = status;
-                self.remember_opened(relocated_from);
-                true
-            }
-            Err(error) => {
-                self.set_status(
-                    self.locale.format(Pattern::OpenFailed {
-                        error: error.to_string(),
-                    }),
-                    true,
-                );
-                false
-            }
-        }
-    }
-
     fn replace_document(
         &mut self,
         document: Document,
@@ -1667,6 +1645,7 @@ impl Studio {
         if self.editing_child() {
             return;
         }
+        self.abandon_open();
         self.subflow_canvas = None;
         self.home = None;
         self.nothing_open = false;
@@ -1904,7 +1883,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &App) {
+    fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &mut Context<Self>) {
         self.disk_check = Rc::new(());
         match result {
             Ok(()) => {
@@ -1915,7 +1894,7 @@ impl Studio {
                     }),
                     false,
                 );
-                self.remember_workflow();
+                self.remember_workflow(cx);
             }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 // These bytes are in place, so nothing on disk is in the way.
@@ -4131,7 +4110,8 @@ impl Studio {
         let context_id = id.clone();
         let folded = self.folded_words(draft, node).is_some();
         let inside = folded.then(|| self.inside_mark(std::slice::from_ref(node)));
-        let mark = inside.flatten().or_else(|| {
+        let refused = self.refused_mark(draft, &id);
+        let mark = refused.or(inside.flatten()).or_else(|| {
             self.running_mark(&id)
                 .map(|mark| flowchart_card::RunMark {
                     kind: "node",
@@ -4334,12 +4314,16 @@ impl Studio {
         element
             .aria_label(accessible_label)
             // A row of Steps has room for its texts, except for the values.
-            .when(row.is_none() || output.is_some(), |element| {
-                element.tooltip(move |_, cx| {
-                    cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
-                        .into()
-                })
-            })
+            // Its menu is read without the words of the step over it.
+            .when(
+                self.menu.is_none() && (row.is_none() || output.is_some()),
+                |element| {
+                    element.tooltip(move |_, cx| {
+                        cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
+                            .into()
+                    })
+                },
+            )
             .aria_description(moves)
             .when(steps_fold::holds_steps(node), |step| {
                 step.aria_expanded(!self.puts_away(draft, node.id()))
@@ -6110,6 +6094,7 @@ impl Render for Studio {
             .relative()
             .size_full()
             .child(frame)
+            .children(self.open_disk_notice(cx))
             .children(zoom.map(|zoom| deferred(zoom).with_priority(4)))
             .children(
                 self.web_manager

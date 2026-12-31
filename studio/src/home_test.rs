@@ -60,8 +60,8 @@ fn keep_runs(studio: &Entity<Studio>, cx: &mut VisualTestContext, dir: &Path) {
 }
 
 fn know(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path) {
-    studio.update(cx, |s, _| {
-        s.change_recents(RecentEdit::Visit(path, preferences::now(), None));
+    studio.update(cx, |s, c| {
+        s.change_recents(RecentEdit::Visit(path, preferences::now(), None), c);
     });
 }
 
@@ -773,4 +773,171 @@ fn home_waits_until_data_is_closed(app: &mut TestAppContext) {
     studio.update_in(cx, |s, w, c| s.open_home(w, c));
     settle(cx);
     assert!(at_home(&studio, cx));
+}
+
+fn plain_workflow(dir: &Path, name: &str) -> PathBuf {
+    let dir = dir.to_string_lossy();
+    let dir = Path::new(dir.strip_prefix(r"\\?\").unwrap_or(&dir));
+    let nested = dir
+        .join("a".repeat(90))
+        .join("b".repeat(90))
+        .join("c".repeat(90));
+    std::fs::create_dir_all(&nested).unwrap();
+    let path = nested.join(format!("{name}.lwflow"));
+    std::fs::write(&path, include_bytes!("../samples/start-bill.lwflow")).unwrap();
+    path
+}
+
+fn tick(cx: &mut VisualTestContext, duration: Duration) {
+    cx.executor().advance_clock(duration);
+    settle(cx);
+}
+
+#[gpui::test]
+fn slow_open_keeps_home_working_and_can_be_cancelled(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = plain_workflow(dir.path(), "Slow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.fake_slow_disk = Duration::from_secs(2);
+        s.open_home(w, c);
+        s.request_open(slow, w, c);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("open-disk-notice").is_none());
+    assert!(at_home(&studio, cx));
+    keys(cx, "escape");
+    assert!(!at_home(&studio, cx));
+    tick(cx, Duration::from_millis(310));
+    click(cx, "open-disk-action");
+    tick(cx, Duration::from_secs(3));
+    assert!(cx.debug_bounds("open-disk-notice").is_none());
+    assert!(studio.read_with(cx, |s, _| s.document.path().is_none()));
+}
+
+#[gpui::test]
+fn a_second_open_wins_over_a_slow_open(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = plain_workflow(dir.path(), "Slow");
+    let fast = plain_workflow(dir.path(), "Fast");
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.fake_slow_disk = Duration::from_secs(2);
+        s.request_open(slow, w, c);
+    });
+    settle(cx);
+    studio.update_in(cx, |s, w, c| {
+        s.fake_slow_disk = Duration::ZERO;
+        s.request_open(fast, w, c);
+    });
+    tick(cx, Duration::from_secs(3));
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.document.title()),
+        "Fast.lwflow"
+    );
+}
+
+#[gpui::test]
+fn slow_open_asks_again_when_the_draft_changes(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = plain_workflow(dir.path(), "Slow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.execute(palette::Command::Duplicate, w, c);
+        s.fake_slow_disk = Duration::from_secs(2);
+        s.request_open(slow, w, c);
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Don't save");
+    settle(cx);
+    studio.update_in(cx, |s, w, c| s.execute(palette::Command::Duplicate, w, c));
+    tick(cx, Duration::from_secs(2));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.document.path().is_none()
+        && s.document.editable().unwrap().is_dirty()));
+}
+
+#[gpui::test]
+fn slow_open_deadline_offers_try_again(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = plain_workflow(dir.path(), "Slow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.fake_slow_disk = Duration::from_secs(30);
+        s.request_open(slow, w, c);
+    });
+    settle(cx);
+    tick(cx, Duration::from_secs(10));
+    assert!(studio.read_with(cx, |s, _| s.document.path().is_none()
+        && matches!(s.opening, Some(ui_disk::Opening::Retry { .. }))));
+    let accessibility = tree(cx);
+    assert!(accessibility.contains("Try again"), "{accessibility}");
+    studio.update(cx, |s, _| s.fake_slow_disk = Duration::ZERO);
+    click(cx, "open-disk-action");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.document.title()),
+        "Slow.lwflow"
+    );
+}
+
+#[gpui::test]
+fn open_timeout_dismisses_with_escape_and_close_button(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = plain_workflow(dir.path(), "Slow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    for keyboard in [true, false] {
+        let outcome = Rc::new(Cell::new(None));
+        let recorded = outcome.clone();
+        studio.update_in(cx, |s, w, c| {
+            s.fake_slow_disk = Duration::from_secs(30);
+            w.focus(&s.focus, c);
+            s.load_recent_or_file(path.clone(), None, w, c, move |s, result, w, _| {
+                assert!(s.focus.is_focused(w));
+                recorded.set(Some(result));
+            });
+        });
+        settle(cx);
+        tick(cx, Duration::from_secs(10));
+        assert!(tree(cx).contains("Dismiss the open notice"));
+        if keyboard {
+            cx.update(|w, c| w.focus(&studio.read(c).open_notice_focus.clone(), c));
+            keys(cx, "escape");
+        } else {
+            click(cx, "close-open-disk-notice");
+        }
+        assert_eq!(outcome.get(), Some(ui_disk::Outcome::Cancelled));
+        assert!(cx.debug_bounds("open-disk-notice").is_none());
+        tick(cx, Duration::from_secs(20));
+        assert!(studio.read_with(cx, |s, _| s.document.path().is_none()));
+    }
+}
+
+#[gpui::test]
+fn a_hanging_recent_preview_does_not_delay_other_cards(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = plain_workflow(dir.path(), "Slow");
+    let first = plain_workflow(dir.path(), "First");
+    let last = plain_workflow(dir.path(), "Last");
+    let (studio, cx) = mount(app, (1440., 900.));
+    for path in [&first, &slow, &last] {
+        know(&studio, cx, path);
+    }
+    studio.update_in(cx, |s, w, c| {
+        s.fake_slow_preview = Some((slow.clone(), Duration::from_secs(30)));
+        s.start_at_home(w, c);
+    });
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        let home = s.home.as_ref().unwrap();
+        assert!(home.facts.contains_key(&first));
+        assert!(home.facts.contains_key(&last));
+        assert!(!home.facts.contains_key(&slow));
+        assert!(s.home_rows("").contains(&Row::File(slow.clone())));
+    });
+    tick(cx, Duration::from_secs(10));
+    assert!(studio.read_with(cx, |s, _| {
+        !s.home.as_ref().unwrap().facts.contains_key(&slow)
+    }));
 }

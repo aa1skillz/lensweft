@@ -587,7 +587,8 @@ impl Studio {
                     };
                     let open = cx.open_window(options, move |window, cx| {
                         cx.new(|cx| {
-                            let mut studio = Self::with_preferences(window, cx, Err(()));
+                            let mut studio = Self::with_defaults(window, cx);
+                            studio.load_local_history(window, cx);
                             studio.locale = locale;
                             studio.replace_document(
                                 Document::Editable(Box::new(draft)),

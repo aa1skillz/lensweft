@@ -300,7 +300,7 @@ fn json_properties_assesses_saved_literal_without_changing_save_or_undo(cx: &mut
     cx.simulate_resize(size(px(1320.), px(820.)));
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
-        s.load_file(path.clone(), w, c);
+        s.load_fixture(path.clone(), w, c);
         s.document.editable_mut().unwrap().selected = Some(Id::new("parse").unwrap());
         if !s.show_panel(Panel::Properties, w) {
             s.toggle_panel(Panel::Properties, w, c);
@@ -369,7 +369,7 @@ fn json_properties_assesses_saved_literal_without_changing_save_or_undo(cx: &mut
     cx.simulate_keystrokes("ctrl-s");
     let bytes = std::fs::read(&path).unwrap();
     studio.update_in(cx, |s, w, c| {
-        s.load_file(path.clone(), w, c);
+        s.load_fixture(path.clone(), w, c);
         s.document.editable_mut().unwrap().selected = Some(Id::new("parse").unwrap());
         c.notify();
     });
@@ -542,7 +542,7 @@ fn parse_json_literal_stages_through_real_properties_without_enabling_execution(
     cx.simulate_input("\"0007\"");
     studio.update_in(cx, |s, w, c| {
         assert!(s.property.is_some(), "pending editor before replacement");
-        s.load_file(other.clone(), w, c);
+        s.load_fixture(other.clone(), w, c);
         s.document.editable_mut().unwrap().selected = Some(Id::new("parse").unwrap());
         assert!(s.property.is_none());
         s.finish_message(true, w, c);

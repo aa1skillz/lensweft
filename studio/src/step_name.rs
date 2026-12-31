@@ -6,11 +6,14 @@ use palette::Command as Cmd;
 pub(super) const LONGEST: usize = 120;
 const BLOCK_NAME: Msg = Msg::Source("Name of the block", "Tên của khối");
 const NAME: Msg = Msg::Source("Name of the step", "Tên của bước");
+const SUBFLOW_NAME: Msg = Msg::Source("Name of the subflow", "Tên của quy trình con");
 
 #[derive(Clone, PartialEq, Eq)]
 enum Named {
     Step(Id),
     Block(Id),
+    /// The card, and the subflow that only this card runs.
+    Subflow(Id, Id),
 }
 
 pub(super) struct StepName {
@@ -37,6 +40,9 @@ impl Studio {
                 return Some((Named::Block(block.id), block.name));
             }
             let node = draft.selected_node()?;
+            if let Some((subflow, name)) = draft.names_its_subflow(node) {
+                return Some((Named::Subflow(node.id().clone(), subflow), name));
+            }
             let name = draft.localized_title(node, self.locale).to_owned();
             Some((Named::Step(node.id().clone()), name))
         }) else {
@@ -45,6 +51,7 @@ impl Studio {
         let label = self.locale.label(match named {
             Named::Step(_) => NAME,
             Named::Block(_) => BLOCK_NAME,
+            Named::Subflow(..) => SUBFLOW_NAME,
         });
         let input = c.new(|c| TextInput::new(theme, label, label, c).with_offered_value(&name));
         let focus = input.focus_handle(c);
@@ -82,6 +89,15 @@ impl Studio {
             Named::Block(block) => {
                 if keep && !name.is_empty() {
                     self.name_one_block(&block, name);
+                }
+                if own {
+                    self.focus_selection(w, c);
+                }
+                return true;
+            }
+            Named::Subflow(_, subflow) => {
+                if keep {
+                    self.name_one_subflow(&subflow, &name);
                 }
                 if own {
                     self.focus_selection(w, c);
@@ -143,8 +159,32 @@ impl Studio {
         }
     }
 
+    fn name_one_subflow(&mut self, id: &Id, name: &str) {
+        if self.in_memory.is_some() || name.is_empty() {
+            return;
+        }
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        if { draft.document().subflow(id) }.is_none_or(|one| one.name == name) {
+            return;
+        }
+        match draft.rename_subflow(id, name) {
+            Ok(()) => self.set_notice(
+                Msg::Source(
+                    "Subflow renamed · Ctrl+Z to undo",
+                    "Đã đổi tên quy trình con · Ctrl+Z để hoàn tác",
+                ),
+                false,
+            ),
+            Err(error) => self.report_step_edit_refusal(error),
+        }
+    }
+
     pub(super) fn step_name_input(&self, step: &Id, c: &Context<Self>) -> Option<AnyElement> {
-        self.name_input(&Named::Step(step.clone()), c)
+        let named = &self.step_name.as_ref()?.named;
+        let on_card = matches!(named, Named::Step(id) | Named::Subflow(id, _) if id == step);
+        on_card.then(|| self.name_input(named, c)).flatten()
     }
 
     pub(super) fn block_name_input(&self, block: &Id, c: &Context<Self>) -> Option<AnyElement> {

@@ -152,17 +152,37 @@ fn reopening_the_same_workflow_clears_copied_steps(app: &mut TestAppContext) {
     press(&studio, cx, "b", Modifiers::default());
     keys(cx, "ctrl-c escape");
 
-    studio.update_in(cx, |s, w, c| {
+    let id = studio.update_in(cx, |s, w, c| {
         let draft = s.document.editable_mut().unwrap();
         let id = draft.document().id().clone();
         draft.save_as(&path).unwrap();
-        assert!(!s.load_file_with_outcome(dir.path().join("missing.lwflow"), w, c));
-        assert!(s.group_reason(Cmd::PasteSteps).is_none());
-
-        assert!(s.load_file_with_outcome(path, w, c));
-        assert_eq!(s.document.editable().unwrap().document().id(), &id);
+        s.load_recent_or_file(
+            dir.path().join("missing.lwflow"),
+            None,
+            w,
+            c,
+            |s, outcome, _, _| {
+                assert_eq!(outcome, ui_disk::Outcome::Failed);
+                assert!(s.group_reason(Cmd::PasteSteps).is_none());
+            },
+        );
+        id
     });
     settle(cx);
+    studio.update_in(cx, |s, w, c| {
+        s.load_file(path, w, c);
+    });
+    settle(cx);
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .document()
+            .id()
+            .clone()),
+        id
+    );
     press(&studio, cx, "d", Modifiers::default());
     keys(cx, "ctrl-v");
     assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
@@ -552,7 +572,7 @@ fn open_branches(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestCo
     let file = folder.path().join("steps.lwflow");
     std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
     studio.update_in(cx, |s, w, c| {
-        s.load_file(file, w, c);
+        s.load_fixture(file, w, c);
         assert!(s.document.editable().is_some());
         w.focus(&s.focus, c);
         c.notify();

@@ -405,7 +405,7 @@ mod tests {
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/typed-provenance.lwflow");
         std::fs::copy(sample, &path).unwrap();
         studio.update_in(cx, |s, w, c| {
-            s.load_file(path.clone(), w, c);
+            s.load_fixture(path.clone(), w, c);
             c.notify();
         });
         cx.run_until_parked();
