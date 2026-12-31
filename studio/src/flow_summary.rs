@@ -97,7 +97,8 @@ impl Studio {
             false => names.join(", "),
         };
         let last = match &self.results {
-            None => say("Not run yet", "Chưa chạy").to_owned(),
+            None => { self.last_run_told() }
+                .unwrap_or_else(|| say("Not run yet", "Chưa chạy").to_owned()),
             Some(last) if self.last_run_is_old() => format!(
                 "{}. {}",
                 last.heading(locale),
@@ -112,6 +113,7 @@ impl Studio {
             tip: Some(value.clone().into()),
             value: value.into(),
             icon: None,
+            two_lines: false,
         };
         let rows = vec![
             row(Msg::Source("Steps", "Các bước"), steps.to_string()),
@@ -123,7 +125,10 @@ impl Studio {
                 Msg::Source("Asks for", "Hỏi khi chạy"),
                 nothing(asks.collect()),
             ),
-            row(Msg::Source("Last run", "Lần chạy cuối"), last),
+            step_summary::Row {
+                two_lines: true,
+                ..row(Msg::Source("Last run", "Lần chạy cuối"), last)
+            },
         ];
         // Run stays on the bar and is not here a second time.
         let (next, press_next) = if steps == 0 {

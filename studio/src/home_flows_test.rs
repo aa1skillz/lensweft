@@ -75,6 +75,16 @@ fn log(id: &str) -> Json {
     step(id, &[])
 }
 
+/// The step that gives a loop its list.
+fn parts() -> Json {
+    json!({"id": "parts", "kind": "action", "action": "text.split", "version": 1,
+        "inputs": {
+            "text": {"kind": "literal", "value": {"type": "Text", "value": "North, South"}},
+            "delimiter": {"kind": "literal", "value": {"type": "Text", "value": ", "}},
+        },
+        "outputs": {"parts": "parts"}})
+}
+
 fn flow(id: &str, body: Vec<Json>) -> Vec<u8> {
     let list = |id: &str, kind: &str| json!({"id": id, "name": id, "type": kind, "scope": "local"});
     serde_json::to_vec(&json!({
@@ -309,7 +319,71 @@ fn only_several_that_stopped_have_a_sentence(app: &mut TestAppContext) {
     at_home(&studio, cx, dir.path(), &[&a, &b, &c], runs);
     assert_eq!(names(&studio, cx), ["A", "C", "B"]);
     assert!(cx.debug_bounds("home-several").is_some());
-    assert!(says(cx, "A and C stopped. 1 other finished."));
+    assert!(says(cx, "A and C stopped. 1 finished."));
+}
+
+/// Only what finished is counted: one here never ran and one is gone.
+#[gpui::test]
+fn the_sentence_counts_only_what_finished(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let files = ["A", "B", "C", "D", "E", "F"];
+    let files = files.map(|name| written(dir.path(), name, vec![log("One")]));
+    let [a, b, c, d, _, f] = &files;
+    let runs = vec![
+        ran(a, HOUR, End::Failed, Some((1, "One"))),
+        ran(b, HOUR, End::Failed, Some((1, "One"))),
+        ran(c, HOUR, End::Finished, None),
+        ran(d, HOUR, End::Finished, None),
+        ran(f, HOUR, End::Finished, None),
+    ];
+    std::fs::remove_file(f).unwrap();
+    let paths = files.each_ref().map(PathBuf::as_path);
+    at_home(&studio, cx, dir.path(), &paths, runs);
+    assert!(says(cx, "A and B stopped. 2 finished."));
+}
+
+/// Properties and Results say of the last run what the card said, and nothing
+/// else is said about the opening, except for a screen reader.
+#[gpui::test]
+fn an_opened_workflow_keeps_the_words_of_its_card(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let fine = written(dir.path(), "Fine", vec![log("One"), log("Two")]);
+    let copy = written(dir.path(), "Copy", vec![log("One")]);
+    let edited = written(dir.path(), "Edited", vec![log("One")]);
+    let runs = vec![
+        ran(&fine, HOUR * 3, End::Finished, None),
+        ran(&edited, HOUR, End::Finished, None),
+    ];
+    written(dir.path(), "Edited", vec![log("One"), log("Two")]);
+    at_home(&studio, cx, dir.path(), &[&fine, &copy, &edited], runs);
+    for (at, told) in [
+        ("home-row-open-0", "33 rows made "),
+        ("home-row-open-1", "Not run yet"),
+        ("home-row-open-2", "Changed since the last run, "),
+    ] {
+        click(cx, at);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        settle(cx);
+        assert!(says(cx, &format!("Last run: {told}")), "{told}");
+        assert!(cx.debug_bounds("studio-status").is_none(), "{told}");
+        let name = studio.read_with(cx, |s, _| s.document.title());
+        assert!(says(cx, &format!("Opened {name}")));
+        studio.update_in(cx, |s, w, c| s.open_home(w, c));
+        settle(cx);
+    }
+}
+
+/// A step in the room of a loop has its name under it, like the others.
+#[test]
+fn a_step_inside_a_loop_has_a_name() {
+    let sketch = drawn(vec![parts(), each("Each", vec![log("Write")])]);
+    let names = Scale::LARGE.named(&sketch.beads);
+    assert_eq!(names[1..], ["Each", "Write"]);
+    // Two ways lie over each other, so there is no place for names.
+    let sketch = drawn(vec![split("Ask", vec![log("Yes")], vec![log("No")])]);
+    assert_eq!(Scale::LARGE.named(&sketch.beads), ["Ask"]);
 }
 
 /// The run on the line is one of this file as it is now, or none.
@@ -420,15 +494,9 @@ fn a_long_workflow_folds_and_keeps_the_step_that_stopped() {
 
 #[test]
 fn ways_inside_ways_fold_and_keep_the_step_that_stopped() {
-    let parts = json!({"id": "parts", "kind": "action", "action": "text.split", "version": 1,
-        "inputs": {
-            "text": {"kind": "literal", "value": {"type": "Text", "value": "North, South"}},
-            "delimiter": {"kind": "literal", "value": {"type": "Text", "value": ", "}},
-        },
-        "outputs": {"parts": "parts"}});
     // 1, 2 If ( 3 If ( 4 | 5 ), 6 | 7 ), 8 If ( 9 Loop ( 10 11 ) | 12 ), 13
     let sketch = drawn(vec![
-        parts,
+        parts(),
         split(
             "a",
             vec![split("b", vec![log("c")], vec![log("d")]), log("e")],

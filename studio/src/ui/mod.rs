@@ -242,6 +242,31 @@ impl ActionSearch {
             .start_content(Icon::Search.glyph(theme.muted))
     }
 
+    /// The same as one more card on a ground of dots. The line comes with the
+    /// keyboard.
+    pub(crate) fn quiet_glass_field(
+        &self,
+        label: &'static str,
+        theme: Theme,
+        id: &'static str,
+        focused: bool,
+    ) -> gpui::Div {
+        use gpui::{ParentElement as _, Styled as _};
+        let ring = gpui::BoxShadow::new(px(0.), px(0.), rgb(theme.focus).into());
+        gpui::div()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .bg(rgb(theme.node))
+            .shadow(match focused {
+                true => vec![ring.spread_radius(px(2.))],
+                false => theme.floats(),
+            })
+            .child(
+                self.input(label, id)
+                    .is_bare(true)
+                    .start_content(Icon::Search.glyph(theme.muted)),
+            )
+    }
+
     pub(crate) fn labeled_field(
         &self,
         label: &'static str,

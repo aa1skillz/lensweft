@@ -527,6 +527,8 @@ enum Notice {
     Label(Msg),
     ReadOnlyTest,
     Detail(SharedString),
+    /// The window shows it already. This is for a screen reader.
+    Heard(SharedString),
     PortableSplitComplete {
         count: usize,
     },
@@ -644,6 +646,8 @@ pub struct Studio {
     drop_hint: Option<drop_files::Hint>,
     /// A run that asks nothing is on its way.
     unasked: Option<dropped_run::Unasked>,
+    /// What the run log knows this version of the workflow by.
+    body_seen: RefCell<Option<(DraftPin, Option<u64>)>>,
     /// The card of Home that grows into this workflow, or takes it back.
     zoom: Option<home::Zoom>,
     zooms: usize,
@@ -1123,6 +1127,7 @@ impl Studio {
             drop_visit: None,
             drop_hint: None,
             unasked: None,
+            body_seen: RefCell::default(),
             zoom: None,
             zooms: 0,
             drop_chooser: None,
@@ -1271,7 +1276,7 @@ impl Studio {
                 self.locale.label(Msg::WorkflowReadOnly)
             )
             .into(),
-            Notice::Detail(text) => text.clone(),
+            Notice::Detail(text) | Notice::Heard(text) => text.clone(),
             Notice::PortableSplitComplete { count } => self
                 .locale
                 .format(Pattern::PortableSplitComplete { count: *count })
@@ -1617,12 +1622,15 @@ impl Studio {
             Ok(document) => {
                 let title = document.title();
                 let status = match document {
-                    Document::Editable(_) => self.locale.format(Pattern::Opened { title }),
+                    Document::Editable(_) => {
+                        Notice::Heard(self.locale.format(Pattern::Opened { title }).into())
+                    }
                     Document::ReadOnly { .. } => {
-                        self.locale.format(Pattern::OpenedReadOnly { title })
+                        Notice::Detail(self.locale.format(Pattern::OpenedReadOnly { title }).into())
                     }
                 };
-                self.replace_document(document, status, window, cx);
+                self.replace_document(document, "", window, cx);
+                self.status = status;
                 self.remember_opened(relocated_from);
                 true
             }

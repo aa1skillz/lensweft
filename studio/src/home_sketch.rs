@@ -256,7 +256,8 @@ impl Scale {
                     out.lines
                         .push((vec![(right, y), (room, y)], bead.number, bead.family));
                     out.rooms.push((room, y - high / 2., x + wide - room, high));
-                    self.put(&bead.ways[0], room + pad, y, None, true, out);
+                    // On the main line it has the place for names too.
+                    self.put(&bead.ways[0], room + pad, y, None, nested, out);
                 } else {
                     let inner = wide - self.tile - self.gap * 2.;
                     let mut top = y - high / 2.;
@@ -294,6 +295,19 @@ impl Scale {
             before = Some((x, last.0, last.1));
             x += self.gap;
         }
+    }
+}
+
+#[cfg(test)]
+impl Scale {
+    /// The steps that have their names under them.
+    pub(super) fn named(self, beads: &[Bead]) -> Vec<String> {
+        let mut out = Drawn::default();
+        self.put(beads, 0., 0., None, false, &mut out);
+        { out.tiles.into_iter() }
+            .filter(|(.., nested)| self.names && !nested)
+            .map(|(_, _, bead, _)| bead.name)
+            .collect()
     }
 }
 
@@ -538,6 +552,11 @@ pub(super) fn picture(
     } = out;
     let through = went == Went::Through && !beads.is_empty();
     let begins = scale.dot && !beads.is_empty();
+    // The names hang below the room of a loop that is as low as a step, all of
+    // them in one line.
+    let hang = { rooms.iter() }
+        .filter(|(_, _, _, high)| *high <= scale.tile + scale.pad() * 2. + 1.)
+        .fold(8., |_: f32, _| scale.pad() + 4.);
     let width = if scale.names { 2. } else { 1.5 };
     let faint = if scale.names { 0.32 } else { 0.5 };
     let line = canvas(
@@ -635,7 +654,7 @@ pub(super) fn picture(
                 div()
                     .absolute()
                     .left(px(x + half - wide / 2.))
-                    .top(px(y + scale.tile + 8.))
+                    .top(px(y + scale.tile + hang))
                     .w(px(wide))
                     .text_center()
                     // Without a card the dots of the ground would run into it.

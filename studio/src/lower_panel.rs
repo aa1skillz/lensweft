@@ -549,9 +549,12 @@ impl Studio {
             // Nothing ran yet, or only runs of another day can be looked at.
             let can = self.results_can_open();
             let words = match (open, can) {
-                (true, _) => say("Earlier runs", "Lượt chạy trước"),
-                (_, true) => say("Not run yet. Earlier runs", "Chưa chạy. Lượt chạy trước"),
-                _ => say("Not run yet", "Chưa chạy"),
+                (true, _) => say("Earlier runs", "Lượt chạy trước").to_owned(),
+                (_, true) => match self.last_run_told() {
+                    Some(told) => told,
+                    None => say("Not run yet. Earlier runs", "Chưa chạy. Lượt chạy trước").into(),
+                },
+                _ => say("Not run yet", "Chưa chạy").to_owned(),
             };
             let name = locale.label(RESULTS);
             let line = line
@@ -561,7 +564,7 @@ impl Studio {
                         .id("results-none")
                         .debug_selector(|| "results-none".into())
                         .role(Role::Status)
-                        .aria_label(words)
+                        .aria_label(words.clone())
                         .flex_1()
                         .min_w_0()
                         .truncate()

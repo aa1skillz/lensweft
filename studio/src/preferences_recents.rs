@@ -285,6 +285,35 @@ mod tests {
         assert!(file.is_dir());
     }
 
+    /// The list has a file of its own, so what is wrong with it costs nothing
+    /// else.
+    #[gpui::test]
+    fn a_damaged_or_long_list_leaves_the_other_preferences(app: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let long = (0..=workflow_manager::RECENT_LIMIT)
+            .map(|at| (dir.path().join(format!("{at}.lwflow")), 100 - at as u64));
+        let long = serde_json::json!({"version": 1, "recents": long.collect::<Recents>()});
+        for list in [
+            serde_json::to_vec(&long).unwrap(),
+            b"{\"version\":1,".to_vec(),
+        ] {
+            fs::write(dir.path().join(FILE), list).unwrap();
+            for numbers in [false, true] {
+                let open = || Store::load(dir.path().into());
+                let (studio, cx) =
+                    app.add_window_view(|w, c| Studio::with_preferences(w, c, open()));
+                studio.update(cx, |s, _| {
+                    assert_eq!(s.preference_access(), Access::Writable);
+                    assert!(s.recent_workflows.is_empty());
+                    s.choose(|choices| choices.numbers = numbers);
+                });
+                let (again, cx) =
+                    app.add_window_view(|w, c| Studio::with_preferences(w, c, open()));
+                again.read_with(cx, |s, _| assert_eq!(s.choices.numbers, numbers));
+            }
+        }
+    }
+
     #[test]
     fn concurrent_recent_writers_merge_latest_time_and_do_not_resurrect_removed_paths() {
         let dir = tempfile::tempdir().unwrap();

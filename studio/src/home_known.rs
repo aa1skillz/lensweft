@@ -267,41 +267,47 @@ impl Studio {
             });
             return label(NEVER) + &edited.unwrap_or_default();
         };
-        let when = when(run, clock, locale);
-        let vi = locale == Locale::Vi;
-        if known.changed {
-            return match vi {
-                true => format!("Đã sửa từ lần chạy {when}"),
-                false => format!("Changed since the last run, {when}"),
-            };
-        }
-        match (&run.step, run.rows_made) {
-            (Some(step), _) if vi => format!("Dừng ở bước {}, {when}", step.number),
-            (Some(step), _) => format!("Stopped at step {}, {when}", step.number),
-            (None, _) if run.end == End::Failed && vi => format!("Chưa chạy xong, {when}"),
-            (None, _) if run.end == End::Failed => format!("Did not finish, {when}"),
-            (None, _) if run.end == End::Stopped && vi => format!("Bạn đã dừng, {when}"),
-            (None, _) if run.end == End::Stopped => format!("You stopped it, {when}"),
-            (None, Some(rows)) => {
-                let rows = row_words(usize::try_from(rows).unwrap_or(usize::MAX), locale);
-                match vi {
-                    true => format!("Tạo {rows}, {when}"),
-                    false => format!("{rows} made {when}"),
-                }
-            }
-            _ if vi => format!("Đã chạy {when}"),
-            _ => format!("Ran {when}"),
-        }
+        run_words(run, known.changed, clock, locale)
     }
 
-    /// Only for more than one that stopped: which, and how the others are.
+    /// How the last run of the open workflow went, in the words of its card on
+    /// Home. It is one of this file, in this place.
+    pub(in crate::studio) fn last_run_told(&self) -> Option<String> {
+        let run = self.last_run_of(&Row::Open, &self.home_runs())?;
+        let changed = run
+            .body
+            .zip(self.body_now())
+            .is_some_and(|(ran, now)| ran != now);
+        Some(run_words(
+            &run,
+            changed,
+            &run_list::Clock::now(),
+            self.locale,
+        ))
+    }
+
+    /// The fingerprint of the open workflow, once for each version.
+    fn body_now(&self) -> Option<u64> {
+        let pin = DraftPin::current(self)?;
+        let mut seen = self.body_seen.borrow_mut();
+        if let Some((_, body)) = seen.as_ref().filter(|(of, _)| of.same_steps(self)) {
+            return *body;
+        }
+        let wire = { self.document.editable()? }.portable_test_wire().ok();
+        let body = wire.and_then(|wire| crate::run_log::body_of(&wire));
+        *seen = Some((pin, body));
+        body
+    }
+
+    /// Only for more than one that stopped: which, and how many finished.
     pub(super) fn several(&self, known: &[Known]) -> Option<String> {
         let failed: Vec<_> = known.iter().filter(|known| known.failed()).collect();
         let [first, second, rest @ ..] = failed.as_slice() else {
             return None;
         };
         let fine = { known.iter() }
-            .filter(|known| !known.changed && known.run.as_ref().is_some_and(is_through))
+            .filter(|known| !known.changed && !known.lost())
+            .filter(|known| known.run.as_ref().is_some_and(is_through))
             .count();
         let vi = self.locale == Locale::Vi;
         let who = match (rest.len(), vi) {
@@ -312,11 +318,38 @@ impl Studio {
         };
         Some(match (fine, vi) {
             (0, _) => who,
-            (1, true) => format!("{who} 1 quy trình khác đã chạy xong."),
-            (1, false) => format!("{who} 1 other finished."),
-            (_, true) => format!("{who} {fine} quy trình khác đã chạy xong."),
-            (_, false) => format!("{who} The other {fine} finished."),
+            (_, true) => format!("{who} {fine} quy trình đã chạy xong."),
+            (_, false) => format!("{who} {fine} finished."),
         })
+    }
+}
+
+/// How a run ended and when. `changed`: the workflow is another one now.
+fn run_words(run: &Run, changed: bool, clock: &run_list::Clock, locale: Locale) -> String {
+    let when = when(run, clock, locale);
+    let vi = locale == Locale::Vi;
+    if changed {
+        return match vi {
+            true => format!("Đã sửa từ lần chạy {when}"),
+            false => format!("Changed since the last run, {when}"),
+        };
+    }
+    match (&run.step, run.rows_made) {
+        (Some(step), _) if vi => format!("Dừng ở bước {}, {when}", step.number),
+        (Some(step), _) => format!("Stopped at step {}, {when}", step.number),
+        (None, _) if run.end == End::Failed && vi => format!("Chưa chạy xong, {when}"),
+        (None, _) if run.end == End::Failed => format!("Did not finish, {when}"),
+        (None, _) if run.end == End::Stopped && vi => format!("Bạn đã dừng, {when}"),
+        (None, _) if run.end == End::Stopped => format!("You stopped it, {when}"),
+        (None, Some(rows)) => {
+            let rows = row_words(usize::try_from(rows).unwrap_or(usize::MAX), locale);
+            match vi {
+                true => format!("Tạo {rows}, {when}"),
+                false => format!("{rows} made {when}"),
+            }
+        }
+        _ if vi => format!("Đã chạy {when}"),
+        _ => format!("Ran {when}"),
     }
 }
 
