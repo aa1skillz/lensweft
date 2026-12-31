@@ -50,7 +50,7 @@ pub fn parent(name: &str) -> bool {
     let root = tempfile::tempdir().unwrap();
     let outer = job().unwrap();
     let mut worker = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", name, "--nocapture", "--include-ignored"])
         .env(ROOT, root.path())
         .spawn()
         .unwrap();

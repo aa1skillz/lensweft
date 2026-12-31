@@ -345,3 +345,44 @@ fn uncertain() {
         assert_eq!(n.other.load(Ordering::SeqCst), 0);
     }
 }
+
+#[test]
+#[ignore = "NOT TESTED outside hosted Windows with a disposable trusted root"]
+fn trusted_https() {
+    if parent("fixture::orders::trusted_https") {
+        return;
+    }
+    assert!(std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"));
+    let (mut site, n) = shop(Mode::Normal);
+    let root = tempfile::tempdir().unwrap();
+    let mut server = std::process::Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("../trusted-server.ps1"),
+        ])
+        .env(
+            "FIXTURE_PORT",
+            site.origin.base().rsplit(':').next().unwrap(),
+        )
+        .current_dir(root.path())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    let port = root.path().join("port");
+    while !port.is_file() {
+        assert!(server.try_wait().unwrap().is_none() && Instant::now() < end);
+        thread::sleep(Duration::from_millis(50));
+    }
+    site.origin = Origin::tls_fixture(std::fs::read_to_string(port).unwrap().parse().unwrap());
+    flow(&site, &n);
+    assert!(std::fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
+    std::fs::write(root.path().join("stop"), []).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while server.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(30));
+    }
+    site.verify();
+}
