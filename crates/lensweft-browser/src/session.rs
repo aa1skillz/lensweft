@@ -36,7 +36,7 @@ pub struct Session {
     pub blocked: usize,
     lifecycle: Vec<(String, String)>,
     pages: [String; 2],
-    loaded: bool,
+    loaded: Option<(usize, String)>,
 }
 
 #[cfg(windows)]
@@ -63,7 +63,7 @@ impl Session {
             }
         });
         thread::spawn(move || {
-            while let Ok(bytes) = out.recv() {
+            while let Ok(bytes) = out.recv_timeout(Duration::from_secs(90)) {
                 if write.write_all(&bytes).is_err() {
                     break;
                 }
@@ -92,7 +92,7 @@ impl Session {
             blocked: 0,
             lifecycle: vec![],
             pages,
-            loaded: false,
+            loaded: None,
         };
         let end = Instant::now() + Duration::from_secs(20);
         let target = s.call("Target.createTarget", json!({"url":"about:blank"}), end)?;
@@ -222,7 +222,7 @@ impl Session {
     }
 
     pub fn go(&mut self, page: usize, ready: Ready) -> Result<()> {
-        self.loaded = false;
+        self.loaded = None;
         let end = Instant::now() + Duration::from_secs(12);
         let url = self.pages.get(page).ok_or(Error::Navigation)?.clone();
         self.lifecycle.clear();
@@ -245,19 +245,28 @@ impl Session {
         {
             self.receive(end)?;
         }
+        self.loaded = Some((page, loader.to_owned()));
+        self.verify_document(end)
+    }
+
+    // A visible session can change documents independently. Never return
+    // data from a different loader, even when the address is unchanged.
+    fn verify_document(&mut self, end: Instant) -> Result<()> {
         let tree = self.call("Page.getFrameTree", json!({}), end)?;
+        let (page, loader) = self.loaded.as_ref().ok_or(Error::Navigation)?;
         let frame = &tree["frameTree"]["frame"];
-        if frame["id"] != self.main || frame["loaderId"] != loader || frame["url"] != url {
+        if frame["id"] != self.main
+            || frame["loaderId"] != *loader
+            || frame["url"] != self.pages[*page]
+        {
+            self.loaded = None;
             return Err(Error::Navigation);
         }
-        self.loaded = true;
         Ok(())
     }
 
     fn resolve(&mut self, target: &Target, end: Instant, depth: i32) -> Result<Value> {
-        if !self.loaded {
-            return Err(Error::Navigation);
-        }
+        self.verify_document(end)?;
         let doc = self.call("DOM.getDocument", json!({"depth":0}), end)?;
         let root = &doc["root"]["nodeId"];
         let key = match target {
@@ -286,6 +295,7 @@ impl Session {
             }
         };
         let mut res = self.call("DOM.describeNode", key, end)?;
+        self.verify_document(end)?;
         res.get_mut("node").map(Value::take).ok_or(Error::Protocol)
     }
 
@@ -326,6 +336,7 @@ fn synthetic_pipe_transcript() {
     thread::spawn(move || {
         let mut pending_nav = None;
         let mut blocked = false;
+        let mut loader = "new";
         while let Ok(bytes) = commands.recv_timeout(Duration::from_secs(2)) {
             let cmd = frame(&mut bytes.as_slice()).unwrap();
             let mut response = json!({"id":cmd["id"],"sessionId":cmd["sessionId"]});
@@ -339,9 +350,10 @@ fn synthetic_pipe_transcript() {
                 "Target.createTarget" => json!({"targetId":"t"}),
                 "Target.attachToTarget" => json!({"sessionId":"s"}),
                 "Page.getFrameTree" => {
-                    json!({"frameTree":{"frame":{"id":"f","loaderId":"new","url":url}}})
+                    json!({"frameTree":{"frame":{"id":"f","loaderId":loader,"url":url}}})
                 }
                 "Page.navigate" => {
+                    loader = "new";
                     pending_nav = Some(cmd["id"].clone());
                     for (id, route) in [("x", "http://127.0.0.1:1235/orders"), ("ok", url)] {
                         event(
@@ -373,6 +385,10 @@ fn synthetic_pipe_transcript() {
                 }
                 "DOM.getDocument" => json!({"root":{"nodeId":1}}),
                 "DOM.querySelectorAll" if params["selector"] == "#late" => json!({"nodeIds":[]}),
+                "DOM.querySelectorAll" if params["selector"] == "#stale" => {
+                    loader = "replaced";
+                    json!({"nodeIds":[2]})
+                }
                 "DOM.querySelectorAll" => json!({"nodeIds":[2]}),
                 "Accessibility.queryAXTree" => {
                     json!({"nodes":[{"role":{"value":"heading"},"name":{"value":"Đơn"},"ignored":false,"backendDOMNodeId":3}]})
@@ -383,7 +399,9 @@ fn synthetic_pipe_transcript() {
                 "DOM.describeNode" => json!({"node":{"nodeName":"DIV"}}),
                 _ => json!({}),
             };
-            reply.send(Ok(response)).unwrap();
+            if reply.send(Ok(response)).is_err() {
+                break;
+            }
         }
         done.send(blocked).unwrap();
     });
@@ -392,6 +410,10 @@ fn synthetic_pipe_transcript() {
     assert_eq!(s.blocked, 1);
     assert!(s.read_text(Target::Role("heading", "Đơn")).unwrap() == "Đơn");
     assert_eq!(s.read_table(Target::Css("div")).err(), Some(Error::Shape));
+    assert_eq!(
+        s.read_text(Target::Css("#stale")).err(),
+        Some(Error::Navigation)
+    );
     s.go(1, Ready::Interactive).unwrap();
     assert_eq!(
         s.wait(Target::Css("#late"), Duration::from_millis(50)),
