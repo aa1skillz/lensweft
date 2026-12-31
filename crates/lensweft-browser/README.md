@@ -17,20 +17,39 @@ main document may receive input. Scripts remain disabled. DOM focus and
 Input events select text, choose a plain option by value and activate the
 named submitter. Live snapshot values check non-secret edits. Sign-in
 requires a POST and exactly one of the caller's positive and negative
-markers. The owned password and outbound packets are erased on drop.
-Browser memory, inbound protocol buffers and the synthetic server are
-outside that erasure guarantee.
+markers. Before username entry the fields and submitter must belong to
+one form. After selecting the password field the adapter rechecks the
+document, focus, backend ID, password type and form before insertion.
+It builds the expected body before inserting the secret. The owned secret,
+expected bytes and wire packets are overwritten on drop. The adapter also
+takes and wipes parsed POST text and encoded entries where available.
+This cannot guarantee erasure of serde scratch buffers, earlier allocations,
+queued or unprocessed events, browser memory or the fixture server's copies.
 
-The fixture accepts root-relative actions with exact path and query. For GET
-the serialized query must equal the declared query. Overrides, external
-form owners and multi-select are unsupported. A changed form after editing
-or a second POST to the same route is refused. Fetch admits one matching
-main-frame request, intercepts the response, and binds up to five same-origin
-GET redirects to the previous request ID and a 301, 302 or 303. A 307 or
-308 cannot resend the body. Cache is disabled. A loaded answer alone never
-means Done. A fresh GET must pass the caller's check. Before continuation a
-refusal is NotDone. After possible delivery an unverified result is Unknown
-and closes the session. No automatic retry.
+Only simple root-relative forms are supported. Controls must be inside
+the form, with no explicit form association anywhere. The expected
+urlencoded entries follow tree order, include the chosen submitter and
+hidden values, and must match recorded edits. Unsupported kinds fail
+closed. At the Fetch pause, a GET form must match the complete query.
+A POST must match the media type and exact body, checked against a single
+binary entry or protocol text (queried by network ID when available).
+Only two linked 301–303 GET hops to declared same-origin paths and query
+keys may follow. Refresh responses and 307/308 are refused.
+
+Use `begin_set` on a fresh read before opening the editor. An existing
+mark returns AlreadyThere before intent. `press_set` consumes that check.
+Done requires the exact expected text on a fresh GET after the press.
+After Enter only an acknowledged refusal proves NotDone. Otherwise an
+unverified effect is Unknown and terminates the session. A cleanup error
+travels with the outcome. The adapter never retries the press.
+
+**Transport retries are real.** On the [reused connection probe](https://github.com/aa1skillz/lensweft/actions/runs/52969756571)
+Edge delivered two POSTs after HTTP 408 and two after the server closed
+the reused socket before replying. Both assignments left one note with
+the expected value. Fetch admission does not guarantee a single network
+delivery. The caller must establish idempotent SET semantics. There is
+no create or append API. The before and after reads cannot exclude an
+independent writer concurrently setting the same value.
 
 Portable replay checks single use, method, frame, query, redirect status
 and identity, missing targets, live value extraction, loss during configure
@@ -39,9 +58,29 @@ scan worker output for page, note and password markers. The trusted HTTPS
 test is ignored outside its explicit hosted Windows step. That step creates
 a short-lived CA and leaf, imports the public root into machine trust,
 runs the same flow through an SNI-checking loopback TLS listener, and removes
-the trust and keys in a finally block. No browser trust override.
+the trust and keys in a finally block. A completion marker is required even
+if the test command exits successfully. Hard cancellation can leave the
+root on the disposable VM until teardown. No browser trust override.
 
-## BR-B2b producer results
+## Form review producer results
+
+[Run A](https://github.com/aa1skillz/lensweft/actions/runs/52969936197)
+and [run B](https://github.com/aa1skillz/lensweft/actions/runs/52970486894)
+tested browser sources at `194412ec3c06b36cc18d2bbc05c2f5b5bffc6698`.
+Both passed 46 tests serially and 46 with default threads, plus a separate
+trusted HTTPS run. Optional Chrome stayed ignored. Both transport probes
+observed two POSTs in each invocation. Swapping the focused submitter or
+changing a hidden value in the intent callback produced an acknowledged
+refusal with zero writes. Refresh, a third redirect, 401 and 204 returned
+Unknown. A swapped password focus produced no sign-in POST.
+Linux replay passed 24 tests.
+
+A [parallel failure on the same source](https://github.com/aa1skillz/lensweft/actions/runs/52969941374)
+exceeded the eight-second independent Stop assertion (10.4 seconds for
+data deletion) and hit OS error 33 reading the killed owner's profile.
+Both remain open. These are synthetic producer tests only.
+
+## Earlier BR-B2b producer results
 
 [Run A](https://github.com/aa1skillz/lensweft/actions/runs/52966421065)
 and [run B](https://github.com/aa1skillz/lensweft/actions/runs/52966782634)
@@ -72,7 +111,6 @@ Stop returns when the supervisor reports its result, with a 21-second
 outer limit. Failed deletion remains Cleanup and retains a recovery marker.
 The probe also passed five profile tests including transient data locking
 and recovery after blocked root deletion.
-
 
 Earlier probes also found [verification uncertainty](https://github.com/aa1skillz/lensweft/actions/runs/52965937970),
 [TLS fixture startup delay](https://github.com/aa1skillz/lensweft/actions/runs/52965474716)
