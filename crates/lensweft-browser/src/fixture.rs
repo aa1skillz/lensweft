@@ -199,6 +199,18 @@ fn extra_window_paused_before_loopback_request() {
     }
     let site = Site::new();
     let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
-    assert_eq!(session.popup_probe(&site), Err(Error::PausedTarget));
+    let error = session.popup_probe(&site).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Target {
+                check: "additional page",
+                kind: "page",
+                waiting_for_debugger: Some(true),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
     site.verify();
 }

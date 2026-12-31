@@ -31,8 +31,14 @@ enum Error {
     Cleanup,
     Timeout,
     Stopped,
-    Navigation,
-    PausedTarget,
+    Navigation(&'static str),
+    Target {
+        check: &'static str,
+        kind: &'static str,
+        waiting_for_debugger: Option<bool>,
+        url_class: &'static str,
+        stage: &'static str,
+    },
 }
 
 const MAX_FRAME: u64 = 4 << 20;

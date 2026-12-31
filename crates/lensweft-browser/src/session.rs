@@ -32,6 +32,7 @@ pub struct Session {
     id: u64,
     session: String,
     primary: String,
+    saw_attachment: bool,
     main: String,
     pending: Option<String>,
     pub blocked: usize,
@@ -44,6 +45,51 @@ pub struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.stop.stop();
+    }
+}
+
+// Keep arbitrary CDP strings, including custom URL schemes, out of test logs.
+fn refusal(check: &'static str, info: &Value, waiting: Option<bool>, stage: &'static str) -> Error {
+    let kind = match info["type"].as_str() {
+        Some("page") => "page",
+        Some("tab") => "tab",
+        Some("browser") => "browser",
+        Some("iframe") => "iframe",
+        Some("worker") => "worker",
+        Some("shared_worker") => "shared_worker",
+        Some("service_worker") => "service_worker",
+        Some("background_page") => "background_page",
+        Some("webview") => "webview",
+        Some("other") => "other",
+        Some(_) => "unknown",
+        None => "missing",
+    };
+    let url_class = match info["url"].as_str() {
+        None => "missing",
+        Some("") => "empty",
+        Some("about:blank") => "about:blank",
+        Some(url) => match url.split_once(':').map(|(scheme, _)| scheme) {
+            Some("http") => "http",
+            Some("https") => "https",
+            Some("about") => "about",
+            Some("edge") => "edge",
+            Some("chrome") => "chrome",
+            Some("chrome-extension") => "chrome-extension",
+            Some("chrome-untrusted") => "chrome-untrusted",
+            Some("edge-untrusted") => "edge-untrusted",
+            Some("file") => "file",
+            Some("data") => "data",
+            Some("blob") => "blob",
+            Some("devtools") => "devtools",
+            _ => "other",
+        },
+    };
+    Error::Target {
+        check,
+        kind,
+        waiting_for_debugger: waiting,
+        url_class,
+        stage,
     }
 }
 
@@ -120,6 +166,7 @@ impl Session {
             id: 0,
             session: String::new(),
             primary: String::new(),
+            saw_attachment: false,
             main: String::new(),
             pending: None,
             blocked: 0,
@@ -139,12 +186,15 @@ impl Session {
             end,
         )?;
         let target = one(&targets["targetInfos"])?;
-        if target["type"] != "page" || target["url"] != "about:blank" {
-            return Err(Error::Navigation);
+        if target["type"] != "page" {
+            return Err(refusal("discovery type", target, None, "getTargets"));
+        }
+        if target["url"] != "about:blank" {
+            return Err(refusal("discovery URL", target, None, "getTargets"));
         }
         let id = identifier(&target["targetId"])?;
         if !s.primary.is_empty() && id != s.primary {
-            return Err(Error::Navigation);
+            return Err(refusal("discovery identity", target, None, "getTargets"));
         }
         s.primary = id.into();
         let attach = s.call(
@@ -213,28 +263,32 @@ impl Session {
             if msg["method"] == "Target.attachedToTarget" {
                 let p = &msg["params"];
                 let info = &p["targetInfo"];
-                // Existing pages are reported during setAutoAttach, before
-                // discovery. Allow only one already-running startup page.
-                if p["waitingForDebugger"] == false
-                    && info["type"] == "page"
-                    && info["url"] == "about:blank"
-                {
-                    let id = identifier(&info["targetId"])?;
-                    if self.primary.is_empty() {
-                        self.primary = id.into();
-                    }
-                    if self.primary == id {
-                        continue;
-                    }
-                }
+                let stage = if self.saw_attachment {
+                    "later"
+                } else {
+                    "first"
+                };
+                self.saw_attachment = true;
+                let waiting = p["waitingForDebugger"].as_bool();
+                let id = info["targetId"].as_str().unwrap_or_default();
+                let check = if info["type"] != "page" {
+                    "attachment type"
+                } else if id.is_empty() {
+                    "missing attachment identity"
+                } else if !self.primary.is_empty() && id != self.primary {
+                    "additional page"
+                } else if waiting != Some(false) {
+                    "attachment waiting"
+                } else if info["url"] != "about:blank" {
+                    "attachment URL"
+                } else {
+                    self.primary = id.into();
+                    continue;
+                };
                 self.cancelled.store(true, Ordering::Release);
                 #[cfg(windows)]
                 self.stop.stop()?;
-                return Err(if p["waitingForDebugger"] == true {
-                    Error::PausedTarget
-                } else {
-                    Error::Navigation
-                });
+                return Err(refusal(check, info, waiting, stage));
             }
             if !self.session.is_empty() && msg["sessionId"] != self.session {
                 continue;
@@ -269,9 +323,9 @@ impl Session {
                     ));
                     return Ok(msg);
                 }
-                Some("Page.frameAttached" | "Page.windowOpen" | "Inspector.detached") => {
-                    return Err(Error::Navigation)
-                }
+                Some("Page.frameAttached") => return Err(Error::Navigation("frame attached")),
+                Some("Page.windowOpen") => return Err(Error::Navigation("window open")),
+                Some("Inspector.detached") => return Err(Error::Navigation("inspector detached")),
                 _ => {}
             }
         }
@@ -300,14 +354,24 @@ impl Session {
     pub fn go(&mut self, page: usize, ready: Ready) -> Result<()> {
         self.loaded = None;
         let end = Instant::now() + Duration::from_secs(12);
-        let url = self.pages.get(page).ok_or(Error::Navigation)?.clone();
+        let url = self
+            .pages
+            .get(page)
+            .ok_or(Error::Navigation("unknown page"))?
+            .clone();
         self.lifecycle.clear();
         self.pending = Some(url.clone());
         let nav = self.call("Page.navigate", json!({"url":url}), end);
         let allowed = self.pending.take().is_none();
         let nav = nav?;
-        if !allowed || nav.get("errorText").is_some() || nav["frameId"] != self.main {
-            return Err(Error::Navigation);
+        if !allowed {
+            return Err(Error::Navigation("request not admitted"));
+        }
+        if nav.get("errorText").is_some() {
+            return Err(Error::Navigation("navigate error"));
+        }
+        if nav["frameId"] != self.main {
+            return Err(Error::Navigation("navigate frame"));
         }
         let loader = identifier(&nav["loaderId"])?;
         let event = match ready {
@@ -329,14 +393,17 @@ impl Session {
     // data from a different loader, even when the address is unchanged.
     fn verify_document(&mut self, end: Instant) -> Result<()> {
         let tree = self.call("Page.getFrameTree", json!({}), end)?;
-        let (page, loader) = self.loaded.as_ref().ok_or(Error::Navigation)?;
+        let (page, loader) = self
+            .loaded
+            .as_ref()
+            .ok_or(Error::Navigation("no loaded document"))?;
         let frame = &tree["frameTree"]["frame"];
         if frame["id"] != self.main
             || frame["loaderId"] != *loader
             || frame["url"] != self.pages[*page]
         {
             self.loaded = None;
-            return Err(Error::Navigation);
+            return Err(Error::Navigation("document changed"));
         }
         Ok(())
     }
@@ -407,7 +474,7 @@ impl Session {
         // is enabled on served pages. The only argument comes from the listener.
         let tree = self.call("Page.getFrameTree", json!({}), end)?;
         if tree["frameTree"]["frame"]["url"] != "about:blank" || self.loaded.is_some() {
-            return Err(Error::Navigation);
+            return Err(Error::Navigation("popup probe precondition"));
         }
         let expression = format!(
             "window.open('http://{}/popup','_blank','popup')",
@@ -546,7 +613,7 @@ fn synthetic_pipe_transcript() {
     assert_eq!(s.read_table(Target::Css("div")).err(), Some(Error::Shape));
     assert_eq!(
         s.read_text(Target::Css("#stale")).err(),
-        Some(Error::Navigation)
+        Some(Error::Navigation("document changed"))
     );
     s.go(1, Ready::Interactive).unwrap();
     assert_eq!(
@@ -587,7 +654,7 @@ fn extra_startup_target_revokes_session_before_discovery() {
         reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":id,"type":"page","url":"about:blank"}}}))).unwrap();
     }
     let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
-    assert!(matches!(result, Err(Error::Navigation)));
+    assert_second_page(result);
     assert!(cancelled.load(Ordering::Acquire));
     let first = commands.try_recv().unwrap();
     assert!(frame(&mut first.as_slice()).unwrap()["method"] == "Target.setAutoAttach");
@@ -600,14 +667,80 @@ fn existing_second_tab_closes_the_browser_job() {
     if Vendor::Edge.installed().is_none() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
+    let single = Session::connect(
+        windows::start(Vendor::Edge, true).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    single.close().unwrap();
     let (stop, read, mut write) = windows::start(Vendor::Edge, true).unwrap();
     let profile = stop.profile.clone();
     // The pipe processes this request before the guard. No external navigation.
     write.write_all(b"{\"id\":900,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}\0").unwrap();
     let result = Session::connect((stop, read, write), Default::default());
-    assert!(matches!(
-        result,
-        Err(Error::Navigation | Error::PausedTarget)
-    ));
+    assert_second_page(result);
     assert!(!profile.try_exists().unwrap());
+}
+
+fn assert_second_page(result: Result<Session>) {
+    let error = result.err().expect("second page was admitted");
+    assert!(
+        matches!(
+            error,
+            Error::Target {
+                check: "additional page",
+                kind: "page",
+                stage: "later",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn target_refusal_redacts_identifiers_and_routes() {
+    let info = json!({"type":"page","url":"https://private.invalid/secret","targetId":"hidden"});
+    let err = refusal("attachment URL", &info, Some(false), "first");
+    assert_eq!(
+        err,
+        Error::Target {
+            check: "attachment URL",
+            kind: "page",
+            waiting_for_debugger: Some(false),
+            url_class: "https",
+            stage: "first"
+        }
+    );
+    for (url, class) in [
+        ("", "empty"),
+        ("about:blank", "about:blank"),
+        ("edge://private", "edge"),
+        ("secret:private", "other"),
+    ] {
+        assert!(
+            matches!(refusal("attachment URL",&json!({"url":url}),None,"later"),Error::Target{url_class,..} if url_class==class)
+        );
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn refused_first_page_does_not_count_as_an_extra_tab() {
+    let (tx, _commands) = mpsc::sync_channel(4);
+    let (reply, rx) = mpsc::sync_channel(4);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    reply.send(Ok(json!({"method":"Target.attachedToTarget","params":{"waitingForDebugger":false,"targetInfo":{"targetId":"first","type":"page","url":"edge://private.invalid/"}}}))).unwrap();
+    let result = Session::configure(tx, rx, Default::default(), cancelled.clone());
+    assert_eq!(
+        result.err(),
+        Some(Error::Target {
+            check: "attachment URL",
+            kind: "page",
+            waiting_for_debugger: Some(false),
+            url_class: "edge",
+            stage: "first"
+        })
+    );
+    assert!(cancelled.load(Ordering::Acquire));
 }
