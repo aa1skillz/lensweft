@@ -1662,7 +1662,22 @@ fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut Test
     click(cx, "table-form-apply");
     let run = run_comparison(&studio, cx);
     let exported = directory.path().join("comparison.xlsx");
+    // The one file that has all of a comparison comes first, and what sets
+    // values apart stands with the CSV file.
+    click(cx, "results-export-menu");
+    let entries = [
+        "run-export-workbook",
+        "run-export-copy",
+        "run-export-save",
+        "run-export-comma",
+        "run-export-tab",
+    ];
+    let entries = entries.map(|entry| cx.debug_bounds(entry).unwrap().top());
+    assert!(entries.is_sorted(), "{entries:?}");
     save_comparison_workbook(&studio, cx, &exported);
+    // It is said once, and the counts of the comparison keep their room.
+    assert!(cx.debug_bounds("studio-status").is_some());
+    assert!(cx.debug_bounds("run-export-status").is_none());
     let workbook = std::fs::read(&exported).unwrap();
     let read = |sheet: &str| read_comparison_worksheet(&workbook, sheet).1;
 

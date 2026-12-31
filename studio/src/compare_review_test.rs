@@ -470,8 +470,9 @@ fn review_with_the_keyboard_alone(app: &mut TestAppContext) {
     assert_eq!(terminal(&studio, cx), Terminal::Succeeded);
     // The rows have the keyboard, and the button is above them.
     walk_to(cx, "shift-tab", "Save or copy");
-    // Saving is the first entry of the menu.
+    // The menu begins with Excel and Copy. CSV begins its second part.
     press(cx, "enter");
+    press(cx, "down down");
     let out = dir.join("out.csv");
     press(cx, "enter");
     assert!(cx.did_prompt_for_new_path());

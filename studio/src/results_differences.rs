@@ -14,7 +14,7 @@ use crate::ui::{
 };
 use gpui::{
     Animation, AnimationExt as _, ElementId, HighlightStyle, Hsla, StyledText, TextRun,
-    WindowTextSystem,
+    UnderlineStyle, WindowTextSystem,
 };
 use gpui_component::{
     ActiveTheme, Sizable,
@@ -151,24 +151,32 @@ fn spoken_sign(hidden: char, locale: Locale) -> Cow<'static, str> {
     locale.label(words).into()
 }
 
+/// Whole characters as people see them: a blank with an accent has ink. What
+/// leaves none at the end of a letter, such as ZWJ, is one for itself.
+fn whole_characters(text: &str) -> Vec<&str> {
+    let mut whole = Vec::new();
+    for one in text.graphemes(true) {
+        let inked = one.trim_end_matches(|c| sign_of(c).is_some());
+        whole.extend(Some(inked).filter(|inked| !inked.is_empty()));
+        whole.extend(one[inked.len()..].split_inclusive(|_: char| true));
+    }
+    whole
+}
+
 /// The characters without ink with which each of the two begins to differ. A
 /// side whose first one can be seen has none, and neither has the pair when
 /// both can be.
 fn hidden(first: &str, second: &str) -> Option<[Range<usize>; 2]> {
-    let same = { first.chars().zip(second.chars()) }
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum::<usize>();
-    let rest = [&first[same..], &second[same..]];
-    let back = { rest[0].chars().rev().zip(rest[1].chars().rev()) }
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum::<usize>();
-    let signs = rest.map(|text| {
-        // Whole characters as people see them: a blank with an accent has ink.
-        let differs = text[..text.len() - back].graphemes(true);
+    let both = [first, second].map(whole_characters);
+    let [a, b] = &both;
+    let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let rest = { a[same..].iter().rev() }.zip(b[same..].iter().rev());
+    let back = rest.take_while(|(a, b)| a == b).count();
+    let start = a[..same].iter().map(|one| one.len()).sum::<usize>();
+    let signs = both.map(|whole| {
+        let differs = whole[same..whole.len() - back].iter();
         let signs = differs.take_while(|one| one.chars().all(|c| sign_of(c).is_some()));
-        same..same + signs.map(str::len).sum::<usize>()
+        start..start + signs.map(|one| one.len()).sum::<usize>()
     });
     signs.iter().any(|signs| !signs.is_empty()).then_some(signs)
 }
@@ -762,6 +770,12 @@ impl Grid {
 /// The letters that make the difference stand on a ground and are heavier, so
 /// they are seen without colour too.
 fn marked(line: Line, warning: Hsla, quiet: Hsla) -> StyledText {
+    let looks = looks(&line, warning, quiet);
+    StyledText::new(line.text).with_highlights(looks)
+}
+
+/// How each part of it looks that is not as the rest.
+fn looks(line: &Line, warning: Hsla, quiet: Hsla) -> Vec<(Range<usize>, HighlightStyle)> {
     // Dark on light it needs a ground of its own: a thin brown looks like dirt.
     let light = warning.l < 0.5;
     let ground = if light {
@@ -774,19 +788,23 @@ fn marked(line: Line, warning: Hsla, quiet: Hsla) -> StyledText {
         font_weight: Some(FontWeight::SEMIBOLD),
         ..HighlightStyle::default()
     };
-    let mark = line.mark.filter(|mark| !mark.is_empty());
+    let mark = line.mark.clone().filter(|mark| !mark.is_empty());
     let mark = mark.into_iter().map(|mark| (mark, style));
-    // A name such as RLM is not a part of the text.
-    let name = HighlightStyle {
+    // A sign is not a part of the text, and the text can have the same arrow or
+    // dot or the letters RLM. The line under it says so without a colour.
+    let sign = HighlightStyle {
         color: Some(quiet),
         font_weight: Some(FontWeight::NORMAL),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(quiet),
+            wavy: false,
+        }),
         ..HighlightStyle::default()
     };
-    let named = |signs: &Range<usize>| line.text[signs.clone()].contains(char::is_alphanumeric);
-    let signs = Some(line.signs.clone()).filter(named);
-    let signs = signs.into_iter().map(|signs| (signs, name));
-    let styles: Vec<_> = gpui::combine_highlights(mark, signs).collect();
-    StyledText::new(line.text).with_highlights(styles)
+    let signs = Some(line.signs.clone()).filter(|signs| !signs.is_empty());
+    let signs = signs.into_iter().map(|signs| (signs, sign));
+    gpui::combine_highlights(mark, signs).collect()
 }
 
 impl TableDelegate for Grid {
