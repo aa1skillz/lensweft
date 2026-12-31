@@ -791,7 +791,7 @@ fn speculative_links_and_non_network_navigation() {
             session.navigate(0, url.into(), Ready::Complete),
             Err(Error::Navigation("unapproved URL"))
         );
-        assert_eq!(session.read_text(Css("p")).unwrap(), "hints");
+        assert!(session.read_text(Css("p")).unwrap() == "hints");
     }
     thread::sleep(Duration::from_secs(1));
     session.close().unwrap();
