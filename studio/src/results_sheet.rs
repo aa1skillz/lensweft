@@ -149,7 +149,13 @@ impl Studio {
         let band = pairs.and_then(|pairs| pairs.band(false, theme, cx));
         let other = compared.map(|_| self.other_view(theme, cx));
         let body = match pairs {
-            Some(pairs) => pairs.view(&table.title, theme, cx),
+            Some(pairs) => {
+                let view = div().h_full().flex_1().min_w_0();
+                let view = view.child(pairs.view(&table.title, theme, cx));
+                let room = self.last_width as f32 - 2. * results::INSET;
+                let both = pairs.with_chosen(view, room, theme, cx);
+                div().flex().size_full().child(both).into_any_element()
+            }
             None => table.view.clone().into_any_element(),
         };
         let part = ui::parts::Parts::new(theme, ui::parts::Density::Compact);

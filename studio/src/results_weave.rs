@@ -61,7 +61,7 @@ impl Weave {
         let size = |side: usize| strands.iter().filter(|s| s.rows[side].is_some()).count();
         // Without the pairs a place in the result is all that is known.
         let sizes = match &strands {
-            Strands::Pairs(_) => [size(0), size(1)],
+            Strands::Pairs(_) | Strands::Partners(_) => [size(0), size(1)],
             Strands::Rows(rows) => [rows.len(); 2],
         };
         let of_places = { strands.iter().enumerate() }
@@ -81,7 +81,7 @@ impl Weave {
     /// Every row of both tables is in it, also the ones that the result leaves
     /// out.
     pub(super) fn is_known(&self) -> bool {
-        matches!(self.strands, Strands::Pairs(_))
+        !matches!(self.strands, Strands::Rows(_))
     }
 
     fn gap(&self, width: f32) -> f32 {
@@ -326,6 +326,44 @@ fn loose(x: f32, from: f32, to: f32, sway: f32) -> Vec<(f32, f32)> {
         (x + swing(t, sway), from + (to - from) * t)
     });
     points.collect()
+}
+
+/// Before anything is known of the rows: what hangs from each table is loose.
+pub(super) fn paint_loose_ends(
+    bounds: Bounds<Pixels>,
+    sides: usize,
+    scale: f32,
+    yarn: Yarn,
+    window: &mut Window,
+) {
+    let (width, bottom) = (
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height) - EDGE * scale,
+    );
+    // As many as fit, with the same room at both ends.
+    let ends = (width / (18. * scale.sqrt())).round().max(1.);
+    let apart = width / ends;
+    let mut brush = Brush {
+        origin: bounds.origin,
+        window,
+    };
+    let edges = [(EDGE * scale, 15., 0.5), (bottom, -15., 1.)];
+    for (side, (edge, reach, shift)) in edges.into_iter().enumerate().take(sides) {
+        let ends: Vec<_> = (0..ends as usize)
+            .map(|at| (at as f32 + shift) * apart)
+            .filter(|x| *x < width - 1.)
+            .map(|x| loose(x, edge, edge + reach * scale, reach.signum() * 3.5 * scale))
+            .collect();
+        let thick = scale.sqrt();
+        brush.lines(&ends, 1.5 * thick, ink(yarn.tables[side], 0.6));
+        let edge = edge - thick;
+        brush.block(
+            (0., edge),
+            (width, 2. * thick),
+            1.,
+            ink(yarn.tables[side], 1.),
+        );
+    }
 }
 
 /// How far a place is from the nearest part of a line.

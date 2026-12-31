@@ -80,7 +80,10 @@ pub(super) use formula::holds_formula;
 use group::Group;
 pub(super) use in_words::in_words;
 use join::Join;
-pub(super) use join::PairPart;
+pub(super) use join::{
+    PairPart,
+    compare::{Asked, RuleOffer},
+};
 use one_table::OneTable;
 use preview::Preview;
 use read::Read;
