@@ -1,7 +1,7 @@
 //! Synthetic, test-only adapter. No workflow or live server admission.
 //! Edge/Chrome major >= 136. Authenticode and additional signer revocation
-//! checks use cached data only. Explicit revocation fails, unknown status
-//! can pass. Browser TLS verification stays enabled without overrides.
+//! checks start offline. Unknown status after one bounded retry fails.
+//! Browser TLS verification stays enabled without overrides.
 //! A hung first CreateProcessW can retain a Job handle. Browser switches
 //! are not an OS firewall. See README.md for evidence limits.
 #![cfg(test)]
@@ -13,6 +13,7 @@ use std::io::{BufRead, Read};
 mod fixture;
 mod origin;
 use origin::Origin;
+mod revocation;
 mod session;
 #[cfg(windows)]
 mod windows;
@@ -25,6 +26,9 @@ enum Error {
         kind: &'static str,
         class: OriginClass,
     },
+    Revoked,
+    RevocationUnknown,
+    RevocationTimeout,
     Protocol,
     Limit,
     Missing,

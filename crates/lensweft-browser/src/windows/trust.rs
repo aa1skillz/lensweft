@@ -104,6 +104,7 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
         ..Default::default()
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let mut revocation = Err(Error::Launch);
     let mut org = [0u16; 128];
     // SAFETY: all WinTrust pointers are borrowed only until STATEACTION_CLOSE.
     unsafe {
@@ -115,7 +116,12 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
                 .as_mut()
                 .and_then(|p| WTHelperGetProvSignerFromChain(p, 0, 0, 0).as_mut())
                 .and_then(|s| WTHelperGetProvCertFromChain(s, 0).as_ref())
-                .filter(|c| c.pCert.as_ref().is_some_and(cached_signer_check))
+                .filter(|c| {
+                    if let Some(cert) = c.pCert.as_ref() {
+                        revocation = check_signer(cert);
+                    }
+                    revocation.is_ok()
+                })
                 .map_or(0, |c| {
                     CertGetNameStringW(
                         c.pCert,
@@ -131,6 +137,7 @@ pub(super) fn pin(v: &Vendor, exe: &Path) -> Result<Vec<File>> {
         };
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
+        revocation?;
         if n < 2 || n as usize >= org.len() {
             return Err(Error::Launch);
         }
@@ -255,20 +262,41 @@ fn recycled_pid_is_not_the_browser() {
     assert!(!same_process(&entry, 42, started));
 }
 
-// WinVerifyTrust still decides signature trust. Additionally ask the chain
-// engine for cached revocation evidence, including intermediates. Lack of
-// cached data is permitted, an explicit revocation is not.
-fn signer_status(status: u32) -> bool {
-    status & CERT_TRUST_IS_REVOKED == 0
+use crate::revocation::{verify, Status};
+
+fn check_signer(cert: &CERT_CONTEXT) -> Result<()> {
+    let cached = signer_check(cert, true);
+    if cached != Status::Unknown {
+        return cached.result();
+    }
+    // SAFETY: the duplicate has its own reference, independent of WinTrust
+    // state closure. Only the worker uses it and releases it even on timeout.
+    let owned = unsafe { CertDuplicateCertificateContext(cert) };
+    if owned.is_null() {
+        return Err(Error::RevocationUnknown);
+    }
+    let address = owned.expose_provenance();
+    verify(cached, Duration::from_secs(10), move || unsafe {
+        let ptr = std::ptr::with_exposed_provenance::<CERT_CONTEXT>(address);
+        let status = signer_check(&*ptr, false);
+        CertFreeCertificateContext(ptr);
+        status
+    })
 }
 
-fn cached_signer_check(cert: &CERT_CONTEXT) -> bool {
+fn signer_check(cert: &CERT_CONTEXT, offline: bool) -> Status {
+    let flags = if offline {
+        CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
+    } else {
+        CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT
+    };
     let params = CERT_CHAIN_PARA {
         cbSize: size_of::<CERT_CHAIN_PARA>() as u32,
+        dwUrlRetrievalTimeout: 10000,
         ..Default::default()
     };
     let mut chain = null_mut();
-    // SAFETY: the signer and its store remain live until WinTrust state close.
+    // SAFETY: the caller holds the signer reference throughout this call.
     // Free the separately acquired chain exactly once.
     unsafe {
         if CertGetCertificateChain(
@@ -277,27 +305,24 @@ fn cached_signer_check(cert: &CERT_CONTEXT) -> bool {
             null(),
             cert.hCertStore,
             &params,
-            CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL
-                | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
-                | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+            flags | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
             null(),
             &mut chain,
         ) == 0
             || chain.is_null()
         {
-            return false;
+            return Status::Unknown;
         }
         let status = (*chain).TrustStatus.dwErrorStatus;
         CertFreeCertificateChain(chain);
-        signer_status(status)
+        if status & CERT_TRUST_IS_REVOKED != 0 {
+            Status::Revoked
+        } else if status & (CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION)
+            != 0
+        {
+            Status::Unknown
+        } else {
+            Status::Good
+        }
     }
-}
-
-#[test]
-fn cached_revocation_beats_unknown_status() {
-    assert!(signer_status(CERT_TRUST_REVOCATION_STATUS_UNKNOWN));
-    assert!(!signer_status(CERT_TRUST_IS_REVOKED));
-    assert!(!signer_status(
-        CERT_TRUST_IS_REVOKED | CERT_TRUST_REVOCATION_STATUS_UNKNOWN
-    ));
 }
