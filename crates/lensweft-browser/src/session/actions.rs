@@ -440,7 +440,45 @@ impl Session {
         self.terminate();
         Login::Unknown
     }
+    // Read the before-state BEFORE opening the editor. The same owned
+    // check is consumed by the next set, even on refusal.
+    pub fn begin_set(&mut self, check: Check<'static>) -> Result<()> {
+        self.before = None;
+        let mark = check
+            .expected
+            .filter(|m| !m.is_empty())
+            .ok_or(Error::WrongControl)?;
+        self.go(check.page, Ready::Complete)?;
+        if self.read_text(check.target)?.contains(mark) {
+            return Err(Error::AlreadyThere);
+        }
+        self.before = Some(check);
+        Ok(())
+    }
+    pub fn press_set(
+        &mut self,
+        target: Target,
+        intent: impl FnOnce() -> Result<()>,
+        timeout: Duration,
+    ) -> Effect {
+        let Some(check) = self.before.take() else {
+            return Effect::NotDone(Error::WrongControl);
+        };
+        self.dispatch(target, intent, check, timeout)
+    }
     pub fn press(
+        &mut self,
+        target: Target,
+        intent: impl FnOnce() -> Result<()>,
+        check: Check,
+        timeout: Duration,
+    ) -> Effect {
+        if check.expected.is_some() {
+            return Effect::NotDone(Error::WrongControl);
+        }
+        self.dispatch(target, intent, check, timeout)
+    }
+    fn dispatch(
         &mut self,
         target: Target,
         intent: impl FnOnce() -> Result<()>,
@@ -501,6 +539,9 @@ impl Session {
             self.focus(&node, end)?;
         }
         let route = self.destination(&node, end)?;
+        if login.is_none() && (route.method == "POST") != check.expected.is_some() {
+            return Err(Error::WrongControl);
+        }
         let (refused, body) = match login {
             Some((target, body)) => (Some(target), Some(body)),
             None if node["nodeName"] == "A" => (None, None),
@@ -552,7 +593,7 @@ impl Session {
         let verified = match self.resolve(&check.target, end, -1) {
             Ok(n) => check
                 .expected
-                .is_none_or(|s| text(&n).is_ok_and(|t| t == s)),
+                .is_none_or(|s| text(&n).is_ok_and(|t| t == s && t.matches(s).count() == 1)),
             Err(Error::Missing) if refused.is_some() => false,
             Err(e) => return Err(e),
         };

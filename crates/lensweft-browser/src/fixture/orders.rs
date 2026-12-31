@@ -225,36 +225,40 @@ fn fill(s: &mut Session) {
     s.fill(Css("textarea"), MARK).unwrap();
     s.choose(Css("select"), "b").unwrap();
 }
+fn note_check() -> Check<'static> {
+    Check {
+        page: 2,
+        target: Css("#note"),
+        follow: &[("/order", &["id"])],
+        expected: Some(MARK),
+    }
+}
 fn save(s: &mut Session, timeout: u64) -> Effect {
-    s.press(
+    s.press_set(
         Css("[name=modify]"),
         || Ok(()),
-        Check {
-            page: 2,
-            target: Css("#note"),
-            follow: &[("/order", &["id"])],
-            expected: Some(MARK),
-        },
         Duration::from_secs(timeout),
     )
 }
 fn flow(site: &Site, n: &Counts) {
     let mut s = Session::open(Vendor::Edge, true, site).unwrap();
     open_order(&mut s);
-    for _ in 0..2 {
-        s.go(2, Ready::Complete).unwrap();
-        if s.read_text(Css("#note")).unwrap() != MARK {
-            edit(&mut s, false);
-            fill(&mut s);
-            let before = n.order.load(Ordering::SeqCst);
-            assert_eq!(save(&mut s, 10), Effect::Done);
-            assert_eq!(n.order.load(Ordering::SeqCst), before + 2);
-        }
-    }
-    assert!(s.read_text(Css("#note")).unwrap() == MARK);
+    s.begin_set(note_check()).unwrap();
     edit(&mut s, false);
     fill(&mut s);
-    assert_eq!(save(&mut s, 5), Effect::NotDone(Error::Changed));
+    let before = n.order.load(Ordering::SeqCst);
+    assert_eq!(save(&mut s, 10), Effect::Done);
+    assert_eq!(n.order.load(Ordering::SeqCst), before + 2);
+    assert_eq!(s.begin_set(note_check()), Err(Error::AlreadyThere));
+    assert_eq!(
+        s.press_set(
+            Css("[name=modify]"),
+            || panic!("unexpected intent"),
+            Duration::from_secs(5)
+        ),
+        Effect::NotDone(Error::WrongControl)
+    );
+    assert!(s.read_text(Css("#note")).unwrap() == MARK);
     assert_eq!(n.modify.load(Ordering::SeqCst), 1);
     assert_eq!(n.cancel.load(Ordering::SeqCst), 0);
     assert_eq!(n.other.load(Ordering::SeqCst), 0);
@@ -282,6 +286,7 @@ fn refusals() {
     s.close().unwrap();
     let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
     open_order(&mut s);
+    s.begin_set(note_check()).unwrap();
     edit(&mut s, false);
     for selector in ["[hidden]", "[disabled]", "[readonly]", "#invisible"] {
         assert_eq!(s.fill(Css(selector), CANARY), Err(Error::Inactive));
@@ -298,14 +303,16 @@ fn refusals() {
     );
     fill(&mut s);
     assert_eq!(
-        s.press(
+        s.press_set(
             Css("[name=modify]"),
             || Err(Error::Stopped),
-            check(2, Css("#note")),
             Duration::from_secs(5)
         ),
         Effect::NotDone(Error::Stopped)
     );
+    s.begin_set(note_check()).unwrap();
+    edit(&mut s, false);
+    fill(&mut s);
     s.change_action().unwrap();
     assert_eq!(save(&mut s, 5), Effect::NotDone(Error::Changed));
     s.close().unwrap();
@@ -314,6 +321,7 @@ fn refusals() {
         let (site, n) = shop(mode);
         let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
         open_order(&mut s);
+        s.begin_set(note_check()).unwrap();
         edit(&mut s, mode == Mode::Expired);
         if mode == Mode::Foreign {
             fill(&mut s);
@@ -347,6 +355,7 @@ fn uncertain() {
         let (site, n) = shop(mode);
         let mut s = Session::open(Vendor::Edge, true, &site).unwrap();
         open_order(&mut s);
+        s.begin_set(note_check()).unwrap();
         edit(&mut s, false);
         fill(&mut s);
         let worker = stop.then(|| {

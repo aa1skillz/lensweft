@@ -59,6 +59,7 @@ pub struct Session {
     main: String,
     pending: Option<String>,
     gate: Gate,
+    before: Option<actions::Check<'static>>,
     follow: gate::Follow,
     submitted: Vec<String>,
     form: Option<Value>,
@@ -235,6 +236,7 @@ impl Session {
             main: String::new(),
             pending: None,
             gate: Gate::Idle,
+            before: None,
             follow: &[],
             submitted: vec![],
             form: None,
@@ -975,6 +977,19 @@ fn replay(late: bool, detach: bool) {
     assert_eq!(s.read_table(Target::Css("div")).err(), Some(Error::Shape));
     use actions::*;
     let missing = Target::Css("#late");
+    assert_eq!(
+        s.begin_set(Check {
+            target: missing,
+            page: 0,
+            follow: &[],
+            expected: None
+        }),
+        Err(Error::WrongControl)
+    );
+    assert_eq!(
+        s.press_set(missing, || panic!(), Duration::from_secs(1)),
+        Effect::NotDone(Error::WrongControl)
+    );
     assert_eq!(s.fill(missing, ""), Err(Error::Missing));
     assert_eq!(s.choose(missing, ""), Err(Error::Missing));
     assert_eq!(
@@ -1370,6 +1385,7 @@ fn loss_with_paused_request_is_terminal() {
             built_in_count: 0,
             pending: None,
             gate: Gate::Idle,
+            before: None,
             follow: &[],
             submitted: vec![],
             form: None,

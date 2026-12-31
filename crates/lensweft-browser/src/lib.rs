@@ -36,6 +36,7 @@ enum Error {
     WrongControl,
     Readback,
     Changed,
+    AlreadyThere,
     Ambiguous(usize),
     Header,
     Merged,
