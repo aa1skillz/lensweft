@@ -64,6 +64,7 @@ struct Web {
     refuses: Option<WebRefusal>,
     takes: Duration,
     stops: Option<StopSignal>,
+    sent_signal: Option<std::sync::mpsc::Sender<()>>,
 }
 
 fn line(calls: &[lensweft_editor::Id], node: &lensweft_editor::Id) -> String {
@@ -93,6 +94,9 @@ impl WebHost for Web {
         let sent = format!("{place} {} {key:?}", read.address.as_str());
         self.sent.borrow_mut().push(sent);
         self.limits.borrow_mut().push(limits);
+        if let Some(signal) = &self.sent_signal {
+            let _ = signal.send(());
+        }
         if let Some(stop) = &self.stops {
             stop.stop();
         }
@@ -644,6 +648,87 @@ mod invoices {
         assert_eq!(missing, ["INV-01"]);
     }
 
+    #[test]
+    fn confirmed_web_table_sends_only_reviewed_pages_and_masks_credentials() {
+        fn transport<'a>(
+            address: &Address,
+            pair: Option<(&'a Connection, &'a Secret)>,
+            _: Limits,
+            _: &dyn Fn() -> bool,
+        ) -> Result<lensweft_web::WireAnswer<'a>, WebError> {
+            let (connection, secret) = pair.unwrap();
+            let header = connection.header(address.as_str(), secret).unwrap();
+            assert_eq!(header.name, "DOLAPIKEY");
+            assert!(header.value() == KEY);
+            let (status, bytes) = match address.target().as_str() {
+                "/orders?limit=100&page=0" => (
+                    200,
+                    json!({"orders":[{"id":1,"lines":[{"name":header.value()}]}]})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                "/orders?limit=100&page=1" => (404, KEY.as_bytes().to_vec()),
+                _ => panic!("request outside the agreed pages"),
+            };
+            Ok(lensweft_web::WireAnswer::new(
+                Answer {
+                    status,
+                    bytes,
+                    content_type: None,
+                    redirect: None,
+                },
+                pair,
+            ))
+        }
+
+        let mut options = pages(4, 0);
+        options["stop_status"] = json!(404);
+        let mut source: Json =
+            serde_json::from_slice(&web_table(&options, 10, "/orders?limit=100")).unwrap();
+        source["body"][0]["inputs"]["connection"] = text("invoices");
+        let bytes = serde_json::to_vec(&source).unwrap();
+        let OpenedWorkflow::Editable(draft) = decode(&bytes).unwrap() else {
+            panic!("expected editable projection");
+        };
+        let needs = web_needs(draft.editor().document());
+        let (_, _, connection) = workflow();
+        let store = Arc::new(MemoryStore::default());
+        store
+            .write(&connection, &Secret::new(KEY.to_owned().into()).unwrap())
+            .unwrap();
+        let web = ConfirmedWeb {
+            run: &run_key(&bytes),
+            confirmed: &needs,
+            connections: &[connection],
+            store,
+            preflight_stopped: &|| false,
+            send: transport,
+        };
+        let report = execute(&bytes, &web);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let [(_, Value::Table(orders))] = report.outputs.as_slice() else {
+            panic!("expected projected orders");
+        };
+        assert_eq!(orders.rows()[0].cells()[3], "***");
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains(KEY));
+        let wrong_index = Address::read("https://api.example.com/orders?limit=100&page=3").unwrap();
+        let failure = web.get(
+            WebRead {
+                calls: &[],
+                node: &needs[0].node,
+                address: &wrong_index,
+                page_index: Some(0),
+                connection: needs[0].connection.as_ref(),
+            },
+            Limits {
+                time: Duration::from_secs(1),
+                bytes: 1024,
+            },
+            &|| false,
+        );
+        assert_eq!(failure, Err(WebProblem::Refused(WebRefusal::NotConfirmed)));
+    }
+
     use lensweft_connections::{ConnectionId, StoreError};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -1108,12 +1193,18 @@ fn web_table_offset_short_page_and_stop_between_requests() {
 
     let wire = web_table(&pages(10, 30_000), 30, ORDERS_PATH);
     let signal = StopSignal::default();
-    let web = Web::new(&[Ok((200, ORDERS))]);
+    let (sent, received) = std::sync::mpsc::channel();
+    let web = Web {
+        sent_signal: Some(sent),
+        ..Web::new(&[Ok((200, ORDERS))])
+    };
     let elapsed = Instant::now();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(30));
-            signal.stop();
+        let stop = signal.clone();
+        scope.spawn(move || {
+            received.recv_timeout(Duration::from_secs(2)).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            stop.stop();
         });
         let report = request(&wire, None, 2_000, |request| {
             let control = signal.control();
