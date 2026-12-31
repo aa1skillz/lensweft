@@ -1765,3 +1765,50 @@ fn the_step_log_from_the_menu_leaves_the_keyboard_where_one_sees_it(app: &mut Te
         );
     });
 }
+
+/// A list of texts has no name of its own for its column, so the head is a word
+/// of the interface and changes with the language.
+#[gpui::test]
+fn the_head_of_a_list_of_texts_is_in_the_language_of_the_window(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+        let texts = ["North", "South"].map(Into::into);
+        report
+            .outputs
+            .push((id("texts"), Value::ListText(texts.into())));
+        report.tables.clear();
+        s.replace_report(report, w, c);
+        s.open_result_named("texts", w, c);
+    });
+    for (locale, head) in [
+        (Locale::En, "Text"),
+        (Locale::Vi, "Văn bản"),
+        (Locale::En, "Text"),
+    ] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.results_change_language(w, c);
+        });
+        settle(cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let mut heads = Vec::new();
+        named(&tree, "ColumnHeader", &mut heads);
+        assert_eq!(heads.last().map(String::as_str), Some(head));
+    }
+}
+
+fn named(tree: &serde_json::Value, role: &str, found: &mut Vec<String>) {
+    match tree {
+        serde_json::Value::Object(map) => {
+            let is = |key: &str| map.get(key).and_then(|value| value.as_str());
+            if is("role") == Some(role) {
+                found.extend(is("label").or(is("name")).map(str::to_owned));
+            }
+            map.values().for_each(|value| named(value, role, found));
+        }
+        serde_json::Value::Array(all) => all.iter().for_each(|value| named(value, role, found)),
+        _ => {}
+    }
+}

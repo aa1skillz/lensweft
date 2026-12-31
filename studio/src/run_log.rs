@@ -432,7 +432,8 @@ pub(crate) fn place_of(flow: &Id, path: &Path) -> u64 {
     let mut hash = Sha256::new();
     hash.update(flow.as_str());
     hash.update([0]);
-    // Windows finds one file by its name in capitals and in small letters.
+    // Windows finds one file by its name in capitals and in small letters. A
+    // folder that was told to keep them apart is rare, and counts as others do.
     if cfg!(windows) {
         hash.update(path.to_string_lossy().to_lowercase());
     } else {

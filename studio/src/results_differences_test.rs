@@ -138,17 +138,20 @@ fn a_difference_without_ink_has_a_sign() {
         ("a\tb x", "a b y", "a→b x", "a·b y"),
         // One more blank than the other has.
         ("a  b", "a b", "a ·b", "a b"),
+        // Each side for itself, whatever the other one has there.
+        ("a\tX", "aY", "a→X", "aY"),
+        ("a b", "axb", "a·b", "axb"),
+        ("Food", "Food Hall", "Food", "Food·Hall"),
+        // After the whole letter, and not between it and its accent.
+        ("e\u{301}", "e\u{301} x", "e\u{301}", "e\u{301}·x"),
     ] {
         let [(a, _), (b, _)] = shown(first, second);
         assert_eq!([a.as_str(), &b], [one, two], "{first:?} / {second:?}");
     }
-    // Where words differ a blank between them is only a blank.
-    for (first, second) in [
-        ("Food", "Food Hall"),
-        ("a b", "a c"),
-        ("a b", "axb"),
-        ("", "x"),
-    ] {
+    let [(_, tab), (_, none)] = shown("a\tX", "aY");
+    assert_eq!((tab.as_str(), none.as_str()), ("\t", ""));
+    // What can be seen explains itself.
+    for (first, second) in [("a b", "a c"), ("", "x"), ("e", "e\u{301} x")] {
         let [(a, x), (b, y)] = shown(first, second);
         assert_eq!([a.as_str(), &b, &x, &y], [first, second, "", ""]);
     }

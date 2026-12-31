@@ -717,27 +717,28 @@ impl Studio {
         }
     }
 
-    /// Whether a run is one of this workflow. None: it is not. A run of this
-    /// window is, and one of the same file in the same place: a copy of a file
-    /// has its name and its ID. What only the ID or the name says is `false`,
-    /// and the list shows that. Every new workflow has the same name until it
-    /// is saved, so the runs of others that never were are not taken for it.
+    /// Whether a run is one of this workflow. None: it is not. A run of the
+    /// same file in the same place is, and one of this window from before the
+    /// workflow had a file: a copy of a file has its name and its ID. A run
+    /// keeps the place that it had, so after Save As the earlier ones are of
+    /// another file. What only the ID or the name says is `false`, and the list
+    /// shows that. Every new workflow has the same name until it is saved, so
+    /// the runs of others that never were are not taken for it.
     fn owner(&self) -> impl Fn(&Run) -> Option<bool> {
         let name = self.workflow_name();
         let id = self.document.editable().map(|draft| draft.document().id());
         let file = id.zip(self.document.path());
         let place = file.map(|(id, path)| run_log::place_of(id, path));
         move |run| {
+            let here = run.place.is_some() && run.place == place;
             if self.own_runs.has(run) {
-                return Some(true);
+                return Some(here || run.place.is_none());
             }
             let named = self.document.path().is_some() && run.workflow == name;
             match (&run.flow, file) {
-                (Some(flow), Some((id, _))) if flow == id => {
-                    let sure = run.place.is_some() && run.place == place;
-                    // Many workflows can have an ID from an example.
-                    (sure || named || !onboarding::is_shared_id(id)).then_some(sure)
-                }
+                // Many workflows can have an ID from an example, so the ID
+                // alone gives a mark, and never hides a run.
+                (Some(flow), Some((id, _))) if flow == id => Some(here),
                 (Some(_), Some(_)) => None,
                 _ => named.then_some(false),
             }

@@ -135,9 +135,10 @@ fn spoken_sign(hidden: char, locale: Locale) -> Cow<'static, str> {
     locale.label(words).into()
 }
 
-/// The characters without ink with which the two begin to differ. None where
-/// the difference can be seen, as with one more word at the end.
-fn hidden<'a>(first: &'a str, second: &'a str) -> Option<[Range<usize>; 2]> {
+/// The characters without ink with which each of the two begins to differ. A
+/// side whose first one can be seen has none, and neither has the pair when
+/// both can be.
+fn hidden(first: &str, second: &str) -> Option<[Range<usize>; 2]> {
     let same = { first.chars().zip(second.chars()) }
         .take_while(|(a, b)| a == b)
         .map(|(a, _)| a.len_utf8())
@@ -147,19 +148,13 @@ fn hidden<'a>(first: &'a str, second: &'a str) -> Option<[Range<usize>; 2]> {
         .take_while(|(a, b)| a == b)
         .map(|(a, _)| a.len_utf8())
         .sum::<usize>();
-    let differ = rest.map(|text| &text[..text.len() - back]);
-    let run = |text: &'a str| {
-        let signs = text.chars().take_while(|c| sign_of(*c).is_some());
-        signs.map(char::len_utf8).sum::<usize>()
-    };
-    let runs = differ.map(run);
-    let ends = [0, 1].map(|side| runs[side] == differ[side].len());
-    // Blanks alone say something only when nothing else differs.
-    let rare = [0, 1].map(|side| differ[side][..runs[side]].contains(|c| c != ' '));
-    let shown = runs != [0, 0]
-        && [0, 1].iter().all(|&side| runs[side] > 0 || ends[side])
-        && (ends == [true; 2] || rare.contains(&true));
-    shown.then(|| runs.map(|run| same..same + run))
+    let signs = rest.map(|text| {
+        // Whole characters as people see them: a blank with an accent has ink.
+        let differs = text[..text.len() - back].graphemes(true);
+        let signs = differs.take_while(|one| one.chars().all(|c| sign_of(c).is_some()));
+        same..same + signs.map(str::len).sum::<usize>()
+    });
+    signs.iter().any(|signs| !signs.is_empty()).then_some(signs)
 }
 
 /// A text as it is shown, and in it the signs for characters without ink.

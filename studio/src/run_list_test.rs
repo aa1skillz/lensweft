@@ -501,6 +501,68 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
     );
 }
 
+/// After Save As the workflow is another file. What ran before that ran in the
+/// first one, so its runs carry the mark and nothing is compared with them.
+#[gpui::test]
+fn the_runs_from_before_save_as_are_of_the_other_file(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![]);
+    let ran = |cx: &mut VisualTestContext, ago| {
+        studio.update(cx, |s, _| {
+            let mut one = run(FLOW, HOUR * ago, End::Finished);
+            one.workflow = s.workflow_name();
+            let path = s.document.path().unwrap();
+            one.place = Some(run_log::place_of(one.flow.as_ref().unwrap(), path));
+            s.own_runs.begin(one.started, &one.workflow);
+            s.run_log.as_ref().unwrap().record(one);
+        });
+        look(&studio, cx);
+        cx.simulate_keystrokes("home");
+        settle(cx);
+    };
+    open(&studio, cx);
+    ran(cx, 9);
+    ran(cx, 5);
+    assert!(says(cx, "4 fewer than the last time it succeeded"));
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    studio.update(cx, |s, _| {
+        let file = kept.path().join("B.lwflow");
+        s.document.editable_mut().unwrap().save_as(&file).unwrap();
+    });
+    look(&studio, cx);
+    for mark in ["run-list-by-name-0", "run-list-by-name-1"] {
+        assert!(cx.debug_bounds(mark).is_some(), "{mark}");
+    }
+    assert!(!says(cx, "than the last time it succeeded"));
+    ran(cx, 1);
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    assert!(cx.debug_bounds("run-list-by-name-1").is_some());
+    assert!(!says(cx, "than the last time it succeeded"));
+}
+
+/// What starts from an example keeps the ID of the example. With another name
+/// its runs are still in the list, with the mark.
+#[gpui::test]
+fn a_renamed_workflow_from_an_example_finds_its_runs(app: &mut TestAppContext) {
+    let workflow = onboarding::Example::Review.draft().unwrap();
+    let id = workflow.editor().document().id().clone();
+    let ran = Run {
+        flow: Some(id),
+        ..run("First name", HOUR, End::Finished)
+    };
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![ran]);
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::from_template(workflow);
+        draft
+            .save_as(&kept.path().join("Second name.lwflow"))
+            .unwrap();
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+    });
+    open(&studio, cx);
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+    assert!(cx.debug_bounds("run-list-by-name-0").is_some());
+}
+
 /// Another window keeps the file busy, so the writing thread cannot save.
 #[gpui::test]
 fn what_is_not_saved_yet_says_so_and_nothing_old_comes_back(app: &mut TestAppContext) {
@@ -1000,10 +1062,8 @@ fn the_runs_of_a_copied_file_are_marked_and_measure_nothing(app: &mut TestAppCon
 
 #[test]
 fn a_new_workflow_has_an_id_of_its_own() {
-    use onboarding::{Example, is_shared_id};
+    use onboarding::Example;
     let id = |one: Example| one.draft().unwrap().editor().document().id().clone();
     let (first, second) = (id(Example::Blank), id(Example::Blank));
     assert_ne!(first, second);
-    assert!(!is_shared_id(&first));
-    assert!(is_shared_id(&id(Example::Review)) && is_shared_id(&Id::new("untitled").unwrap()));
 }

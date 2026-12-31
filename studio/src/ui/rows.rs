@@ -526,8 +526,10 @@ impl RowsView {
     /// The head of a list, which has one column and no name of its own.
     pub(crate) fn rename(&self, name: &str, cx: &mut App) {
         self.table.update(cx, |table, cx| {
-            if let Cells::Few { names, .. } = &mut table.delegate_mut().cells {
+            let grid = table.delegate_mut();
+            if let Cells::Few { names, .. } = &mut grid.cells {
                 *names = vec![name.to_owned()];
+                grid.names = vec![one_line(name).into()];
             }
             table.refresh(cx);
         });
