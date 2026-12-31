@@ -41,6 +41,10 @@ impl Panel {
 impl Studio {
     pub(super) fn presentation(&self) -> State {
         let mut state = self.workbench.clone();
+        if self.navigation.held.get().is_some() {
+            // Nothing can be added now, so the canvas has the room.
+            state.prefs[Side::Left as usize].open = false;
+        }
         if self.property.is_some() {
             // Force the right dock or drawer without reopening a closed preference.
             state.prefs[Side::Right as usize].open = true;
@@ -877,7 +881,9 @@ impl Studio {
             .flex_none()
             .w(px(solved.size as f32))
             // It lies over the canvas, which goes on up to its edge.
-            .when(solved.mode == Mode::Docked, |d| {
+            // While a run waits, its values lie here and are as high as they are.
+            .when(progress, |d| d.mr(px(layout.gutter as f32)))
+            .when(solved.mode == Mode::Docked && !progress, |d| {
                 let edge = px(layout.gutter as f32);
                 d.rounded(px(metrics::CARD_RADIUS))
                     .shadow(self.theme().floats())

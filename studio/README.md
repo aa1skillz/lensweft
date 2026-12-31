@@ -30,6 +30,10 @@ When inserting Trim, Replace or Sanitize filename, choose **Create local Text va
 
 **F5** hoặc **Kiểm tra** mở một danh sách ở khung bên phải. Những chỗ khiến quy trình không chạy được đứng trước, theo thứ tự các bước, kể cả trong nhánh không được chọn. Bên dưới là những chỗ nên xem lại, như một If chưa có bước nào. **Mở bước** chọn bước đó và đưa con trỏ tới đúng ô cần sửa. Danh sách tự cập nhật theo quy trình. Nhấn **Esc** để đóng.
 
+**F10** runs a workflow step by step. Before each step the run waits, and what goes into that step stands on the line above its card: tables with three of their rows, other values as short words. **Next step** (**F10**) runs one step, **Run on** (**F5**) goes on to the end or to the next mark, and **Shift+F5** stops. **F9**, or a click on the left edge of a card, marks a step before which every run stops. Marks stay on this computer and are not part of the workflow. A value whose name says that it is a password, a token or a key shows only **Hidden**.
+
+**F10** chạy từng bước. Trước mỗi bước, những gì đi vào bước đó hiện ngay trên đường nối. **Bước tiếp** (**F10**) chạy một bước, **Chạy tiếp** (**F5**) chạy tới hết hoặc tới dấu dừng kế tiếp. **F9** đặt hoặc bỏ dấu dừng ở bước đang chọn; dấu này chỉ nằm trên máy này.
+
 ## Declare a typed workflow input
 
 Open **Variables** from the workflow menu or **Ctrl+K**, choose **Workflow input**, and add a named **Text** or **FilePath** declaration. A Text input can supply **Source text** in Trim. A FilePath input can supply **File path** in Check if file exists. In the binding form, use the field's variable control to choose the declaration, then choose a separate, writable output. The workflow input never appears as a destination.

@@ -81,6 +81,9 @@ pub(crate) struct Store {
 #[path = "preferences_recents.rs"]
 mod history;
 pub(super) use history::{RecentEdit, RecentStore, Recents, now};
+#[path = "preferences_marks.rs"]
+mod marks;
+pub(super) use marks::MarkStore;
 
 fn lock_error(error: fs::TryLockError) -> Access {
     match error {
@@ -583,6 +586,7 @@ impl Studio {
         let directory = directory.or_else(|| Store::local_dir().ok());
         if let Some(dir) = directory {
             self.run_log = Some(Keeper::open(dir.clone()).into());
+            self.mark_store = Some(MarkStore::new(dir.clone()));
             self.attach_recents(RecentStore::load(dir));
         }
         self.preferences = source.ok().inspect(|store| store.restore(self, cx));

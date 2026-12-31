@@ -1012,27 +1012,6 @@ impl Studio {
                     .in_memory
                     .as_ref()
                     .and_then(|p| p.execution_status(self));
-                if let Some(paused @ in_memory_run::ExecutionStatus::Paused) = status {
-                    let label = paused.label(locale);
-                    let tone = paused.tone(theme);
-                    return tools.child(
-                        cover
-                            .debug_selector(|| "toolbar-paused".into())
-                            .role(Role::Status)
-                            .aria_label(label)
-                            .bg(rgb(theme.titlebar))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .text_size(px(shell.caption))
-                            .text_color(rgb(tone))
-                            .when(detail > Detail::Tiny, |d| {
-                                d.child(paused.icon().glyph(tone))
-                            })
-                            .child(label),
-                    );
-                }
                 tools.child(cover.when_some(clock, |cover, time| {
                     let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
                     cover
@@ -1062,6 +1041,13 @@ impl Studio {
                         )
                 }))
             });
+        // At a stop the way on stands where Run was.
+        let words = detail >= Detail::Views;
+        let ways = self.stepping_buttons((shell.control(), words, shell.centred), theme, cx);
+        let (tools, ways) = match ways {
+            Some(ways) => (None, Some(ways)),
+            None => (Some(tools), None),
+        };
         let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()
             .id("studio-document-titlebar")
@@ -1121,7 +1107,8 @@ impl Studio {
                             .when(shell.layout.focus, |right| {
                                 right.child(self.bar_exit_focus(shell, icon_width, theme, cx))
                             })
-                            .child(tools)
+                            .children(tools)
+                            .children(ways)
                             // One slot: Run, or Stop while a run is going on.
                             .when(
                                 self.document.editable().is_some() && stop.is_none(),

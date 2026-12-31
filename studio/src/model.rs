@@ -109,6 +109,9 @@ pub struct Draft {
     /// Steps that put away the ones inside them, in Steps only. Like the
     /// selection it is never part of the saved file or of Undo.
     pub(crate) folded: HashSet<Id>,
+    /// A run stops before these steps. A step that is gone keeps its mark, so
+    /// that Undo brings back both.
+    pub(crate) marks: HashSet<Id>,
     /// The blocks that show as one card.
     pub(crate) folded_blocks: HashSet<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
@@ -286,6 +289,7 @@ impl Draft {
             additional_steps: HashSet::new(),
             folded: HashSet::new(),
             folded_blocks,
+            marks: HashSet::new(),
             debugger_draft: Rc::new(()),
             debugger_marks: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -995,7 +999,9 @@ impl Draft {
         let base = format!("{prefix}_{revision}");
         let mut candidate = id(&base);
         for suffix in 1.. {
-            if self.editor().can_allocate_declaration_id(&candidate) {
+            // The mark of a step that is gone is not for a new one.
+            let free = !self.marks.contains(&candidate);
+            if free && self.editor().can_allocate_declaration_id(&candidate) {
                 break;
             }
             candidate = id(&format!("{base}_{suffix}"));

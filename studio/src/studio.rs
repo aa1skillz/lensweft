@@ -97,6 +97,8 @@ mod step_name;
 mod step_open;
 #[path = "step_summary.rs"]
 mod step_summary;
+#[path = "stop_marks.rs"]
+mod stop_marks;
 #[path = "subflow_canvas.rs"]
 mod subflow_canvas;
 #[path = "subflow_card.rs"]
@@ -309,6 +311,7 @@ actions!(
         SimulateDraft,
         RunInMemory,
         StepByStep,
+        ToggleStop,
         RunUpToStep,
         OpenRunMenu,
         Fit,
@@ -430,6 +433,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-g", MakeBlock, step_edits),
         KeyBinding::new("ctrl-shift-g", TakeApart, step_edits),
         KeyBinding::new("ctrl-.", ToggleFold, step_edits),
+        KeyBinding::new("f9", ToggleStop, step_edits),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -717,6 +721,8 @@ pub struct Studio {
     locale: Locale,
     layout_trigger: FocusHandle,
     subflow_canvas: Option<subflow_canvas::Visit>,
+    /// Where a run stops, kept on this computer.
+    mark_store: Option<preferences::MarkStore>,
     open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
@@ -1196,6 +1202,7 @@ impl Studio {
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
             subflow_canvas: None,
+            mark_store: None,
             open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
@@ -1646,6 +1653,7 @@ impl Studio {
                 };
                 self.replace_document(document, "", window, cx);
                 self.status = status;
+                self.recall_marks();
                 self.remember_opened(relocated_from);
                 true
             }
@@ -4126,7 +4134,8 @@ impl Studio {
         let narrow_card =
             matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
-        let selected = draft.step_selected(&id);
+        // At a stop only one card is lit: the one that waits.
+        let selected = draft.step_selected(&id) && self.navigation.held.get().is_none();
         let (element, control) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
         let painted = DraftPin::for_draft(&self.document_session, draft);
@@ -4168,6 +4177,10 @@ impl Studio {
         if let Some(mark) = mark {
             accessible_label.push_str(". ");
             accessible_label.push_str(mark.label);
+        }
+        if draft.stops_before(&id) {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(self.locale.label(stop_marks::STOPS));
         }
         // What runs a subflow shows its steps, and where a run stopped in them.
         let inside = self.inside(draft, node);
@@ -4660,9 +4673,11 @@ impl Studio {
             }) == Some(true);
             skipped.push(literal || arm.outer.is_some_and(|outer| skipped[outer]));
         }
-        let ink = |_source: crate::graph::Source<'_>, arm: Option<usize>| {
+        // While a run waits, what it has not come to yet stands back.
+        let stands_back = |node: &Node| self.is_ahead(node.id());
+        let ink = |source: crate::graph::Source<'_>, arm: Option<usize>| {
             let passed = is_passed(arm) || arm.is_some_and(|arm| skipped[arm]);
-            let color = if passed {
+            let color = if passed || source.is_some_and(|node| self.leads_ahead(node.id())) {
                 theme.control_outline
             } else {
                 theme.meaningful_edge
@@ -4704,11 +4719,37 @@ impl Studio {
                 Some(self.fold_tag(what, count, edge, theme, cx))
             })
             .collect();
+        let dots = |far: &dyn Fn((f32, f32), (f32, f32)) -> bool| -> Vec<AnyElement> {
+            let items = graph
+                .items
+                .iter()
+                .filter(|item| !far(item.origin, item.size));
+            let dot = |item: &crate::graph::Item| {
+                let Kind::Node(node, _) = item.kind else {
+                    return None;
+                };
+                let shown = flowchart_paint::show_detail(z) || draft.stops_before(node.id());
+                if !shown || self.editing_child() {
+                    return None;
+                }
+                // A line comes in at the middle when the steps go across.
+                let down = match orientation {
+                    Orientation::Vertical => 0.5,
+                    Orientation::Horizontal => 0.82,
+                };
+                let edge = (item.origin.0 * z, (item.origin.1 + item.size.1 * down) * z);
+                Some(self.stop_dot(draft, node.id(), edge, theme, cx))
+            };
+            items.filter_map(dot).collect()
+        };
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
         // Where the window looks, and a good way round it for the next frame.
-        let offset = self.scroll.offset();
+        let held = self.navigation.held.get();
+        let offset = held.map_or(self.scroll.offset(), |held| {
+            point(px(held.start.0), px(held.start.1))
+        });
         let far = |at: (f32, f32), size: (f32, f32)| {
             let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
                 let at = at * z + f32::from(offset);
@@ -4716,6 +4757,7 @@ impl Studio {
             };
             beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
         };
+        let dots = dots(&far);
         // Both go through the whole workflow, so once for all cards.
         let uses = data_page::uses(draft.document());
         let mut reached: HashMap<&Id, Vec<subflow_card::Reached>> = graph
@@ -4740,6 +4782,9 @@ impl Studio {
                         item.origin.1 + item.size.1,
                     );
                     let line = (line.0 * z, line.1 * z);
+                    if self.gives_what_stands_there(node) {
+                        return None;
+                    }
                     self.step_tables(draft, node, &uses, (line, z), theme, cx)
                 }
                 _ => None,
@@ -4818,6 +4863,12 @@ impl Studio {
                 _ => {}
             }
             let is_end = matches!(item.kind, Kind::End);
+            let ahead = match item.kind {
+                Kind::Node(node, _) => stands_back(node),
+                Kind::Block(steps, _) => steps.iter().all(stands_back),
+                Kind::End => item.source.is_some_and(|node| self.leads_ahead(node.id())),
+                _ => false,
+            };
             let holds = matches!(item.kind, Kind::Node(Node::Call { .. }, _))
                 && flowchart_paint::show_detail(z)
                 && !is_passed(item.arm);
@@ -4970,6 +5021,7 @@ impl Studio {
                 .when(leaves || matches!(does, Some((_, None))), |step| {
                     step.opacity(0.4)
                 })
+                .when(ahead, |step| step.opacity(0.55))
                 .children(
                     holds
                         .then(|| subflow_card::sheets(z, theme))
@@ -4990,6 +5042,7 @@ impl Studio {
                 .chain(tables)
                 .chain(beside)
                 .chain(items)
+                .chain(dots)
                 .chain(tags),
         )
     }
@@ -5049,10 +5102,9 @@ impl Studio {
                 .iter()
                 .map(|line| {
                     let ((x1, y1), (x2, y2)) = (line.from, line.to);
-                    (
-                        ((x1 * z, y1 * z), (x2 * z, y2 * z)),
-                        ink(line.source, line.arm),
-                    )
+                    let mut ink = ink(line.source, line.arm);
+                    ink.passed |= line.quiet;
+                    (((x1 * z, y1 * z), (x2 * z, y2 * z)), ink)
                 })
                 .collect(),
             arrows,
@@ -5318,7 +5370,13 @@ impl Studio {
                                 rails.child(self.fold_button(draft, node, rail, theme, cx))
                             },
                         );
+                        // Between the line and the number of the step.
+                        let dot = (!self.editing_child()).then(|| {
+                            let edge = (4., self.step_row_height() / 2.);
+                            self.stop_dot(draft, node.id(), edge, theme, cx)
+                        });
                         let content = div()
+                            .relative()
                             .flex()
                             .items_center()
                             .w_full()
@@ -5337,7 +5395,8 @@ impl Studio {
                                 theme,
                                 cx,
                             )))
-                            .child(self.selected_step_menu(draft, node, theme, cx));
+                            .child(self.selected_step_menu(draft, node, theme, cx))
+                            .children(dot);
                         (
                             rails.into_any_element(),
                             level.start(),
@@ -5417,26 +5476,42 @@ impl Studio {
                     (shell.layout.panel(Side::Right).mode == Mode::Docked)
                         .then_some(shell.graph_viewport().0),
                 );
+                let canvas = shell.layout.canvas;
+                let held = self.held_ground((canvas.w as f32 + right, canvas.h as f32 + under));
                 let graph = self.flow_graph(draft);
-                let z = self
-                    .camera
-                    .scale(graph.size, self.graph_viewport_with_overview(shell));
+                let z = held.map_or_else(
+                    || {
+                        let view = self.graph_viewport_with_overview(shell);
+                        self.camera.scale(graph.size, view)
+                    },
+                    |(pose, _)| pose.zoom,
+                );
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
-                let canvas = shell.layout.canvas;
                 let reach = (canvas.w as f32, canvas.h as f32);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
                 let width = px(graph.size.0 * z + right);
                 let height = px(graph.size.1 * z + under);
-                Some(
-                    self.flowchart(draft, graph, (z, reach), theme, cx)
-                        .min_w(width)
-                        .min_h(height)
-                        .pr(px(right))
-                        .pb(px(under))
-                        .into_any_element(),
-                )
+                if let Some((_, (across, down))) = held {
+                    let (width, height) = (graph.size.0 * z, graph.size.1 * z);
+                    let flow = self.flowchart(draft, graph, (z, reach), theme, cx);
+                    let flow = flow
+                        .min_w(px(width + 2. * across))
+                        .min_h(px(height + 2. * down))
+                        .px(px(across))
+                        .py(px(down));
+                    Some(flow.into_any_element())
+                } else {
+                    Some(
+                        self.flowchart(draft, graph, (z, reach), theme, cx)
+                            .min_w(width)
+                            .min_h(height)
+                            .pr(px(right))
+                            .pb(px(under))
+                            .into_any_element(),
+                    )
+                }
             }
             View::Steps => {
                 let pane = shell.layout.canvas.w;
@@ -5539,8 +5614,9 @@ impl Studio {
                 .h(px(height + under))
                 .overflow_hidden()
                 .children(zoom.map(|zoom| {
+                    let start = self.navigation.held.get().map(|pose| pose.start);
                     flowchart_paint::grid(
-                        self.scroll.clone(),
+                        (self.scroll.clone(), start),
                         self.navigation.extent.get(),
                         (right, under),
                         zoom,
@@ -6427,6 +6503,13 @@ impl Studio {
             .on_action(
                 cx.listener(|this, _: &TakeApart, w, c| this.action_shortcut(Cmd::TakeApart, w, c)),
             )
+            .on_action(cx.listener(|this, _: &ToggleStop, w, c| {
+                let cmd = match this.can_mark(true) {
+                    true => Cmd::StopBefore,
+                    false => Cmd::NoStopBefore,
+                };
+                this.action_shortcut(cmd, w, c);
+            }))
             .on_action(cx.listener(|this, _: &ToggleFold, w, c| {
                 let folded = { this.document.editable() }.and_then(Draft::fold_target);
                 if let Some((_, folded)) = folded {

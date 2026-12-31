@@ -528,6 +528,9 @@ impl Studio {
         if matches!(cmd, Cmd::MakeBlock | Cmd::TakeApart) {
             return self.block_reason(cmd);
         }
+        if matches!(cmd, Cmd::StopBefore | Cmd::NoStopBefore) && self.mark_target().is_none() {
+            return Some(self.locale.label(CHOOSE_ONE));
+        }
         if cmd == Cmd::MakeSubflow {
             return self.subflow_reason();
         }
@@ -1050,7 +1053,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let width = shell.layout.canvas.w;
-        let authored_scope = if width >= 900 {
+        // The panel says where a run waits.
+        let held = self.navigation.held.get().is_some();
+        let authored_scope = if width >= 900 && !held {
             draft.selected.as_ref().and_then(|node| {
                 if draft.sequence_edge(node, false)?.scope.is_empty() {
                     return None;
