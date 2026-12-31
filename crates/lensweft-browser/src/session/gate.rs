@@ -14,7 +14,7 @@ pub(super) fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
             return false;
         }
         let mut seen = std::collections::BTreeSet::new();
-        query.is_empty()
+        let declared = query.is_empty()
             || query.split('&').all(|pair| {
                 pair.split_once('=').is_some_and(|(k, v)| {
                     seen.insert(k)
@@ -28,7 +28,9 @@ pub(super) fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
                                 }
                         })
                 })
-            })
+            });
+        // A missing key could select another action by the server's default.
+        declared && seen.len() == keys.len()
     })
 }
 
@@ -330,6 +332,9 @@ fn only_declared_read_paths_keys_and_values() {
         "/write",
         "/order?delete=7",
         "/order?action=delete&id=7",
+        "/order",
+        "/order?id=7",
+        "/order?action=edit",
         "/order?id=7&id=8",
         "/order?id=7%26x",
     ] {

@@ -36,8 +36,8 @@ form entries replace the action query and must match it at the Fetch pause.
 A POST must match the media type and exact body, checked against a single
 binary entry or protocol text (queried by network ID when available).
 The first GET of a press and up to two linked 301–303 GET hops must match
-the caller's same-origin read list. Each query key can occur once and must
-have its declared exact value or an allowed plain value. Refresh responses
+the caller's same-origin read list. Every declared query key must occur
+exactly once, with its exact value or an allowed plain value, and no other. Refresh responses
 and 307/308 are refused.
 
 The [first round-four serial run](https://github.com/aa1skillz/lensweft/actions/runs/52972251615)
