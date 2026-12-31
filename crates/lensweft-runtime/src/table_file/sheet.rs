@@ -2,9 +2,12 @@
 //! Text is always text: no cell of it can run as a formula.
 use crate::{
     csv::DataTable,
-    limits::{Excess, Quantity, MAX_TABLE_FILE_BYTES},
-    workbook::{MAX_COLUMN, MAX_ROW, MAX_UNPACKED_CELLS},
+    limits::{
+        Excess, Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES, MAX_TABLE_TEXT,
+    },
+    workbook::{self, MAX_COLUMN, MAX_PARTS, MAX_ROW, MAX_UNPACKED_CELLS},
 };
+use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
 use lensweft_editor::{Date, Scalar};
 use std::{
     borrow::Cow,
@@ -16,6 +19,7 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 /// Excel's own limit for the text of one cell, in UTF-16 units.
 pub(super) const MAX_CELL: usize = 32_767;
+const PACKAGE_PARTS: usize = 5;
 const MAX_SHEET_NAME: usize = 31;
 /// Excel keeps no more digits of a number.
 const MAX_DIGITS: usize = 15;
@@ -51,8 +55,13 @@ pub enum SheetError {
     Kinds,
     /// A comparison snapshot does not match its result table.
     Comparison,
-    /// More rows or columns than a sheet has.
-    Sheet,
+    /// The worksheet exceeds the row limit, including its header.
+    Rows {
+        limit: usize,
+    },
+    Sheets {
+        limit: usize,
+    },
     /// The text of a cell is longer than Excel allows. Rows count from the
     /// header, which is 0.
     Cell {
@@ -219,6 +228,10 @@ pub(super) fn write_sheets(
     mut out: impl Write + Seek,
     check: &dyn Fn() -> io::Result<()>,
 ) -> Result<usize, SheetError> {
+    let sheet_limit = MAX_PARTS - PACKAGE_PARTS;
+    if sheets.len() > sheet_limit {
+        return Err(SheetError::Sheets { limit: sheet_limit });
+    }
     let mut names = HashSet::new();
     let mut widths = Vec::new();
     let mut cells = Vec::new();
@@ -230,9 +243,25 @@ pub(super) fn write_sheets(
         if !is_sheet_name(sheet.name) || !names.insert(sheet.name.to_lowercase()) {
             return Err(SheetError::Name);
         }
-        if sheet.rows >= MAX_ROW as usize || sheet.header.len() > MAX_COLUMN as usize {
-            return Err(SheetError::Sheet);
+        if sheet.rows >= MAX_ROW as usize {
+            return Err(SheetError::Rows {
+                limit: MAX_ROW as usize,
+            });
         }
+        Quantity::TableColumns
+            .within(
+                sheet.header.len() as u64,
+                MAX_TABLE_COLUMNS.min(MAX_COLUMN as usize),
+            )
+            .map_err(SheetError::OverLimit)?;
+        // The reader charges the rectangular area, including the header and blanks.
+        Quantity::TableCells
+            .within(
+                (sheet.rows as u64 + 1) * sheet.header.len() as u64,
+                MAX_TABLE_CELLS,
+            )
+            .map_err(SheetError::OverLimit)?;
+        let mut text_bytes = 0;
         let mut width = vec![10; sheet.header.len()];
         for row in 0..=sheet.rows {
             check()?;
@@ -244,6 +273,10 @@ pub(super) fn write_sheets(
                 if cell.text.len() > MAX_CELL && cell.text.encode_utf16().count() > MAX_CELL {
                     return Err(SheetError::Cell { row, column });
                 }
+                text_bytes += readback_text_len(cell) as u64;
+                Quantity::TableText
+                    .within(text_bytes, MAX_TABLE_TEXT)
+                    .map_err(SheetError::OverLimit)?;
                 let longest = cell
                     .text
                     .lines()
@@ -301,6 +334,33 @@ pub(super) fn write_sheets(
     check()?;
     out.flush()?;
     Ok(unfit)
+}
+
+// The reader turns numeric cells back into plain text. In particular, Excel
+// date-times can read back longer than their serialized serial number.
+fn readback_text_len(cell: &SheetCell<'_>) -> usize {
+    let date = |number| {
+        Data::DateTime(ExcelDateTime::new(
+            number,
+            ExcelDateTimeType::DateTime,
+            false,
+        ))
+    };
+    let value = match cell.kind {
+        CellKind::Date => day_number(&cell.text).map(|day| date(day as f64)),
+        CellKind::Number if is_number(&cell.text) => {
+            let number = cell.text.parse().expect("validated decimal");
+            Some(
+                if matches!(cell.format, CellFormat::DateTime) && !cell.changed {
+                    date(number)
+                } else {
+                    Data::Float(number)
+                },
+            )
+        }
+        _ => None,
+    };
+    value.map_or(cell.text.len(), |value| workbook::text(value).len())
 }
 
 #[derive(Debug)]
@@ -473,7 +533,7 @@ fn escaped_location(name: &str) -> String {
     escaped
 }
 
-fn package(sheets: &[Sheet<'_>]) -> [(&'static str, String); 5] {
+fn package(sheets: &[Sheet<'_>]) -> [(&'static str, String); PACKAGE_PARTS] {
     const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let mut types = TYPES.to_owned();
     let mut book = format!(
@@ -598,6 +658,45 @@ const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/sprea
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn worksheet_cell_preflight_uses_the_reader_limit_including_the_header() {
+        let header: Vec<_> = (0..49).map(|i| format!("column {i}")).collect();
+        let output = &mut Cursor::new(Vec::new());
+        let sheet = Sheet {
+            name: "Differences",
+            header: &header,
+            rows: 50_000,
+            links: &[],
+            read: &|_, _| panic!("cell limit must be checked before reading rows"),
+        };
+        assert!(matches!(
+            write_sheets(&[sheet], &mut *output, &|| Ok(())),
+            Err(SheetError::OverLimit(excess))
+                if excess.what == Quantity::TableCells
+                    && excess.found == 2_450_049
+                    && excess.limit == MAX_TABLE_CELLS as u64
+        ));
+        assert!(output.get_ref().is_empty());
+
+        let calls = std::cell::Cell::new(0);
+        let check = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        };
+        let fits = Sheet {
+            name: "At the limit",
+            header: &header[..2],
+            rows: MAX_TABLE_CELLS / 2 - 1,
+            links: &[],
+            read: &|_, _| panic!("cancel before reading rows"),
+        };
+        assert!(matches!(write_sheets(&[fits], output, &check),
+            Err(SheetError::Io(error)) if error.kind() == io::ErrorKind::Interrupted));
+    }
 
     #[test]
     fn compressed_limit_interrupts_zip_writes_and_stops_after_rewinding() {

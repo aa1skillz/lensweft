@@ -250,7 +250,7 @@ fn what_a_sheet_cannot_hold_is_refused() {
     let wide = vec!["a"; 16_385];
     assert!(matches!(
         refused(&texts(&wide, &[]), "Data"),
-        SheetError::Sheet
+        SheetError::OverLimit(excess) if excess.what == crate::limits::Quantity::TableColumns
     ));
     let tall = DataTable {
         columns: vec!["a".into()],
@@ -263,7 +263,7 @@ fn what_a_sheet_cannot_hold_is_refused() {
             1_048_576
         ],
     };
-    assert!(matches!(refused(&tall, "Data"), SheetError::Sheet));
+    assert!(matches!(refused(&tall, "Data"), SheetError::Rows { .. }));
 }
 
 #[test]

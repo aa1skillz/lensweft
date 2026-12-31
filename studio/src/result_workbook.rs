@@ -107,6 +107,10 @@ impl Run {
         }
     }
 
+    pub(in crate::studio) fn is_comparison(&self, at: usize) -> bool {
+        self.comparisons.contains_key(&at)
+    }
+
     pub(in crate::studio) fn select(&self, at: usize, earlier: bool, locale: Locale) -> Selection {
         Selection {
             comparison: self.comparisons.get(&at).cloned(),
@@ -177,6 +181,10 @@ impl Selection {
 
 fn reason(locale: Locale, error: SheetError) -> io::Error {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let action = say(
+        "Save as CSV or leave out some columns and try again.",
+        "Hãy lưu dưới dạng CSV hoặc bỏ bớt cột rồi thử lại.",
+    );
     let message = match error {
         SheetError::Io(error) => return error,
         SheetError::Cell { row, column } => {
@@ -186,14 +194,45 @@ fn reason(locale: Locale, error: SheetError) -> io::Error {
             );
             let row_label = say("Row", "Dòng");
             let col_label = say("column", "cột");
-            format!("{limit} {row_label} {}, {col_label} {}.", row + 1, column + 1)
+            format!(
+                "{limit} {row_label} {}, {col_label} {}. {action}",
+                row + 1,
+                column + 1
+            )
         }
-        SheetError::Sheet => say(
-            "An Excel sheet can hold at most 1,048,576 rows (including the header) and 16,384 columns.",
-            "Một trang tính Excel chứa tối đa 1.048.576 dòng (gồm tiêu đề) và 16.384 cột.",
-        ).to_owned(),
+        SheetError::Rows { limit } => format!(
+            "{} ({}). {}",
+            say(
+                "A worksheet exceeds the row limit including its header",
+                "Một trang tính vượt giới hạn số dòng tính cả tiêu đề"
+            ),
+            locale.quantity(limit),
+            say(
+                "Save as CSV or export fewer rows.",
+                "Hãy lưu dưới dạng CSV hoặc xuất ít dòng hơn."
+            ),
+        ),
+        SheetError::Sheets { limit } => format!(
+            "{} ({limit}). {}",
+            say(
+                "The workbook exceeds the worksheet count limit",
+                "Sổ làm việc vượt giới hạn số trang tính"
+            ),
+            say(
+                "Save as CSV or export fewer sheets.",
+                "Hãy lưu dưới dạng CSV hoặc xuất ít trang tính hơn."
+            ),
+        ),
         SheetError::OverLimit(excess) => {
             let limit = match excess.what {
+                Quantity::TableCells => say(
+                    "A worksheet exceeds the cell count limit",
+                    "Một trang tính vượt giới hạn số ô",
+                ),
+                Quantity::TableColumns => say(
+                    "A worksheet exceeds the column limit",
+                    "Một trang tính vượt giới hạn số cột",
+                ),
                 Quantity::DecodedBytes => say(
                     "The uncompressed worksheet data exceeds the size limit",
                     "Dữ liệu trang tính chưa nén vượt giới hạn dung lượng",
@@ -202,21 +241,28 @@ fn reason(locale: Locale, error: SheetError) -> io::Error {
                     "The compressed Excel file exceeds the size limit",
                     "Tệp Excel đã nén vượt giới hạn dung lượng",
                 ),
+                Quantity::TableText => say(
+                    "The text in a worksheet exceeds the size limit",
+                    "Văn bản trong một trang tính vượt giới hạn dung lượng",
+                ),
                 _ => say(
                     "The workbook exceeds the export size limit",
                     "Sổ làm việc vượt giới hạn dung lượng xuất",
                 ),
             };
-            let action = say(
-                "Save as CSV or leave out some columns and try again.",
-                "Hãy lưu dưới dạng CSV hoặc bỏ bớt cột rồi thử lại.",
-            );
-            format!("{limit} ({} MiB). {action}", excess.limit / (1024 * 1024))
+            let maximum = match excess.what {
+                Quantity::TableCells | Quantity::TableColumns => {
+                    locale.quantity(excess.limit as usize)
+                }
+                _ => format!("{} MiB", excess.limit / (1024 * 1024)),
+            };
+            format!("{limit} ({maximum}). {action}")
         }
         SheetError::Name | SheetError::Kinds | SheetError::Comparison => say(
             "This result could not be represented as an Excel workbook.",
             "Không thể biểu diễn kết quả này dưới dạng sổ làm việc Excel.",
-        ).to_owned(),
+        )
+        .to_owned(),
     };
     io::Error::other(message)
 }

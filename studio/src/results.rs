@@ -749,7 +749,7 @@ impl Results {
             return None;
         };
         let old = self.previous.as_ref()?;
-        matches!(old.report.outputs.get(at)?.1, Value::Table(_)).then_some((old.identity, at))
+        old.workbook.is_comparison(at).then_some((old.identity, at))
     }
 
     pub(super) fn differences(&self) -> Option<&results_differences::Differences> {
