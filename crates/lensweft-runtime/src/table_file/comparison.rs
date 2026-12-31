@@ -1,6 +1,7 @@
 //! Projection of the exact result and its run-owned comparison snapshot.
 use super::sheet::{
-    day_number, group_name, is_number, write_sheets, ReadRow, Sheet, SheetCell, MAX_CELL,
+    day_number, group_name, is_number, write_sheets, CellFormat, ReadRow, Sheet, SheetCell,
+    MAX_CELL,
 };
 use super::{CellKind, SheetError};
 use crate::{
@@ -21,7 +22,9 @@ use lensweft_editor::{
 };
 use std::{
     borrow::Cow,
+    collections::HashSet,
     io::{self, Seek, Write},
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -43,6 +46,7 @@ impl WorkbookLanguage {
 pub struct ComparisonWorkbook<'a> {
     pub names: [&'a str; 2],
     pub started: SystemTime,
+    pub utc_offset_seconds: Option<i32>,
     pub earlier: bool,
     pub partial: bool,
     pub language: WorkbookLanguage,
@@ -114,40 +118,58 @@ pub fn write_comparison_workbook(
         )),
     ];
     let status = status.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let title = format!("{} · {a} ↔ {b}", say("Comparison", "So sánh"));
     let summary_header = [
         if status.is_empty() {
-            say("Field", "Mục").to_owned()
+            title
         } else {
-            status
+            format!("{status} · {title}")
         },
         say("Value", "Giá trị").to_owned(),
     ];
-    let summary_rows = summary_rows(snapshot, summary, &view, [&names[0], &names[1]]);
+    let different_sheet = say("Differences", "Khác biệt");
+    let mut links = Vec::new();
+    if !different.is_empty() {
+        links.push((3, different_sheet));
+    }
+    for (side, name) in [one.as_str(), two.as_str()].into_iter().enumerate() {
+        if alone[side].is_some_and(|rows| !rows.is_empty()) {
+            links.push((4 + side, name));
+        }
+    }
+    let short_names = source_labels(view.names);
+    let summary_rows = summary_rows(
+        snapshot,
+        summary,
+        &view,
+        [&names[0], &names[1]],
+        &short_names,
+    );
     let describe: &ReadRow<'_> = &|at, cells| {
-        let (label, cell): &(String, SheetCell<'_>) = &summary_rows[at];
+        let (label, cell) = &summary_rows[at];
         cells.push(SheetCell::text(label.as_str()));
         cells.push(SheetCell {
             text: Cow::Borrowed(cell.text.as_ref()),
             kind: cell.kind,
             changed: false,
+            format: cell.format,
         });
     };
     let mut sheets = vec![Sheet {
         name: say("Summary", "Tổng quan"),
         header: &summary_header,
         rows: summary_rows.len(),
+        links: &links,
         read: describe,
     }];
 
-    let mut header = table.columns[..snapshot.keys].to_vec();
     let values = &snapshot.pairs[snapshot.keys..];
-    for pair in values {
-        header.extend(names.iter().map(|name| format!("{} ({name})", pair.label)));
-        if matches!(pair.rule, JoinCompare::Number { .. }) {
-            let delta = say("Difference (B − A)", "Chênh lệch (B − A)");
-            header.push(format!("{} ({delta})", pair.label));
-        }
-    }
+    let header = difference_headers(
+        &table.columns[..snapshot.keys],
+        values,
+        &names,
+        &short_names,
+    );
     let differences: &ReadRow<'_> = &|at, cells| {
         let at = different[at];
         let row = &table.rows[at].cells;
@@ -177,15 +199,17 @@ pub fn write_comparison_workbook(
                     text: Cow::Owned(delta().unwrap_or_default()),
                     kind: CellKind::Number,
                     changed: false,
+                    format: CellFormat::Signed,
                 });
             }
         }
     };
     if !different.is_empty() {
         sheets.push(Sheet {
-            name: say("Differences", "Khác biệt"),
+            name: different_sheet,
             header: &header,
             rows: different.len(),
+            links: &[],
             read: differences,
         });
     }
@@ -203,6 +227,7 @@ pub fn write_comparison_workbook(
                 name,
                 header: &snapshot.sources[side].columns,
                 rows: rows.len(),
+                links: &[],
                 read,
             });
         }
@@ -237,6 +262,7 @@ fn source_row<'a>(
                     text: Cow::Borrowed(text),
                     kind: CellKind::of(kind),
                     changed: false,
+                    format: CellFormat::Plain,
                 },
             }),
     );
@@ -279,28 +305,65 @@ fn typed(text: &str, rule: CellCompare, changed: bool) -> SheetCell<'_> {
     cell
 }
 
+fn source_labels(names: [&str; 2]) -> [String; 2] {
+    let mut labels = names.map(|name| {
+        let stem = Path::new(name).file_stem().and_then(|value| value.to_str());
+        stem.unwrap_or(name).chars().take(80).collect::<String>()
+    });
+    if labels[0].to_lowercase() == labels[1].to_lowercase() {
+        for (at, label) in labels.iter_mut().enumerate() {
+            label.push_str(if at == 0 { " (1)" } else { " (2)" });
+        }
+    }
+    labels
+}
+
+fn difference_headers(
+    keys: &[String],
+    values: &[ColumnPair],
+    names: &[Cow<'_, str>; 2],
+    [first, second]: &[String; 2],
+) -> Vec<String> {
+    let pairs: Vec<_> = values
+        .iter()
+        .map(|pair| {
+            names
+                .each_ref()
+                .map(|name| format!("{} ({name})", pair.label))
+        })
+        .collect();
+    let mut used: HashSet<_> = keys
+        .iter()
+        .chain(pairs.iter().flatten())
+        .map(|header| header.to_lowercase())
+        .collect();
+    let mut header = keys.to_vec();
+    for (pair, columns) in values.iter().zip(pairs) {
+        header.extend(columns);
+        if matches!(pair.rule, JoinCompare::Number { .. }) {
+            let base = format!("{}: {second} − {first}", pair.label);
+            let mut title = base.clone();
+            let mut suffix = 2;
+            while !used.insert(title.to_lowercase()) {
+                title = format!("{base} ({suffix})");
+                suffix += 1;
+            }
+            header.push(title);
+        }
+    }
+    header
+}
+
 fn summary_rows(
     snapshot: &ComparisonSnapshot,
     summary: &CompareSummary,
     view: &ComparisonWorkbook<'_>,
     names: [&str; 2],
+    short_names: &[String; 2],
 ) -> Vec<(String, SheetCell<'static>)> {
     let say = |en, vi| view.language.say(en, vi);
     let [a, b] = view.names;
-    let mut rows = vec![
-        (
-            say("First source", "Nguồn thứ nhất").into(),
-            SheetCell::text(a.to_owned()),
-        ),
-        (
-            say("Second source", "Nguồn thứ hai").into(),
-            SheetCell::text(b.to_owned()),
-        ),
-        (
-            say("Run started (UTC)", "Bắt đầu lượt chạy (UTC)").into(),
-            SheetCell::text(timestamp(view.started)),
-        ),
-    ];
+    let mut rows = Vec::new();
     let only = say("Only in", "Chỉ có ở");
     for (name, count) in [
         (say("Same", "Giống nhau").into(), summary.same),
@@ -314,15 +377,35 @@ fn summary_rows(
                 text: Cow::Owned(count.to_string()),
                 kind: CellKind::Number,
                 changed: false,
+                format: CellFormat::Plain,
             },
         ));
     }
+    let (zone, timestamp) =
+        localized_timestamp(view.started, view.utc_offset_seconds, view.language);
+    rows.extend([
+        (
+            say("First source", "Nguồn thứ nhất").into(),
+            SheetCell::text(a.to_owned()),
+        ),
+        (
+            say("Second source", "Nguồn thứ hai").into(),
+            SheetCell::text(b.to_owned()),
+        ),
+        (
+            format!("{} ({zone})", say("Run started", "Bắt đầu lượt chạy")),
+            timestamp,
+        ),
+    ]);
     let display = |pair: &ColumnPair| {
         let [left, right] = pair.columns;
-        format!(
-            "{} ↔ {}",
-            snapshot.sources[0].columns[left], snapshot.sources[1].columns[right]
-        )
+        let a = &snapshot.sources[0].columns[left];
+        let b = &snapshot.sources[1].columns[right];
+        if a == b {
+            a.clone()
+        } else {
+            format!("{a} ↔ {b}")
+        }
     };
     for (i, pair) in snapshot.pairs.iter().enumerate() {
         let kind = if i < snapshot.keys {
@@ -332,7 +415,7 @@ fn summary_rows(
         };
         rows.push((
             format!("{kind} · {}", display(pair)),
-            SheetCell::text(rule_text(view.language, pair.rule)),
+            SheetCell::text(rule_text(view.language, pair.rule, short_names)),
         ));
     }
     for (side, source) in snapshot.sources.iter().enumerate() {
@@ -354,40 +437,67 @@ fn summary_rows(
     rows
 }
 
-fn rule_text(lang: WorkbookLanguage, rule: JoinCompare) -> String {
+fn rule_text(lang: WorkbookLanguage, rule: JoinCompare, names: &[String; 2]) -> String {
     let say = |en, vi| lang.say(en, vi);
+    let describe = |kind, notes: Vec<String>| {
+        if notes.is_empty() {
+            kind
+        } else {
+            format!("{kind} ({})", notes.join("; "))
+        }
+    };
     match rule {
         JoinCompare::Text {
             ignore_case,
             ignore_spaces,
         } => {
-            let case = if ignore_case {
-                say("ignore case", "bỏ qua hoa thường")
-            } else {
-                say("match case", "phân biệt hoa thường")
-            };
-            let space = if ignore_spaces {
-                say("ignore extra spaces", "bỏ qua khoảng trắng thừa")
-            } else {
-                say("match spaces", "giữ nguyên khoảng trắng")
-            };
-            format!("{} · {case} · {space}", say("Text", "Văn bản"))
+            let mut label = say("Text", "Văn bản").to_owned();
+            if ignore_case {
+                label.push_str(say(", case ignored", ", bỏ qua hoa thường"));
+            }
+            if ignore_spaces {
+                label.push_str(say(", spaces ignored", ", bỏ qua khoảng trắng thừa"));
+            }
+            label
         }
         JoinCompare::Number { left, right } => {
-            let decimal = say("decimal", "thập phân");
-            let group = say("grouping", "phân nhóm");
-            let [left, right] = [left, right].map(|f| {
-                let grouping = f.group().map_or(say("none", "không"), separator);
-                format!("{decimal} {} · {group} {grouping}", separator(f.decimal()))
-            });
-            format!("{} · A: {left} · B: {right}", say("Number", "Số"))
+            let mut notes = Vec::new();
+            for (name, format) in names.iter().zip([left, right]) {
+                let mut punctuation = Vec::new();
+                if format.decimal() == Separator::Comma {
+                    punctuation.push(say("a decimal comma", "dấu phẩy thập phân"));
+                }
+                if let Some(group) = format.group() {
+                    punctuation.push(match group {
+                        Separator::Dot => {
+                            say("dots between digit groups", "dấu chấm phân nhóm chữ số")
+                        }
+                        Separator::Comma => {
+                            say("commas between digit groups", "dấu phẩy phân nhóm chữ số")
+                        }
+                    });
+                }
+                if !punctuation.is_empty() {
+                    notes.push(format!(
+                        "{name} {} {}",
+                        say("uses", "dùng"),
+                        punctuation.join(say(" and ", " và "))
+                    ));
+                }
+            }
+            describe(say("Number", "Số").to_owned(), notes)
         }
-        JoinCompare::Date { left, right } => format!(
-            "{} · A: {} · B: {}",
-            say("Date", "Ngày"),
-            left.as_str(),
-            right.as_str()
-        ),
+        JoinCompare::Date { left, right } => {
+            let notes = names
+                .iter()
+                .zip([left, right])
+                .filter(|(_, pattern)| pattern.as_str() != "yyyy-MM-dd")
+                .map(|(name, pattern)| {
+                    format!("{name} {} {}", say("uses", "dùng"), pattern.as_str())
+                })
+                .collect();
+            describe(say("Date", "Ngày").to_owned(), notes)
+        }
     }
 }
 
@@ -398,35 +508,113 @@ fn separator(separator: Separator) -> &'static str {
     }
 }
 
-fn timestamp(time: SystemTime) -> String {
+fn localized_timestamp(
+    time: SystemTime,
+    offset: Option<i32>,
+    language: WorkbookLanguage,
+) -> (String, SheetCell<'static>) {
     let (seconds, millis) = match time.duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => (elapsed.as_secs() as i64, elapsed.subsec_millis()),
+        Ok(elapsed) => (i128::from(elapsed.as_secs()), elapsed.subsec_millis()),
         Err(before) => {
             let before = before.duration();
             let millis = before.subsec_millis();
             (
-                -(before.as_secs() as i64) - i64::from(millis != 0),
+                -i128::from(before.as_secs()) - i128::from(millis != 0),
                 (1000 - millis) % 1000,
             )
         }
     };
+    let zone = offset.map_or_else(
+        || {
+            language
+                .say(
+                    "UTC, local zone unavailable",
+                    "UTC, không xác định được múi giờ địa phương",
+                )
+                .to_owned()
+        },
+        |offset| {
+            let sign = if offset < 0 { '-' } else { '+' };
+            let magnitude = offset.unsigned_abs();
+            let mut label = format!(
+                "UTC{sign}{:02}:{:02}",
+                magnitude / 3600,
+                magnitude / 60 % 60
+            );
+            if !magnitude.is_multiple_of(60) {
+                label.push_str(&format!(":{:02}", magnitude % 60));
+            }
+            label
+        },
+    );
+    let seconds = seconds + i128::from(offset.unwrap_or(0));
     let epoch = Date::new(1970, 1, 1).expect("valid date");
-    let Some(date) = epoch.checked_add_days(seconds.div_euclid(86_400)) else {
-        return format!("{seconds}.{millis:03} s UTC (Unix)");
+    let days = seconds.div_euclid(86_400);
+    let day = i64::try_from(days)
+        .ok()
+        .and_then(|days| epoch.checked_add_days(days));
+    let local_seconds = seconds.rem_euclid(86_400);
+    let timestamp = match day {
+        Some(day) => match day_number(&day.to_string()) {
+            Some(serial) => {
+                // Eight decimal places keep the full displayed time within Excel's precision.
+                let fraction =
+                    ((local_seconds * 1000 + i128::from(millis)) * 100_000 + 43_200) / 86_400;
+                SheetCell {
+                    text: Cow::Owned(format!("{serial}.{fraction:08}")),
+                    kind: CellKind::Number,
+                    changed: false,
+                    format: CellFormat::DateTime,
+                }
+            }
+            None => SheetCell::text(format!(
+                "{day} {:02}:{:02}:{:02}.{millis:03}",
+                local_seconds / 3600,
+                local_seconds / 60 % 60,
+                local_seconds % 60
+            )),
+        },
+        None => SheetCell::text(format!("{seconds}.{millis:03} s")),
     };
-    let day = seconds.rem_euclid(86_400);
-    format!(
-        "{date}T{:02}:{:02}:{:02}.{millis:03}Z",
-        day / 3600,
-        day / 60 % 60,
-        day % 60
-    )
+    (zone, timestamp)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use lensweft_editor::workflow::typed_table::{DatePattern, NumberFormat};
+
+    #[test]
+    fn workbook_labels_use_source_stems_and_only_describe_non_default_rules() {
+        use WorkbookLanguage::{English, Vietnamese};
+        let names = source_labels(["Hóa đơn.csv", "Sổ cái.xlsx"]);
+        assert_eq!(names, ["Hóa đơn", "Sổ cái"]);
+        assert_eq!(source_labels(["sổ.csv", "SỔ.xlsx"]), ["sổ (1)", "SỔ (2)"]);
+        let text = JoinCompare::Text {
+            ignore_case: false,
+            ignore_spaces: true,
+        };
+        assert_eq!(rule_text(English, text, &names), "Text, spaces ignored");
+        assert_eq!(
+            rule_text(Vietnamese, text, &names),
+            "Văn bản, bỏ qua khoảng trắng thừa"
+        );
+        let number = JoinCompare::Number {
+            left: NumberFormat::PLAIN,
+            right: NumberFormat::new(Separator::Comma, None).unwrap(),
+        };
+        assert_eq!(
+            rule_text(English, number, &names),
+            "Number (Sổ cái uses a decimal comma)"
+        );
+        assert_eq!(
+            rule_text(Vietnamese, number, &names),
+            "Số (Sổ cái dùng dấu phẩy thập phân)"
+        );
+        let (zone, time) = localized_timestamp(UNIX_EPOCH, Some(-5 * 3600 - 30 * 60), English);
+        assert_eq!(zone, "UTC-05:30");
+        assert_eq!(time.text, "25568.77083333");
+    }
 
     #[test]
     fn localized_numbers_dates_and_codes_keep_their_precision() {

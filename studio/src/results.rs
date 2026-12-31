@@ -73,6 +73,7 @@ struct Previous {
 pub(super) struct Ended {
     pub(super) pin: DraftPin,
     pub(super) started: SystemTime,
+    pub(super) utc_offset_seconds: Option<i32>,
     pub(super) export_names: HashMap<Id, String>,
     pub(super) identity: RunIdentity,
     pub(super) report: RunReport,
@@ -394,6 +395,7 @@ impl Results {
             pin,
             identity,
             started,
+            utc_offset_seconds,
             export_names,
             mut report,
             python,
@@ -498,6 +500,7 @@ impl Results {
             &report,
             &export_names,
             started,
+            utc_offset_seconds,
             until.is_some() || failed,
         );
         let stop = || cx.focus_handle().tab_stop(true);
@@ -1518,6 +1521,7 @@ impl Studio {
             pin: old.pin.clone(),
             identity: old.identity,
             started: old.workbook.started(),
+            utc_offset_seconds: old.workbook.utc_offset_seconds(),
             export_names: HashMap::new(),
             report,
             python: None,

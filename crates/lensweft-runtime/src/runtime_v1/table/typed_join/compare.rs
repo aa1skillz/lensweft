@@ -513,6 +513,7 @@ mod tests {
                     ComparisonWorkbook {
                         names: ["Tệp A", "Tệp B"],
                         started: UNIX_EPOCH,
+                        utc_offset_seconds: Some(7 * 3600),
                         earlier: false,
                         partial: false,
                         language: WorkbookLanguage::English,
@@ -531,9 +532,27 @@ mod tests {
                 ["Summary", "Differences", "Only in Tệp A", "Only in Tệp B"]
             );
             let summary_sheet = book.worksheet_range("Summary").unwrap();
-            assert!(summary_sheet
+            let started = summary_sheet
                 .rows()
-                .any(|row| row[1] == Data::String("1970-01-01T00:00:00.000Z".into())));
+                .find(|row| row[0] == Data::String("Run started (UTC+07:00)".into()))
+                .unwrap();
+            let Data::DateTime(date) = &started[1] else {
+                panic!("expected an Excel date-time");
+            };
+            assert_eq!(date.as_f64(), 25_569.291_666_67);
+            assert_eq!(
+                summary_sheet.rows().next().unwrap()[0],
+                Data::String("Comparison · Tệp A ↔ Tệp B".into())
+            );
+            assert_eq!(
+                summary_sheet
+                    .rows()
+                    .skip(1)
+                    .take(4)
+                    .filter(|row| { matches!(row[1], Data::Float(_)) })
+                    .count(),
+                4
+            );
             assert_eq!(
                 summary_sheet
                     .rows()
@@ -615,8 +634,9 @@ mod tests {
             &output,
             &summary,
             ComparisonWorkbook {
-                names: ["A", "B"],
+                names: ["Tệp A.xlsx", "Tệp B.csv"],
                 started: UNIX_EPOCH,
+                utc_offset_seconds: Some(7 * 3600),
                 earlier: true,
                 partial: true,
                 language: WorkbookLanguage::Vietnamese,
@@ -645,6 +665,15 @@ mod tests {
         );
         let summary_xml = xml("xl/worksheets/sheet1.xml");
         assert!(summary_xml.contains("Kết quả của lượt chạy trước · Lượt chạy một phần · Một số dòng nguồn không được giữ lại"));
+        assert!(summary_xml.contains("So sánh · Tệp A.xlsx ↔ Tệp B.csv"));
+        assert!(summary_xml.contains("Bắt đầu lượt chạy (UTC+07:00)"));
+        assert!(summary_xml.contains("Cột được so sánh · v</t>"));
+        assert!(summary_xml.contains(
+            r#"<hyperlinks><hyperlink ref="A3" location="'Khác biệt'!A1"/></hyperlinks>"#
+        ));
+        assert!(!summary_xml.contains(r#"ref="A4" location="#));
+        assert!(!summary_xml.contains(r#"ref="A5" location="#));
+        assert!(xml("xl/styles.xml").contains(r#"formatCode="+0;-0;0""#));
         let differences = xml("xl/worksheets/sheet2.xml");
         assert!(differences.contains(
             r#"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>"#
@@ -653,6 +682,7 @@ mod tests {
         assert!(differences.contains(
             r#"<c r="E2" s="3" t="inlineStr"><is><t xml:space="preserve">=1+2</t></is></c>"#
         ));
+        assert!(differences.contains("Tệp B − Tệp A"));
         assert!(!differences.contains("<f>"));
     }
 

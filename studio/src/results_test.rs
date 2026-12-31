@@ -1462,6 +1462,7 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
     studio.update_in(cx, |s, w, c| {
         let ended = Ended {
             started: std::time::UNIX_EPOCH,
+            utc_offset_seconds: Some(0),
             export_names: Default::default(),
             pin: s.results.as_ref().unwrap().pin.clone(),
             identity: s.results.as_ref().unwrap().identity,
@@ -1514,6 +1515,7 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
         s.show_ended_run(
             Ended {
                 started: std::time::UNIX_EPOCH,
+                utc_offset_seconds: Some(0),
                 export_names: Default::default(),
                 pin: DraftPin::current(s).unwrap(),
                 ..ended

@@ -1401,7 +1401,7 @@ fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut Test
         ["Hóa đơn.csv", "Sổ cái.csv"],
         [
             "invoice,amount,first_note\n0001,12,ok\n0002,25,seen\n0003,30,=1+2\n",
-            "invoice,amount,second_note\n0001,12,ok\n0002,24,seen\n0004,72,Đã trả\n",
+            "invoice,amount,second_note\n0001,12,ok\n0002,26,seen\n0004,72,Đã trả\n",
         ],
     );
     wait_for_comparison(cx, "1 same · 1 different");
@@ -1450,7 +1450,7 @@ fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut Test
     assert!(summary.iter().any(|row| row[1] == "second_note"));
     let differences = read("Differences");
     assert_eq!(&differences[0][..3], &run[0][..3]);
-    assert_eq!(differences[0][3], "-1");
+    assert_eq!(differences[0][3], "1");
     assert_eq!(read("Only in Hóa đơn.csv"), [["0003", "30", "=1+2"]]);
     assert_eq!(read("Only in Sổ cái.csv"), [["0004", "72", "Đã trả"]]);
 

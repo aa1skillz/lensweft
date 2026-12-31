@@ -72,6 +72,7 @@ pub(super) struct Entry {
     files: FileNames,
     export_names: HashMap<Id, String>,
     started: SystemTime,
+    utc_offset_seconds: Option<i32>,
     clock: Instant,
 }
 
@@ -219,13 +220,19 @@ fn rows(draft: &Draft, report: &RunReport) -> (Option<u64>, Option<u64>) {
 impl Entry {
     pub(super) fn begin(document: &Document, files: &Files) -> Self {
         let title = document.title();
+        let started = SystemTime::now();
+        let utc_offset_seconds = jiff::Timestamp::try_from(started).ok().and_then(|stamp| {
+            let zone = jiff::tz::TimeZone::try_system().ok()?;
+            Some(zone.to_offset(stamp).seconds())
+        });
         Self {
             log: None,
             receipt: None,
             workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
             files: FileNames::of(files.names(), files.any_folder()),
             export_names: files.export_names(),
-            started: SystemTime::now(),
+            started,
+            utc_offset_seconds,
             clock: Instant::now(),
         }
     }
@@ -236,6 +243,10 @@ impl Entry {
 
     pub(super) fn started(&self) -> SystemTime {
         self.started
+    }
+
+    pub(super) fn utc_offset_seconds(&self) -> Option<i32> {
+        self.utc_offset_seconds
     }
 
     pub(super) fn take_export_names(&mut self) -> HashMap<Id, String> {

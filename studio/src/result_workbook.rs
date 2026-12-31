@@ -21,6 +21,7 @@ struct Comparison {
 
 pub(in crate::studio) struct Run {
     started: SystemTime,
+    utc_offset_seconds: Option<i32>,
     partial: bool,
     comparisons: HashMap<usize, Comparison>,
 }
@@ -31,11 +32,17 @@ impl Run {
         self.started
     }
 
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(in crate::studio) fn utc_offset_seconds(&self) -> Option<i32> {
+        self.utc_offset_seconds
+    }
+
     pub(in crate::studio) fn capture(
         draft: &Draft,
         report: &RunReport,
         files: &HashMap<Id, String>,
         started: SystemTime,
+        utc_offset_seconds: Option<i32>,
         partial: bool,
     ) -> Self {
         let variables = results::names(draft);
@@ -93,6 +100,7 @@ impl Run {
             .collect();
         Self {
             started,
+            utc_offset_seconds,
             partial: partial || !report.caught.is_empty(),
             comparisons,
         }
@@ -102,6 +110,7 @@ impl Run {
         Selection {
             comparison: self.comparisons.get(&at).cloned(),
             started: self.started,
+            utc_offset_seconds: self.utc_offset_seconds,
             partial: self.partial,
             earlier,
             locale,
@@ -112,6 +121,7 @@ impl Run {
 pub(in crate::studio) struct Selection {
     comparison: Option<Comparison>,
     started: SystemTime,
+    utc_offset_seconds: Option<i32>,
     partial: bool,
     earlier: bool,
     locale: Locale,
@@ -142,6 +152,7 @@ impl Selection {
                 ComparisonWorkbook {
                     names: comparison.names.each_ref().map(String::as_str),
                     started: self.started,
+                    utc_offset_seconds: self.utc_offset_seconds,
                     earlier: self.earlier,
                     partial: self.partial,
                     language,

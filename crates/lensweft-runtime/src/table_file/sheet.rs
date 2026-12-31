@@ -95,12 +95,14 @@ pub fn write_workbook(
             name: sheet,
             header: &table.columns,
             rows: table.rows.len(),
+            links: &[],
             read: &|at, cells| {
                 cells.extend(table.rows[at].cells.iter().zip(kinds).map(|(text, &kind)| {
                     SheetCell {
                         text: Cow::Borrowed(text),
                         kind,
                         changed: false,
+                        format: CellFormat::Plain,
                     }
                 }));
             },
@@ -110,10 +112,18 @@ pub fn write_workbook(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CellFormat {
+    Plain,
+    Signed,
+    DateTime,
+}
+
 pub(super) struct SheetCell<'a> {
     pub text: Cow<'a, str>,
     pub kind: CellKind,
     pub changed: bool,
+    pub format: CellFormat,
 }
 
 impl<'a> SheetCell<'a> {
@@ -122,6 +132,7 @@ impl<'a> SheetCell<'a> {
             text: text.into(),
             kind: CellKind::Text,
             changed: false,
+            format: CellFormat::Plain,
         }
     }
 }
@@ -134,6 +145,8 @@ pub(super) struct Sheet<'a> {
     pub name: &'a str,
     pub header: &'a [String],
     pub rows: usize,
+    /// Internal links from column A, with one-based rows.
+    pub links: &'a [(usize, &'a str)],
     pub read: &'a ReadRow<'a>,
 }
 
@@ -181,7 +194,12 @@ pub(super) fn write_sheets(
                     .map(|s| s.chars().take(57).count())
                     .max()
                     .unwrap_or(0);
-                *width = (*width).max(longest + 3);
+                let formatted = if matches!(cell.format, CellFormat::DateTime) {
+                    22
+                } else {
+                    longest + 3
+                };
+                *width = (*width).max(formatted);
             }
         }
         widths.push(width);
@@ -223,13 +241,26 @@ pub(super) fn write_sheets(
         for row in 0..=sheet.rows {
             check()?;
             sheet.row(row, &mut cells);
-            unfit += rows.add(row, &cells, check)?;
+            let linked = sheet.links.iter().any(|(at, _)| *at == row + 1);
+            unfit += rows.add(row, &cells, linked, check)?;
         }
         rows.line.push_str("</sheetData>");
         if let Some(last) = sheet.header.len().checked_sub(1) {
             rows.line.push_str("<autoFilter ref=\"A1:");
             letters(last, &mut rows.line);
             write!(rows.line, "{}\"/>", sheet.rows + 1).expect("writing to String");
+        }
+        if !sheet.links.is_empty() {
+            rows.line.push_str("<hyperlinks>");
+            for (row, target) in sheet.links {
+                write!(
+                    rows.line,
+                    r#"<hyperlink ref="A{row}" location="'{}'!A1"/>"#,
+                    escaped_location(target)
+                )
+                .expect("writing to String");
+            }
+            rows.line.push_str("</hyperlinks>");
         }
         rows.line.push_str("</worksheet>");
         rows.send()?;
@@ -256,6 +287,7 @@ impl<W: Write> Rows<W> {
         &mut self,
         row: usize,
         cells: &[SheetCell<'_>],
+        linked: bool,
         check: &dyn Fn() -> io::Result<()>,
     ) -> Result<usize, SheetError> {
         let mut unfit = 0;
@@ -267,11 +299,19 @@ impl<W: Write> Rows<W> {
             let day = (cell.kind == CellKind::Date)
                 .then(|| day_number(&cell.text))
                 .flatten();
+            let number = cell.kind == CellKind::Number && is_number(&cell.text);
             let style = match (row == 0, cell.changed, day.is_some()) {
                 (true, _, _) => 2,
                 (_, true, false) => 3,
                 (_, true, true) => 4,
                 (_, false, true) => 1,
+                _ if linked && column == 0 => 7,
+                _ if number => match cell.format {
+                    CellFormat::Plain => 0,
+                    CellFormat::Signed if cell.text.contains('.') => 5,
+                    CellFormat::Signed => 8,
+                    CellFormat::DateTime => 6,
+                },
                 _ => 0,
             };
             let line = &mut self.line;
@@ -283,7 +323,7 @@ impl<W: Write> Rows<W> {
             }
             if let Some(day) = day {
                 write!(line, "><v>{day}</v></c>").expect("writing to String");
-            } else if cell.kind == CellKind::Number && is_number(&cell.text) {
+            } else if number {
                 write!(line, "><v>{}</v></c>", cell.text).expect("writing to String");
             } else {
                 unfit += usize::from(cell.kind != CellKind::Text && !cell.text.is_empty());
@@ -334,6 +374,12 @@ pub(super) fn group_name(prefix: &str, source: &str, suffix: &str) -> String {
     name.trim_end_matches(|ch: char| ch.is_whitespace() || ch == '\'')
         .to_owned()
         + suffix
+}
+
+fn escaped_location(name: &str) -> String {
+    let mut escaped = String::new();
+    escape(&name.replace('\'', "''"), &mut escaped);
+    escaped
 }
 
 fn package(sheets: &[Sheet<'_>]) -> [(&'static str, String); 5] {
@@ -453,6 +499,6 @@ const PACKAGE: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const PARTS: &str =
     r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#;
-/// Styles 1–4 are date, header, changed, and changed date.
-const STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF0C7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
+/// Styles 1–7 are date, header, changed, changed date, signed decimal, date-time, link, and signed whole.
+const STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="4"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/><numFmt numFmtId="165" formatCode="+0.##############;-0.##############;0"/><numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss"/><numFmt numFmtId="167" formatCode="+0;-0;0"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF0C7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
 const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>"#;
