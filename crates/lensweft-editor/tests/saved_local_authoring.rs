@@ -3,8 +3,8 @@ use lensweft_catalog::MonthBoundary;
 use lensweft_editor::{
     result_type,
     workflow::{decode, DraftEditError, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
-    Action, Bindings, Command, Date, EditorSession, Id, Input, Node, Scalar, Scope, Variable,
-    WorkflowDocument,
+    Action, Bindings, Command, Date, EditorSession, Id, Input, InsertionSlot, Node, Scalar, Scope,
+    Variable, WorkflowDocument,
 };
 use serde_json::{json, Value};
 
@@ -365,4 +365,30 @@ fn full_persisted_wire_refuses_both_halves_before_revision_or_history() {
         ),
         DraftEditError::WireTooLarge
     );
+}
+
+#[test]
+fn a_new_step_cannot_take_the_id_of_a_value() {
+    let taken = declaration("taken", Scalar::Text, Scope::Local);
+    let document = WorkflowDocument::with_variables(id("flow"), 1, vec![], vec![taken]).unwrap();
+    let mut draft = WorkflowDraft::new("IDs", EditorSession::new(document));
+    let before = draft.to_bytes().unwrap();
+    let add = |step: &str| Command::InsertActionWithLocals {
+        slot: InsertionSlot {
+            workflow: id("flow"),
+            revision: 1,
+            scope: vec![],
+            left: None,
+            right: None,
+        },
+        node_id: id(step),
+        action: action("text.trim", "text", "fresh"),
+        variables: vec![declaration("fresh", Scalar::Text, Scope::Local)],
+    };
+    for step in ["taken", "fresh"] {
+        assert!(draft.dispatch(add(step)).is_err(), "{step}");
+        assert!(draft.to_bytes().unwrap() == before, "{step}");
+        assert_eq!(draft.editor().undo_depth(), 0, "{step}");
+    }
+    draft.dispatch(add("step")).unwrap();
 }

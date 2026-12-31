@@ -2046,6 +2046,10 @@ impl EditorSession {
         if self.document.has_step(&node_id) {
             return Err(EditError::DuplicateNode(node_id));
         }
+        // A new value cannot take the ID of a step, nor a new step that of a value.
+        if self.document.variables.by_id.contains_key(&node_id) {
+            return Err(EditError::InvalidId);
+        }
 
         let revision = self.next_revision()?;
         // Reject new blank literals without blocking repair of saved drafts.
