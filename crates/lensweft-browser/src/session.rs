@@ -125,8 +125,8 @@ impl Session {
     #[cfg(windows)]
     pub fn open(vendor: Vendor, headless: bool, site: &fixture::Site) -> Result<Self> {
         Self::connect(
-            windows::start(vendor, headless, &site.origin)?,
-            site.origin.clone(),
+            windows::start(vendor, headless, site.origin())?,
+            site.origin().clone(),
         )
     }
 
@@ -187,11 +187,6 @@ impl Session {
         let guard = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
             "filter":[{"type":"browser","exclude":true},{"type":"tab","exclude":true},{}]});
         s.call("Target.setAutoAttach", guard.clone(), end)?;
-        s.call(
-            "Browser.setDownloadBehavior",
-            json!({"behavior":"deny","eventsEnabled":true}),
-            end,
-        )?;
         // Claim the sole startup page in our own private pipe. No second
         // unguarded tab and no adoption of an existing user's browser.
         let targets = s.call(
@@ -219,6 +214,11 @@ impl Session {
             // This is a browser command, never routed to the extension.
             s.call("Target.detachFromTarget", json!({"sessionId":session}), end)?;
         }
+        s.call(
+            "Browser.setDownloadBehavior",
+            json!({"behavior":"deny","eventsEnabled":true}),
+            end,
+        )?;
         let attach = s.call(
             "Target.attachToTarget",
             json!({"targetId":target["targetId"],"flatten":true}),
@@ -822,17 +822,14 @@ fn existing_second_tab_closes_the_browser_job() {
     if Vendor::Edge.installed().is_none() {
         panic!("NOT TESTED: installed Edge unavailable");
     }
-    let single = Session::connect(
-        windows::start(Vendor::Edge, true, &test_origin()).unwrap(),
-        test_origin(),
-    )
-    .unwrap();
+    let site = fixture::Site::new();
+    let single = Session::open(Vendor::Edge, true, &site).unwrap();
     single.close().unwrap();
-    let (stop, read, mut write) = windows::start(Vendor::Edge, true, &test_origin()).unwrap();
+    let (stop, read, mut write) = windows::start(Vendor::Edge, true, site.origin()).unwrap();
     let profile = stop.profile.clone();
     // The pipe processes this request before the guard. No external navigation.
     write.write_all(b"{\"id\":900,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"about:blank\"}}\0").unwrap();
-    let result = Session::connect((stop, read, write), test_origin());
+    let result = Session::connect((stop, read, write), site.origin().clone());
     assert_second_page(result);
     assert!(!profile.try_exists().unwrap());
 }
@@ -929,6 +926,7 @@ fn startup_exception_rejects_paused_excess_workers_and_wrong_scheme() {
     }
 }
 
+#[cfg(not(windows))]
 fn test_origin() -> Origin {
     Origin::fixture("127.0.0.1:1234".parse().unwrap())
 }
@@ -988,5 +986,52 @@ fn pipe_rejects_download_socket_and_each_worker_kind() {
         let result = Session::configure(tx, rx, test_origin(), Arc::new(AtomicBool::new(false)));
         assert_eq!(result.err(), Some(expected));
         assert_eq!(commands.try_iter().count(), 1);
+    }
+}
+
+#[cfg(windows)]
+impl Session {
+    pub fn attempt(&mut self) -> Result<()> {
+        self.go(0, Ready::Complete)?;
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(error) = self
+                .blocked
+                .iter()
+                .find(|e| matches!(e,Error::Request{kind:"image",host:Some(h)} if h=="127.0.0.1"))
+            {
+                return Err(error.clone());
+            }
+            self.receive(end)?;
+        }
+    }
+
+    // Deliberately remove the tab guard for this local-only negative control.
+    // Require the browser's own proxy error, never a timeout or generic failure.
+    pub fn proxy_probe(&mut self, site: &fixture::Site) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(15);
+        self.call("Fetch.disable", json!({}), end)?;
+        let port = site.probe().port();
+        let control = self.origin.page(0)?;
+        let same_port = control.replace("localhost", "127.0.0.1");
+        for url in [
+            control.clone(),
+            format!("http://localhost:{port}/probe"),
+            format!("http://127.0.0.1:{port}/probe"),
+            format!("http://other.localhost:{port}/probe"),
+            same_port,
+            control.clone(),
+        ] {
+            let nav = self.call("Page.navigate", json!({"url":url}), end)?;
+            if url == control {
+                if nav.get("errorText").is_some() {
+                    return Err(Error::Navigation("control failed"));
+                }
+                identifier(&nav["loaderId"])?;
+            } else if nav["errorText"] != "net::ERR_PROXY_CONNECTION_FAILED" {
+                return Err(Error::Navigation("expected proxy refusal"));
+            }
+        }
+        Ok(())
     }
 }

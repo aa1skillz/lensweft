@@ -15,8 +15,10 @@ use std::{
 };
 
 pub struct Site {
-    pub origin: Origin,
+    origin: Origin,
     denied: TcpListener,
+    hits: Arc<AtomicUsize>,
+    monitor: Option<thread::JoinHandle<()>>,
     unexpected: Arc<AtomicUsize>,
     quit: Arc<AtomicBool>,
 }
@@ -24,11 +26,22 @@ pub struct Site {
 impl Drop for Site {
     fn drop(&mut self) {
         self.quit.store(true, Ordering::Release);
+        if let Some(monitor) = self.monitor.take() {
+            monitor.join().unwrap();
+        }
     }
 }
 
 impl Site {
-    fn new() -> Self {
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    pub fn new() -> Self {
+        Self::serve(Attack::None)
+    }
+
+    fn serve(attack: Attack) -> Self {
         let bind = || {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.set_nonblocking(true).unwrap();
@@ -40,7 +53,26 @@ impl Site {
         let probe = denied.local_addr().unwrap();
         let quit = Arc::new(AtomicBool::new(false));
         let unexpected = Arc::new(AtomicUsize::new(0));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let observed = hits.clone();
+        let trap = denied.try_clone().unwrap();
+        let finish = quit.clone();
+        let monitor = thread::spawn(move || {
+            while !finish.load(Ordering::Acquire) {
+                match trap.accept() {
+                    Ok(_) => {
+                        observed.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2))
+                    }
+                    Err(_) => panic!("trap listener failed"),
+                }
+            }
+        });
         let site = Self {
+            hits,
+            monitor: Some(monitor),
             origin,
             denied,
             unexpected: unexpected.clone(),
@@ -78,6 +110,10 @@ impl Site {
                 if line != "\r\n" {
                     continue;
                 }
+                if let Some(response) = attack.response(probe) {
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
                 let id = if second { "changed" } else { "orders" };
                 let mut body = format!(
                     r#"<!doctype html><meta charset=utf-8><h1>Đơn hàng</h1><img src="/forbidden"><img src="http://{probe}/probe"><table id="{id}" aria-label="Danh sách"><thead><tr><th>Mã</th><th>Khách hàng</th></tr></thead><tbody>"#
@@ -102,7 +138,10 @@ impl Site {
     pub fn probe(&self) -> std::net::SocketAddr {
         self.denied.local_addr().unwrap()
     }
-    fn verify(&self) {
+    fn verify(mut self) {
+        self.quit.store(true, Ordering::Release);
+        self.monitor.take().unwrap().join().unwrap();
+        assert_eq!(self.hits.load(Ordering::SeqCst), 0);
         assert_eq!(self.unexpected.load(Ordering::Relaxed), 0);
         assert!(matches!(self.denied.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     }
@@ -214,4 +253,121 @@ fn extra_window_paused_before_loopback_request() {
         "{error:?}"
     );
     site.verify();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Attack {
+    None,
+    Redirect,
+    Frame,
+    Image,
+    Refresh,
+    Plain,
+    Download,
+}
+
+impl Attack {
+    fn response(self, probe: std::net::SocketAddr) -> Option<String> {
+        let target = format!("http://{probe}/private?secret");
+        let mut status = "200 OK";
+        let mut extra = String::new();
+        let body = match self {
+            Self::None => return None,
+            Self::Redirect => {
+                status = "302 Found";
+                extra = format!("Location: {target}\r\n");
+                String::new()
+            }
+            Self::Frame => format!("<iframe src='{target}'></iframe>"),
+            Self::Image => format!("<img src='{target}'>"),
+            Self::Refresh => format!("<meta http-equiv=refresh content='0;url={target}'>"),
+            Self::Plain => "<link rel=icon href='data:,'><p>control</p>".into(),
+            Self::Download => {
+                extra = "Content-Disposition: attachment; filename=fixture.txt\r\n".into();
+                "fixture".into()
+            }
+        };
+        // No sandbox or restrictive CSP here. The browser must attempt the load.
+        Some(format!("HTTP/1.1 {status}\r\n{extra}Content-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()))
+    }
+}
+
+#[test]
+fn trap_counts_even_a_connection_without_http() {
+    let site = Site::new();
+    let stream =
+        std::net::TcpStream::connect_timeout(&site.probe(), Duration::from_secs(1)).unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    while site.hits.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(site.hits.load(Ordering::SeqCst), 1);
+    drop(stream);
+}
+
+#[test]
+fn edge_refuses_page_escapes() {
+    for (attack, expected) in [
+        (Attack::Redirect, "redirect"),
+        (Attack::Frame, "frame attached"),
+        (Attack::Image, "image"),
+        (Attack::Refresh, "navigation"),
+        (Attack::Download, "download"),
+    ] {
+        let site = Site::serve(attack);
+        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        let refusal = session.attempt().unwrap_err();
+        let expected = match expected {
+            "frame attached" | "download" => Error::Navigation(expected),
+            kind => Error::Request {
+                kind,
+                host: Some("127.0.0.1".into()),
+            },
+        };
+        assert_eq!(refusal, expected, "{attack:?}");
+        session.close().unwrap();
+        site.verify();
+    }
+}
+
+#[test]
+fn edge_proxy_without_fetch() {
+    let site = Site::serve(Attack::Plain);
+    let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+    session.proxy_probe(&site).unwrap();
+    session.close().unwrap();
+    site.verify();
+}
+
+#[test]
+fn concurrent_edge_sessions_and_recovery() {
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let starts = [Site::new(), Site::new()].map(|site| {
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            barrier.wait();
+            let session = Session::open(Vendor::Edge, true, &site).unwrap();
+            (session, site)
+        })
+    });
+    let [(mut a, first), (mut b, second)] = starts.map(|handle| handle.join().unwrap());
+    assert!(a.stop.profile != b.stop.profile);
+    a.go(0, Ready::Complete).unwrap();
+    b.go(0, Ready::Complete).unwrap();
+    a.stop.audit().unwrap();
+    b.stop.audit().unwrap();
+    let old = a.stop.profile.clone();
+    a.stop.kill_for_test().unwrap();
+    assert!(matches!(a.read_text(Css("h1")), Err(Error::Protocol)));
+    a.close().unwrap();
+    assert!(!old.try_exists().unwrap());
+    b.go(1, Ready::Complete).unwrap();
+    let mut replacement = Session::open(Vendor::Edge, true, &first).unwrap();
+    assert!(replacement.stop.profile != old && replacement.stop.profile != b.stop.profile);
+    replacement.go(0, Ready::Complete).unwrap();
+    replacement.stop.audit().unwrap();
+    replacement.close().unwrap();
+    b.close().unwrap();
+    first.verify();
+    second.verify();
 }
