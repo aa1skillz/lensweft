@@ -120,6 +120,11 @@ fn main() {
                 })
             })
             .detach_and_log_err(cx);
+            #[cfg(feature = "devtools")]
+            gpui_devtools::init_with(
+                gpui_devtools::Config::default().key_binding(Some("ctrl-alt-i")),
+                cx,
+            );
             cx.activate(true);
         });
 }

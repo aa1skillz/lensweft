@@ -1,4 +1,5 @@
 // Workspace command search is distinct from the slot-bound action picker.
+use super::choices::Threads;
 use super::in_memory_run::Reach;
 use super::{DraftPin, Studio};
 use crate::catalog::Msg;
@@ -72,6 +73,9 @@ pub(super) enum Command {
     EarlierRuns,
     FindStep,
     StepNumbers,
+    ThreadsOfStep,
+    AllThreads,
+    NoThreads,
     CopySteps,
     CutSteps,
     PasteSteps,
@@ -454,6 +458,24 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "show hide number order hiện ẩn số",
     ),
     (
+        ThreadsOfStep,
+        "view.threads_of_step",
+        Msg::Source("Threads of the chosen step", "Sợi nối của bước đang chọn"),
+        "threads data tables lines show sợi nối dữ liệu bảng hiện",
+    ),
+    (
+        AllThreads,
+        "view.all_threads",
+        Msg::Source("Threads of every step", "Sợi nối của mọi bước"),
+        "threads data tables lines show all sợi nối dữ liệu bảng hiện tất cả",
+    ),
+    (
+        NoThreads,
+        "view.no_threads",
+        Msg::Source("No threads", "Không hiện sợi nối"),
+        "threads data tables lines hide off sợi nối dữ liệu bảng ẩn tắt",
+    ),
+    (
         Vertical,
         "view.vertical",
         Msg::Vertical,
@@ -613,7 +635,24 @@ impl Command {
     }
 }
 
+impl Command {
+    /// Which threads this one shows.
+    pub(super) fn threads(self) -> Option<Threads> {
+        Some(match self {
+            ThreadsOfStep => Threads::Chosen,
+            AllThreads => Threads::All,
+            NoThreads => Threads::None,
+            _ => return None,
+        })
+    }
+}
+
 impl Studio {
+    pub(super) fn show_threads(&mut self, threads: Threads, cx: &mut Context<Self>) {
+        self.choose(|choices| choices.threads = threads);
+        cx.notify();
+    }
+
     pub(super) fn open_palette(
         &mut self,
         slot: Option<Target>,
@@ -793,6 +832,9 @@ impl Studio {
                 LayoutPreview => {
                     draft.is_some_and(|d| d.view == View::Flowchart)
                         && self.layout_preview_reason().is_none()
+                }
+                ThreadsOfStep | AllThreads | NoThreads => {
+                    draft.is_some() && self.threads_reason().is_none()
                 }
                 FitBlock => palette
                     .reveal
@@ -1097,6 +1139,11 @@ impl Studio {
             ShowData => self.show_step_data(window, cx),
             EarlierRuns => self.open_earlier_runs(window, cx),
             FindStep => self.find_step(window, cx),
+            ThreadsOfStep | AllThreads | NoThreads => {
+                if let Some(threads) = command.threads() {
+                    self.show_threads(threads, cx);
+                }
+            }
             StepNumbers => {
                 self.choose(|choices| choices.numbers = !choices.numbers);
                 cx.notify();

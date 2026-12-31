@@ -221,13 +221,13 @@ impl Studio {
         })
     }
 
-    /// `line` is where the line leaves the card, at this zoom.
+    /// First comes where the line leaves the card, at the zoom that follows.
     pub(super) fn step_tables(
         &self,
         draft: &Draft,
         node: &Node,
-        line: (f32, f32),
-        zoom: f32,
+        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        (line, zoom): ((f32, f32), f32),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
@@ -240,7 +240,7 @@ impl Studio {
             .map(|(id, name)| (id, name, lensweft_editor::Scalar::DataTable))
             .collect();
         if tables.is_empty() {
-            tables = subflow_card::passed_on(draft, node);
+            tables = subflow_card::passed_on(draft, node, uses);
         }
         if tables.is_empty() {
             return None;

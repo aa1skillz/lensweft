@@ -1271,8 +1271,8 @@ fn compare_tables_run_names_the_table_and_key_that_stopped_it(app: &mut TestAppC
     );
     for words in [
         "Stopped at step: Compare tables",
-        "Ledger has more than one row with key “0002” (row 3) / “0002” (row 4)",
-        "Correct the file, or open the step and add another match column.",
+        "Ledger has the same invoice in more than one row: “0002” (rows 3 and 4)",
+        "Compare tables needs each invoice once. Correct the file, or add another match column in the step.",
     ] {
         assert!(says(cx, words), "{words}");
     }
@@ -1832,6 +1832,50 @@ fn previous_comparison_workbook_labels_the_earlier_result_in_both_languages(app:
         let (first_line, _) = read_comparison_worksheet(&workbook, sheet);
         assert!(first_line.starts_with(prefix), "{first_line}");
     }
+}
+
+/// A setting of the person: by key, in the menu and with the search, and never
+/// in the workflow.
+#[gpui::test]
+fn the_threads_are_shown_as_the_person_chose(app: &mut TestAppContext) {
+    use crate::studio::choices::Threads;
+    let directory = folder();
+    let long = directory.path().canonicalize().unwrap();
+    let long = std::path::Path::new(long.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    compare_fresh(&studio, cx, long, COMPARE_INVOICES);
+    wait_for_comparison(cx, "2 same · 1 different · 1 only in Unpaid · 1 only in Ledger");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    let saved = bytes(&studio, cx);
+    let chosen = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.choices.threads);
+    let into_results =
+        |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.threads_into_results());
+    cx.update(|w, c| studio.update(c, |s, c| w.focus(&s.focus, c)));
+    settle(cx);
+    assert_eq!((chosen(cx), into_results(cx)), (Threads::Chosen, Some(2)));
+    // The key goes through the three.
+    keys(cx, "t");
+    assert_eq!((chosen(cx), into_results(cx)), (Threads::All, Some(2)));
+    keys(cx, "t");
+    assert_eq!((chosen(cx), into_results(cx)), (Threads::None, None));
+    // The menu says which one it is, and sets it.
+    click(cx, "canvas-layout");
+    assert!(cx.debug_bounds("view.no_threads").is_some());
+    click(cx, "view.all_threads");
+    assert_eq!(chosen(cx), Threads::All);
+    assert!(bytes(&studio, cx) == saved);
+    // In rows there are none, and both say why.
+    cx.update(|w, c| studio.update(c, |s, c| w.focus(&s.focus, c)));
+    keys(cx, "alt-2");
+    keys(cx, "t");
+    assert_eq!(chosen(cx), Threads::All);
+    assert!(says(cx, "Threads show in Flowchart, from top to bottom."));
+    keys(cx, "alt-1");
+    // A letter in a field is only a letter.
+    keys(cx, "ctrl-k t");
+    assert_eq!(chosen(cx), Threads::All);
 }
 
 #[test]

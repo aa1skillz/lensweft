@@ -896,12 +896,19 @@ fn a_press_on_the_map_closes_the_menu_over_it(cx: &mut TestAppContext) {
         assert!(visit.placement == OverviewPlacement::Floating);
         visit.focus.clone()
     });
-    // The edge of the map, which no row of either menu covers.
-    let at = map.origin + point(px(6.), px(6.));
-    for menu in [Menu::File, Menu::Layout] {
+    for (menu, name) in [
+        (Menu::File, "file-menu"),
+        (Menu::Layout, "canvas-layout-menu"),
+    ] {
         studio.update_in(test, |s, w, c| s.open_menu(menu, w, c));
         draw(test);
         assert_eq!(test.debug_bounds("flowchart-overview-map"), Some(map));
+        // A corner of the map that the menu leaves free.
+        let menu = test.debug_bounds(name).unwrap();
+        let inside = map.inset(px(6.));
+        let corners = [inside.origin, inside.top_right(), inside.bottom_left()];
+        let mut free = corners.into_iter().chain([inside.bottom_right()]);
+        let at = free.find(|at| !menu.contains(at)).unwrap();
         test.simulate_click(at, Default::default());
         test.update(|w, c| {
             assert!(studio.read(c).menu.is_none());

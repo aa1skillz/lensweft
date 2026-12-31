@@ -382,6 +382,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lensweft-browser"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
 name = "lensweft-catalog"
 version = "0.1.0"
 

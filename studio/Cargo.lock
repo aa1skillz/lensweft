@@ -2152,6 +2152,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hdrhistogram",
  "heapless",
  "icu_segmenter",
  "image",
@@ -2294,6 +2295,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui-devtools"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "467f2be3e34be956f360df3f78e9540a25c78c2ffac7593afd18f922eb261d33"
+dependencies = [
+ "gpui",
+ "hdrhistogram",
 ]
 
 [[package]]
@@ -2804,6 +2815,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
  "hashbrown 0.17.2",
+]
+
+[[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
 ]
 
 [[package]]
@@ -3821,6 +3842,7 @@ dependencies = [
  "futures-channel",
  "gpui",
  "gpui-component",
+ "gpui-devtools",
  "gpui_platform",
  "herogpui-components",
  "herogpui-theme",
