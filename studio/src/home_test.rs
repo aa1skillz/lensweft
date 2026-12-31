@@ -883,6 +883,38 @@ fn slow_open_deadline_offers_try_again(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn open_timeout_dismisses_with_escape_and_close_button(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = plain_workflow(dir.path(), "Slow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    for keyboard in [true, false] {
+        let outcome = Rc::new(Cell::new(None));
+        let recorded = outcome.clone();
+        studio.update_in(cx, |s, w, c| {
+            s.fake_slow_disk = Duration::from_secs(30);
+            w.focus(&s.focus, c);
+            s.load_recent_or_file(path.clone(), None, w, c, move |s, result, w, _| {
+                assert!(s.focus.is_focused(w));
+                recorded.set(Some(result));
+            });
+        });
+        settle(cx);
+        tick(cx, Duration::from_secs(10));
+        assert!(tree(cx).contains("Dismiss the open notice"));
+        if keyboard {
+            cx.update(|w, c| w.focus(&studio.read(c).open_notice_focus.clone(), c));
+            keys(cx, "escape");
+        } else {
+            click(cx, "close-open-disk-notice");
+        }
+        assert_eq!(outcome.get(), Some(ui_disk::Outcome::Cancelled));
+        assert!(cx.debug_bounds("open-disk-notice").is_none());
+        tick(cx, Duration::from_secs(20));
+        assert!(studio.read_with(cx, |s, _| s.document.path().is_none()));
+    }
+}
+
+#[gpui::test]
 fn a_hanging_recent_preview_does_not_delay_other_cards(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let slow = plain_workflow(dir.path(), "Slow");

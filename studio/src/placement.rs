@@ -1,6 +1,6 @@
 //! GPUI coordinates are logical pixels (DIP). Persist only a stable GPUI monitor UUID when available.
 use super::*;
-use gpui::WindowBounds;
+use gpui::{WindowBounds, WindowOptions};
 
 type Rect = [f32; 4];
 
@@ -103,10 +103,7 @@ fn fit(
     Some((i, [origin(x, ax, aw - w), origin(y, ay, ah - h), w, h]))
 }
 
-pub(super) fn restore(window: &mut Window, store: &Store, cx: &App) {
-    let Some(placement) = saved(&store.data) else {
-        return;
-    };
+pub(crate) fn configure(options: &mut WindowOptions, source: &Result<Store, ()>, cx: &App) {
     let mut displays = cx.displays();
     if let Some(primary) = cx.primary_display() {
         displays.retain(|d| d.id() != primary.id());
@@ -116,13 +113,21 @@ pub(super) fn restore(window: &mut Window, store: &Store, cx: &App) {
         .iter()
         .map(|d| (monitor(d.as_ref()), rect(d.visible_bounds())))
         .collect::<Vec<_>>();
-    let saved_window = &store.data["window"];
-    if let Some((_, [_, _, w, h])) = fit(Some(placement), saved_window["monitor"].as_str(), &areas)
-    {
-        window.resize(size(px(w), px(h)));
-        if saved_window["maximized"] == true && !window.is_maximized() {
-            window.zoom_window();
-        }
+    let placement = source.as_ref().ok().and_then(|s| saved(&s.data));
+    let window = source.as_ref().ok().map(|s| &s.data["window"]);
+    let preferred = window.and_then(|w| w["monitor"].as_str());
+    if let Some((i, [x, y, w, h])) = fit(placement, preferred, &areas) {
+        options.display_id = Some(displays[i].id());
+        let bounds = Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        options.window_bounds = Some(if window.is_some_and(|w| w["maximized"] == true) {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        });
+        options.window_min_size = Some(size(px(w.min(640.)), px(h.min(430.))));
     }
 }
 

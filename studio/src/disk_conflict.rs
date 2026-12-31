@@ -198,7 +198,7 @@ impl Studio {
             return;
         };
         let check = self.disk_check.clone();
-        let read = self.read_disk(&self.disk_readers.previews, cx, move || {
+        let read = self.read_disk(&self.disk_readers.conflict, cx, move || {
             lensweft_editor::workflow::read_regular(&path)
         });
         cx.spawn_in(window, async move |this, cx| {

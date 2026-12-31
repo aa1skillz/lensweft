@@ -482,6 +482,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("space", ApplyMessage, Some("MessageApply")),
         KeyBinding::new("escape", Dismiss, context),
+        KeyBinding::new("escape", Dismiss, Some("DiskOpenNotice")),
         // GPUI resolves bindings before raw key listeners can see is_held.
         KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
@@ -635,6 +636,7 @@ pub struct Studio {
     opening: Option<ui_disk::Opening>,
     disk_readers: ui_disk::Readers,
     open_notice_focus: FocusHandle,
+    close_open_notice_focus: FocusHandle,
     read_only_controls: [FocusHandle; 3],
     disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
@@ -1137,6 +1139,7 @@ impl Studio {
             opening: None,
             disk_readers: Default::default(),
             open_notice_focus: cx.focus_handle().tab_stop(true),
+            close_open_notice_focus: cx.focus_handle().tab_stop(true),
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),
             disk_conflict: None,
@@ -1378,7 +1381,7 @@ impl Studio {
         if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
-        self.opening = None;
+        self.abandon_open();
         cx.notify();
         // Keep staged child text until the user explicitly applies or cancels.
         if self.editing_child() {
@@ -1634,7 +1637,7 @@ impl Studio {
         if self.editing_child() {
             return;
         }
-        self.opening = None;
+        self.abandon_open();
         self.subflow_canvas = None;
         self.home = None;
         self.nothing_open = false;

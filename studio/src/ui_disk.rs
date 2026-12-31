@@ -46,6 +46,7 @@ impl Drop for Slot {
 pub(super) struct Readers {
     pub(super) previews: Arc<Slots>,
     opens: Arc<Slots>,
+    pub(super) conflict: Arc<Slots>,
     pub(super) startup: Arc<Slots>,
 }
 
@@ -54,6 +55,7 @@ impl Default for Readers {
         Self {
             previews: Arc::new(Slots::new(4)),
             opens: Arc::new(Slots::new(3)),
+            conflict: Arc::new(Slots::new(1)),
             startup: Arc::new(Slots::new(2)),
         }
     }
@@ -150,13 +152,8 @@ fn read_disk<T: Send + 'static>(
 fn preview_allowed(path: &Path) -> bool {
     #[cfg(windows)]
     {
-        use std::{
-            os::windows::fs::MetadataExt,
-            path::{Component, Prefix},
-        };
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW,
-        };
+        use std::path::{Component, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
         let Some(Component::Prefix(prefix)) = path.components().next() else {
             return false;
@@ -170,26 +167,31 @@ fn preview_allowed(path: &Path) -> bool {
         {
             return false;
         }
-        // A directory on a local drive can redirect to a share. Inspect from
-        // the root down so the preview does not traverse a reparse point.
-        let parts: Vec<_> = path
-            .ancestors()
-            .take_while(|part| part.parent().is_some())
-            .collect();
-        for part in parts.into_iter().rev() {
-            match part.symlink_metadata() {
-                Ok(info) if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-                _ => return false,
-            }
-        }
-        true
+        preview_path_has_no_links(path)
     }
     #[cfg(not(windows))]
     {
         let name = path.as_os_str().to_string_lossy();
         path.is_absolute() && !name.starts_with("//") && !name.starts_with("\\\\")
     }
+}
+
+#[cfg(any(windows, test))]
+fn preview_path_has_no_links(path: &Path) -> bool {
+    // A directory on a local drive can redirect to a share. Inspect from
+    // the root down so the preview does not traverse a junction or symbolic link.
+    let parts: Vec<_> = path
+        .ancestors()
+        .take_while(|part| part.parent().is_some())
+        .collect();
+    for part in parts.into_iter().rev() {
+        match part.symlink_metadata() {
+            Ok(info) if !info.file_type().is_symlink() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +207,7 @@ pub(super) struct Request {
     path: PathBuf,
     relocated_from: Option<PathBuf>,
     complete: Complete,
+    return_focus: Option<FocusHandle>,
 }
 
 pub(super) enum Opening {
@@ -213,7 +216,7 @@ pub(super) enum Opening {
         name: String,
         visible: bool,
         _task: gpui::Task<()>,
-        complete: Complete,
+        request: Request,
     },
     Retry {
         token: Rc<()>,
@@ -239,6 +242,7 @@ impl Studio {
                 path,
                 relocated_from,
                 complete: Box::new(complete),
+                return_focus: window.focused(cx),
             },
             window,
             cx,
@@ -247,13 +251,10 @@ impl Studio {
 
     fn begin_open(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing_child() {
+            (request.complete)(self, Outcome::Cancelled, window, cx);
             return;
         }
-        let Request {
-            path,
-            relocated_from,
-            complete,
-        } = request;
+        let path = &request.path;
         let session = self.document_session.clone();
         let pin = DraftPin::current(self);
         let token = Rc::new(());
@@ -287,7 +288,7 @@ impl Studio {
                 if !matches!(&s.opening, Some(Opening::Reading { token: active, .. }) if Rc::ptr_eq(&read_token, active)) {
                     return;
                 }
-                let Some(Opening::Reading { complete, .. }) = s.opening.take() else {
+                let Some(Opening::Reading { request, .. }) = s.opening.take() else {
                     return;
                 };
                 c.notify();
@@ -298,16 +299,16 @@ impl Studio {
                     None => {
                         s.opening = Some(Opening::Retry {
                             token: read_token,
-                            request: Request { path, relocated_from, complete },
+                            request,
                         });
                         return;
                     }
                     Some(Err(error)) => {
                         if pin.as_ref().is_some_and(|pin| !pin.matches(s)) {
-                            complete(s, Outcome::Cancelled, w, c);
+                            (request.complete)(s, Outcome::Cancelled, w, c);
                         } else {
                             s.set_status(s.locale.format(Pattern::OpenFailed { error: error.to_string() }), true);
-                            complete(s, Outcome::Failed, w, c);
+                            (request.complete)(s, Outcome::Failed, w, c);
                         }
                         return;
                     }
@@ -318,24 +319,22 @@ impl Studio {
                     || s.in_memory.is_some() || !s.leave_inline(w, c) || !s.keep_saved_value(w, c)
                 {
                     s.report_stale_document_action();
-                    complete(s, Outcome::Cancelled, w, c);
+                    (request.complete)(s, Outcome::Cancelled, w, c);
                     return;
                 }
                 if pin.as_ref().is_some_and(|pin| !pin.matches(s)) {
                     if s.document.editable().is_some_and(Draft::is_dirty) {
                         // A new approval starts a fresh read of the requested path.
-                        s.before_replacing(w, c, move |s, w, c| {
-                            s.load_recent_or_file(path, relocated_from, w, c, complete);
-                        });
+                        s.confirm_open_again(request, w, c);
                     } else {
                         s.report_stale_document_action();
-                        complete(s, Outcome::Cancelled, w, c);
+                        (request.complete)(s, Outcome::Cancelled, w, c);
                     }
                     return;
                 }
-                let document = Document::from_opened(path, workflow);
-                s.install_opened(document, relocated_from.as_deref(), w, c);
-                complete(s, Outcome::Opened, w, c);
+                let document = Document::from_opened(request.path, workflow);
+                s.install_opened(document, request.relocated_from.as_deref(), w, c);
+                (request.complete)(s, Outcome::Opened, w, c);
             });
         });
         self.opening = Some(Opening::Reading {
@@ -343,7 +342,7 @@ impl Studio {
             name,
             visible: false,
             _task: task,
-            complete,
+            request,
         });
         cx.notify();
     }
@@ -376,31 +375,62 @@ impl Studio {
         self.install_opened(document, None, w, c);
     }
 
-    pub(super) fn cancel_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Opening::Reading { complete, .. }) = self.opening.take() {
-            complete(self, Outcome::Cancelled, window, cx);
-            cx.notify();
-        }
+    fn confirm_open_again(&mut self, request: Request, w: &mut Window, c: &mut Context<Self>) {
+        let request = Rc::new(RefCell::new(Some(request)));
+        let accepted = request.clone();
+        self.before_replacing_with_recovery(
+            w,
+            c,
+            move |s, w, c| {
+                if let Some(request) = accepted.borrow_mut().take() {
+                    s.begin_open(request, w, c);
+                }
+            },
+            ReplacementRecovery::PromptOrSaveAsNoCommit(Box::new(move |s, _, w, c| {
+                if let Some(request) = request.borrow_mut().take() {
+                    (request.complete)(s, Outcome::Cancelled, w, c);
+                }
+            })),
+        );
     }
 
-    fn activate_disk_notice(&mut self, token: &Rc<()>, w: &mut Window, c: &mut Context<Self>) {
-        if self.file_busy {
+    /// A newer operation owns navigation. Releasing the request also releases
+    /// any held Manager visit. Neither Home nor Manager holds a busy flag here.
+    pub(super) fn abandon_open(&mut self) {
+        self.opening = None;
+    }
+
+    fn use_disk_notice(
+        &mut self,
+        token: &Rc<()>,
+        dismiss: bool,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.file_busy
+            || !matches!(&self.opening, Some(Opening::Reading { token: active, .. } | Opening::Retry { token: active, .. }) if Rc::ptr_eq(token, active))
+        {
             return;
         }
-        match &self.opening {
-            Some(Opening::Reading { token: active, .. }) if Rc::ptr_eq(token, active) => {
-                self.cancel_open(w, c);
-            }
-            Some(Opening::Retry { token: active, .. }) if Rc::ptr_eq(token, active) => {
-                if let Some(Opening::Retry { request, .. }) = self.opening.take() {
-                    self.before_replacing(w, c, move |s, w, c| {
-                        s.begin_open(request, w, c);
-                    });
-                    c.notify();
-                }
-            }
-            _ => {}
+        let (request, retry) = match self.opening.take() {
+            Some(Opening::Reading { request, .. }) => (request, false),
+            Some(Opening::Retry { request, .. }) => (request, !dismiss),
+            None => return,
+        };
+        if (self.open_notice_focus.is_focused(w) || self.close_open_notice_focus.is_focused(w))
+            && let Some(focus) = request
+                .return_focus
+                .as_ref()
+                .filter(|focus| focus.is_rendered(w))
+        {
+            w.focus(focus, c);
         }
+        if retry {
+            self.confirm_open_again(request, w, c);
+        } else {
+            (request.complete)(self, Outcome::Cancelled, w, c);
+        }
+        c.notify();
     }
 
     pub(super) fn has_open_notice(&self) -> bool {
@@ -411,7 +441,7 @@ impl Studio {
     }
 
     pub(super) fn open_disk_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (token, text, action) = match &self.opening {
+        let (token, text, action, retry) = match &self.opening {
             Some(Opening::Reading {
                 token,
                 name,
@@ -424,6 +454,7 @@ impl Studio {
                     Locale::Vi => format!("Đang mở {name}…"),
                 },
                 Msg::Cancel,
+                false,
             ),
             Some(Opening::Retry { token, .. }) => (
                 token,
@@ -434,11 +465,19 @@ impl Studio {
                     ))
                     .to_owned(),
                 Msg::Source("Try again", "Thử lại"),
+                true,
             ),
             _ => return None,
         };
         let token = token.clone();
         let keyboard = token.clone();
+        let dismiss = token.clone();
+        let close_keyboard = token.clone();
+        let close_mouse = token.clone();
+        let close_label = self.locale.label(Msg::Source(
+            "Dismiss the open notice",
+            "Đóng thông báo mở quy trình",
+        ));
         let theme = self.theme();
         Some(
             div()
@@ -452,6 +491,10 @@ impl Studio {
                     div()
                         .id("open-disk-notice")
                         .debug_selector(|| "open-disk-notice".into())
+                        .key_context("DiskOpenNotice")
+                        .on_action(cx.listener(move |s, _: &Dismiss, w, c| {
+                            s.use_disk_notice(&dismiss, true, w, c);
+                        }))
                         .role(Role::Status)
                         .aria_label(text.clone())
                         .flex()
@@ -480,12 +523,32 @@ impl Studio {
                                 .aria_label(self.locale.label(action))
                                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                    s.activate_disk_notice(&keyboard, w, c);
+                                    s.use_disk_notice(&keyboard, false, w, c);
                                 }))
                                 .on_click(cx.listener(move |s, _, w, c| {
-                                    s.activate_disk_notice(&token, w, c);
+                                    s.use_disk_notice(&token, false, w, c);
                                 })),
-                        ),
+                        )
+                        .when(retry, |notice| {
+                            notice.child(
+                                button(theme, "close-open-disk-notice")
+                                    .debug_selector(|| "close-open-disk-notice".into())
+                                    .flex_none()
+                                    .px_2()
+                                    .py_1()
+                                    .child("×")
+                                    .aria_label(close_label)
+                                    .track_focus(&self.close_open_notice_focus)
+                                    .key_context("ActivateChoice")
+                                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                        s.use_disk_notice(&close_keyboard, true, w, c);
+                                    }))
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.use_disk_notice(&close_mouse, true, w, c);
+                                    })),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )
@@ -503,4 +566,26 @@ fn recent_preview_refuses_unc_paths() {
     assert!(!preview_allowed(Path::new(
         "//server/share/workflow.lwflow"
     )));
+}
+
+#[test]
+fn disk_conflict_has_capacity_with_all_preview_slots_busy() {
+    let readers = Readers::default();
+    let _held: Vec<_> = (0..4).map(|_| readers.previews.take().unwrap()).collect();
+    assert!(readers.previews.take().is_none());
+    let _conflict = readers.conflict.take().unwrap();
+    assert!(readers.conflict.take().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn recent_preview_rejects_link_ancestors_but_allows_regular_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let folder = root.join("local");
+    std::fs::create_dir(&folder).unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    assert!(preview_path_has_no_links(&folder.join("workflow.lwflow")));
+    assert!(!preview_path_has_no_links(&link.join("workflow.lwflow")));
 }

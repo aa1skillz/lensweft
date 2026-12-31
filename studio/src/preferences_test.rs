@@ -1018,31 +1018,98 @@ fn an_open_field_takes_over_the_system_theme_and_keeps_its_text(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn late_preferences_keep_session_changes_and_leave_disk_alone(app: &mut TestAppContext) {
+fn fast_preferences_configure_the_first_window(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(FILE), br#"{"version":1,"locale":"vi","theme":"dark","window":{"x":80,"y":80,"width":720,"height":480,"maximized":true}}"#).unwrap();
+    let read = app.update(|cx| {
+        let mut options = gpui::WindowOptions::default();
+        let read = StartupRead::new(Ok(dir.path().into()), &mut options, cx);
+        assert!(matches!(read.source, PreferenceSource::Ready(Ok(_))));
+        assert!(options.display_id.is_some());
+        assert!(
+            matches!(options.window_bounds, Some(gpui::WindowBounds::Maximized(bounds))
+            if bounds.size == size(px(720.), px(480.)))
+        );
+        read
+    });
+    app.add_window_view(move |w, c| {
+        let mut s = Studio::with_defaults(w, c);
+        s.start_preferences(read, w, c);
+        assert_eq!(s.locale, Locale::Vi);
+        assert!(s.dark);
+        assert!(!s.startup_prefs.loading);
+        s
+    });
+}
+
+#[gpui::test]
+fn late_preferences_preserve_window_and_publish_session_edits_once(app: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let bytes =
-        br#"{"version":1,"locale":"en","view":{"step_numbers":true,"one_line":true},"docks":{"left":{"size":272}}}"#;
+    let bytes = br#"{"version":1,"locale":"en","theme":"light","theme_source":"system","view":{"step_numbers":true,"one_line":true},"docks":{"left":{"size":272}},"window":{"x":80,"y":80,"width":720,"height":480,"maximized":true},"extension":7}"#;
     fs::write(&path, bytes).unwrap();
     let (studio, cx) = app.add_window_view(Studio::with_defaults);
+    let before = cx.update(|w, _| w.window_bounds());
     studio.update_in(cx, |s, w, c| {
-        s.fake_slow_disk = std::time::Duration::from_secs(1);
-        s.load_preferences_from(dir.path().into(), w, c);
+        s.fake_slow_disk = Duration::from_secs(1);
+        let (send, answer) = futures_channel::oneshot::channel();
+        let dir = dir.path().to_path_buf();
+        let read = s.read_disk(&s.disk_readers.startup, c, move || Store::load(dir));
+        c.background_spawn(async move {
+            let _ = send.send(read.await.unwrap_or(Err(())));
+        })
+        .detach();
+        s.start_preferences(
+            StartupRead {
+                dir: Err(()),
+                source: PreferenceSource::Pending {
+                    answer,
+                    started: Instant::now(),
+                },
+            },
+            w,
+            c,
+        );
         s.choose(|choices| choices.numbers = false);
-        s.note_appearance_edit(true, false, false);
+        s.note_appearance_edit(true, true, true);
         s.locale = Locale::Vi;
+        s.comfortable = true;
+        s.follows_system_theme = false;
+        s.apply_theme(true, c);
         s.save_preferences(true);
+        s.accept_layout(s.workbench.key_resize(Side::Right, 1, false));
+        s.save_run_presentation(PresentationPreference::Hidden);
     });
     cx.run_until_parked();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         assert_eq!(s.preference_access(), Access::Writable);
         assert_eq!(s.workbench.pref(Side::Left).size, 272);
         assert_eq!(s.locale, Locale::Vi);
+        assert!(s.dark && s.comfortable);
         assert!(!s.choices.numbers);
         assert!(s.choices.one_line);
+        assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
     });
-    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(cx.update(|w, _| w.window_bounds()), before);
+    let saved = snapshot(&path);
+    assert_eq!(saved["locale"], "vi");
+    assert_eq!(saved["theme"], "dark");
+    assert_eq!(saved["theme_source"], Value::Null);
+    assert_eq!(saved["density"], "comfortable");
+    assert_eq!(saved["run_presentation"], "hidden");
+    assert_eq!(saved["view"], json!({"step_numbers":false,"one_line":true}));
+    assert_eq!(saved["docks"]["left"]["size"], 272);
+    assert_eq!(
+        saved["docks"]["right"]["size"],
+        studio.read_with(cx, |s, _| s.workbench.pref(Side::Right).size)
+    );
+    assert_eq!(
+        saved["window"],
+        json!({"x":80,"y":80,"width":720,"height":480,"maximized":true})
+    );
+    assert_eq!(saved["extension"], 7);
 }

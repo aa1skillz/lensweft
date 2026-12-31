@@ -1082,14 +1082,14 @@ impl Studio {
         );
     }
 
-    fn before_replacing_with_recovery(
+    pub(super) fn before_replacing_with_recovery(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         recovery: ReplacementRecovery,
     ) {
-        self.opening = None;
+        self.abandon_open();
         if self.document.editable().is_some_and(Draft::is_dirty) {
             self.confirm_discard_with_recovery(
                 self.locale.label(Msg::Source(

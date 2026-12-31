@@ -92,7 +92,7 @@ fn main() {
             input::bind_keys(cx);
             ui::prompt::install(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(820.)), cx);
-            let options = WindowOptions {
+            let mut options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Lensweft Studio".into()),
                     // The bar holds the window buttons there.
@@ -104,12 +104,13 @@ fn main() {
                 app_id: Some("com.lensweft.studio".into()),
                 ..Default::default()
             };
+            let preferences = studio::preferences::StartupRead::local(&mut options, cx);
             // Show Home while a workflow passed on the command line is read.
             let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
             cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
                     let mut studio = Studio::with_defaults(window, cx);
-                    studio.load_local_preferences(window, cx);
+                    studio.start_preferences(preferences, window, cx);
                     match file {
                         Some(path) => studio.start_with(path, window, cx),
                         None => studio.start_at_home(window, cx),
