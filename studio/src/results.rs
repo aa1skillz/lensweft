@@ -82,6 +82,7 @@ pub(super) struct Ended {
     /// The user asked to stop. Results that came all the same are not shown.
     pub(super) stopped: bool,
     pub(super) sent_inputs: Vec<SentInput>,
+    pub(super) files: dropped_run::GivenFiles,
     pub(super) took: Duration,
     pub(super) until: Option<Until>,
 }
@@ -106,6 +107,11 @@ pub(super) struct Results {
     pin: DraftPin,
     identity: RunIdentity,
     pub(super) comparisons: HashMap<usize, super::results_compare::ResultsCompare>,
+    /// The rule that would tie more rows of the two tables.
+    pub(super) rule_offer: Option<table_form::RuleOffer>,
+    pub(super) rule_asked: table_form::Asked,
+    /// What the steps of the workflow read in this run.
+    pub(super) files: dropped_run::GivenFiles,
     report: Arc<RunReport>,
     workbook: result_export::workbook::Run,
     python: Option<python_run::Outcome>,
@@ -402,6 +408,7 @@ impl Results {
             unsaved,
             stopped,
             sent_inputs,
+            files,
             took,
             until,
         } = ended;
@@ -514,6 +521,9 @@ impl Results {
             summary,
             rounds: rounds(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
+            rule_offer: None,
+            rule_asked: Default::default(),
+            files,
             report: Arc::new(report),
             workbook,
             python,
@@ -977,6 +987,18 @@ pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
     few_cells(report, current_table(report, id)?)
 }
 
+/// The names of all columns that this table had in the run. None where the run
+/// kept only a part of them.
+pub(super) fn all_column_names<'a>(report: &'a RunReport, id: &Id) -> Option<Vec<&'a str>> {
+    let step = current_table(report, id)?;
+    if let Some((_, Value::Table(table))) = report.outputs.iter().find(|(output, _)| output == id) {
+        return Some(table.columns().map(|column| column.name).collect());
+    }
+    let few = report.first_rows.get(&step.node, id)?;
+    let whole = few.columns.len() == step.columns && !few.columns.iter().any(|name| name.cut);
+    whole.then(|| few.columns.iter().map(|name| name.text.as_str()).collect())
+}
+
 /// Names can repeat. Only then the place that a name has in the workflow says
 /// which one it is.
 pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
@@ -1142,6 +1164,7 @@ impl Studio {
         results.show_item();
         let failed = results.failed_step().cloned();
         self.results = Some(results);
+        self.look_for_rule(cx);
         self.reveal_results_dock(window, cx);
         self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         // The run ended by itself: the keyboard stays where the user has it.
@@ -1214,6 +1237,8 @@ impl Studio {
                 }
             }
         }
+        // Its words are of one language.
+        self.look_for_rule(cx);
     }
 
     /// The results, as long as they say what the workflow does now.
@@ -1267,6 +1292,7 @@ impl Studio {
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
+            self.rule_follows(cx);
         }
         if data {
             self.data_follows(step, window, cx);
@@ -1322,6 +1348,7 @@ impl Studio {
         };
         results.show(item, locale, window, cx);
         results.page = Page::Results;
+        self.rule_follows(cx);
         self.open_results(window, cx);
     }
 
@@ -1429,6 +1456,7 @@ impl Studio {
             results.first_focus(&self.sheet, self.plain_comparison, cx)
         };
         window.focus(&focus, cx);
+        self.rule_follows(cx);
         cx.notify();
     }
 
@@ -1575,13 +1603,14 @@ impl Studio {
             unsaved: false,
             stopped: false,
             sent_inputs: std::mem::take(&mut old.sent_inputs),
+            files: std::mem::take(&mut old.files),
             took: old.took,
             until: None,
         };
         self.show_ended_run(ended, None, window, cx);
     }
 
-    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    #[cfg(test)]
     pub(super) fn open_result_named(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let outputs = &self.last_report().unwrap().outputs;
         let at = outputs.iter().position(|output| output.0.as_str() == id);

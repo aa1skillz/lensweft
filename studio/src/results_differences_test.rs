@@ -42,11 +42,12 @@ fn a_difference_far_inside_a_long_text_comes_into_sight() {
     let first = "Giao hàng tại kho số 3, đường Trần Hưng Đạo, trước 9 giờ";
     let second = "Giao hàng tại kho số 3, đường Trần Hưng Đạo, trước 8 giờ";
     let [mark, _] = marks(first, second);
-    let (text, mark) = reveal(first, mark, 20);
+    let (text, mark) = reveal(first, mark, &|_, _| false);
     assert_eq!((&text[mark], text.as_str()), ("9", "…, trước 9 giờ"));
     // What fits stays as it is.
     let [mark, _] = marks(first, second);
-    assert_eq!(reveal(first, mark.clone(), 80), (first.to_owned(), mark));
+    let whole = reveal(first, mark.clone(), &|_, _| true);
+    assert_eq!(whole, (first.to_owned(), mark));
 }
 
 #[test]

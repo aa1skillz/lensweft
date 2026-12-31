@@ -15,11 +15,15 @@ use lensweft_runtime::{runtime_v1::suggest::ColumnMatches, table_intake::Format}
 use std::collections::HashSet;
 use table_form::matching::{self, Choice, ColumnCoverage};
 
-pub(super) fn value_plan(
-    tables: [&Table; 2],
-    key: &[Choice],
-    suggested: &[Choice],
-) -> (Vec<Choice>, [ColumnCoverage; 2]) {
+/// What a comparison by a key looks at.
+pub(super) struct Plan {
+    pub values: Vec<Choice>,
+    pub coverage: [ColumnCoverage; 2],
+    /// Pairs that would be compared if Compare took more of them.
+    pub over: usize,
+}
+
+pub(super) fn value_plan(tables: [&Table; 2], key: &[Choice], suggested: &[Choice]) -> Plan {
     let columns = tables.map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
     let columns = columns.each_ref().map(Vec::as_slice);
     let matching = ColumnMatches::new(columns);
@@ -45,6 +49,7 @@ pub(super) fn value_plan(
         .filter(|(pair, _)| matching.allows_rename(*pair));
     let mut values = Vec::new();
     let mut compared = Vec::new();
+    let mut over = 0;
     for ([l, r], how) in named.chain(renamed) {
         let [left, right] = [columns[0][l], columns[1][r]];
         if used[0].contains(&l) || used[1].contains(&r) {
@@ -52,16 +57,18 @@ pub(super) fn value_plan(
         }
         used[0].insert(l);
         used[1].insert(r);
+        if values.len() == MAX_COMPARE_VALUES {
+            over += 1;
+            continue;
+        }
         compared.push([l, r]);
         values.push(([left.to_owned(), right.to_owned()], how));
-        if values.len() == MAX_COMPARE_VALUES {
-            break;
-        }
     }
-    (
+    Plan {
         values,
-        matching::coverage(columns.map(<[_]>::len), &keys, &compared),
-    )
+        coverage: matching::coverage(columns.map(<[_]>::len), &keys, &compared),
+        over,
+    }
 }
 
 pub(super) fn author(
@@ -138,7 +145,7 @@ pub(super) fn author(
         locals.push(local);
     }
     if let [left, right] = tables {
-        let (values, _) = value_plan([left, right], key, values);
+        let values = value_plan([left, right], key, values).values;
         let name = target.free_name(
             locale.label(Msg::Source("Differences", "Khác biệt")),
             &names,
@@ -151,6 +158,7 @@ pub(super) fn author(
             node.clone(),
             local.clone(),
             sources,
+            [&names[0], &names[1]],
             [left, right],
             key,
             &values,
@@ -196,6 +204,7 @@ fn compare(
     node: Id,
     local: Variable,
     sources: [&Id; 2],
+    names: [&str; 2],
     tables: [&Table; 2],
     key: &[Choice],
     values: &[Choice],
@@ -248,35 +257,23 @@ fn compare(
     let status_label = locale.label(Msg::Source("Status", "Trạng thái"));
     let mut reserved: Vec<_> = key.iter().map(|(names, _)| names[0].clone()).collect();
     let status_name = unique(status_label, &mut reserved);
-    let [only_left, only_right, same] = [
-        Msg::Source("Only in first file", "Chỉ có trong tệp đầu"),
-        Msg::Source("Only in second file", "Chỉ có trong tệp thứ hai"),
-        Msg::Source("Same", "Giống nhau"),
-    ]
-    .map(|msg| locale.label(msg).to_owned());
+    // The words of the Compare form: a column has its own name, and a table too.
+    let [only_left, only_right] = names.map(|name| match locale {
+        Locale::En => format!("Only in {}", short(name)),
+        Locale::Vi => format!("Chỉ có ở {}", short(name)),
+    });
+    let same = locale.label(Msg::Source("Same", "Giống nhau")).to_owned();
+    let mut labels = Vec::new();
     let values = values
         .iter()
-        .enumerate()
-        .map(|(at, choice)| {
+        .map(|choice| {
             let pair = pair(choice)?;
             let [left, right] = &choice.0;
-            let left_name = unique(
-                &format!(
-                    "{} ({})",
-                    short(left),
-                    locale.label(Msg::Source("first", "đầu"))
-                ),
-                &mut reserved,
-            );
-            let right_name = unique(
-                &format!(
-                    "{} ({})",
-                    short(right),
-                    locale.label(Msg::Source("second", "thứ hai"))
-                ),
-                &mut reserved,
-            );
-            let label = format!("{} {}", locale.label(Msg::Source("Column", "Cột")), at + 1);
+            let named =
+                |column: &str, side: usize| format!("{} ({})", short(column), short(names[side]));
+            let left_name = unique(&named(left, 0), &mut reserved);
+            let right_name = unique(&named(right, 1), &mut reserved);
+            let label = unique(short(left), &mut labels);
             Some(CompareValue {
                 left: pair.left,
                 right: pair.right,

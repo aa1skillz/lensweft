@@ -1,6 +1,7 @@
 //! Advice about a pair of in-memory tables, shared by Compare and file intake.
 //! Run on a worker. Names are evidence from the snapshots, never column IDs.
 use super::*;
+use crate::studio::results_compare::Strands;
 use lensweft_editor::workflow::typed_join::JoinCompare;
 use lensweft_runtime::{
     csv::DataTable,
@@ -48,6 +49,20 @@ pub(in crate::studio) fn rule_words(rule: JoinCompare, locale: Locale) -> String
             } else {
                 words.join(" · ")
             }
+        }
+    }
+}
+
+/// The same behind the name of a column: "Amount as numbers".
+pub(in crate::studio) fn reads_words(rule: JoinCompare, locale: Locale) -> String {
+    match rule {
+        JoinCompare::Number { .. } => locale.label(Msg::Source("as numbers", "theo số")).into(),
+        JoinCompare::Date { .. } => locale.label(Msg::Source("as dates", "theo ngày")).into(),
+        JoinCompare::Text { .. } => {
+            let words = rule_words(rule, locale);
+            let mut letters = words.chars();
+            let first = letters.next().into_iter().flat_map(char::to_lowercase);
+            first.chain(letters).collect()
         }
     }
 }
@@ -162,6 +177,38 @@ pub(in crate::studio) struct Advice {
     pub rule_base: Vec<Choice>,
     pub info: Option<String>,
     pub values: Vec<Choice>,
+}
+
+/// Which rows find each other by a key, for the eye.
+#[derive(Clone)]
+pub(in crate::studio) struct Cloth {
+    pub strands: Strands,
+    pub matched: usize,
+    pub rows: [usize; 2],
+    /// Not only the first rows of long tables.
+    pub whole: bool,
+    /// Keys that occur more than once. Compare refuses those.
+    pub duplicates: [usize; 2],
+}
+
+pub(in crate::studio) fn cloth(
+    tables: [&DataTable; 2],
+    keys: &[Choice],
+    cancel: &AtomicBool,
+) -> Option<Cloth> {
+    let columns = tables.map(|t| t.columns().map(|c| c.name).collect::<Vec<_>>());
+    let columns = columns.each_ref().map(Vec::as_slice);
+    let pairs = { keys.iter() }
+        .map(|(names, rule)| Some((resolve_names(columns, names)?, *rule)))
+        .collect::<Option<Vec<_>>>()?;
+    let found = suggest::partners(tables, &pairs, cancel)?;
+    Some(Cloth {
+        strands: Strands::Partners(found.partners.into()),
+        matched: found.matched,
+        rows: found.rows,
+        whole: found.rows == tables.map(|t| t.rows().len()),
+        duplicates: found.duplicates,
+    })
 }
 
 pub(in crate::studio) fn suggest(
