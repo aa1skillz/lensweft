@@ -356,7 +356,7 @@ impl Studio {
                                 .px(px(5.))
                                 .rounded(px(metrics::CHIP_RADIUS))
                                 .bg(rgb(theme.hover))
-                                .text_size(px(11.))
+                                .text_size(px(metrics::CAPTION))
                                 .line_height(px(14.))
                                 .text_color(rgb(theme.muted))
                                 .child(number.to_string()),
