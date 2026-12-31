@@ -456,6 +456,7 @@ impl Studio {
             )
         };
         let row = |label, value: String, icon, tip: Option<String>| step_summary::Row {
+            two_lines: false,
             table: None,
             ink: None,
             label,

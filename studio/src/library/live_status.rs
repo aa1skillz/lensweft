@@ -33,6 +33,11 @@ pub(super) fn library_inventory(theme: Theme, text: String) -> impl IntoElement 
     )
 }
 
+/// A screen reader says it when it can, and says all of it.
+pub(in crate::studio) fn polite(status: Stateful<Div>) -> impl IntoElement {
+    InventoryStatus(status)
+}
+
 // The pinned GPUI Div does not have an aria-live builder. Forward its stock
 // layout/paint, adding only explicit polite/atomic metadata on the same ID.
 struct InventoryStatus(Stateful<Div>);

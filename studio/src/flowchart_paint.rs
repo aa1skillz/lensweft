@@ -324,7 +324,7 @@ pub(super) fn canvas_origin(view: f32, extent: f32, offset: f32) -> f32 {
 }
 
 /// `origin` is where the canvas starts, measured from the view.
-fn paint_dots(
+pub(super) fn paint_dots(
     bounds: gpui::Bounds<gpui::Pixels>,
     origin: [f32; 2],
     zoom: f32,

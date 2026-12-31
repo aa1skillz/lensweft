@@ -223,10 +223,22 @@ impl Studio {
         shell: &Shell,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    ) -> Option<AnyElement> {
         let text = self.status_text();
         if self.toast.hidden || text.trim().is_empty() || shell.layout.drawer.is_some() {
             return None;
+        }
+        if let Notice::Heard(text) = &self.status {
+            let heard = div()
+                .id("studio-heard")
+                .debug_selector(|| "studio-heard".into())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .size(px(1.));
+            return Some(library::polite(heard).into_any_element());
         }
         let close = self.locale.label(Msg::Source("Close", "Đóng"));
         let canvas = shell.layout.canvas;
@@ -297,7 +309,8 @@ impl Studio {
                                     })),
                             )
                         }),
-                ),
+                )
+                .into_any_element(),
         )
     }
 

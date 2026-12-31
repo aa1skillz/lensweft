@@ -503,6 +503,7 @@ impl Studio {
             _ => table(None),
         };
         let row = |label, value: String, icon| step_summary::Row {
+            two_lines: false,
             table: None,
             ink: None,
             label,
