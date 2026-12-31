@@ -77,6 +77,7 @@ pub(super) struct Ended {
     /// The user asked to stop. Results that came all the same are not shown.
     pub(super) stopped: bool,
     pub(super) sent_inputs: Vec<SentInput>,
+    pub(super) files: dropped_run::GivenFiles,
     pub(super) took: Duration,
     pub(super) until: Option<Until>,
 }
@@ -104,6 +105,8 @@ pub(super) struct Results {
     /// The rule that would tie more rows of the two tables.
     pub(super) rule_offer: Option<table_form::RuleOffer>,
     pub(super) rule_asked: table_form::Asked,
+    /// What the steps of the workflow read in this run.
+    pub(super) files: dropped_run::GivenFiles,
     report: Arc<RunReport>,
     python: Option<python_run::Outcome>,
     unsaved: bool,
@@ -396,6 +399,7 @@ impl Results {
             unsaved,
             stopped,
             sent_inputs,
+            files,
             took,
             until,
         } = ended;
@@ -502,6 +506,7 @@ impl Results {
             comparisons: super::results_compare::capture(draft, &report),
             rule_offer: None,
             rule_asked: Default::default(),
+            files,
             report: Arc::new(report),
             python,
             unsaved,
@@ -1256,6 +1261,7 @@ impl Studio {
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
+            self.rule_follows(cx);
         }
         if data {
             self.data_follows(step, window, cx);
@@ -1311,6 +1317,7 @@ impl Studio {
         };
         results.show(item, locale, window, cx);
         results.page = Page::Results;
+        self.rule_follows(cx);
         self.open_results(window, cx);
     }
 
@@ -1418,6 +1425,7 @@ impl Studio {
             results.first_focus(&self.sheet, self.plain_comparison, cx)
         };
         window.focus(&focus, cx);
+        self.rule_follows(cx);
         cx.notify();
     }
 
@@ -1532,6 +1540,7 @@ impl Studio {
             unsaved: false,
             stopped: false,
             sent_inputs: std::mem::take(&mut old.sent_inputs),
+            files: std::mem::take(&mut old.files),
             took: old.took,
             until: None,
         };

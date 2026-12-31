@@ -14,6 +14,7 @@ use lensweft_editor::{
         typed_table::{TypedTableConfig, saved_typed_table},
     },
 };
+use lensweft_runtime::runtime_v1::{CompareColumnProblem, Failure, Terminal};
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
     "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Data first.",
@@ -347,13 +348,30 @@ impl Studio {
             return false;
         };
         let step = { self.document.editable() }.and_then(|draft| draft.selected_node());
-        let wanted = match step {
+        let (step_id, wanted) = match step {
             Some(Node::Action {
+                id,
                 action: Action::Catalog(step),
-                ..
-            }) => names_of(step),
+            }) => (id, names_of(step)),
             _ => return false,
         };
+        // The run says it itself, also of a column whose name it did not keep.
+        if let Some(name) = &report.refused_column {
+            let whose = report.first_rows.compare_column_problem();
+            let lacks = |table: &Id| match whose {
+                Some((of, _, problem)) => {
+                    of.id == *table && problem == CompareColumnProblem::Missing
+                }
+                None => {
+                    report.terminal == Terminal::Failed(Failure::MissingColumn)
+                        && report.rejected_node.as_ref() == Some(step_id)
+                }
+            };
+            let mut wanted = wanted.iter();
+            if wanted.any(|(of, column)| column == name && tables.contains(&of) && lacks(of)) {
+                return true;
+            }
+        }
         tables.iter().any(|table| {
             let Some(there) = results::all_column_names(&report, table) else {
                 return false;

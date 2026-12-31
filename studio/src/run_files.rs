@@ -2,6 +2,7 @@
 //! Run setup takes an explicit choice, including a Read CSV choice made for
 //! that step in the open workflow, and issues grants for this run alone.
 use super::*;
+use crate::studio::dropped_run::GivenFiles;
 use lensweft_editor::WorkflowDocument;
 use lensweft_runtime::{
     ReadError, RememberedFile, SelectedFile,
@@ -87,6 +88,8 @@ impl Want {
         };
         Ok(Selection {
             path,
+            // Recognized while it was just checked.
+            known: { file.as_ref() }.and_then(|file| file.share().ok()?.remember()),
             file,
             parent,
             folder,
@@ -100,6 +103,8 @@ struct Selection {
     file: Option<SelectedFile>,
     parent: Option<(SelectedFolder, String)>,
     folder: Option<SelectedFolder>,
+    /// To compare the same file once more.
+    known: Option<RememberedFile>,
 }
 
 impl Selection {
@@ -215,6 +220,26 @@ pub(in crate::studio) struct ChosenInput {
 
 type Granted = (FileGrants, Vec<ChosenInput>);
 
+/// The files that were chosen before this setup.
+#[derive(Clone, Copy)]
+pub(super) enum Known<'a> {
+    Nothing,
+    /// For the paths that the steps had then.
+    Chosen(&'a GivenFiles),
+    /// Exactly these, also where a step names another path.
+    Given(&'a GivenFiles),
+}
+
+impl<'a> Known<'a> {
+    fn file(self, step: &Id, path: &str) -> Option<&'a RememberedFile> {
+        match self {
+            Self::Nothing => None,
+            Self::Chosen(files) => files.get(step).filter(|file| file.scope() == path),
+            Self::Given(files) => files.get(step),
+        }
+    }
+}
+
 pub(super) struct Restore {
     ticket: Rc<()>,
     file: RememberedFile,
@@ -234,7 +259,7 @@ impl Files {
         locale: Locale,
         c: &App,
     ) -> Self {
-        Self::with_choices(draft, document, locale, c, None).0
+        Self::with_choices(draft, document, locale, c, Known::Nothing).0
     }
 
     pub(super) fn with_choices(
@@ -242,7 +267,7 @@ impl Files {
         document: &WorkflowDocument,
         locale: Locale,
         c: &App,
-        choices: Option<&HashMap<Id, RememberedFile>>,
+        known: Known<'_>,
     ) -> (Self, Vec<Restore>) {
         let names = file_form::name_counts(document.variables());
         let mut rows: Vec<Row> = Vec::new();
@@ -291,9 +316,7 @@ impl Files {
                     if matches!(need.action, "csv.read" | "excel.read_file")
                         && need.calls.is_empty() =>
                 {
-                    choices
-                        .and_then(|choices| choices.get(&need.node))
-                        .filter(|file| file.scope() == path.as_str())
+                    known.file(&need.node, path)
                 }
                 _ => None,
             };
@@ -372,6 +395,20 @@ impl Files {
             },
             restore,
         )
+    }
+
+    /// The file that each step of the workflow itself is about to read.
+    pub(in crate::studio) fn used(&self) -> GivenFiles {
+        let files = self.rows.iter().filter_map(|row| match &row.choice {
+            Choice::Ready(chosen) => Some((row, chosen.known.as_ref()?)),
+            _ => None,
+        });
+        let steps = files.flat_map(|(row, file)| {
+            let steps = row.steps.iter().map(|step| &step.place);
+            let own = steps.filter(|place| place.calls.is_empty());
+            own.map(|place| (place.node.clone(), file.clone()))
+        });
+        steps.collect()
     }
 
     pub(in crate::studio) fn all_chosen(&self) -> bool {
@@ -548,6 +585,7 @@ impl Studio {
         c: &mut Context<Self>,
     ) {
         for Restore { ticket, file } in choices {
+            let known = file.clone();
             let check = c.background_spawn(async move {
                 let control = Arc::new(StopSignal::default().control());
                 let deadline =
@@ -558,6 +596,7 @@ impl Studio {
                 let choice = check.await.map_or(Choice::Empty, |file| {
                     Choice::Ready(Box::new(Selection {
                         path: file.scope().to_owned(),
+                        known: Some(known),
                         file: Some(file),
                         parent: None,
                         folder: None,
@@ -597,6 +636,7 @@ impl Studio {
         c: &mut Context<Self>,
     ) {
         let locale = self.locale;
+        self.unasked = None;
         let Some(files) = self.choosable_files() else {
             return;
         };
@@ -706,7 +746,7 @@ impl Studio {
                 w.focus(&panel.launch.clone(), c);
             }
         }
-        self.settle_dropped_run(w, c);
+        self.settle_one_run(w, c);
         c.notify();
     }
 

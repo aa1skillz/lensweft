@@ -1,5 +1,5 @@
 //! Native Studio owner of an admitted effect-free Runtime V1 visit.
-use super::*;
+use super::{dropped_run::GivenFiles, *};
 use crate::catalog::Msg;
 use gpui::Modifiers;
 use lensweft_editor::{Scalar, Scope};
@@ -297,6 +297,33 @@ impl Panel {
             .is_some_and(|held| Rc::ptr_eq(held, ticket))
     }
 
+    /// Its own Run. No other setup has the same one.
+    pub(super) fn launch(&self) -> &FocusHandle {
+        &self.launch
+    }
+
+    pub(super) fn opens_files(&self) -> bool {
+        self.files.opening().next().is_some()
+    }
+
+    /// Nothing is left to ask, and it does not run yet.
+    pub(super) fn can_start(&self) -> bool {
+        self.active.is_none() && self.files.all_chosen()
+    }
+
+    /// Its worker waits after the first event, until the test lets it go on.
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (reached, worker_reached) = mpsc::channel();
+        let (resume, worker_resume) = mpsc::channel();
+        *self.worker_pause.borrow_mut() = Some(progress::WorkerPause {
+            after: 0,
+            reached,
+            resume: worker_resume,
+        });
+        (worker_reached, resume)
+    }
+
     fn just_opened(&self, c: &App) -> bool {
         second_press(self.opened, c)
     }
@@ -376,6 +403,7 @@ struct Active {
     /// The wait on screen and its whole seconds left.
     waiting: Option<(Id, u64)>,
     sent_inputs: Vec<run_results::SentInput>,
+    files: GivenFiles,
     entry: entry::Entry,
     /// The setup asked for nothing, so Run again starts at once.
     requested_stop: bool,
@@ -740,13 +768,14 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        self.open_run(Reach::All, view_pin, w, c);
+        self.open_run(Reach::All, view_pin, None, w, c);
     }
 
     fn open_run(
         &mut self,
         reach: Reach,
         view_pin: Option<&DraftPin>,
+        given: Option<&GivenFiles>,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -785,7 +814,10 @@ impl Studio {
             document,
             self.locale,
             c,
-            Some(&self.read_file_choices),
+            given.map_or(
+                files::Known::Chosen(&self.read_file_choices),
+                files::Known::Given,
+            ),
         );
         let referenced: Vec<_> = draft
             .document()
@@ -987,6 +1019,18 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
+        self.run_with(reach, view_pin, None, w, c);
+    }
+
+    /// `given`: the files of a run that asks nothing.
+    pub(super) fn run_with(
+        &mut self,
+        reach: Reach,
+        view_pin: Option<&DraftPin>,
+        given: Option<&GivenFiles>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         // Every way in waits after a run, or the second half of a double press
         // would run a short workflow twice and lose its first results.
         if self.in_memory.is_some() || self.stop_was_just_here(c) {
@@ -995,6 +1039,8 @@ impl Studio {
         if view_pin.is_some_and(|pin| !pin.matches(self)) {
             return;
         }
+        // Another run takes the place of one that was allowed before.
+        self.unasked = None;
         // A name that is still being written is part of what runs. Kept after
         // the start it would be an edit, and an edit ends the run.
         self.finish_step_name(true, w, c);
@@ -1002,7 +1048,7 @@ impl Studio {
             return;
         }
         let same = view_pin.filter(|pin| pin.matches(self));
-        self.open_run(reach, same, w, c);
+        self.open_run(reach, same, given, w, c);
         if self.in_memory.as_ref().is_some_and(|panel| {
             panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
         }) {
@@ -1011,74 +1057,8 @@ impl Studio {
         }
     }
 
-    /// Two reads and the comparison of what they give, and nothing else.
-    pub(super) fn only_compares_files(&self) -> bool {
-        let body = { self.document.editable() }.map_or(&[][..], |draft| draft.document().body());
-        let [first, second, last] = body else {
-            return false;
-        };
-        let action = |node: &Node| match node {
-            Node::Action {
-                action: Action::Catalog(action),
-                ..
-            } => Some(action.clone()),
-            _ => None,
-        };
-        let reads = [first, second].map(|node| {
-            let action = action(node)?;
-            let bindings = action.bindings();
-            table_form::holds_read(&Action::Catalog(action.clone()))
-                .then(|| bindings.outputs.get("table").cloned())?
-        });
-        let ([Some(left), Some(right)], Some(compare)) = (reads, action(last)) else {
-            return false;
-        };
-        let inputs = &compare.bindings().inputs;
-        let takes = |side: &str, table: &Id| matches!(inputs.get(side), Some(lensweft_editor::Input::Variable(id)) if id == table);
-        lensweft_editor::workflow::typed_join::saved_compare(&compare).is_some()
-            && takes("left", &left)
-            && takes("right", &right)
-    }
-
-    /// "Compare" was pressed for two files that were dropped just now. They are
-    /// the only ones that this workflow reads, so nothing is left to ask. If
-    /// one of them cannot be opened again, the usual questions show.
-    pub(super) fn run_dropped(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.only_compares_files() {
-            self.run_given(w, c);
-        }
-    }
-
-    /// Runs as soon as the files are open that this window was given.
-    pub(super) fn run_given(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        self.drop_runs = true;
-        self.settle_dropped_run(w, c);
-    }
-
-    /// Goes on with it when a file is open, and when the window comes to the
-    /// front: one that was opened just now is not there yet, and nothing runs
-    /// behind another one.
-    pub(super) fn settle_dropped_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if !self.drop_runs || !w.is_window_active() {
-            return;
-        }
-        if self.in_memory.is_none() {
-            self.run_as(Reach::All, None, w, c);
-            self.drop_runs = self.in_memory.is_some();
-        }
-        let Some(panel) = self.in_memory.as_ref().filter(|_| self.drop_runs) else {
-            return;
-        };
-        if panel.files.opening().next().is_some() {
-            return;
-        }
-        self.drop_runs = false;
-        if panel.active.is_none() && panel.files.all_chosen() {
-            self.start_in_memory(w, c);
-        }
-    }
-
     fn close_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.unasked = None;
         if let Some(panel) = self.in_memory.take() {
             if panel.pin.matches(self) {
                 let pin = panel.pin;
@@ -1156,7 +1136,7 @@ impl Studio {
     }
 
     /// Callers prove the painted control first: the setup's own Run.
-    fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
+    pub(super) fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.start_confirmed_in_memory(None, w, c);
     }
 
@@ -1166,6 +1146,7 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
+        self.unasked = None;
         let Some(mut panel) = self.in_memory.take() else {
             return;
         };
@@ -1323,6 +1304,7 @@ impl Studio {
         } else {
             seconds
         };
+        let files = panel.files.used();
         let entry = entry::Entry::begin(&self.document, &panel.files);
         let (grants, chosen) = match panel.files.grant(key) {
             Ok(granted) => granted,
@@ -1398,6 +1380,7 @@ impl Studio {
             pause,
             waiting: None,
             sent_inputs,
+            files,
             // The history tells of whole runs, one after the other.
             entry,
             requested_stop: false,
@@ -1921,6 +1904,7 @@ impl Studio {
                 unsaved,
                 stopped,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
+                files: std::mem::take(&mut active.files),
                 took,
                 until: part.and_then(|part| self.part_ran(&panel.reach, part)),
                 pin: panel.pin,
@@ -1973,6 +1957,7 @@ impl Studio {
     }
 
     fn stop_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.unasked = None;
         let Some(mut panel) = self.in_memory.take() else {
             return;
         };

@@ -12,7 +12,10 @@ use crate::ui::{
     parts::{Button, Density, Parts},
     rows::number_columns,
 };
-use gpui::{Animation, AnimationExt as _, ElementId, HighlightStyle, Hsla, StyledText};
+use gpui::{
+    Animation, AnimationExt as _, ElementId, HighlightStyle, Hsla, StyledText, TextRun,
+    WindowTextSystem,
+};
 use gpui_component::{
     ActiveTheme, Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
@@ -46,8 +49,16 @@ const NONE: f32 = 26.;
 /// The chosen row stands large beside the table where this much is free.
 const CHOSEN: f32 = 280.;
 const CHOSEN_WIDEST: f32 = 480.;
-/// How many letters of a large value are drawn, with the difference in sight.
-const CHOSEN_LETTERS: usize = 90;
+/// The space beside the chosen row, and the names of the tables in front of
+/// its values.
+const CHOSEN_LEFT: f32 = 40.;
+const CHOSEN_RIGHT: f32 = 16.;
+const CHOSEN_NAME: f32 = 84.;
+/// How many lines a large value has.
+const CHOSEN_LINES: usize = 3;
+/// A value with more letters than this in front of its difference is cut
+/// without a look at its width.
+const CHOSEN_LONGEST: usize = 400;
 /// What stays in front of a difference that is far inside a long text.
 const BEFORE: usize = 8;
 
@@ -258,17 +269,64 @@ fn marks(first: &str, second: &str) -> [Range<usize>; 2] {
     [start..first.len() - end, start..second.len() - end]
 }
 
-/// Brings a difference that is far to the right into a column of `room` letters.
-fn reveal(text: &str, mark: Range<usize>, room: usize) -> (String, Range<usize>) {
+/// Whether this part of a text is in sight where it is drawn.
+type InSight<'a> = &'a dyn Fn(&str, &Range<usize>) -> bool;
+
+/// Brings a difference that is far inside a text into sight.
+fn reveal(text: &str, mark: Range<usize>, in_sight: InSight) -> (String, Range<usize>) {
     let before: Vec<_> = text[..mark.start].graphemes(true).collect();
-    let inside = text[mark.clone()].graphemes(true).count();
-    if before.len() <= BEFORE || before.len() + inside <= room {
+    if before.len() <= BEFORE || in_sight(text, &mark) {
         return (text.to_owned(), mark);
     }
     let kept = before[before.len() - BEFORE..].concat();
     let cut = mark.start - kept.len();
     let start = "…".len() + kept.len();
     (format!("…{}", &text[cut..]), start..start + mark.len())
+}
+
+/// Whether the end of `mark` is on one of the first lines of a large value, as
+/// it is drawn at this width.
+fn on_the_first_lines(text: &str, mark: &Range<usize>, width: f32, cx: &App) -> bool {
+    text[..mark.end].graphemes(true).count() <= CHOSEN_LONGEST
+        && large_line(text, mark, width, cx).is_some_and(|line| line < CHOSEN_LINES)
+}
+
+/// On which line of a large value `mark` ends, from the first one, which is 0.
+fn large_line(text: &str, mark: &Range<usize>, width: f32, cx: &App) -> Option<usize> {
+    let run = |len: usize, weight| TextRun {
+        len,
+        font: gpui::Font {
+            weight,
+            ..crate::style::interface_font()
+        },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let runs = [
+        run(mark.start, FontWeight::NORMAL),
+        run(mark.len(), FontWeight::SEMIBOLD),
+        run(text.len() - mark.end, FontWeight::NORMAL),
+    ];
+    let shaped = WindowTextSystem::new(cx.text_system().clone()).shape_text(
+        text.to_owned().into(),
+        px(metrics::HEADING),
+        &runs,
+        Some(px(width)),
+        None,
+    );
+    // Each line of the text can take more than one line here.
+    let (mut start, mut above) = (0, 0);
+    for line in shaped.iter().flatten() {
+        if mark.end <= start + line.len() {
+            let at = line.position_for_index(mark.end - start, px(1.))?;
+            return Some(above + f32::from(at.y) as usize);
+        }
+        start += line.len() + 1;
+        above += line.wrap_boundaries().len() + 1;
+    }
+    None
 }
 
 struct Pair {
@@ -519,14 +577,14 @@ impl Grid {
         looked_at(text).len() < text.len()
     }
 
-    /// `room` is how many letters the column holds. None: the values as the
-    /// tables have them, for a screen reader.
-    fn drawn(&self, place: usize, at: usize, room: Option<usize>) -> Drawn {
+    /// `in_sight` is for the eye. None: the values as the tables have them, for a
+    /// screen reader.
+    fn drawn(&self, place: usize, at: usize, in_sight: Option<InSight>) -> Drawn {
         let (Some(fact), Some(pair)) = (self.facts.rows.get(place), self.facts.pairs.get(at))
         else {
             return Drawn::One(String::new());
         };
-        let apart = room.map_or(Apart::No, |_| pair.apart);
+        let apart = in_sight.map_or(Apart::No, |_| pair.apart);
         match fact.state {
             RowState::OnlyFirst => return Drawn::One(self.value(place, pair.first, apart)),
             RowState::OnlySecond => return Drawn::One(self.value(place, pair.second, apart)),
@@ -562,9 +620,9 @@ impl Grid {
                 // The name of a sign is marked as one thing.
                 mark = mark.start.min(one.signs.start)..mark.end.max(one.signs.end);
             }
-            if let Some(room) = room {
+            if let Some(in_sight) = in_sight {
                 let start = mark.start;
-                (one.text, mark) = reveal(&one.text, mark, room);
+                (one.text, mark) = reveal(&one.text, mark, in_sight);
                 if !plain {
                     let signs = one.signs.start - start..one.signs.end - start;
                     one.signs = mark.start + signs.start..mark.start + signs.end;
@@ -889,7 +947,10 @@ impl TableDelegate for Grid {
             },
             Shows::Pair(at) => {
                 let room = ((self.widths[column] - 24.) / LETTER) as usize;
-                match self.drawn(place, at, Some(room)) {
+                let in_sight = |text: &str, mark: &Range<usize>| {
+                    text[..mark.end].graphemes(true).count() <= room
+                };
+                match self.drawn(place, at, Some(&in_sight)) {
                     Drawn::One(text) if text.trim().is_empty() => cell.child(empty(false)),
                     Drawn::One(text) => cell.child(
                         line()
@@ -939,6 +1000,9 @@ pub(super) struct Differences {
     band: FocusHandle,
     /// How wide it was drawn last.
     drawn: Rc<Cell<Pixels>>,
+    /// The width that the large values were last measured for.
+    #[cfg(test)]
+    measured: Cell<f32>,
 }
 
 /// The Kit takes its selection keys from the state while it draws.
@@ -994,6 +1058,8 @@ impl Differences {
             )),
             band: cx.focus_handle().tab_stop(true),
             drawn: Rc::default(),
+            #[cfg(test)]
+            measured: Cell::default(),
         })
     }
 
@@ -1042,6 +1108,24 @@ impl Differences {
         let only = { table.delegate().only.as_ref() }.map(|(state, _)| *state);
         let row = { table.selected_cell().map(|(row, _)| row) }.or_else(|| table.selected_row());
         (only, row)
+    }
+
+    /// The two large values as they are drawn, the width they were measured for,
+    /// and the line where the difference ends.
+    #[cfg(test)]
+    pub(super) fn large(&self, at: usize, cx: &App) -> (f32, [(String, usize); 2]) {
+        let width = self.measured.get();
+        let in_sight = |text: &str, mark: &Range<usize>| on_the_first_lines(text, mark, width, cx);
+        let place = self.chosen_place(cx).unwrap();
+        let grid = self.table.read(cx).delegate();
+        let Drawn::Two(lines) = grid.drawn(place, at, Some(&in_sight)) else {
+            panic!("the values are the same");
+        };
+        let lines = lines.map(|line| {
+            let ends = large_line(&line.text, &line.mark.unwrap(), width, cx).unwrap();
+            (line.text, ends)
+        });
+        (width, lines)
     }
 
     /// Another language writes numbers and words in its own way. The kind of
@@ -1449,7 +1533,7 @@ impl Differences {
     /// The table, and beside it the chosen row when `room` has space for both.
     pub(super) fn with_chosen(&self, table: Div, room: f32, theme: Theme, cx: &App) -> AnyElement {
         let wide = self.width(cx);
-        let chosen = (room - wide >= CHOSEN).then(|| self.chosen(theme, cx));
+        let chosen = (room - wide >= CHOSEN).then(|| self.chosen(room - wide, theme, cx));
         let Some(chosen) = chosen.flatten() else {
             return table.into_any_element();
         };
@@ -1472,7 +1556,7 @@ impl Differences {
 
     /// One row, for the eye: its key, and what differs in it with both values
     /// large. The table beside it says all of it to a screen reader.
-    fn chosen(&self, theme: Theme, cx: &App) -> Option<Stateful<Div>> {
+    fn chosen(&self, room: f32, theme: Theme, cx: &App) -> Option<Stateful<Div>> {
         let place = self.chosen_place(cx)?;
         let grid = self.table.read(cx).delegate();
         let (facts, locale) = (&grid.facts, grid.locale);
@@ -1505,15 +1589,21 @@ impl Differences {
         let tables = &facts.tables;
         let differ = facts.pairs.iter().enumerate();
         let differ = differ.filter(|(_, pair)| fact.changed & (1 << pair.at) != 0);
+        let width = room.min(CHOSEN_WIDEST) - CHOSEN_LEFT - CHOSEN_RIGHT - CHOSEN_NAME;
+        #[cfg(test)]
+        self.measured.set(width);
         let values = differ.filter_map(|(at, pair)| {
-            let Drawn::Two(lines) = grid.drawn(place, at, Some(CHOSEN_LETTERS)) else {
+            let in_sight =
+                |text: &str, mark: &Range<usize>| on_the_first_lines(text, mark, width, cx);
+            let Drawn::Two(lines) = grid.drawn(place, at, Some(&in_sight)) else {
                 return None;
             };
             let lines = lines.into_iter().enumerate().map(|(side, line)| {
                 let value = div()
+                    .debug_selector(move || format!("difference-chosen-{at}-{side}"))
                     .min_w_0()
                     .flex_1()
-                    .line_clamp(3)
+                    .line_clamp(CHOSEN_LINES)
                     .text_size(px(metrics::HEADING))
                     .line_height(px(metrics::HEADING_LINE));
                 let value = match line.text.is_empty() {
@@ -1525,7 +1615,7 @@ impl Differences {
                 };
                 let name = div()
                     .flex_none()
-                    .w(px(84.))
+                    .w(px(CHOSEN_NAME))
                     .truncate()
                     .text_ellipsis_middle()
                     .text_size(px(metrics::CAPTION))
@@ -1550,8 +1640,8 @@ impl Differences {
                 .min_w_0()
                 .max_w(px(CHOSEN_WIDEST))
                 .overflow_y_scroll()
-                .pl(px(40.))
-                .pr(px(16.))
+                .pl(px(CHOSEN_LEFT))
+                .pr(px(CHOSEN_RIGHT))
                 .pt(px(6.))
                 .flex()
                 .flex_col()
@@ -1629,7 +1719,7 @@ impl Studio {
                 c.notify();
             })
         });
-        let rule = self.rule_offer(theme, cx).filter(|_| !open);
+        let rule = self.rule_offer(&facts.step, theme, cx).filter(|_| !open);
         div()
             .id("differences-unmatched")
             .debug_selector(|| "differences-unmatched".into())

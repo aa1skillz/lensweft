@@ -132,8 +132,8 @@ impl Studio {
         };
         self.before_replacing(window, cx, move |studio, window, cx| {
             studio.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
-            studio.read_file_choices.insert(read, file);
-            cx.on_next_frame(window, Self::run_given);
+            studio.read_file_choices.insert(read.clone(), file.clone());
+            studio.allow_one_run([(read, file)], window, cx);
         });
     }
 }
