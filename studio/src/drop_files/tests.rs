@@ -1906,13 +1906,10 @@ fn drop_suggestion_40k_reports_exact_key_before_typed_values() {
         .ok()
         .unwrap();
         let elapsed = start.elapsed();
-        let Outcome::Ready {
-            advice: Some(advice),
-            ..
-        } = outcome
-        else {
+        let Outcome::Ready(ready) = outcome else {
             panic!("expected the complete comparison proposal");
         };
+        let advice = ready.advice.expect("a comparison is proposed");
         let (exact, line) = first.expect("the exact proposal arrives before checking values");
         assert!(exact < elapsed);
         assert_eq!(line, advice.line);

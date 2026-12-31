@@ -304,7 +304,8 @@ impl Studio {
                 let _ = studio.update_in(cx, |studio, window, cx| {
                     if studio.intake_is_current(&token, window, cx) {
                         let visit = studio.drop_visit.as_mut().unwrap();
-                        visit.page = view::Page::checking_values(line, studio.locale, cx);
+                        visit.page =
+                            view::Page::checking_values(&visit.sources, line, studio.locale, cx);
                         visit.page.focus(window, cx);
                         cx.notify();
                     }
