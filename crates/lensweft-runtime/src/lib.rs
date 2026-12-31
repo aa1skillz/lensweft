@@ -401,6 +401,11 @@ impl PinnedFile {
         })
     }
 
+    /// Whether these are the bytes that were captured, and all of them.
+    pub fn holds(&self, bytes: &[u8]) -> bool {
+        self.source_len == bytes.len() && *self.bytes == *bytes
+    }
+
     pub fn resource_digest(&self) -> [u8; 32] {
         self.digest(&|| Ok(())).expect("nothing ends this")
     }

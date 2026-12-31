@@ -108,7 +108,7 @@ struct ListFocus {
 }
 
 /// The time of a run, as the clock of this computer says it.
-struct Clock {
+pub(super) struct Clock {
     zone: TimeZone,
     /// The zone of the computer is not known, so the time is in UTC.
     utc: bool,
@@ -116,7 +116,7 @@ struct Clock {
 }
 
 impl Clock {
-    fn now() -> Self {
+    pub(super) fn now() -> Self {
         let zone = TimeZone::try_system().ok();
         let utc = zone.is_none();
         let zone = zone.unwrap_or(TimeZone::UTC);
@@ -125,7 +125,7 @@ impl Clock {
     }
 
     /// "Today" or "Dec 22", and "8:14 AM".
-    fn words(&self, time: SystemTime, locale: Locale) -> (String, String) {
+    pub(super) fn words(&self, time: SystemTime, locale: Locale) -> (String, String) {
         let Ok(stamp) = Timestamp::try_from(time) else {
             return Default::default();
         };
@@ -175,14 +175,7 @@ fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     use in_memory_run::ExecutionStatus as Status;
     let status = match run.end {
         End::Finished | End::FinishedAfterErrors => Status::Succeeded,
-        End::Failed
-            if matches!(
-                run.error,
-                Some(Error::PythonUncertain | Error::WebUncertain)
-            ) =>
-        {
-            Status::Uncertain
-        }
+        End::Failed if run.end_is_unknown() => Status::Uncertain,
         End::Failed => Status::Failed,
         End::WorkflowStopped => Status::WorkflowStopped,
         End::Stopped => Status::Stopped,
@@ -202,7 +195,7 @@ fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     (status.icon(), status.tone(theme), words)
 }
 
-fn reason(error: Error, locale: Locale) -> &'static str {
+pub(super) fn reason(error: Error, locale: Locale) -> &'static str {
     locale.label(match error {
         Error::Step => Msg::Source(
             "The step or one of its settings cannot run as it is.",
@@ -724,7 +717,7 @@ impl Studio {
     /// another file. What only the ID or the name says is `false`, and the list
     /// shows that. Every new workflow has the same name until it is saved, so
     /// the runs of others that never were are not taken for it.
-    fn owner(&self) -> impl Fn(&Run) -> Option<bool> {
+    pub(super) fn owner(&self) -> impl Fn(&Run) -> Option<bool> {
         let name = self.workflow_name();
         let id = self.document.editable().map(|draft| draft.document().id());
         let file = id.zip(self.document.path());

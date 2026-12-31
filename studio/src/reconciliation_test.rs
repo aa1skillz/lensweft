@@ -161,7 +161,7 @@ fn reconciliation_two_months_and_interrupted_runs(app: &mut TestAppContext) {
         );
         assert!(says(
             cx,
-            &format!("{name} has more than one row with key “0999”")
+            &format!("{name} has the same id in more than one row: “0999”")
         ));
         no_new_table(cx);
         std::fs::write(&next[side], NEXT[side]).unwrap();

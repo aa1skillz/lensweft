@@ -704,7 +704,7 @@ fn pairs_beyond_the_limit_are_seen_before_the_press(app: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn home_asks_for_two_files_from_its_head(app: &mut gpui::TestAppContext) {
+fn home_asks_for_two_files_among_its_starts(app: &mut gpui::TestAppContext) {
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = app.add_window_view(|window, cx| {
         let mut studio = Studio::with_preferences(window, cx, Err(()));
@@ -715,10 +715,13 @@ fn home_asks_for_two_files_from_its_head(app: &mut gpui::TestAppContext) {
         cx.simulate_resize(size(px(width), px(height)));
         mounted_frame(cx);
         let button = cx.debug_bounds("home-compare-files").unwrap();
-        let open = cx.debug_bounds("home-open").unwrap();
-        assert!(button.right() <= open.left(), "{width}");
-        assert_eq!(button.top(), open.top(), "{width}");
+        assert!(
+            button.left() >= px(0.) && button.right() <= px(width),
+            "{width}"
+        );
     }
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    mounted_frame(cx);
     let button = cx.debug_bounds("home-compare-files").unwrap();
     cx.simulate_click(button.center(), Default::default());
     assert!(cx.did_prompt_for_paths());
@@ -974,7 +977,7 @@ fn canvas_accepts_gpui_external_paths_at_a_painted_gap(app: &mut gpui::TestAppCo
     });
     // Only a workflow of two files and their comparison starts without its Run.
     studio.update_in(cx, |studio, window, cx| {
-        studio.allow_one_run(dropped_run::GivenFiles::default(), window, cx);
+        studio.compare_once(dropped_run::GivenFiles::default(), window, cx);
         assert!(studio.unasked.is_none() && studio.in_memory.is_none());
     });
     run_dropped_workflow(&studio, cx);

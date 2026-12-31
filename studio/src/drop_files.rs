@@ -571,7 +571,7 @@ impl Studio {
                     self.replace_document(Document::Editable(Box::new(draft)), "", window, cx);
                     self.intake_published(visit, &ids, window, cx);
                     if !key.is_empty() {
-                        self.allow_one_run(Self::intake_files(visit, &ids), window, cx);
+                        self.compare_once(Self::intake_files(visit, &ids), window, cx);
                     }
                 } else {
                     let choices = Self::intake_files(visit, &ids);
@@ -598,7 +598,7 @@ impl Studio {
                             studio.read_file_choices.extend(choices.clone());
                             studio.focus_selection(window, cx);
                             if compares {
-                                studio.allow_one_run(choices, window, cx);
+                                studio.compare_once(choices, window, cx);
                             }
                             studio
                         })

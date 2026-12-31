@@ -21,6 +21,8 @@ pub(super) struct Row {
     pub(super) table: Option<Id>,
     /// More than the row has room for.
     pub(super) tip: Option<SharedString>,
+    /// A sentence, which can go on in a second line.
+    pub(super) two_lines: bool,
 }
 
 pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme, cx: &Context<Studio>) -> Div {
@@ -43,6 +45,7 @@ pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme, cx: &Context<St
             .items_center()
             .min_w_0()
             .min_h(px(30.))
+            .when(row.two_lines, |row| row.py(px(6.)))
             .gap_2()
             .child(
                 div()
@@ -64,7 +67,10 @@ pub(super) fn rows(rows: Vec<Row>, locale: Locale, theme: Theme, cx: &Context<St
                         let ink = row.ink.unwrap_or(theme.muted);
                         icon.glyph(ink).flex_none()
                     }))
-                    .child(div().min_w_0().truncate().child(value)),
+                    .child(div().min_w_0().map(|text| match row.two_lines {
+                        true => text.line_clamp(2).child(value),
+                        false => text.truncate().child(value),
+                    })),
             )
             .when_some(row.tip, |row, tip| row.tooltip(commands::tip(theme, &tip)))
             .when_some(row.table, |row, table| {

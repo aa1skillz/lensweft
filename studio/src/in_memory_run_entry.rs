@@ -71,6 +71,7 @@ pub(super) struct Entry {
     workflow: String,
     flow: Option<Id>,
     place: Option<u64>,
+    body: Option<u64>,
     files: FileNames,
     export_names: HashMap<Id, String>,
     started: SystemTime,
@@ -236,6 +237,8 @@ impl Entry {
                 .as_ref()
                 .zip(document.path())
                 .map(|(flow, path)| place_of(flow, path)),
+            body: { document.editable() }
+                .and_then(|draft| crate::run_log::body_of(&draft.portable_test_wire().ok()?)),
             flow,
             files: FileNames::of(files.names(), files.any_folder()),
             export_names: files.export_names(),
@@ -274,6 +277,7 @@ impl Entry {
             workflow: self.workflow.clone(),
             flow: self.flow.clone(),
             place: self.place,
+            body: self.body,
             started: self.started,
             duration: Default::default(),
             end: End::Failed,
@@ -349,6 +353,7 @@ impl Entry {
             workflow: std::mem::take(&mut self.workflow),
             flow: self.flow.take(),
             place: self.place,
+            body: self.body,
             started: self.started,
             duration: self.clock.elapsed(),
             end,

@@ -309,6 +309,8 @@ def qualify(group, output_path, cargo_args):
 
 
 if __name__ == "__main__":
+    # A failed test can print any character, and the log must go on after it.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if sys.argv[1] == "--runner":
         sys.exit(run_harness(sys.argv[2:]))
     sys.exit(qualify(sys.argv[1], Path(sys.argv[2]), sys.argv[3:]))

@@ -19,6 +19,7 @@ fn run(workflow: &str, ago: Duration, end: End) -> Run {
         workflow: workflow.into(),
         flow: Some(Id::new("flow").unwrap()),
         place: Some(HERE),
+        body: None,
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,

@@ -1,0 +1,159 @@
+{
+  "schema_version": 1,
+  "workflow_id": "orders_by_shop",
+  "name": "Orders by shop",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "rows_all",
+      "name": "All orders",
+      "type": "DataTable",
+      "scope": "local"
+    },
+    {
+      "id": "rows_paid",
+      "name": "Paid orders",
+      "type": "DataTable",
+      "scope": "local"
+    },
+    {
+      "id": "rows_shop",
+      "name": "Orders by shop",
+      "type": "DataTable",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {
+    "positions": {}
+  },
+  "body": [
+    {
+      "id": "read",
+      "kind": "action",
+      "action": "csv.read",
+      "version": 1,
+      "inputs": {
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "/orders.csv"
+          }
+        },
+        "delimiter": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": ","
+          }
+        },
+        "encoding": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "utf-8"
+          }
+        }
+      },
+      "outputs": {
+        "table": "rows_all"
+      },
+      "label": "Read orders"
+    },
+    {
+      "id": "keep",
+      "kind": "action",
+      "action": "data.filter",
+      "version": 2,
+      "inputs": {
+        "table": {
+          "kind": "variable",
+          "id": "rows_all"
+        },
+        "condition": {
+          "kind": "literal",
+          "value": {
+            "type": "JSON",
+            "value": {
+              "match": "all",
+              "rows": "keep",
+              "rules": [
+                {
+                  "column": {
+                    "table_id": "rows_all",
+                    "provider_id": "session_1",
+                    "schema_id": "schema_session_1_rows_all",
+                    "schema_revision": "revision_session_1_rows_all",
+                    "column_id": "column_session_1_0000000000000003:Status"
+                  },
+                  "compare": {
+                    "kind": "text",
+                    "ignore_case": false
+                  },
+                  "op": "eq",
+                  "values": [
+                    {
+                      "kind": "literal",
+                      "value": "paid"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "outputs": {
+        "table": "rows_paid"
+      },
+      "label": "Keep the paid ones"
+    },
+    {
+      "id": "count",
+      "kind": "action",
+      "action": "data.group",
+      "version": 2,
+      "inputs": {
+        "table": {
+          "kind": "variable",
+          "id": "rows_paid"
+        },
+        "options": {
+          "kind": "literal",
+          "value": {
+            "type": "JSON",
+            "value": {
+              "keys": [
+                {
+                  "column": {
+                    "table_id": "rows_paid",
+                    "provider_id": "session_1",
+                    "schema_id": "schema_session_1_rows_paid",
+                    "schema_revision": "revision_session_1_rows_paid",
+                    "column_id": "column_session_1_0000000000000003:Shop"
+                  },
+                  "ignore_case": false,
+                  "ignore_spaces": false
+                }
+              ],
+              "empty": "share",
+              "unfit": "refuse",
+              "calculations": [
+                {
+                  "name": "Orders",
+                  "work": "count_rows"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "outputs": {
+        "table": "rows_shop"
+      },
+      "label": "Count by shop"
+    }
+  ]
+}

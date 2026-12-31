@@ -99,6 +99,8 @@ mod step_open;
 mod step_summary;
 #[path = "subflow_canvas.rs"]
 mod subflow_canvas;
+#[path = "subflow_card.rs"]
+mod subflow_card;
 #[path = "subflow_steps.rs"]
 mod subflow_steps;
 #[path = "typed_condition_editor.rs"]
@@ -513,6 +515,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", BackTab, Some("Home")),
         KeyBinding::new("down", NextCommand, Some("Home")),
         KeyBinding::new("up", PreviousCommand, Some("Home")),
+        KeyBinding::new("right", home::Right, Some("Home")),
+        KeyBinding::new("left", home::Left, Some("Home")),
+        KeyBinding::new("ctrl-enter", home::RunHere, Some("Home")),
         KeyBinding::new("down", NextCommand, Some("HomeSearch > Input")),
         KeyBinding::new("up", PreviousCommand, Some("HomeSearch > Input")),
         KeyBinding::new("enter", Submit, Some("HomeSearch > Input")),
@@ -526,7 +531,11 @@ enum Notice {
     Label(Msg),
     ReadOnlyTest,
     Detail(SharedString),
-    PortableSplitComplete { count: usize },
+    /// The window shows it already. This is for a screen reader.
+    Heard(SharedString),
+    PortableSplitComplete {
+        count: usize,
+    },
 }
 
 enum SaveRequest {
@@ -639,8 +648,13 @@ pub struct Studio {
     nothing_open: bool,
     drop_visit: Option<drop_files::Visit>,
     drop_hint: Option<drop_files::Hint>,
-    /// The comparison of two dropped files is on its way to its first run.
+    /// A run that asks nothing is on its way.
     unasked: Option<dropped_run::Unasked>,
+    /// What the run log knows this version of the workflow by.
+    body_seen: RefCell<Option<(DraftPin, Option<u64>)>>,
+    /// The card of Home that grows into this workflow, or takes it back.
+    zoom: Option<home::Zoom>,
+    zooms: usize,
     drop_chooser: Option<Rc<()>>,
     compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
@@ -830,6 +844,8 @@ enum NodePresentation {
         passed: bool,
         /// Farther from the window than [`AWAY`].
         away: bool,
+        /// What the steps of its subflow reach.
+        reached: Vec<subflow_card::Reached>,
     },
 }
 
@@ -1120,6 +1136,9 @@ impl Studio {
             drop_visit: None,
             drop_hint: None,
             unasked: None,
+            body_seen: RefCell::default(),
+            zoom: None,
+            zooms: 0,
             drop_chooser: None,
             compare_files_focus: cx.focus_handle().tab_stop(true),
             settings: None,
@@ -1268,7 +1287,7 @@ impl Studio {
                 self.locale.label(Msg::WorkflowReadOnly)
             )
             .into(),
-            Notice::Detail(text) => text.clone(),
+            Notice::Detail(text) | Notice::Heard(text) => text.clone(),
             Notice::PortableSplitComplete { count } => self
                 .locale
                 .format(Pattern::PortableSplitComplete { count: *count })
@@ -1614,12 +1633,15 @@ impl Studio {
             Ok(document) => {
                 let title = document.title();
                 let status = match document {
-                    Document::Editable(_) => self.locale.format(Pattern::Opened { title }),
+                    Document::Editable(_) => {
+                        Notice::Heard(self.locale.format(Pattern::Opened { title }).into())
+                    }
                     Document::ReadOnly { .. } => {
-                        self.locale.format(Pattern::OpenedReadOnly { title })
+                        Notice::Detail(self.locale.format(Pattern::OpenedReadOnly { title }).into())
                     }
                 };
-                self.replace_document(document, status, window, cx);
+                self.replace_document(document, "", window, cx);
+                self.status = status;
                 self.remember_opened(relocated_from);
                 true
             }
@@ -3588,10 +3610,7 @@ impl Studio {
                     Self::property_value(locale.label(library::control_description(*kind)), theme)
                         .into_any_element(),
                 ),
-                Node::Call { .. } => (
-                    locale.label(Msg::Source("Subflow", "Quy trình con")),
-                    self.call_properties(draft, node, theme, cx),
-                ),
+                Node::Call { .. } => ("", self.call_properties(draft, node, theme, cx)),
                 Node::IfV2 { condition, .. } => (
                     locale.label(match condition {
                         lensweft_editor::IfV2Condition::Rules(_) => Msg::ConditionTitle,
@@ -4003,33 +4022,9 @@ impl Studio {
             }))
     }
 
-    fn node_button(
-        &self,
-        draft: &Draft,
-        node: &Node,
-        scope: &str,
-        presentation: NodePresentation,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let id = node.id().clone();
-        let (row, zoom, flow_ordinal) = match presentation {
-            NodePresentation::Step { index, depth, .. } => (Some((index, depth)), 1., None),
-            NodePresentation::Flow { scale, ordinal, .. } => (None, scale, Some(ordinal)),
-        };
-        let (columns, quiet, digits) = match presentation {
-            NodePresentation::Step {
-                columns,
-                quiet,
-                digits,
-                ..
-            } => (columns, quiet, digits),
-            NodePresentation::Flow { passed, .. } => (steps_place::Columns::Step, passed, 0),
-        };
-        let away = matches!(presentation, NodePresentation::Flow { away: true, .. });
-        let title = draft.localized_title(node, self.locale).to_owned();
-        let wrap_step_title = row.is_some() && self.comfortable;
-        let step_height = self.step_row_height();
+    /// What a step does, in one line, and the same for a screen reader where that
+    /// says less.
+    fn step_words(&self, draft: &Draft, node: &Node) -> (String, Option<String>) {
         let words;
         let mut aloud = None;
         let detail = match node {
@@ -4077,7 +4072,7 @@ impl Studio {
             }
             Node::ForEach { items, .. } => {
                 let caption = loop_form::caption(draft, items, node.loop_locals(), self.locale);
-                words = match self.run_loop_progress(&id) {
+                words = match self.run_loop_progress(node.id()) {
                     Some(progress) => format!("{caption} · {progress}"),
                     None => caption,
                 };
@@ -4090,6 +4085,38 @@ impl Studio {
             }),
             _ => node_detail(node),
         };
+        (detail.to_owned(), aloud)
+    }
+
+    fn node_button(
+        &self,
+        draft: &Draft,
+        node: &Node,
+        scope: &str,
+        presentation: NodePresentation,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = node.id().clone();
+        let (row, zoom, flow_ordinal) = match presentation {
+            NodePresentation::Step { index, depth, .. } => (Some((index, depth)), 1., None),
+            NodePresentation::Flow { scale, ordinal, .. } => (None, scale, Some(ordinal)),
+        };
+        let (columns, quiet, digits) = match presentation {
+            NodePresentation::Step {
+                columns,
+                quiet,
+                digits,
+                ..
+            } => (columns, quiet, digits),
+            NodePresentation::Flow { passed, .. } => (steps_place::Columns::Step, passed, 0),
+        };
+        let away = matches!(presentation, NodePresentation::Flow { away: true, .. });
+        let title = draft.localized_title(node, self.locale).to_owned();
+        let wrap_step_title = row.is_some() && self.comfortable;
+        let step_height = self.step_row_height();
+        let (detail, aloud) = self.step_words(draft, node);
+        let detail = detail.as_str();
         let named = flowchart_node_output::known(draft, node, self.locale);
         let output = named.as_deref().map(flowchart_node_output::Named::caption);
         let narrow_card =
@@ -4137,6 +4164,18 @@ impl Studio {
             accessible_label.push_str(". ");
             accessible_label.push_str(mark.label);
         }
+        // What runs a subflow shows its steps, and where a run stopped in them.
+        let inside = self.inside(draft, node);
+        let stopped = { inside.as_ref() }.and_then(|inside| inside.stopped.clone());
+        let reached = match &presentation {
+            NodePresentation::Flow { reached, .. } => self.reached_aloud(reached),
+            NodePresentation::Step { .. } => { inside.as_ref() }
+                .and_then(|_| self.reached_aloud(&subflow_card::reaches(draft.document(), node))),
+        };
+        for words in stopped.iter().chain(&reached) {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(words);
+        }
         if let Some(output) = &output {
             accessible_label.push_str(". ");
             accessible_label.push_str(output);
@@ -4147,7 +4186,16 @@ impl Studio {
             accessible_label.push_str(words);
         }
         let naming = self.step_name_input(&id, cx);
+        let room = match presentation {
+            NodePresentation::Flow { width, .. } => width,
+            NodePresentation::Step { .. } => 0.,
+        };
+        let inside = inside.filter(|_| detailed_flow && !narrow_card && naming.is_none());
+        let holds = inside.is_some();
         let chooses_id = id.clone();
+        // What such a card opens is the steps that it shows. Its form has a
+        // button of its own in Properties.
+        let runs_subflow = draft.called(node).is_some();
         let chooses = cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
             // Enter opens the step that is chosen already, like a double click.
             let chosen = this.document.editable().is_some_and(|draft| {
@@ -4165,7 +4213,10 @@ impl Studio {
             );
             let modifiers = event.modifiers();
             if opens && !modifiers.control && !modifiers.shift {
-                this.edit_step(window, cx);
+                match runs_subflow {
+                    true => this.open_subflow(subflow_canvas::Origin::Card, window, cx),
+                    false => this.edit_step(window, cx),
+                }
             }
         });
         let moves = self.locale.label(Msg::Source(
@@ -4221,6 +4272,8 @@ impl Studio {
             mark.map(|mark| mark.label),
             self.locale,
         );
+        let tooltip_label =
+            { stopped.into_iter() }.fold(tooltip_label, |label, words| format!("{label}\n{words}"));
         // The pale card and its dashed line say it, as in Steps the heading does.
         let passed = row.is_none() && quiet;
         let mark = mark.filter(|_| !passed);
@@ -4362,7 +4415,7 @@ impl Studio {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(narrow_card, |tile| tile.hidden())
+                        .when(narrow_card || holds, |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
                         .when(quiet, |tile| tile.opacity(if passed { 0.4 } else { 0.6 }))
@@ -4396,7 +4449,13 @@ impl Studio {
                                 .child(row_detail),
                         )
                     })
-                    .when(detailed_flow && !writes, |label| {
+                    .children(inside.map(|inside| {
+                        let room = (room - 20.) * whole - 24. * zoom;
+                        inside
+                            .view(id.as_str(), room, zoom, theme)
+                            .mt(px(3. * zoom))
+                    }))
+                    .when(detailed_flow && !writes && !holds, |label| {
                         let prefix = if output.is_some() {
                             "flowchart-node-output"
                         } else {
@@ -4648,6 +4707,18 @@ impl Studio {
             };
             beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
         };
+        // Both go through the whole workflow, so once for all cards.
+        let uses = data_page::uses(draft.document());
+        let mut reached: HashMap<&Id, Vec<subflow_card::Reached>> = graph
+            .items
+            .iter()
+            .filter_map(|item| match item.kind {
+                Kind::Node(node @ Node::Call { .. }, _) => {
+                    Some((node.id(), subflow_card::reaches(draft.document(), node)))
+                }
+                _ => None,
+            })
+            .collect();
         let tables: Vec<_> = graph
             .items
             .iter()
@@ -4659,7 +4730,8 @@ impl Studio {
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
                     );
-                    self.step_tables(draft, node, (line.0 * z, line.1 * z), z, theme, cx)
+                    let line = (line.0 * z, line.1 * z);
+                    self.step_tables(draft, node, &uses, (line, z), theme, cx)
                 }
                 _ => None,
             })
@@ -4667,8 +4739,28 @@ impl Studio {
         let threads = self
             .in_memory
             .is_none()
-            .then(|| self.step_threads(draft, &graph.items, z, theme, cx))
+            .then(|| self.step_threads(draft, &graph.items, &uses, z, theme, cx))
             .flatten();
+        // Beside the cards of the main way only: the ways of an If have no room.
+        let beside: Vec<_> = graph
+            .items
+            .iter()
+            .filter(|item| {
+                orientation == Orientation::Vertical
+                    && item.arm.is_none()
+                    && !far(item.origin, item.size)
+            })
+            .filter_map(|item| match item.kind {
+                Kind::Node(node @ Node::Call { .. }, _) => {
+                    let edge = (
+                        (item.origin.0 + item.size.0) * z,
+                        (item.origin.1 + item.size.1 / 2.) * z,
+                    );
+                    self.reached_beside(node, &reached[node.id()], edge, z, theme)
+                }
+                _ => None,
+            })
+            .collect();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
         let items = graph.items.into_iter().map(|item| {
@@ -4717,6 +4809,9 @@ impl Studio {
                 _ => {}
             }
             let is_end = matches!(item.kind, Kind::End);
+            let holds = matches!(item.kind, Kind::Node(Node::Call { .. }, _))
+                && flowchart_paint::show_detail(z)
+                && !is_passed(item.arm);
             // What the steps do with the one chosen in Data; none leaves them pale.
             let does = lit.as_ref().and_then(|lit| {
                 let (steps, folded) = match item.kind {
@@ -4791,6 +4886,7 @@ impl Studio {
                             ordinal,
                             passed: is_passed(item.arm),
                             away: far(item.origin, item.size),
+                            reached: reached.remove(node.id()).unwrap_or_default(),
                         },
                         theme,
                         cx,
@@ -4865,6 +4961,12 @@ impl Studio {
                 .when(leaves || matches!(does, Some((_, None))), |step| {
                     step.opacity(0.4)
                 })
+                .children(
+                    holds
+                        .then(|| subflow_card::sheets(z, theme))
+                        .into_iter()
+                        .flatten(),
+                )
                 .child(content)
                 .children(does.and_then(|(family, words)| {
                     flowchart_card::data_pill(words?, family, z, theme)
@@ -4875,7 +4977,11 @@ impl Studio {
             graph.size,
             z,
             (frames, connectors),
-            threads.into_iter().chain(tables).chain(items).chain(tags),
+            { threads.into_iter() }
+                .chain(tables)
+                .chain(beside)
+                .chain(items)
+                .chain(tags),
         )
     }
 
@@ -5999,11 +6105,17 @@ impl Render for Studio {
             None => screen,
         };
         let frame = self.framed(screen, window, cx);
-        div().relative().size_full().child(frame).children(
-            self.web_manager
-                .clone()
-                .map(|manager| deferred(manager).with_priority(3)),
-        )
+        let zoom = self.zoom_view(self.theme());
+        div()
+            .relative()
+            .size_full()
+            .child(frame)
+            .children(zoom.map(|zoom| deferred(zoom).with_priority(4)))
+            .children(
+                self.web_manager
+                    .clone()
+                    .map(|manager| deferred(manager).with_priority(3)),
+            )
     }
 }
 

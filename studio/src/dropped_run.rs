@@ -92,18 +92,29 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        self.unasked = DraftPin::current(self)
-            .filter(|_| self.only_compares_files())
-            .map(|pin| Unasked {
-                pin,
-                files: { files.into_iter() }
-                    .map(|(step, file)| (step, file.into()))
-                    .collect(),
-                setup: None,
-                slow: false,
-            });
+        self.unasked = DraftPin::current(self).map(|pin| Unasked {
+            pin,
+            files: { files.into_iter() }
+                .map(|(step, file)| (step, file.into()))
+                .collect(),
+            setup: None,
+            slow: false,
+        });
         if self.unasked.is_some() {
             c.on_next_frame(w, Self::settle_one_run);
+        }
+    }
+
+    /// The same, only where two files are compared and nothing else is done.
+    pub(super) fn compare_once(
+        &mut self,
+        files: impl IntoIterator<Item = (Id, impl Into<GivenFile>)>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.unasked = None;
+        if self.only_compares_files() {
+            self.allow_one_run(files, w, c);
         }
     }
 

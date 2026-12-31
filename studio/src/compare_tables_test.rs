@@ -1271,8 +1271,8 @@ fn compare_tables_run_names_the_table_and_key_that_stopped_it(app: &mut TestAppC
     );
     for words in [
         "Stopped at step: Compare tables",
-        "Ledger has more than one row with key “0002” (row 3) / “0002” (row 4)",
-        "Correct the file, or open the step and add another match column.",
+        "Ledger has the same invoice in more than one row: “0002” (rows 3 and 4)",
+        "Compare tables needs each invoice once. Correct the file, or add another match column in the step.",
     ] {
         assert!(says(cx, words), "{words}");
     }

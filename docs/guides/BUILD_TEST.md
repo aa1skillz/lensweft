@@ -51,6 +51,8 @@ Use the debug profile above for local testing. For release-profile GPUI tests, s
 
 Useful targeted filters: `action_factory` (Factory unit and wiring tests), `file_form::` (binding forms), `inspection::` and `code_editor::` for the fixture binaries (see [kit/README.md](../../studio/kit/README.md)).
 
+For local UI debugging, run `cargo run --locked --features devtools` from `studio/` and press Ctrl+Alt+I to open the element inspector. Pick an element to switch to the Performance tab for view and frame timings. The `devtools` feature is off by default. Keep it off for all distributed builds.
+
 ## Integration and the CI gate
 
 `ci-v2.yml` is the PR and push entry; its `CI V2 Qualification Evidence` gate is the only required check on `main`. Profiles, shards and receipts are described in [ci/v2/README.md](../../ci/v2/README.md).

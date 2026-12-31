@@ -195,8 +195,9 @@ impl Picker {
     }
 }
 
-/// The columns that a step names itself, each with the table that it reads.
-fn names_of(step: &CatalogAction) -> Vec<(Id, String)> {
+/// The columns that a step names itself, each with the table that it reads, in
+/// the order in which the step keeps them.
+pub(in crate::studio) fn names_of(step: &CatalogAction) -> Vec<(Id, String)> {
     let of = |side: &str, columns: Vec<&ColumnRef>| {
         let table = match step.bindings().inputs.get(side) {
             Some(Input::Variable(id)) => Some(id.clone()),

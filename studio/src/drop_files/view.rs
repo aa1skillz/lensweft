@@ -808,21 +808,6 @@ fn across(names: &[String], says: Div, theme: Theme) -> Div {
 }
 
 impl Studio {
-    pub(in crate::studio) fn compare_files_button(
-        &self,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let label = self.locale.label(COMPARE);
-        Parts::new(theme, Density::Compact)
-            .action("home-compare-files", Button::Secondary, label)
-            .debug_selector(|| "home-compare-files".into())
-            .aria_keyshortcuts("Control+Shift+O")
-            .track_focus(&self.compare_files_focus)
-            .child(label)
-            .on_click(cx.listener(|studio, _, window, cx| studio.choose_comparison(window, cx)))
-    }
-
     pub(in crate::studio) fn with_home_drop(
         &self,
         screen: AnyElement,

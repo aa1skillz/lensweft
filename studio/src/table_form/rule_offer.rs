@@ -185,7 +185,7 @@ impl Studio {
         }
         // Only a comparison of two files needs no question. Another workflow
         // asks as with its Run button, for these files.
-        self.allow_one_run(files.clone(), window, cx);
+        self.compare_once(files.clone(), window, cx);
         if self.unasked.is_none() {
             cx.on_next_frame(window, move |studio, window, cx| {
                 studio.run_with(in_memory_run::Reach::All, None, Some(&files), window, cx);

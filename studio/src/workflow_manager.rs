@@ -29,7 +29,7 @@ use std::{
 #[path = "workflow_manager_test.rs"]
 mod tests;
 
-pub(super) const RECENT_LIMIT: usize = 6;
+pub(super) const RECENT_LIMIT: usize = 12;
 
 #[derive(Clone, Copy)]
 enum RecentAction {

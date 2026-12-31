@@ -16,10 +16,10 @@ const OUT_APART: f32 = 0.8;
 const WIDTH: f32 = 1.75;
 const DRAWS: Duration = Duration::from_millis(260);
 
-type Place = (f32, f32);
+pub(super) type Place = (f32, f32);
 
 /// A line with round corners, as short straight pieces.
-fn rounded(corners: &[Place], radius: f32) -> Vec<Place> {
+pub(super) fn rounded(corners: &[Place], radius: f32) -> Vec<Place> {
     let mut line = Vec::with_capacity(corners.len() * 7);
     for (at, &corner) in corners.iter().enumerate() {
         let (Some(&before), Some(&after)) = (
@@ -406,6 +406,7 @@ impl Studio {
         &self,
         draft: &Draft,
         items: &[GraphItem<'_>],
+        uses: &HashMap<&Id, data_page::Uses<'_>>,
         zoom: f32,
         theme: Theme,
         cx: &Context<Self>,
@@ -413,13 +414,10 @@ impl Studio {
         if self.choices.threads == Shown::None || self.threads_reason().is_some() {
             return None;
         }
-        let uses = data_page::uses(draft.document());
-        let chosen = self.chosen_threads(draft, items, &uses, zoom, theme, cx);
+        let chosen = self.chosen_threads(draft, items, uses, zoom, theme, cx);
         let (chosen, lanes) = chosen.unzip();
         let others = (self.choices.threads == Shown::All)
-            .then(|| {
-                self.other_threads(draft, items, &uses, lanes.unwrap_or_default(), zoom, theme)
-            })
+            .then(|| self.other_threads(draft, items, uses, lanes.unwrap_or_default(), zoom, theme))
             .flatten();
         if chosen.is_none() && others.is_none() {
             return None;

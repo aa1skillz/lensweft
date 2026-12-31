@@ -1,0 +1,37 @@
+Order,Shop,Date,Amount,Status
+2301,Riverside,2026-12-01,435000,paid
+2302,Riverside,2026-12-01,200000,paid
+2303,North Market,2026-12-02,265000,paid
+2304,Riverside,2026-12-03,455000,paid
+2305,Riverside,2026-12-04,375000,paid
+2306,Bến Thành,2026-12-05,55000,paid
+2307,North Market,2026-12-06,335000,paid
+2308,Bến Thành,2026-12-06,195000,paid
+2309,Bến Thành,2026-12-07,455000,paid
+2310,Bến Thành,2026-12-08,70000,open
+2311,Bến Thành,2026-12-09,140000,paid
+2312,Riverside,2026-12-10,110000,paid
+2313,North Market,2026-12-11,275000,paid
+2314,North Market,2026-12-11,340000,paid
+2315,Riverside,2026-12-12,195000,paid
+2316,Riverside,2026-12-13,280000,paid
+2317,Riverside,2026-12-14,385000,open
+2318,Riverside,2026-12-15,105000,paid
+2319,Riverside,2026-12-16,405000,paid
+2320,Riverside,2026-12-16,195000,paid
+2321,Riverside,2026-12-17,45000,paid
+2322,North Market,2026-12-18,175000,open
+2323,Bến Thành,2026-12-19,300000,paid
+2324,North Market,2026-12-20,215000,open
+2325,Riverside,2026-12-21,155000,paid
+2326,North Market,2026-12-21,285000,paid
+2327,North Market,2026-12-22,140000,paid
+2328,North Market,2026-12-23,85000,paid
+2329,Riverside,2026-12-24,125000,paid
+2330,Bến Thành,2026-12-25,435000,open
+2331,Bến Thành,2026-12-26,435000,paid
+2332,North Market,2026-12-26,320000,paid
+2333,Riverside,2026-12-27,120000,open
+2334,North Market,2026-12-28,120000,paid
+2335,Riverside,2026-12-29,40000,open
+2336,Riverside,2026-12-30,40000,paid

@@ -687,15 +687,22 @@ impl Studio {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .items_start()
-            .child(Self::property_value(
-                &crate::model::call_words(draft, node, self.locale),
-                theme,
-            ))
+            .gap_3()
+            .child(
+                div()
+                    .debug_selector(|| "subflow-size".into())
+                    .text_color(rgb(theme.muted))
+                    .child(self.count_words(crate::model::called_steps(draft, node))),
+            )
             .when(draft.additional_steps.is_empty(), |pane| {
-                pane.child(self.edit_step_button("edit-call-inputs", open, theme, cx))
-                    .child(self.open_subflow_button(draft, node, cx))
+                pane.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.open_subflow_button(draft, node, cx))
+                        .child(self.edit_step_button("edit-call-inputs", open, theme, cx)),
+                )
             })
             .into_any_element()
     }

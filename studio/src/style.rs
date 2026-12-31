@@ -56,6 +56,9 @@ pub mod metrics {
     /// The one name a panel is about, such as the selected step.
     pub const TITLE: f32 = 16.;
     pub const HEADING: f32 = 20.;
+    /// The one sentence of an empty page.
+    pub const PAGE: f32 = 28.;
+    pub const PAGE_LINE: f32 = 36.;
     pub const CAPTION_LINE: f32 = 16.;
     pub const BODY_LINE: f32 = 20.;
     pub const TITLE_LINE: f32 = 22.;
