@@ -216,7 +216,7 @@ fn duplicate_palette_refuses_reopened_same_revision_and_duplicates_current_json(
     cx.simulate_resize(size(px(800.), px(460.)));
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
-        s.load_file(first.clone(), w, c);
+        s.load_fixture(first.clone(), w, c);
     });
     // Navigate the real Steps list and open the localized Duplicate command.
     cx.simulate_keystrokes("alt-3 end ctrl-k");
@@ -224,7 +224,7 @@ fn duplicate_palette_refuses_reopened_same_revision_and_duplicates_current_json(
     studio.update_in(cx, |s, w, c| {
         let focus = w.focused(c).unwrap();
         assert!(s.palette.is_some());
-        s.load_file(replacement.clone(), w, c);
+        s.load_fixture(replacement.clone(), w, c);
         let d = s.document.editable_mut().unwrap();
         d.selected = Some(id("parse"));
         d.select_view(View::Steps);

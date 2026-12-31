@@ -206,7 +206,7 @@ fn recent_files_are_bounded_and_revalidated_before_replacing_a_draft(cx: &mut Te
     for i in 0..RECENT_LIMIT + 1 {
         let path = dir.path().join(format!("{i}.lwflow"));
         Draft::sample().save_as(&path).unwrap();
-        cx.update(|w, c| studio.update(c, |s, c| s.load_file(path, w, c)));
+        cx.update(|w, c| studio.update(c, |s, c| s.load_fixture(path, w, c)));
     }
     let recent = studio.read_with(cx, |s, _| {
         assert_eq!(s.recent_workflows.len(), RECENT_LIMIT);
@@ -6155,7 +6155,7 @@ fn manager_browse_saves_exact_current_workflow_without_losing_parked_find(cx: &m
             s.locale = locale;
             s.apply_theme(locale == Locale::Vi, c);
             s.replace_document(Document::open(path.clone()).unwrap(), "Fixture", w, c);
-            s.remember_workflow();
+            s.remember_workflow(c);
             c.notify();
         });
         cx.simulate_keystrokes("a l o g enter x enter");
@@ -6279,8 +6279,8 @@ fn manager_shows_missing_recent_before_templates_with_stable_focus(app: &mut Tes
             s.locale = locale;
             s.apply_theme(dark, c);
             w.activate_window();
-            s.load_file(recent.clone(), w, c);
-            s.load_file(active.clone(), w, c);
+            s.load_fixture(recent.clone(), w, c);
+            s.load_fixture(active.clone(), w, c);
         });
         fs::remove_file(&recent).unwrap();
         manager(cx);
@@ -6629,8 +6629,9 @@ fn manager_reports_bad_history_once_without_hiding_open_or_blocking_preferences(
         assert_eq!(data["locale"], "vi");
         assert!(data.get("recents").is_none());
         for first in [true, false] {
-            studio.update_in(cx, |s, w, c| {
-                assert!(s.load_file_with_outcome(path.clone(), w, c));
+            studio.update_in(cx, |s, w, c| s.load_file(path.clone(), w, c));
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
                 assert!(!s.error);
                 let opened = s.locale.format(Pattern::Opened {
                     title: s.document.title(),

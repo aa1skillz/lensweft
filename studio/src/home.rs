@@ -446,7 +446,7 @@ impl Studio {
 
     /// The files are looked at in the background, each on its own: one on a
     /// slow drive keeps no other row waiting.
-    fn look_at_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn look_at_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let look = Rc::new(());
         let locale = self.locale;
         let open = (!self.nothing_open).then(|| told_by(&self.document, locale));
@@ -462,9 +462,9 @@ impl Studio {
         for path in &self.recent_workflows {
             let (path, look) = (path.clone(), look.clone());
             let file = path.clone();
-            let seen = cx.background_spawn(async move { look_at(&file, locale) });
+            let seen = self.read_recent(cx, file, move |file| look_at(&file, locale));
             cx.spawn_in(window, async move |studio, cx| {
-                let fact = seen.await;
+                let Some(Some(fact)) = seen.await else { return };
                 studio
                     .update(cx, |studio, cx| {
                         if let Some(home) = &mut studio.home
@@ -658,10 +658,10 @@ impl Studio {
         let card = self.card_of(&Row::File(path.clone()), cx);
         self.before_replacing(window, cx, move |studio, window, cx| {
             // Home may be left by now, with the old workflow still in front.
-            if studio.load_from_home(path, None, window, cx) {
+            studio.load_from_home(path, None, window, cx, move |studio, window, cx| {
                 studio.zoom_from(card, cx);
                 then(studio, window, cx);
-            }
+            });
         });
     }
 
@@ -689,23 +689,34 @@ impl Studio {
     fn load_from_home(
         &mut self,
         path: PathBuf,
-        moved_from: Option<&Path>,
+        moved_from: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.load_recent_or_file(path, moved_from, window, cx) {
-            return true;
-        }
-        // Home tells it in its own place, once.
-        let problem = self.status_text();
-        self.set_status("", false);
-        if let Some(home) = &mut self.home {
-            home.problem = Some(problem);
-            home.scroll.set_offset(Point::default());
-        }
-        self.look_at_recents(window, cx);
-        cx.notify();
-        false
+        opened: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.load_recent_or_file(
+            path,
+            moved_from,
+            window,
+            cx,
+            move |studio, outcome, window, cx| {
+                match outcome {
+                    ui_disk::Outcome::Opened => opened(studio, window, cx),
+                    ui_disk::Outcome::Failed => {
+                        // Home tells it in its own place, once.
+                        let problem = studio.status_text();
+                        studio.set_status("", false);
+                        if let Some(home) = &mut studio.home {
+                            home.problem = Some(problem);
+                            home.scroll.set_offset(Point::default());
+                        }
+                        studio.look_at_recents(window, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            },
+        );
     }
 
     /// What went wrong the last time says nothing about the next try.
@@ -734,7 +745,7 @@ impl Studio {
         self.forget_home_problem();
         self.choose_workflow_file(window, cx, move |studio, chosen, window, cx| match chosen {
             Ok(Some(path)) => studio.before_replacing(window, cx, move |studio, window, cx| {
-                studio.load_from_home(path, moved_from.as_deref(), window, cx);
+                studio.load_from_home(path, moved_from, window, cx, |_, _, _| {});
             }),
             Ok(None) => {}
             Err(error) => {
@@ -751,7 +762,7 @@ impl Studio {
         let gone = Row::File(path.clone());
         let before = self.home_rows(&query);
         let at = before.iter().position(|row| *row == gone);
-        self.change_recents(RecentEdit::Forget(std::slice::from_ref(&path)));
+        self.change_recents(RecentEdit::Forget(std::slice::from_ref(&path)), cx);
         let rows = self.home_rows(&query);
         if let Some(home) = &mut self.home {
             home.facts.remove(&path);

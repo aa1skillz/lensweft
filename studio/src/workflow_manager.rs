@@ -5,8 +5,9 @@ use super::{
     Tab, button_base,
     commands::tip,
     onboarding::Example,
-    preferences::{self, Access, RecentEdit, RecentStore, Recents},
+    preferences::{self, Access, PendingEdit, RecentEdit, RecentStore, Recents},
     settings::{Settings, TEMPLATE_DETAILS_KEY_CONTEXT, WorkspaceBackTarget, dialog_shell},
+    ui_disk,
 };
 use crate::{
     catalog::{Locale, Msg, Pattern, fold_search},
@@ -61,6 +62,10 @@ impl RecentAction {
 #[derive(Default)]
 pub(super) struct RecentHistory {
     store: Option<RecentStore>,
+    pending: std::collections::VecDeque<PendingEdit>,
+    loading: bool,
+    writing: bool,
+    disabled: bool,
     warning: Option<Access>,
     warned: bool,
     opened: std::collections::HashMap<PathBuf, u64>,
@@ -687,20 +692,28 @@ impl Studio {
         self.open_workspace(Page::Templates, window, cx);
     }
 
-    pub(super) fn remember_workflow(&mut self) {
+    pub(super) fn remember_workflow(&mut self, cx: &mut Context<Self>) {
         // Preserve the opening time across ordinary in-place saves.
         if self.document.path() != self.recent_workflows.first().map(PathBuf::as_path) {
-            self.remember_opened(None);
+            self.remember_opened(None, cx);
         }
     }
 
-    pub(super) fn remember_opened(&mut self, relocated_from: Option<&Path>) {
+    pub(super) fn remember_opened(
+        &mut self,
+        relocated_from: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.document.path().map(PathBuf::from) else {
             return;
         };
-        self.change_recents(RecentEdit::Visit(&path, preferences::now(), relocated_from));
+        self.change_recents(
+            RecentEdit::Visit(&path, preferences::now(), relocated_from),
+            cx,
+        );
     }
 
+    #[cfg(test)]
     pub(super) fn attach_recents(&mut self, store: RecentStore) {
         self.recent_history.warning = (store.access != Access::Writable).then_some(store.access);
         self.install_recents(store.entries.clone());
@@ -715,20 +728,36 @@ impl Studio {
             .retain(|path| self.recent_workflows.contains(path));
     }
 
-    pub(super) fn change_recents(&mut self, edit: RecentEdit<'_>) {
-        if let Some(store) = &mut self.recent_history.store {
-            if let Err(reason) = store.edit(&edit) {
-                self.recent_history.warning = Some(reason);
-                // Visits warn once a session; each removal the user asked for is reported.
-                if matches!(edit, RecentEdit::Forget(_)) {
-                    self.recent_history.warned = false;
-                }
-            }
-            let entries = store.entries.clone();
-            self.install_recents(entries);
+    pub(super) fn begin_recent_history_load(&mut self) {
+        self.recent_history.loading = true;
+    }
+
+    pub(super) fn finish_recent_history_load(
+        &mut self,
+        store: Option<RecentStore>,
+        cx: &mut Context<Self>,
+    ) {
+        self.recent_history.loading = false;
+        if self.recent_history.disabled {
             return;
         }
-        // Session navigation remains usable without a writable device store.
+        if let Some(store) = store {
+            self.recent_history.warning =
+                (store.access != Access::Writable).then_some(store.access);
+            let mut entries = store.entries.clone();
+            for edit in &self.recent_history.pending {
+                edit.borrow().apply(&mut entries);
+            }
+            self.install_recents(entries);
+            self.recent_history.store = Some(store);
+            self.write_recent_history(cx);
+        } else {
+            self.recent_history.warning = Some(Access::Unavailable);
+            self.recent_history.pending.clear();
+        }
+    }
+
+    pub(super) fn change_recents(&mut self, edit: RecentEdit<'_>, cx: &mut Context<Self>) {
         let mut entries = self
             .recent_workflows
             .iter()
@@ -745,6 +774,99 @@ impl Studio {
             .collect();
         edit.apply(&mut entries);
         self.install_recents(entries);
+
+        let history = &mut self.recent_history;
+        if history.loading || history.writing || history.store.is_some() {
+            // A stuck writer cannot grow the queue indefinitely. Retain the
+            // session list and stop publication if a complete replay is lost.
+            if history.pending.len() == 32 {
+                history.pending.clear();
+                history.store = None;
+                history.warning = Some(Access::Unavailable);
+                history.disabled = true;
+            }
+            if !history.disabled {
+                history.pending.push_back(edit.into());
+                self.write_recent_history(cx);
+            }
+        }
+    }
+
+    fn write_recent_history(&mut self, cx: &mut Context<Self>) {
+        let history = &mut self.recent_history;
+        if history.disabled || history.store.is_none() || history.pending.is_empty() {
+            return;
+        }
+        let mut store = history.store.take().unwrap();
+        let edit = history.pending.pop_front().unwrap();
+        history.writing = true;
+        #[cfg(test)]
+        let task = cx.background_spawn(async move {
+            let result = store.edit(&edit.borrow());
+            Some((store, edit, result))
+        });
+        #[cfg(not(test))]
+        let task = {
+            let (send, receive) = futures_channel::oneshot::channel();
+            let _ = std::thread::Builder::new()
+                .name("studio-recent-write".into())
+                .spawn(move || {
+                    let result = store.edit(&edit.borrow());
+                    let _ = send.send((store, edit, result));
+                });
+            async move { receive.await.ok() }
+        };
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, c| {
+                let history = &mut s.recent_history;
+                history.writing = false;
+                if history.disabled {
+                    return;
+                }
+                let Some((store, edit, result)) = result else {
+                    history.warning = Some(Access::Unavailable);
+                    history.pending.clear();
+                    return;
+                };
+                if let Err(reason) = result {
+                    history.warning = Some(reason);
+                    if matches!(edit, PendingEdit::Forget(_)) {
+                        history.warned = false;
+                        if let Some(view) = s.settings.as_mut().and_then(Settings::manager_view_mut)
+                        {
+                            view.history_warning = Some(reason);
+                            history.warned = true;
+                            history.warning = None;
+                        }
+                    }
+                }
+                let mut entries = store.entries.clone();
+                for edit in &history.pending {
+                    edit.borrow().apply(&mut entries);
+                }
+                history.store = Some(store);
+                s.install_recents(entries);
+                s.write_recent_history(c);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn refresh_loaded_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.settings.as_mut().and_then(Settings::manager_view_mut) else {
+            return;
+        };
+        if view.recent != self.recent_workflows {
+            if view.search.is_none() {
+                self.restore_manager_browse(window, cx);
+                return;
+            }
+            view.recent = self.recent_workflows.clone();
+            self.filter_workflows(None, cx);
+        }
+        self.check_recents(window, cx);
     }
 
     pub(super) fn check_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -767,11 +889,13 @@ impl Studio {
         {
             let path = path.clone();
             let check = check.clone();
-            let probe = cx.background_spawn(async move {
-                matches!(path.try_exists(), Ok(false)).then_some(path)
+            let probe = self.read_recent(cx, path.clone(), |path| {
+                matches!(path.try_exists(), Ok(false))
             });
             cx.spawn_in(window, async move |this, cx| {
-                let Some(path) = probe.await else { return };
+                if probe.await.flatten() != Some(true) {
+                    return;
+                }
                 this.update_in(cx, |s, _, c| {
                     if Rc::ptr_eq(&check, &s.recent_history.check)
                         && s.settings
@@ -965,6 +1089,7 @@ impl Studio {
         replace: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         recovery: ReplacementRecovery,
     ) {
+        self.opening = None;
         if self.document.editable().is_some_and(Draft::is_dirty) {
             self.confirm_discard_with_recovery(
                 self.locale.label(Msg::Source(
@@ -1045,10 +1170,27 @@ impl Studio {
                 }
                 let refused = match result {
                     Ok(Some(path)) => {
-                        if studio.load_file_with_outcome(path, w, c) {
-                            return;
-                        }
-                        true
+                        studio.load_recent_or_file(
+                            path,
+                            None,
+                            w,
+                            c,
+                            move |studio, outcome, w, c| {
+                                if outcome != ui_disk::Outcome::Opened {
+                                    studio.restore_workspace_open(
+                                        held,
+                                        index,
+                                        &caller,
+                                        Some(BrowseOpenReturn::ReadOnly {
+                                            refused: outcome == ui_disk::Outcome::Failed,
+                                        }),
+                                        w,
+                                        c,
+                                    );
+                                }
+                            },
+                        );
+                        return;
                     }
                     Ok(None) => {
                         studio.set_notice(Msg::OpenCancelled, false);
@@ -1102,16 +1244,24 @@ impl Studio {
                             let Some(held) = failed_visit.borrow_mut().take() else {
                                 return;
                             };
-                            if !studio.load_file_with_outcome(path, w, c) {
-                                studio.restore_workspace_open(
-                                    held,
-                                    index,
-                                    &failed_caller,
-                                    browse(true),
-                                    w,
-                                    c,
-                                );
-                            }
+                            studio.load_recent_or_file(
+                                path,
+                                None,
+                                w,
+                                c,
+                                move |studio, outcome, w, c| {
+                                    if outcome != ui_disk::Outcome::Opened {
+                                        studio.restore_workspace_open(
+                                            held,
+                                            index,
+                                            &failed_caller,
+                                            browse(outcome == ui_disk::Outcome::Failed),
+                                            w,
+                                            c,
+                                        );
+                                    }
+                                },
+                            );
                         },
                         move |studio, w, c| {
                             if let Some(held) = visit.borrow_mut().take() {
@@ -1252,16 +1402,23 @@ impl Studio {
                 let Some(held) = failure_visit.borrow_mut().take() else {
                     return;
                 };
-                if !this.load_file_with_outcome(path.clone(), w, c) {
-                    this.restore_manager_open_visit(
-                        held,
-                        &failure_caller,
-                        Some(&path),
-                        RecentReturn::LoadRefused,
-                        w,
-                        c,
-                    );
-                }
+                this.load_recent_or_file(path.clone(), None, w, c, move |this, outcome, w, c| {
+                    if outcome != ui_disk::Outcome::Opened {
+                        let reason = if outcome == ui_disk::Outcome::Failed {
+                            RecentReturn::LoadRefused
+                        } else {
+                            RecentReturn::Retained
+                        };
+                        this.restore_manager_open_visit(
+                            held,
+                            &failure_caller,
+                            Some(&path),
+                            reason,
+                            w,
+                            c,
+                        );
+                    }
+                });
             },
             move |this, w, c| {
                 let Some(held) = visit.borrow_mut().take() else {
@@ -1414,7 +1571,7 @@ impl Studio {
             (RecentAction::Clear, Intent::Open) if !searching => view.recent.clone(),
             _ => return,
         };
-        self.change_recents(RecentEdit::Forget(&forget));
+        self.change_recents(RecentEdit::Forget(&forget), cx);
         if searching {
             // Browse reports an unsaved removal in check_recents; search stays here.
             let unsaved = self.recent_history.warning.take();
@@ -1542,17 +1699,25 @@ impl Studio {
                             let Some(held) = visit.borrow_mut().take() else {
                                 return;
                             };
-                            let old = if relocate { failed.as_deref() } else { None };
-                            if !this.load_recent_or_file(path, old, w, c) {
-                                this.restore_manager_open_visit(
-                                    held,
-                                    &caller,
-                                    failed.as_deref(),
-                                    RecentReturn::Retained,
-                                    w,
-                                    c,
-                                );
-                            }
+                            let old = if relocate { failed.clone() } else { None };
+                            this.load_recent_or_file(
+                                path,
+                                old,
+                                w,
+                                c,
+                                move |this, outcome, w, c| {
+                                    if outcome != ui_disk::Outcome::Opened {
+                                        this.restore_manager_open_visit(
+                                            held,
+                                            &caller,
+                                            failed.as_deref(),
+                                            RecentReturn::Retained,
+                                            w,
+                                            c,
+                                        );
+                                    }
+                                },
+                            );
                         },
                         ReplacementRecovery::PromptOrSaveAsNoCommit(Box::new(
                             move |this, abort, w, c| {

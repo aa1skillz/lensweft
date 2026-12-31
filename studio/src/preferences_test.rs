@@ -1016,3 +1016,33 @@ fn an_open_field_takes_over_the_system_theme_and_keeps_its_text(cx: &mut TestApp
     let after = input.read_with(cx, |input, _| input.value().to_owned());
     assert_eq!(after, before.replace("Half typed", "Half typed!"));
 }
+
+#[gpui::test]
+fn late_preferences_keep_session_changes_and_leave_disk_alone(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let bytes =
+        br#"{"version":1,"locale":"en","view":{"step_numbers":true,"one_line":true},"docks":{"left":{"size":272}}}"#;
+    fs::write(&path, bytes).unwrap();
+    let (studio, cx) = app.add_window_view(Studio::with_defaults);
+    studio.update_in(cx, |s, w, c| {
+        s.fake_slow_disk = std::time::Duration::from_secs(1);
+        s.load_preferences_from(dir.path().into(), w, c);
+        s.choose(|choices| choices.numbers = false);
+        s.note_appearance_edit(true, false, false);
+        s.locale = Locale::Vi;
+        s.save_preferences(true);
+    });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.preference_access(), Access::Writable);
+        assert_eq!(s.workbench.pref(Side::Left).size, 272);
+        assert_eq!(s.locale, Locale::Vi);
+        assert!(!s.choices.numbers);
+        assert!(s.choices.one_line);
+    });
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}

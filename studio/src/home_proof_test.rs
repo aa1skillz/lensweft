@@ -342,8 +342,8 @@ fn a_card_older_than_its_file_opens_the_same_step_or_none(app: &mut TestAppConte
     assert_eq!(message(&studio, cx), "Moved changed after Home showed it.");
     // Now one whose step was taken out.
     studio.update_in(cx, |s, w, c| {
-        s.change_recents(RecentEdit::Visit(&gone, preferences::now(), None));
-        s.change_recents(RecentEdit::Forget(std::slice::from_ref(&moved)));
+        s.change_recents(RecentEdit::Visit(&gone, preferences::now(), None), c);
+        s.change_recents(RecentEdit::Forget(std::slice::from_ref(&moved)), c);
         s.start_at_home(w, c);
     });
     cx.executor().advance_clock(PATIENCE);

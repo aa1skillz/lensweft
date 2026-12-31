@@ -198,10 +198,11 @@ impl Studio {
             return;
         };
         let check = self.disk_check.clone();
-        let read =
-            cx.background_spawn(async move { lensweft_editor::workflow::read_regular(&path) });
+        let read = self.read_disk(&self.disk_readers.previews, cx, move || {
+            lensweft_editor::workflow::read_regular(&path)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = read.await;
+            let Some(result) = read.await else { return };
             this.update_in(cx, |studio, window, cx| {
                 if !Rc::ptr_eq(&check, &studio.disk_check) || !window.is_window_active() {
                     return;

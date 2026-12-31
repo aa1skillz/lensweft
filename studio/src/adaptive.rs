@@ -2689,7 +2689,7 @@ mod tests {
         let (studio, cx) = setup(cx);
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../crates/lensweft-editor/tests/fixtures/future.lwflow");
-        cx.update(|w, c| studio.update(c, |s, c| s.load_file(source, w, c)));
+        cx.update(|w, c| studio.update(c, |s, c| s.load_fixture(source, w, c)));
         for width in [640, 911, 1000, 1060, 1080, 1366] {
             resize(cx, width);
             cx.update(|w, c| {

@@ -80,7 +80,7 @@ pub(crate) struct Store {
 
 #[path = "preferences_recents.rs"]
 mod history;
-pub(super) use history::{RecentEdit, RecentStore, Recents, now};
+pub(super) use history::{PendingEdit, RecentEdit, RecentStore, Recents, now};
 
 fn lock_error(error: fs::TryLockError) -> Access {
     match error {
@@ -242,12 +242,6 @@ impl Store {
         self.dir.join("read-steps")
     }
 
-    #[cfg(not(test))]
-    pub(crate) fn local() -> Result<Self, ()> {
-        Self::load(Self::local_dir()?)
-    }
-
-    #[cfg(not(test))]
     fn local_dir() -> Result<PathBuf, ()> {
         #[cfg(windows)]
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -357,25 +351,43 @@ impl Store {
         })
     }
 
-    fn restore(&self, studio: &mut Studio, cx: &mut App) {
+    fn restore(&self, studio: &mut Studio, changed: &Startup, cx: &mut App) {
         for (side, key) in DOCKS {
+            let (open_changed, size_changed) = changed.docks[side as usize];
             let pref = &mut studio.workbench.prefs[side as usize];
-            if let Some(value) = self.data["docks"][key]["open"].as_bool() {
+            if !open_changed && let Some(value) = self.data["docks"][key]["open"].as_bool() {
                 pref.open = value;
             }
-            if let Some(value) = self.data["docks"][key]["size"].as_i64() {
+            if !size_changed && let Some(value) = self.data["docks"][key]["size"].as_i64() {
                 pref.size = value as i32;
             }
         }
-        studio.locale = self.data["locale"]
-            .as_str()
-            .and_then(Locale::from_code)
-            .unwrap_or_default();
-        studio.choices = choices::Choices::read(&self.data);
-        if let Some(density) = self.data["density"].as_str() {
+        let mut view = json!({
+            "view": self.data.get("view").cloned().unwrap_or(Value::Null)
+        });
+        if !changed.view.is_empty() {
+            if !view["view"].is_object() {
+                view["view"] = json!({});
+            }
+            for (key, value) in &changed.view {
+                view["view"][key] = value.clone();
+            }
+        }
+        studio.choices = choices::Choices::read(&view);
+        if !changed.locale {
+            studio.locale = self.data["locale"]
+                .as_str()
+                .and_then(Locale::from_code)
+                .unwrap_or_default();
+        }
+        if !changed.density
+            && let Some(density) = self.data["density"].as_str()
+        {
             studio.comfortable = density == "comfortable";
         }
-        if let Some(theme) = self.data["theme"].as_str() {
+        if !changed.theme
+            && let Some(theme) = self.data["theme"].as_str()
+        {
             studio.follows_system_theme = self.data[THEME_SOURCE] == SYSTEM;
             if !studio.follows_system_theme {
                 studio.apply_theme(theme == "dark", cx);
@@ -529,18 +541,108 @@ impl Store {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Startup {
+    loading: bool,
+    docks: [(bool, bool); 2],
+    locale: bool,
+    density: bool,
+    theme: bool,
+    view: serde_json::Map<String, Value>,
+    run_presentation: Option<PresentationPreference>,
+}
+
 impl Studio {
+    pub(crate) fn load_local_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match Store::local_dir() {
+            Ok(dir) => self.load_preferences_from(dir, window, cx),
+            Err(()) => self.set_notice(Access::Unavailable.notice(), true),
+        }
+    }
+
+    fn load_preferences_from(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.startup_prefs.loading = true;
+        let prefs_dir = dir.clone();
+        let prefs = self.read_disk(&self.disk_readers.startup, cx, move || {
+            Store::load(prefs_dir)
+        });
+        let initial = window.window_bounds();
+        let notice = self.notice_epoch;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = prefs.await.and_then(Result::ok);
+            let _ = this.update_in(cx, |s, w, c| {
+                s.startup_prefs.loading = false;
+                if let Some(mut store) = result {
+                    if w.window_bounds() == initial {
+                        placement::restore(w, &store, c);
+                    }
+                    store.initial = Some(w.window_bounds());
+                    let changed = s.startup_prefs.clone();
+                    let locale = s.locale;
+                    store.restore(s, &changed, c);
+                    s.preferences = Some(store);
+                    if s.locale != locale {
+                        s.look_at_recents(w, c);
+                        s.results_change_language(w, c);
+                    }
+                }
+                let access = s.preference_access();
+                if access != Access::Writable && notice == s.notice_epoch {
+                    s.set_notice(access.notice(), true);
+                }
+                c.notify();
+            });
+        })
+        .detach();
+
+        self.load_history_from(dir, window, cx);
+    }
+
+    pub(super) fn load_local_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_notice(Access::Unavailable.notice(), true);
+        if !cfg!(test)
+            && let Ok(dir) = Store::local_dir()
+        {
+            self.load_history_from(dir, window, cx);
+        }
+    }
+
+    fn load_history_from(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_log = Some(Keeper::open(dir.clone()).into());
+        self.begin_recent_history_load();
+        let history = self.read_disk(&self.disk_readers.startup, cx, move || {
+            RecentStore::load(dir)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let history = history.await;
+            let _ = this.update_in(cx, |s, w, c| {
+                s.finish_recent_history_load(history, c);
+                s.look_at_recents(w, c);
+                s.refresh_loaded_recents(w, c);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn run_presentation_preference(&self) -> PresentationPreference {
-        self.preferences
-            .as_ref()
-            .map(Store::run_presentation)
-            .unwrap_or_default()
+        self.startup_prefs.run_presentation.unwrap_or_else(|| {
+            self.preferences
+                .as_ref()
+                .map(Store::run_presentation)
+                .unwrap_or_default()
+        })
     }
 
     pub(super) fn save_run_presentation(&mut self, value: PresentationPreference) {
         if self.run_presentation_preference() == value {
             return;
         }
+        if self.startup_prefs.loading || self.preferences.is_none() {
+            self.startup_prefs.run_presentation = Some(value);
+            return;
+        }
+        self.startup_prefs.run_presentation = None;
         let result = self
             .preferences
             .as_mut()
@@ -559,6 +661,19 @@ impl Studio {
     pub(super) fn choose(&mut self, change: impl FnOnce(&mut choices::Choices)) {
         let before = self.choices.clone();
         change(&mut self.choices);
+        if self.startup_prefs.loading && self.choices != before {
+            let (mut old, mut new) = (Value::Null, Value::Null);
+            before.write(&mut old);
+            self.choices.write(&mut new);
+            if let Some(fields) = new["view"].as_object() {
+                self.startup_prefs.view.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, value)| old["view"].get(key) != Some(*value))
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+            }
+        }
         let store = self.preferences.as_mut();
         // When nothing can be kept, the user was told so at the start.
         let store = store.filter(|store| store.access == Access::Writable);
@@ -577,15 +692,16 @@ impl Studio {
             .map_or(Access::Unavailable, |s| s.access)
     }
 
+    #[cfg(test)]
     pub(super) fn attach_preferences(&mut self, source: Result<Store, ()>, cx: &mut App) {
         let directory = source.as_ref().ok().map(|store| store.dir.clone());
-        #[cfg(not(test))]
-        let directory = directory.or_else(|| Store::local_dir().ok());
         if let Some(dir) = directory {
             self.run_log = Some(Keeper::open(dir.clone()).into());
             self.attach_recents(RecentStore::load(dir));
         }
-        self.preferences = source.ok().inspect(|store| store.restore(self, cx));
+        self.preferences = source
+            .ok()
+            .inspect(|store| store.restore(self, &Startup::default(), cx));
         let access = self.preference_access();
         if access != Access::Writable {
             self.set_notice(access.notice(), true);
@@ -594,9 +710,25 @@ impl Studio {
 
     pub(crate) fn accept_layout(&mut self, next: State) {
         let changed = next.persisted != self.workbench.persisted;
+        if changed && self.startup_prefs.loading {
+            for (side, _) in DOCKS {
+                let (old, new) = (self.workbench.pref(side), next.pref(side));
+                let edits = &mut self.startup_prefs.docks[side as usize];
+                edits.0 |= old.open != new.open;
+                edits.1 |= old.size != new.size;
+            }
+        }
         self.workbench = next;
         if changed {
             self.save_preferences(false);
+        }
+    }
+
+    pub(super) fn note_appearance_edit(&mut self, locale: bool, density: bool, theme: bool) {
+        if self.startup_prefs.loading {
+            self.startup_prefs.locale |= locale;
+            self.startup_prefs.density |= density;
+            self.startup_prefs.theme |= theme;
         }
     }
 
