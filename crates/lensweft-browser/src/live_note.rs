@@ -53,6 +53,83 @@ struct Selectors {
     save: String,
 }
 
+// Visit containers while reading them so a key can be rejected before insertion.
+// Let serde_json decode every string and scalar, including escaped key names.
+fn unique_json(mut input: &[u8]) -> Option<Value> {
+    fn peek(input: &mut &[u8]) -> Option<u8> {
+        while matches!(input.first(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            *input = &input[1..];
+        }
+        input.first().copied()
+    }
+
+    fn scalar<T>(
+        input: &mut &[u8],
+        mut read: impl FnMut(&[u8]) -> Option<(T, usize)>,
+    ) -> Option<T> {
+        let (value, len) = read(input)?;
+        *input = &input[len..];
+        Some(value)
+    }
+
+    fn visit(input: &mut &[u8], depth: u8) -> Option<Value> {
+        if depth == 128 {
+            return None;
+        }
+        let end = match peek(input)? {
+            b'{' => b'}',
+            b'[' => b']',
+            _ => {
+                return scalar(input, |bytes| {
+                    let mut values =
+                        serde_json::Deserializer::from_slice(bytes).into_iter::<Value>();
+                    let value = values.next()?.ok()?;
+                    Some((value, values.byte_offset()))
+                })
+            }
+        };
+        *input = &input[1..];
+        let mut fields = Map::new();
+        let mut items = Vec::new();
+        if peek(input)? != end {
+            loop {
+                if end == b'}' {
+                    if peek(input)? != b'"' {
+                        return None;
+                    }
+                    let key = scalar(input, |bytes| {
+                        let mut keys =
+                            serde_json::Deserializer::from_slice(bytes).into_iter::<String>();
+                        let key = keys.next()?.ok()?;
+                        Some((key, keys.byte_offset()))
+                    })?;
+                    if fields.contains_key(&key) || peek(input)? != b':' {
+                        return None;
+                    }
+                    *input = &input[1..];
+                    fields.insert(key, visit(input, depth + 1)?);
+                } else {
+                    items.push(visit(input, depth + 1)?);
+                }
+                match peek(input)? {
+                    b',' => *input = &input[1..],
+                    byte if byte == end => break,
+                    _ => return None,
+                }
+            }
+        }
+        *input = &input[1..];
+        Some(if end == b'}' {
+            Value::Object(fields)
+        } else {
+            Value::Array(items)
+        })
+    }
+
+    let value = visit(&mut input, 0)?;
+    peek(&mut input).is_none().then_some(value)
+}
+
 fn object(value: Value) -> Result<Map<String, Value>> {
     match value {
         Value::Object(map) => Ok(map),
@@ -89,7 +166,7 @@ impl Plan {
         if data.len() as u64 > PLAN_LIMIT {
             return Err(BAD_PLAN);
         }
-        let mut plan = object(serde_json::from_slice(&data).map_err(|_| BAD_PLAN)?)?;
+        let mut plan = object(unique_json(&data).ok_or(BAD_PLAN)?)?;
         let server = string(plan.remove("origin"))?;
         let address = string(plan.remove("pinned_address"))?
             .parse()
@@ -300,4 +377,24 @@ fn strict_plan_and_typed_confirmation() {
         assert!(parse(&value).is_err());
     }
     assert!(Plan::parse(&vec![b' '; PLAN_LIMIT as usize + 1][..]).is_err());
+}
+
+#[test]
+fn rejects_duplicate_keys_at_every_depth() {
+    for bad in [
+        &br#"{"order_id":"7","order_id":"8"}"#[..],
+        br#"{"read_rules":[{"query":{"id":"7","\u0069d":"8"}}]}"#,
+        br#"{"save_fields":{"id":"7","id":"7"}}"#,
+        br##"{"selectors":{"save":"#a","save":"#b"}}"##,
+        br#"{"posts":{"save":"/one","save":"/two"}}"#,
+        br#"{"mark":"one","mark":"two"}"#,
+        br#"{"a":1,}"#,
+        br#"[{} ,]"#,
+        br#"[true false]"#,
+        br#"{}[]"#,
+    ] {
+        assert!(unique_json(bad).is_none());
+    }
+    let good = fixture_plan(8443);
+    assert_eq!(unique_json(good.to_string().as_bytes()), Some(good));
 }

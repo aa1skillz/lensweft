@@ -356,7 +356,7 @@ impl Intent {
             return Err(FILE_ERROR);
         }
         let record_end = data.iter().position(|b| *b == b'\n').ok_or(FILE_ERROR)? + 1;
-        let record: Value = serde_json::from_slice(&data[..record_end]).map_err(|_| FILE_ERROR)?;
+        let record: Value = unique_json(&data[..record_end]).ok_or(FILE_ERROR)?;
         let mark = record["mark"]
             .as_str()
             .filter(|mark| is_mark(mark))
