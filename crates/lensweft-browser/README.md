@@ -45,7 +45,7 @@ Fail closed if the build omits defaultBrowserContextId. Intercept that
 page and deny downloads there. The kill test requires the server to receive
 session and persistent cookies before killing their owner. It scans the
 remaining files for UTF-8 and UTF-16LE marker bytes and queries each Cookies
-database read-only for the fixture host. Recovery preserves the marker
+database on a disposable journal-aware copy for the fixture host. Recovery preserves the marker
 until data deletion succeeds. A cleanup failure blocks the next start.
 Recovery shares the launch deadline.
 
@@ -55,7 +55,7 @@ refuses explicit revocation. Unknown or offline status permits one worker
 call with online retrieval before browser launch. The caller refuses unknown
 status or a 10-second timeout. A timed-out Windows call may finish later.
 Browser TLS verification stays enabled. The PowerShell 7 fixture creates
-a wrong self-signed certificate in memory, records SNI and requires a
+a wrong self-signed certificate with a temporary Schannel key, records SNI and requires a
 certificate error without changing machine trust.
 
 ## Unproven
@@ -96,8 +96,44 @@ certificate error without changing machine trust.
   cleanup, sibling navigation and a new working profile. Inject conflicting
   flags separately. Snapshots cannot see exited processes, profile selection
   without flags or all file opens.
-* Windows tests are producer probes. No Windows execution or protection
-  removal is implied by this list. Record actual runs against their revision.
+## Hosted Windows producer evidence
+
+The [earlier run](https://github.com/aa1skillz/lensweft/actions/runs/52957863343)
+hung. A [bounded diagnostic](https://github.com/aa1skillz/lensweft/actions/runs/52959622530)
+reproduced a blocked accept on a cloned nonblocking listener in both modes.
+The old monitor join could then wait forever. The trap now shares one
+socket and requires completion within two seconds. Accepted fixture streams
+explicitly switch to blocking reads with timeouts. A separate outer Job
+per Edge test terminates descendants at the 90-second watchdog deadline
+and reports a fixed phase. Profile scans and final lease removal share a
+bounded directory lock. The lock never covers browser or trust work.
+
+[Run A](https://github.com/aa1skillz/lensweft/actions/runs/52960209596)
+and [run B](https://github.com/aa1skillz/lensweft/actions/runs/52960238713)
+used identical browser sources on windows-latest. Each ran serially and
+then with the default thread count. All four invocations passed 31 tests
+with zero failures. The optional Chrome test stayed ignored. The installed
+Edge probes above passed, including SNI with certificate refusal, hard owner
+exit, script controls and the independent TCP trap. The intervals
+below include worker startup and teardown in seconds. They measure test
+duration only. The limits under Unproven still apply.
+
+| PASS | A serial | A default | B serial | B default |
+| --- | ---: | ---: | ---: | ---: |
+| `fixture::concurrent_edge_sessions_and_recovery` | 5.04 | 9.51 | 7.25 | 16.33 |
+| `fixture::cookie_snapshot_distinguishes_uninitialized_present_and_corrupt` | 0.10 | 0.32 | 0.20 | 2.13 |
+| `fixture::edge_pipe_orders_and_independent_stop` | 2.73 | 9.50 | 2.55 | 17.98 |
+| `fixture::edge_proxy_without_fetch` | 0.98 | 3.21 | 1.01 | 6.89 |
+| `fixture::edge_refuses_page_escapes` | 2.98 | 14.88 | 3.04 | 21.61 |
+| `fixture::extra_window_paused_before_loopback_request` | 0.71 | 3.63 | 0.65 | 4.35 |
+| `fixture::hard_owner_exit_leaves_no_cookie_marker` | 2.64 | 6.69 | 2.76 | 11.95 |
+| `fixture::pinned_sni_and_wrong_certificate` | 5.72 | 6.81 | 6.91 | 6.33 |
+| `fixture::post_form_and_307_stop_at_proxy` | 1.83 | 4.40 | 3.03 | 5.86 |
+| `fixture::scripts_have_four_server_observed_controls` | 3.22 | 6.40 | 3.58 | 8.72 |
+| `fixture::socket_and_worker_stop_the_job` | 1.28 | 5.78 | 1.58 | 8.53 |
+| `fixture::speculative_links_and_non_network_navigation` | 1.67 | 4.05 | 2.02 | 7.83 |
+| `fixture::trap_counts_even_a_connection_without_http` | 0.03 | 0.44 | 0.03 | 0.06 |
+| `session::existing_second_tab_closes_the_browser_job` | 1.14 | 3.51 | 1.53 | 8.03 |
 
 ## Portable mutation procedure
 
