@@ -11,7 +11,7 @@ use serde_json::json;
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Seek, SeekFrom, Write},
     os::windows::{
         ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -46,7 +46,7 @@ const WAIT: Duration = Duration::from_secs(12);
 
 pub fn main() -> ExitCode {
     match command() {
-        Ok(Outcome::Written | Outcome::Present | Outcome::Complete) => ExitCode::SUCCESS,
+        Ok(Outcome::Written | Outcome::Present) => ExitCode::SUCCESS,
         Ok(result) => {
             eprintln!("{}", result.word());
             ExitCode::FAILURE
@@ -84,9 +84,11 @@ fn command() -> Result<Outcome> {
     let confirmation =
         plan.confirm(&String::from_utf16(typed.units()).map_err(|_| CONSOLE_ERROR)?)?;
     let setup = confirmation.setup(&plan)?;
-    if pending.as_ref().is_some_and(|intent| intent.complete) {
-        println!("Intent already complete");
-        return Ok(Outcome::Complete);
+    if let Some(result) = pending.as_ref().and_then(Intent::finished) {
+        if matches!(result, Outcome::Written | Outcome::Present) {
+            println!("{}", result.word());
+        }
+        return Ok(result);
     }
     print!("Password: ");
     io::stdout().flush().map_err(|_| CONSOLE_ERROR)?;
@@ -324,14 +326,18 @@ impl Store {
 struct Intent {
     file: File,
     mark: String,
-    complete: bool,
-    partial_result: bool,
+    result: Option<Outcome>,
+    partial_at: Option<u64>,
 }
 impl Intent {
+    fn finished(&self) -> Option<Outcome> {
+        self.result.filter(|result| *result != Outcome::Unknown)
+    }
+
     fn open(store: &Store, plan: &Plan) -> Result<Option<Self>> {
         let file = OpenOptions::new()
             .read(true)
-            .append(true)
+            .write(true)
             .share_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&store.intent);
@@ -341,44 +347,40 @@ impl Intent {
             Err(_) => return Err(FILE_ERROR),
         };
         ordinary_file(&file)?;
-        let mut data = String::new();
+        let mut data = Vec::new();
         (&mut file)
             .take(4097)
-            .read_to_string(&mut data)
+            .read_to_end(&mut data)
             .map_err(|_| FILE_ERROR)?;
         if data.len() > 4096 {
             return Err(FILE_ERROR);
         }
-        let (record, result) = data.split_once('\n').ok_or(FILE_ERROR)?;
-        let record: Value = serde_json::from_str(record).map_err(|_| FILE_ERROR)?;
+        let record_end = data.iter().position(|b| *b == b'\n').ok_or(FILE_ERROR)? + 1;
+        let record: Value = serde_json::from_slice(&data[..record_end]).map_err(|_| FILE_ERROR)?;
         let mark = record["mark"]
             .as_str()
             .filter(|mark| is_mark(mark))
             .ok_or(FILE_ERROR)?;
-        if record["origin"] != plan.server
+        if record.as_object().map(serde_json::Map::len) != Some(4)
+            || record["origin"] != plan.server
             || record["order"] != plan.order
             || record["state"] != "intent"
         {
             return Err(FILE_ERROR);
         }
-        let complete = result.split_inclusive('\n').any(|line| {
-            matches!(
-                line,
-                "written\n" | "not-written\n" | "present\n" | "absent\n"
-            )
-        });
+        let (result, partial) = intent_result(&data[record_end..])?;
         Ok(Some(Self {
             file,
             mark: mark.into(),
-            complete,
-            partial_result: !result.is_empty() && !result.ends_with('\n'),
+            result,
+            partial_at: partial.map(|offset| (record_end + offset) as u64),
         }))
     }
 
     fn create(store: &Store, plan: &Plan, mark: &str) -> Result<Self> {
         let mut file = OpenOptions::new()
             .create_new(true)
-            .append(true)
+            .write(true)
             .share_mode(0)
             .open(&store.intent)
             .map_err(|_| FILE_ERROR)?;
@@ -392,18 +394,66 @@ impl Intent {
         Ok(Self {
             file,
             mark: mark.into(),
-            complete: false,
-            partial_result: false,
+            result: None,
+            partial_at: None,
         })
     }
 
     fn finish(&mut self, result: Outcome) -> Result<()> {
-        if self.partial_result {
-            self.file.write_all(b" \n").map_err(|_| FILE_ERROR)?;
+        if !intent_transition(self.result, result) {
+            return Err(FILE_ERROR);
+        }
+        if let Some(offset) = self.partial_at {
+            self.file.set_len(offset).map_err(|_| FILE_ERROR)?;
+            self.file
+                .seek(SeekFrom::Start(offset))
+                .map_err(|_| FILE_ERROR)?;
         }
         writeln!(self.file, "{}", result.word()).map_err(|_| FILE_ERROR)?;
-        self.file.sync_all().map_err(|_| FILE_ERROR)
+        self.file.sync_all().map_err(|_| FILE_ERROR)?;
+        self.result = Some(result);
+        self.partial_at = None;
+        Ok(())
     }
+}
+
+fn intent_transition(previous: Option<Outcome>, next: Outcome) -> bool {
+    matches!(
+        (previous, next),
+        (
+            None,
+            Outcome::Written | Outcome::NotWritten | Outcome::Unknown
+        ) | (
+            None | Some(Outcome::Unknown),
+            Outcome::Present | Outcome::Absent
+        )
+    )
+}
+
+fn intent_result(bytes: &[u8]) -> Result<(Option<Outcome>, Option<usize>)> {
+    let mut state = None;
+    let mut offset = 0;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let next = match line {
+            b"written\n" => Outcome::Written,
+            b"not-written\n" => Outcome::NotWritten,
+            b"unknown\n" => Outcome::Unknown,
+            b"present\n" => Outcome::Present,
+            b"absent\n" => Outcome::Absent,
+            partial
+                if !partial.ends_with(b"\n") && matches!(state, None | Some(Outcome::Unknown)) =>
+            {
+                return Ok((state, Some(offset)));
+            }
+            _ => return Err(FILE_ERROR),
+        };
+        if !intent_transition(state, next) {
+            return Err(FILE_ERROR);
+        }
+        state = Some(next);
+        offset += line.len();
+    }
+    Ok((state, None))
 }
 
 fn ordinary_file(file: &File) -> Result<()> {
@@ -422,7 +472,6 @@ pub(super) enum Outcome {
     Present,
     Absent,
     Foreign,
-    Complete,
 }
 impl Outcome {
     fn word(self) -> &'static str {
@@ -433,7 +482,6 @@ impl Outcome {
             Self::Present => "present",
             Self::Absent => "absent",
             Self::Foreign => "foreign-note",
-            Self::Complete => "complete",
         }
     }
 }
@@ -665,8 +713,8 @@ pub(crate) fn fixture(
         let plan = Plan::load(path).unwrap();
         let store = Store::open(root, &plan).unwrap();
         let pending = Intent::open(&store, &plan).unwrap();
-        if pending.as_ref().is_some_and(|intent| intent.complete) {
-            return Outcome::Complete;
+        if let Some(result) = pending.as_ref().and_then(Intent::finished) {
+            return result;
         }
         execute(
             &plan,
@@ -707,12 +755,15 @@ pub(crate) fn fixture(
     assert_eq!(posts.load(SeqCst), 0);
     foreign_note.store(false, SeqCst);
     let absent = Store::open(absent_root.path(), &plan).unwrap();
-    drop(Intent::create(&absent, &plan, &mark).unwrap());
+    let mut partial = Intent::create(&absent, &plan, &mark).unwrap();
+    partial.finish(Outcome::Unknown).unwrap();
+    partial.file.write_all(b"pre").unwrap();
+    drop(partial);
     assert_eq!(run(absent_root.path(), &plan_a), Outcome::Absent);
-    assert!(Intent::open(&absent, &plan).unwrap().unwrap().complete);
+    assert_eq!(run(absent_root.path(), &plan_a), Outcome::Absent);
     assert_eq!(posts.load(SeqCst), 0);
     assert_eq!(run(root.path(), &plan_a), Outcome::Written);
-    assert_eq!(run(root.path(), &plan_b), Outcome::Complete);
+    assert_eq!(run(root.path(), &plan_b), Outcome::Written);
     assert_eq!(posts.load(SeqCst), 1);
     let verify = Store::open(verify_root.path(), &plan).unwrap();
     drop(Intent::create(&verify, &plan, &mark).unwrap());
@@ -790,4 +841,35 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
         s.close().unwrap();
     }
     assert!(!store.intent.exists());
+}
+
+#[test]
+fn strict_intent_transitions() {
+    assert_eq!(intent_result(b""), Ok((None, None)));
+    assert_eq!(intent_result(b"written"), Ok((None, Some(0))));
+    assert_eq!(
+        intent_result(b"unknown\nab"),
+        Ok((Some(Outcome::Unknown), Some(8)))
+    );
+    assert_eq!(
+        intent_result(b"unknown\nabsent\n"),
+        Ok((Some(Outcome::Absent), None))
+    );
+    assert_eq!(
+        intent_result(b"not-written\n"),
+        Ok((Some(Outcome::NotWritten), None))
+    );
+    for bad in [
+        &b"unknown\nunknown\n"[..],
+        b"unknown\nwritten\n",
+        b"unknown\nnot-written\n",
+        b"written\npresent\n",
+        b"present\nabsent\n",
+        b"not-written\nunknown\n",
+        b"absent\npres",
+        b"\n",
+        b"other\n",
+    ] {
+        assert_eq!(intent_result(bad), Err(FILE_ERROR));
+    }
 }

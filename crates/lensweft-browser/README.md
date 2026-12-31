@@ -30,7 +30,8 @@ Before releasing the checked POST, it flushes a new intent under the Windows
 LocalAppData Known Folder in `Lensweft\live-note`. The intent is keyed by
 server host, port and order ID, so copies of the plan share the same intent.
 On restart an unfinished intent triggers read-only reconciliation.
-A completed intent ends the run for that server and order.
+A completed intent returns its recorded result for that server and order.
+Only `written` and `present` return a success exit code.
 The same folder holds `live-note.log`, with fixed outcome words, timings,
 counts and Edge major.
 
