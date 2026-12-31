@@ -855,8 +855,7 @@ fn trusted_shop(mode: Mode, check: impl FnOnce(&Site, &Counts)) {
         .current_dir(root.path())
         .spawn()
         .unwrap();
-    // PowerShell compiles the server first, which can be slow on a busy runner.
-    let end = Instant::now() + Duration::from_secs(40);
+    let end = Instant::now() + super::PWSH_START;
     let port = root.path().join("port");
     while !port.is_file() {
         assert!(server.try_wait().unwrap().is_none(), "HTTPS fixture ended");

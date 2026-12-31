@@ -695,6 +695,10 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
     assert!(!path.try_exists().unwrap());
 }
 
+// PowerShell compiles these servers first. On a hosted runner that is busy with
+// other browsers this has taken more than 30 s. The watchdog allows 90 s in all.
+const PWSH_START: Duration = Duration::from_secs(60);
+
 #[test]
 fn pinned_sni_and_wrong_certificate() {
     if parent("fixture::pinned_sni_and_wrong_certificate") {
@@ -714,9 +718,10 @@ fn pinned_sni_and_wrong_certificate() {
         .spawn()
         .unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + PWSH_START;
         while !root.path().join("port").is_file() {
-            assert!(server.try_wait().unwrap().is_none() && Instant::now() < end);
+            assert!(server.try_wait().unwrap().is_none(), "TLS fixture ended");
+            assert!(Instant::now() < end, "TLS fixture is not ready");
             thread::sleep(Duration::from_millis(50));
         }
         let port = fs::read_to_string(root.path().join("port"))
