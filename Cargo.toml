@@ -10,6 +10,7 @@ members = [
     "crates/lensweft-wait",
     "crates/lensweft-connections",
     "crates/lensweft-web",
+    "crates/lensweft-browser",
     "crates/lensweft-runtime",
     "crates/lensweft-script",
     "crates/lensweft-reconciliation",
