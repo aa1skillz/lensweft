@@ -40,6 +40,8 @@ pub enum JoinCompare {
         /// White space at both ends does not count, and between two words it
         /// counts as one space.
         ignore_spaces: bool,
+        normalize_nfc: bool,
+        ignore_leading_zeros: bool,
     },
     Number {
         left: NumberFormat,
@@ -61,6 +63,19 @@ impl JoinCompare {
         }
     }
 
+    fn has_compare_key_rules(self) -> bool {
+        matches!(
+            self,
+            Self::Text {
+                normalize_nfc: true,
+                ..
+            } | Self::Text {
+                ignore_leading_zeros: true,
+                ..
+            }
+        )
+    }
+
     fn to_json(self) -> Value {
         let [left, right] = self.sides().map(CellCompare::to_json);
         let ignore_spaces = matches!(
@@ -70,13 +85,45 @@ impl JoinCompare {
                 ..
             }
         );
-        json!({"left": left, "right": right, "ignore_spaces": ignore_spaces})
+        let mut value = json!({"left": left, "right": right, "ignore_spaces": ignore_spaces});
+        if let Self::Text {
+            normalize_nfc,
+            ignore_leading_zeros,
+            ..
+        } = self
+        {
+            if normalize_nfc {
+                value["normalize_nfc"] = json!(true);
+            }
+            if ignore_leading_zeros {
+                value["ignore_leading_zeros"] = json!(true);
+            }
+        }
+        value
     }
 
-    fn from_json(value: &Value) -> Option<Self> {
-        let value = closed(value, &["left", "right", "ignore_spaces"])?;
-        let side = |key: &str| CellCompare::from_json(&value[key]);
-        let ignore_spaces = value["ignore_spaces"].as_bool()?;
+    fn from_json(value: &Value, compare_key: bool) -> Option<Self> {
+        let fields = value.as_object()?;
+        let side = |key: &str| CellCompare::from_json(&fields[key]);
+        let ignore_spaces = fields.get("ignore_spaces")?.as_bool()?;
+        let rule = |key: &str| match fields.get(key) {
+            None => Some(false),
+            Some(value) if compare_key => value.as_bool(),
+            _ => None,
+        };
+        let normalize_nfc = rule("normalize_nfc")?;
+        let ignore_leading_zeros = rule("ignore_leading_zeros")?;
+        if fields.len()
+            != 3 + usize::from(fields.contains_key("normalize_nfc"))
+                + usize::from(fields.contains_key("ignore_leading_zeros"))
+            || !fields.contains_key("left")
+            || !fields.contains_key("right")
+        {
+            return None;
+        }
+        let text_rules = ignore_spaces
+            || fields.contains_key("normalize_nfc")
+            || fields.contains_key("ignore_leading_zeros");
         match (side("left")?, side("right")?) {
             (
                 CellCompare::Text { ignore_case },
@@ -86,11 +133,13 @@ impl JoinCompare {
             ) if ignore_case == on_the_right => Some(Self::Text {
                 ignore_case,
                 ignore_spaces,
+                normalize_nfc,
+                ignore_leading_zeros,
             }),
-            (CellCompare::Number(left), CellCompare::Number(right)) if !ignore_spaces => {
+            (CellCompare::Number(left), CellCompare::Number(right)) if !text_rules => {
                 Some(Self::Number { left, right })
             }
-            (CellCompare::Date(left), CellCompare::Date(right)) if !ignore_spaces => {
+            (CellCompare::Date(left), CellCompare::Date(right)) if !text_rules => {
                 Some(Self::Date { left, right })
             }
             _ => None,
@@ -249,6 +298,13 @@ impl TypedJoin {
         if !(1..=MAX_JOIN_PAIRS).contains(&self.pairs.len()) {
             return Err(E::Count.into());
         }
+        if let Some(i) = self
+            .pairs
+            .iter()
+            .position(|pair| pair.compare.has_compare_key_rules())
+        {
+            return Err(at(E::Shape, i));
+        }
         check_side(self.left().enumerate(), E::Left)?;
         check_side(self.right().enumerate(), E::Right)?;
         let added = self.added();
@@ -319,7 +375,7 @@ impl TypedJoin {
                 Some(JoinPair {
                     left: column_from_json(&pair["left"])?,
                     right: column_from_json(&pair["right"])?,
-                    compare: JoinCompare::from_json(&pair["compare"])?,
+                    compare: JoinCompare::from_json(&pair["compare"], false)?,
                 })
             });
             let columns = match &root["columns"] {

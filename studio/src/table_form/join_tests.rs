@@ -179,7 +179,9 @@ fn the_pair_is_found_in_the_cells_and_not_in_the_names(app: &mut TestAppContext)
             pair.compare,
             JoinCompare::Text {
                 ignore_case: true,
-                ignore_spaces: true
+                ignore_spaces: true,
+                normalize_nfc: false,
+                ignore_leading_zeros: false,
             }
         ));
     });

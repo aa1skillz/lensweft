@@ -641,6 +641,8 @@ mod tests {
                     compare: JoinCompare::Text {
                         ignore_case: false,
                         ignore_spaces: true,
+                        normalize_nfc: false,
+                        ignore_leading_zeros: false,
                     },
                 },
                 JoinPair {

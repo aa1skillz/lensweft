@@ -3,7 +3,9 @@ use super::{
     caption, fits, key, position, text, Check, Columns, DataTable, Failure, KeyCells, Read, Row,
     Scalar,
 };
-use crate::runtime_v1::{CompareColumnProblem, CompareSummary, StepNotes, UnreadCells};
+use crate::runtime_v1::{
+    CompareColumnProblem, CompareSummary, ComparedRows, StepNotes, UnreadCells,
+};
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareTables, JoinCompare, LABEL_SEPARATOR,
 };
@@ -22,6 +24,31 @@ pub(in crate::runtime_v1::table) struct Compare {
 
 type Reads = Vec<(usize, Read)>;
 
+/// The pairs of all rows, as long as they are few enough to be kept.
+struct Pairs {
+    rows: Option<Vec<ComparedRows>>,
+    most: usize,
+}
+
+impl Pairs {
+    fn new([left, right]: [&DataTable; 2], most: usize) -> Self {
+        let (left, right) = (left.rows.len(), right.rows.len());
+        // Every row of both tables is in one of them.
+        let fits = left.max(right) <= most;
+        Self {
+            rows: fits.then(|| Vec::with_capacity((left + right).min(most))),
+            most,
+        }
+    }
+
+    fn add(&mut self, line: Line) {
+        self.rows = self.rows.take().filter(|rows| rows.len() < self.most);
+        if let Some(rows) = &mut self.rows {
+            rows.push(ComparedRows::new(line.left, line.right, line.changed != 0));
+        }
+    }
+}
+
 /// A cell for display only.
 fn shortened(cell: &str) -> String {
     let mut short: String = cell.chars().take(100).collect();
@@ -29,6 +56,32 @@ fn shortened(cell: &str) -> String {
         short.push('…');
     }
     short
+}
+
+/// Keep the first differing character visible when the common prefix is long.
+pub(in crate::runtime_v1::table) fn duplicate_spellings(cells: [&str; 2]) -> [String; 2] {
+    let common = cells[0]
+        .chars()
+        .zip(cells[1].chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = if cells[0] != cells[1] && common >= 100 {
+        common - 50
+    } else {
+        0
+    };
+    cells.map(|cell| {
+        if start == 0 {
+            return shortened(cell);
+        }
+        let mut excerpt = String::from("…");
+        let mut chars = cell.chars().skip(start);
+        excerpt.extend(chars.by_ref().take(100));
+        if chars.next().is_some() {
+            excerpt.push('…');
+        }
+        excerpt
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +178,7 @@ impl Compare {
         let [left, right] = tables;
         let mut summary = CompareSummary::default();
         let mut plan = Vec::new();
+        let mut paired = Pairs::new(tables, ComparedRows::MOST);
         let mut size = text(&self.columns);
         let mut include = |line: Line| -> Result<(), Failure> {
             let mut bytes = 0;
@@ -135,24 +189,33 @@ impl Compare {
             plan.push(line);
             Ok(())
         };
-        // A present key maps to its right row until a left row claims it.
-        // None means a left row has already used that key, even if unpaired.
+        enum Seen {
+            Right(usize),
+            Left(usize),
+        }
         let mut index = HashMap::new();
         let mut matched = vec![false; right.rows.len()];
         let mut examples = vec![[None, None]; self.pairs.len()];
-        let duplicate = |side: usize, row: &Row, notes: &mut StepNotes| {
-            let cells = reads[side][..n]
-                .iter()
-                .map(|&(at, _)| shortened(&row.cells[at]))
-                .collect();
-            notes.duplicate = Some((side == 1, cells));
+        let duplicate = |side: usize, first: usize, second: usize, notes: &mut StepNotes| {
+            let rows = [first, second].map(|at| &tables[side].rows[at]);
+            let mut keys = [Vec::new(), Vec::new()];
+            for &(at, _) in &reads[side][..n] {
+                let [first, second] = duplicate_spellings(rows.map(|row| row.cells[at].as_str()));
+                keys[0].push(first);
+                keys[1].push(second);
+            }
+            notes.duplicate = Some(crate::runtime_v1::DuplicateKeyRows {
+                right: side == 1,
+                lines: rows.map(|row| row.end_line()),
+                keys,
+            });
             Failure::DuplicateKey
         };
         for (at, row) in right.rows.iter().enumerate() {
             check()?;
             if let Some(k) = key(row, &reads[1][..n], &mut counts[1][..n]) {
-                if index.insert(k, Some(at)).is_some() {
-                    return Err(duplicate(1, row, notes));
+                if let Some(Seen::Right(first)) = index.insert(k, Seen::Right(at)) {
+                    return Err(duplicate(1, first, at, notes));
                 }
             }
         }
@@ -160,9 +223,9 @@ impl Compare {
             check()?;
             let partner = match key(row, &reads[0][..n], &mut counts[0][..n]) {
                 None => None,
-                Some(k) => match index.insert(k, None) {
-                    Some(None) => return Err(duplicate(0, row, notes)),
-                    Some(partner) => partner,
+                Some(k) => match index.insert(k, Seen::Left(at)) {
+                    Some(Seen::Left(first)) => return Err(duplicate(0, first, at, notes)),
+                    Some(Seen::Right(partner)) => Some(partner),
                     None => None,
                 },
             };
@@ -197,6 +260,7 @@ impl Compare {
                         line.changed |= 1 << (i - n);
                     }
                 }
+                paired.add(line);
                 if line.changed == 0 {
                     summary.same += 1;
                     if self.step.rows == CompareRows::Different {
@@ -207,6 +271,7 @@ impl Compare {
                 }
             } else {
                 summary.only_left += 1;
+                paired.add(line);
             }
             include(line)?;
         }
@@ -215,14 +280,17 @@ impl Compare {
             check()?;
             if !found {
                 summary.only_right += 1;
-                include(Line {
+                let line = Line {
                     left: None,
                     right: Some(at),
                     changed: 0,
-                })?;
+                };
+                paired.add(line);
+                include(line)?;
             }
         }
         fits(self.columns.len(), plan.len(), size)?;
+        summary.pairs = paired.rows.map(Into::into);
         let mut rows = Vec::with_capacity(plan.len());
         for line in plan {
             check()?;
@@ -323,6 +391,7 @@ impl Compare {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_v1::StepCells;
     use lensweft_editor::{
         workflow::{
             column_identity::ColumnRef,
@@ -347,6 +416,8 @@ mod tests {
         let compare = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: false,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
         let step = CompareTables {
             pairs: vec![JoinPair {
@@ -411,6 +482,112 @@ mod tests {
     }
 
     #[test]
+    fn more_rows_than_the_limit_keep_no_pairs() {
+        let line = |left, right| Line {
+            left,
+            right,
+            changed: 0,
+        };
+        let [three, two] = [table(3), table(2)];
+        let mut pairs = Pairs::new([&three, &two], 4);
+        for at in 0..3 {
+            pairs.add(line(Some(at), None));
+        }
+        pairs.add(line(None, Some(0)));
+        assert_eq!(pairs.rows.as_ref().unwrap().len(), 4);
+        // One more, and what was there is given back too.
+        pairs.add(line(None, Some(1)));
+        assert!(pairs.rows.is_none());
+        pairs.add(line(None, Some(1)));
+        assert!(pairs.rows.is_none());
+        assert!(Pairs::new([&three, &two], 2).rows.is_none());
+        assert!(Pairs::new([&two, &three], 2).rows.is_none());
+    }
+
+    #[test]
+    fn a_run_keeps_the_pairs_of_its_latest_comparisons() {
+        let summary = |rows: usize| {
+            let pair = ComparedRows::new(Some(0), Some(0), false);
+            Some(CompareSummary {
+                pairs: Some(vec![pair; rows].into()),
+                ..CompareSummary::default()
+            })
+        };
+        let part = |tenths: usize| ComparedRows::MOST / 10 * tenths;
+        // Each run: the step, its rows, and which steps have their pairs then.
+        type Runs = Vec<(&'static str, usize, Vec<bool>)>;
+        let cases: [Runs; 3] = [
+            vec![
+                ("one", part(5), vec![true]),
+                ("two", part(5), vec![true, true]),
+                // Again in the next round of a loop: it takes its own place.
+                ("two", part(5), vec![true, true]),
+                ("three", 1, vec![false, true, true]),
+                ("three", part(10), vec![false, false, true]),
+            ],
+            // The oldest goes first, also when a newer one would do alone.
+            vec![
+                ("one", part(4), vec![true]),
+                ("two", part(5), vec![true, true]),
+                ("three", part(6), vec![false, false, true]),
+            ],
+            // The first step ran again, so the second one is the oldest now.
+            vec![
+                ("one", part(5), vec![true]),
+                ("two", part(5), vec![true, true]),
+                ("one", part(5), vec![true, true]),
+                ("three", 1, vec![true, false, true]),
+            ],
+        ];
+        for runs in cases {
+            let mut steps = Vec::new();
+            for (node, rows, left) in runs {
+                StepCells::add(
+                    &mut steps,
+                    &Id::new(node).unwrap(),
+                    Vec::new(),
+                    summary(rows),
+                );
+                let kept = steps.iter().map(|step| {
+                    let summary = step.compare.as_ref().unwrap();
+                    summary.pairs.is_some()
+                });
+                assert_eq!(kept.collect::<Vec<_>>(), left, "{node} {rows}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_summary_says_how_many_pairs_it_has_and_not_which() {
+        let pair = ComparedRows::new(Some(7), Some(9), true);
+        let summary = CompareSummary {
+            different: 1_000,
+            changed: vec![1; 1_000],
+            pairs: Some(vec![pair; 1_000].into()),
+            ..CompareSummary::default()
+        };
+        let words = format!("{summary:?}");
+        assert!(words.contains("pairs: Some(1000)"), "{words}");
+        assert!(words.len() < 200, "{words}");
+    }
+
+    #[test]
+    fn a_pair_takes_eight_bytes_and_keeps_its_places() {
+        assert_eq!(size_of::<ComparedRows>(), 8);
+        let last = Some(ComparedRows::MOST - 1);
+        for (left, right, differs) in [
+            (Some(0), Some(0), false),
+            (last, last, true),
+            (last, None, false),
+            (None, last, false),
+        ] {
+            let pair = ComparedRows::new(left, right, differs);
+            let kept = (pair.left(), pair.right(), pair.differs());
+            assert_eq!(kept, (left, right, differs));
+        }
+    }
+
+    #[test]
     fn too_many_result_cells_or_bytes_fail_during_planning() {
         let step = fixture();
         let empty = table(0);
@@ -418,11 +595,13 @@ mod tests {
         wide.rows[0].cells = ["0".to_owned(), "x".repeat(2 * 1024 * 1024)].into();
         for data in [wide, table(60_000)] {
             let calls = Cell::new(0);
-            let result = step.evaluate([&data, &empty], &mut StepNotes::default(), &|| {
+            let mut notes = StepNotes::default();
+            let result = step.evaluate([&data, &empty], &mut notes, &|| {
                 calls.set(calls.get() + 1);
                 Ok(())
             });
             assert!(matches!(result, Err(Failure::OverLimit(_))));
+            assert!(notes.compare.is_none());
             assert!(calls.get() <= data.rows.len());
         }
     }

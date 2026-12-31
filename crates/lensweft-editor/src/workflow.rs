@@ -730,6 +730,14 @@ impl WorkflowDraft {
         Ok(steps)
     }
 
+    /// Take already authored steps from a staging draft with the same workflow
+    /// ID. Their local table outputs need fresh declarations in the live draft.
+    pub fn copy_staged_table_steps(&self, nodes: &[Id]) -> Result<crate::CopiedSteps, EditError> {
+        let mut steps = self.copy_steps(&[], nodes)?;
+        steps.new_tables = true;
+        Ok(steps)
+    }
+
     /// The steps that the user put together under a name, one after the other.
     pub fn blocks(&self) -> Vec<StepBlock> {
         blocks::blocks(self.layout(), self.editor.document().body())

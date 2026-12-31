@@ -353,7 +353,12 @@ impl Studio {
             Kind::If(condition) => Some(self.condition_side(form, condition, theme, cx)),
             _ => None,
         };
-        let body = match (&preview.state, &preview.shown) {
+        let compares = form.join().is_some_and(|join| join.comparison.is_some());
+        let shown = preview
+            .shown
+            .as_ref()
+            .filter(|_| !compares || preview.compare_left_out().is_some());
+        let body = match (&preview.state, shown) {
             _ if text.is_some() => div()
                 .flex()
                 .flex_1()

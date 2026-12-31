@@ -73,6 +73,8 @@ enum Rule {
     Text {
         case: bool,
         spaces: bool,
+        nfc: bool,
+        zeros: bool,
     },
     /// The decimal sign and the group sign of each side.
     Number([(char, Option<char>); 2]),
@@ -165,7 +167,30 @@ fn plain_date(cell: &str, pattern: &str) -> Plain {
 impl Rule {
     fn plain(self, side: usize, cell: &str) -> Plain {
         match self {
-            Self::Text { case, spaces } => plain_text(cell, case, spaces),
+            Self::Text {
+                case,
+                spaces,
+                nfc,
+                zeros,
+            } => {
+                let mut text = plain_text(cell, case, spaces)?;
+                // The generated alphabet has only these decomposed spellings.
+                if nfc {
+                    text = text.replace("o\u{301}", "ó").replace("O\u{301}", "Ó");
+                }
+                if zeros {
+                    let digits: Vec<_> =
+                        text.chars().filter(|&c| "0123456789".contains(c)).collect();
+                    if digits.len() == text.len() {
+                        let first = digits
+                            .iter()
+                            .position(|&c| c != '0')
+                            .unwrap_or(digits.len() - 1);
+                        return Some(digits[first..].iter().collect());
+                    }
+                }
+                Some(text)
+            }
             Self::Number(formats) => plain_number(cell, formats[side]),
             Self::Date(patterns) => plain_date(cell, patterns[side]),
         }
@@ -173,7 +198,7 @@ impl Rule {
 
     fn json(self) -> Json {
         let (sides, spaces) = match self {
-            Self::Text { case, spaces } => ([typed::text(case), typed::text(case)], spaces),
+            Self::Text { case, spaces, .. } => ([typed::text(case), typed::text(case)], spaces),
             Self::Number(formats) => (
                 formats.map(|(d, g)| {
                     typed::number(&d.to_string(), &g.map_or(String::new(), |g| g.to_string()))
@@ -182,7 +207,16 @@ impl Rule {
             ),
             Self::Date(patterns) => (patterns.map(typed::date), false),
         };
-        json!({"left":sides[0],"right":sides[1],"ignore_spaces":spaces})
+        let mut value = json!({"left":sides[0],"right":sides[1],"ignore_spaces":spaces});
+        if let Self::Text { nfc, zeros, .. } = self {
+            if nfc {
+                value["normalize_nfc"] = json!(true);
+            }
+            if zeros {
+                value["ignore_leading_zeros"] = json!(true);
+            }
+        }
+        value
     }
 
     /// Two value cells of one pair. A cell that cannot be read is different,
@@ -198,7 +232,7 @@ impl Rule {
 
 // ---- The generator -------------------------------------------------------
 
-fn random_rule(r: &mut Random) -> Rule {
+fn random_rule(r: &mut Random, key: bool) -> Rule {
     let format =
         |r: &mut Random| [('.', None), (',', None), ('.', Some(',')), (',', Some('.'))][r.below(4)];
     let pattern = |r: &mut Random| ["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"][r.below(3)];
@@ -206,6 +240,8 @@ fn random_rule(r: &mut Random) -> Rule {
         0 => Rule::Text {
             case: r.one_in(2),
             spaces: r.one_in(2),
+            nfc: key && r.one_in(2),
+            zeros: key && r.one_in(2),
         },
         1 => Rule::Number([format(r), format(r)]),
         _ => Rule::Date([pattern(r), pattern(r)]),
@@ -230,7 +266,17 @@ fn spelled(r: &mut Random, rule: Rule, side: usize, n: usize) -> String {
             .into();
     }
     match rule {
-        Rule::Text { case, spaces } => {
+        Rule::Text {
+            case,
+            spaces,
+            nfc,
+            zeros,
+        } => {
+            if zeros && r.one_in(2) {
+                let padding = "0".repeat(r.below(4));
+                let suffix = r.pick(&["", "", "", "A", ".0"]);
+                return format!("{padding}{n}{suffix}");
+            }
             let word = ["Đơn", "ƠN", "ab", "Mai", "hóa"][n % 5];
             // Mostly spellings that this rule takes as one, sometimes others.
             let stray = r.one_in(20);
@@ -238,6 +284,11 @@ fn spelled(r: &mut Random, rule: Rule, side: usize, n: usize) -> String {
                 0 if case || stray => word.to_lowercase(),
                 1 if case || stray => word.to_uppercase(),
                 _ => word.to_owned(),
+            };
+            let word = if nfc && r.one_in(2) {
+                word.replace('ó', "o\u{301}").replace('Ó', "O\u{301}")
+            } else {
+                word
             };
             let (mut gap, mut before, mut after) = (" ", "", "");
             if spaces || stray {
@@ -295,9 +346,9 @@ struct Case {
 }
 
 fn random_case(r: &mut Random, most_rows: usize) -> Case {
-    let keys: Vec<_> = (0..1 + r.below(3)).map(|_| random_rule(r)).collect();
+    let keys: Vec<_> = (0..1 + r.below(3)).map(|_| random_rule(r, true)).collect();
     let count = [0, 1, 2, 3, 16][r.below(5)];
-    let values: Vec<_> = (0..count).map(|_| random_rule(r)).collect();
+    let values: Vec<_> = (0..count).map(|_| random_rule(r, false)).collect();
     let may_repeat = r.one_in(5);
     let sizes = [(); 2].map(|()| r.below(most_rows + 1));
     let pool = 2 + sizes[0].max(sizes[1]);
@@ -347,10 +398,12 @@ struct Expected {
     /// same, different, only left, only right
     counts: [usize; 4],
     changed: Vec<u16>,
+    /// Every row of both tables by its place, also the equal ones.
+    pairs: Vec<(Option<usize>, Option<usize>, bool)>,
 }
 
 /// The table that has a key twice, and the second row with it.
-type Repeated = (bool, Vec<String>);
+type Repeated = (bool, [Vec<String>; 2]);
 
 fn expected(case: &Case) -> Result<Expected, Repeated> {
     let n = case.keys.len();
@@ -361,8 +414,16 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
     let known = [keys(0), keys(1)];
     for side in [1, 0] {
         for (at, key) in known[side].iter().enumerate() {
-            if key.is_some() && known[side][..at].contains(key) {
-                return Err((side == 1, case.rows[side][at][..n].to_vec()));
+            if key.is_some() {
+                if let Some(first) = known[side][..at]
+                    .iter()
+                    .position(|candidate| candidate == key)
+                {
+                    return Err((
+                        side == 1,
+                        [first, at].map(|row| case.rows[side][row][..n].to_vec()),
+                    ));
+                }
             }
         }
     }
@@ -382,12 +443,13 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
         cells.push(state);
         cells.join("¦")
     };
-    for (row, key) in case.rows[0].iter().zip(&known[0]) {
+    for (at, (row, key)) in case.rows[0].iter().zip(&known[0]).enumerate() {
         let partner = key
             .as_ref()
             .and_then(|_| known[1].iter().position(|k| k == key));
         let Some(partner) = partner else {
             out.counts[2] += 1;
+            out.pairs.push((Some(at), None, false));
             out.changed.push(0);
             out.lines
                 .push(line(&row[..n], Some(row), None, "LEFT".into()));
@@ -403,6 +465,7 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
             }
         }
         out.counts[usize::from(mask != 0)] += 1;
+        out.pairs.push((Some(at), Some(partner), mask != 0));
         if mask == 0 {
             if !case.all {
                 continue;
@@ -413,9 +476,10 @@ fn expected(case: &Case) -> Result<Expected, Repeated> {
         out.lines
             .push(line(&row[..n], Some(row), Some(other), labels.join(", ")));
     }
-    for (row, key) in case.rows[1].iter().zip(&known[1]) {
+    for (at, (row, key)) in case.rows[1].iter().zip(&known[1]).enumerate() {
         if key.is_none() || !known[0].contains(key) {
             out.counts[3] += 1;
+            out.pairs.push((None, Some(at), false));
             out.changed.push(0);
             out.lines
                 .push(line(&row[..n], None, Some(row), "RIGHT".into()));
@@ -520,8 +584,12 @@ fn check(seed: u64, most_rows: usize) -> Result<Expected, Repeated> {
                 Terminal::Failed(Failure::DuplicateKey),
                 "seed {seed}"
             );
-            let (side, shown) = report.first_rows.duplicate_key(&id("compare")).unwrap();
-            assert_eq!((side, shown), (*right, &cells[..]), "seed {seed}");
+            let (side, shown) = report.first_rows.duplicate_keys(&id("compare")).unwrap();
+            assert_eq!(
+                (side, shown),
+                (*right, cells.each_ref().map(Vec::as_slice)),
+                "seed {seed}"
+            );
         }
         Ok(wanted) => {
             assert_eq!(report.terminal, Terminal::Succeeded, "seed {seed}");
@@ -544,6 +612,9 @@ fn check(seed: u64, most_rows: usize) -> Result<Expected, Repeated> {
                 "seed {seed}"
             );
             assert_eq!(info.changed, wanted.changed, "seed {seed}");
+            let places = info.pairs.as_deref().unwrap().iter();
+            let places = places.map(|pair| (pair.left(), pair.right(), pair.differs()));
+            assert!(places.eq(wanted.pairs.iter().copied()), "seed {seed}");
             // Every row of both tables is counted exactly once.
             let pairs = info.same + info.different;
             assert_eq!(pairs + info.only_left, case.rows[0].len(), "seed {seed}");
@@ -614,6 +685,8 @@ fn a_count_and_an_earlier_result_can_be_compared() {
     let text = Rule::Text {
         case: false,
         spaces: false,
+        nfc: false,
+        zeros: false,
     };
     let compare = |node: &str,
                    [left, right]: [&str; 2],

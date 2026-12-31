@@ -287,9 +287,9 @@ fn reconciliation_needs_consent_to_omit_amount(app: &mut TestAppContext) {
     wait_for_comparison(cx, "1 same");
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before, "Apply must wait for consent");
-    assert!(says(cx, "Not compared: amount"));
+    assert!(says(cx, "Left out of the first table (1) · amount"));
     click(cx, "compare-accept-columns");
-    assert!(says(cx, "In both tables but not compared: amount"));
+    assert!(says(cx, "Left out of the second table (1) · amount"));
     click(cx, "table-form-apply");
     let saved: Wire = serde_json::from_slice(&bytes(&studio, cx)).unwrap();
     assert_eq!(saved["body"][2]["action"], "data.join");

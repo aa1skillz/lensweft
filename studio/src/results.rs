@@ -467,7 +467,7 @@ impl Results {
             pin,
             identity,
             until,
-            repeated_key: repeated_key(draft, &report, summary.failed_step()),
+            repeated_key: repeated_key(draft, &report, summary.failed_step(), locale),
             names: names(draft),
             summary,
             rounds: rounds(draft, &report),
@@ -843,9 +843,14 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
 }
 
 /// Only for the step that failed. Its tables are named as on the canvas.
-fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<(String, String)> {
+fn repeated_key(
+    draft: &Draft,
+    report: &RunReport,
+    step: Option<&Id>,
+    locale: Locale,
+) -> Option<(String, String)> {
     let step = step?;
-    let (second, key) = report.first_rows.duplicate_key(step)?;
+    let rows = report.first_rows.duplicate_key_rows(step)?;
     let Node::Action {
         action: Action::Catalog(node),
         ..
@@ -853,11 +858,14 @@ fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<
     else {
         return None;
     };
-    let side = if second { "right" } else { "left" };
+    let side = if rows.right { "right" } else { "left" };
     let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
         return None;
     };
-    Some((names(draft).remove(table)?, run_results::quoted_key(key)))
+    Some((
+        names(draft).remove(table)?,
+        run_results::duplicate_keys(rows, locale),
+    ))
 }
 
 fn preview_limits(
@@ -1324,7 +1332,7 @@ impl Studio {
         rows.map(|rows| rows.all(cx)).unwrap_or_default()
     }
 
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(super) fn last_report(&self) -> Option<&RunReport> {
         Some(&self.results.as_ref()?.report)
     }
