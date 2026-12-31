@@ -17,11 +17,11 @@ mod known;
 #[path = "home_sample.rs"]
 mod sample;
 #[path = "home_sketch.rs"]
-mod sketch;
+pub(super) mod sketch;
 #[path = "home_view.rs"]
 mod view;
 #[path = "home_zoom.rs"]
-mod zoom;
+pub(super) mod zoom;
 
 pub(super) use zoom::Zoom;
 

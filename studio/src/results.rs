@@ -77,6 +77,8 @@ pub(super) struct Ended {
     pub(super) export_names: HashMap<Id, String>,
     pub(super) identity: RunIdentity,
     pub(super) report: RunReport,
+    /// The step of a subflow in which it ended. The report names its call.
+    pub(super) inside: Option<Id>,
     pub(super) python: Option<python_run::Outcome>,
     pub(super) unsaved: bool,
     /// The user asked to stop. Results that came all the same are not shown.
@@ -113,6 +115,7 @@ pub(super) struct Results {
     /// What the steps of the workflow read in this run.
     pub(super) files: dropped_run::GivenFiles,
     report: Arc<RunReport>,
+    inside: Option<Id>,
     workbook: result_export::workbook::Run,
     python: Option<python_run::Outcome>,
     unsaved: bool,
@@ -404,6 +407,7 @@ impl Results {
             utc_offset_seconds,
             export_names,
             mut report,
+            inside,
             python,
             unsaved,
             stopped,
@@ -516,6 +520,7 @@ impl Results {
             pin,
             identity,
             until,
+            inside,
             repeated_key: repeated_key(draft, &report, summary.failed_step(), locale),
             names: names(draft),
             summary,
@@ -1257,6 +1262,11 @@ impl Studio {
         self.current_results()?.failed_step()
     }
 
+    /// The step of a subflow in which the last run ended.
+    pub(super) fn failed_inside(&self) -> Option<&Id> {
+        self.current_results()?.inside.as_ref()
+    }
+
     /// The last run is from before a change of the workflow.
     pub(super) fn last_run_is_old(&self) -> bool {
         self.results.is_some() && self.current_results().is_none()
@@ -1496,6 +1506,14 @@ impl Studio {
         let chosen = { self.document.editable() }.is_some_and(|draft| {
             draft.selected.as_ref() == Some(step) && draft.additional_steps.is_empty()
         });
+        if self.stopped_inside(step).is_some() && !self.blocked(cx) {
+            if let Some(draft) = self.document.editable_mut() {
+                draft.additional_steps.clear();
+                draft.selected = Some(step.clone());
+            }
+            self.open_subflow(subflow_canvas::Origin::Card, window, cx);
+            return;
+        }
         match chosen && !self.blocked(cx) {
             true => self.edit_step(window, cx),
             false => self.show_run_step(step, window, cx),
@@ -1605,6 +1623,7 @@ impl Studio {
             sent_inputs: std::mem::take(&mut old.sent_inputs),
             files: std::mem::take(&mut old.files),
             took: old.took,
+            inside: None,
             until: None,
         };
         self.show_ended_run(ended, None, window, cx);

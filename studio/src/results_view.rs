@@ -1319,16 +1319,22 @@ impl Studio {
                     true => Msg::Source("Edit step", "Sửa bước"),
                     false => Msg::Source("Show the step", "Hiện bước này"),
                 });
+                // It stopped inside a subflow, so that is where to look.
+                let inside = self.stopped_inside(&step);
+                let within = inside.map(|at| match locale {
+                    Locale::En => format!("Open step {at}"),
+                    Locale::Vi => format!("Mở bước {at}"),
+                });
+                let icon = match within.is_some() {
+                    true => Some(Icon::Canvas),
+                    false => chosen.then_some(Icon::Edit),
+                };
+                let words = within.unwrap_or_else(|| words.to_owned());
                 let click = step.clone();
                 body.child(
                     div().flex().child(
                         Parts::new(theme, Density::Compact)
-                            .button(
-                                "run-results-show-step",
-                                Button::Secondary,
-                                words,
-                                chosen.then_some(Icon::Edit),
-                            )
+                            .button("run-results-show-step", Button::Secondary, words, icon)
                             .debug_selector(|| "run-results-show-step".into())
                             .key_context("ActivateChoice")
                             .track_focus(&results.focus.show)

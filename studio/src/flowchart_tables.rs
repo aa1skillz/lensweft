@@ -236,10 +236,17 @@ impl Studio {
         {
             return None;
         }
-        let tables = tables(draft, node);
+        let mut tables: Vec<_> = { tables(draft, node).into_iter() }
+            .map(|(id, name)| (id, name, lensweft_editor::Scalar::DataTable))
+            .collect();
+        if tables.is_empty() {
+            tables = subflow_card::passed_on(draft, node);
+        }
         if tables.is_empty() {
             return None;
         }
+        // Of what goes from card to card the first name is enough.
+        let runs = matches!(node, Node::Call { .. });
         // Results stand open below with the same answer.
         if draft.selected.as_ref() == Some(node.id()) && self.threads_into_results().is_some() {
             return None;
@@ -295,8 +302,9 @@ impl Studio {
                     (view.right() - anchor.x - inset).clamp(px(0.), width),
                 )
             });
-        let compact = multiple && left.min(right) < px(72. * zoom);
-        let on_left = left > right;
+        let few = px(72. * zoom);
+        let compact = multiple && (runs || left.min(right) < few);
+        let on_left = left > right && !(runs && right >= few);
         let split = if compact {
             if on_left { 2 } else { 0 }
         } else if multiple {
@@ -307,7 +315,7 @@ impl Studio {
         let extra = compact.then(|| {
             tables[1..]
                 .iter()
-                .map(|(id, name)| match rows(id) {
+                .map(|(id, name, _)| match rows(id) {
                     Some(count) => format!("{name}. {count}"),
                     None => name.clone(),
                 })
@@ -318,7 +326,7 @@ impl Studio {
         let mut before = Vec::new();
         let mut after = Vec::new();
         let visible = if compact { 2 } else { tables.len() };
-        for (at, (id, name)) in tables.into_iter().take(visible).enumerate() {
+        for (at, (id, name, ty)) in tables.into_iter().take(visible).enumerate() {
             let rows = rows(&id);
             let ran = rows.is_some();
             // The open card above says it with more words.
@@ -355,6 +363,43 @@ impl Studio {
                 (None, _) => name.clone(),
             });
             let label = summary.map_or(name, |_| format!("+{extra_count}"));
+            if ty != lensweft_editor::Scalar::DataTable {
+                // It has no rows to show, so there is nothing to press.
+                let icon = summary.is_none().then(|| subflow_card::type_icon(ty));
+                let item = div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(Role::Label)
+                    .aria_label(spoken.clone())
+                    .tooltip(rail::status_tip(theme, &spoken))
+                    .min_w_0()
+                    .max_w(width)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(5. * zoom))
+                    .gap(px(4. * zoom))
+                    .children(icon.map(|icon| {
+                        let glyph = icon.glyph(theme.muted);
+                        glyph.size(px(12. * zoom)).flex_none()
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.ink))
+                            .child(label),
+                    )
+                    .into_any_element();
+                if at < split {
+                    before.push(item);
+                } else {
+                    after.push(item);
+                }
+                continue;
+            }
             let hint = if ran {
                 Msg::Source(
                     "Show the rows of the last run",
@@ -389,7 +434,8 @@ impl Studio {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .gap(px(4. * zoom))
                 .when(summary.is_none(), |item| {
-                    item.child(Icon::Table.glyph(ink).size(px(12. * zoom)).flex_none())
+                    let icon = subflow_card::type_icon(ty);
+                    item.child(icon.glyph(ink).size(px(12. * zoom)).flex_none())
                 })
                 .children((!short).then(|| {
                     div()
@@ -420,9 +466,9 @@ impl Studio {
                 theme,
             });
             if at < split {
-                before.push(item);
+                before.push(item.into_any_element());
             } else {
-                after.push(item);
+                after.push(item.into_any_element());
             }
         }
         Some(

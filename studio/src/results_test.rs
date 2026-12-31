@@ -1579,6 +1579,7 @@ fn two_canvas_badges_fit_and_open_the_named_output_by_keyboard(app: &mut TestApp
             sent_inputs: Vec::new(),
             files: Default::default(),
             took: Duration::from_millis(40),
+            inside: None,
             until: None,
         };
         s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);

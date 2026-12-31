@@ -7,46 +7,46 @@ use gpui::{BoxShadow, Hsla, PathBuilder, canvas, fill};
 
 /// One step, and the ways that leave it for a time.
 #[derive(Clone, PartialEq)]
-pub(super) struct Bead {
+pub(in crate::studio) struct Bead {
     icon: Icon,
     family: Family,
     name: String,
     /// The columns that it names itself, in its own order.
     columns: Vec<String>,
     /// Its place in the workflow, from 1, as in the list of steps.
-    pub(super) number: u32,
+    pub(in crate::studio) number: u32,
     /// The last step inside it, or itself.
     last: u32,
-    pub(super) ways: Vec<Vec<Bead>>,
+    pub(in crate::studio) ways: Vec<Vec<Bead>>,
     loops: bool,
     /// Not one step: this many of them, for which there is no room.
-    pub(super) folded: u32,
+    pub(in crate::studio) folded: u32,
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Sketch {
-    pub(super) beads: Vec<Bead>,
-    pub(super) steps: u32,
+pub(in crate::studio) struct Sketch {
+    pub(in crate::studio) beads: Vec<Bead>,
+    pub(in crate::studio) steps: u32,
 }
 
 impl Sketch {
-    pub(super) fn of(body: &[Node], name: &dyn Fn(&Node) -> String) -> Self {
+    pub(in crate::studio) fn of(body: &[Node], name: &dyn Fn(&Node) -> String) -> Self {
         let mut steps = 0;
         let beads = Self::beads(body, name, &mut steps);
         Self { beads, steps }
     }
 
-    pub(super) fn of_draft(draft: &Draft, locale: Locale) -> Self {
+    pub(in crate::studio) fn of_draft(draft: &Draft, locale: Locale) -> Self {
         let name = |node: &Node| draft.localized_title(node, locale).to_owned();
         Self::of(draft.document().body(), &name)
     }
 
-    pub(super) fn name_of(&self, number: u32) -> Option<&str> {
+    pub(in crate::studio) fn name_of(&self, number: u32) -> Option<&str> {
         self.bead(number).map(|bead| bead.name.as_str())
     }
 
     /// The column at this place of a step, from 0.
-    pub(super) fn column_of(&self, number: u32, place: usize) -> Option<&str> {
+    pub(in crate::studio) fn column_of(&self, number: u32, place: usize) -> Option<&str> {
         self.bead(number)?.columns.get(place).map(String::as_str)
     }
 
@@ -98,7 +98,7 @@ fn columns_of(node: &Node) -> Vec<String> {
 }
 
 /// The step in this body that has this place, from 1.
-pub(super) fn step_at(body: &[Node], number: u32) -> Option<Id> {
+pub(in crate::studio) fn step_at(body: &[Node], number: u32) -> Option<Id> {
     fn walk(body: &[Node], left: &mut u32) -> Option<Id> {
         body.iter().find_map(|node| {
             *left = left.checked_sub(1)?;
@@ -113,7 +113,7 @@ pub(super) fn step_at(body: &[Node], number: u32) -> Option<Id> {
 
 /// How the last run went, for the line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Went {
+pub(in crate::studio) enum Went {
     #[default]
     Unknown,
     Through,
@@ -122,25 +122,27 @@ pub(super) enum Went {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Scale {
-    pub(super) tile: f32,
-    pub(super) gap: f32,
+pub(in crate::studio) struct Scale {
+    pub(in crate::studio) tile: f32,
+    pub(in crate::studio) gap: f32,
     /// Between the middles of two ways.
-    pub(super) lane: f32,
+    pub(in crate::studio) lane: f32,
     /// How high the steps may be, without their names.
-    pub(super) high: f32,
-    pub(super) names: bool,
+    pub(in crate::studio) high: f32,
+    pub(in crate::studio) names: bool,
     /// With the dot of a start. Without it the line comes from what is there.
-    pub(super) dot: bool,
+    pub(in crate::studio) dot: bool,
     /// The line goes on, to what the steps gave.
-    pub(super) on: bool,
+    pub(in crate::studio) on: bool,
+    /// Only the steps: no line comes to the first one.
+    pub(in crate::studio) bare: bool,
 }
 
 /// Two lines under a step.
-pub(super) const NAMES: f32 = 34.;
+pub(in crate::studio) const NAMES: f32 = 34.;
 
 impl Scale {
-    pub(super) const SMALL: Self = Self {
+    pub(in crate::studio) const SMALL: Self = Self {
         tile: 28.,
         gap: 22.,
         lane: 36.,
@@ -148,8 +150,9 @@ impl Scale {
         names: false,
         dot: true,
         on: false,
+        bare: false,
     };
-    pub(super) const LARGE: Self = Self {
+    pub(in crate::studio) const LARGE: Self = Self {
         tile: 44.,
         gap: 62.,
         lane: 58.,
@@ -157,10 +160,11 @@ impl Scale {
         names: true,
         dot: true,
         on: false,
+        bare: false,
     };
 
     /// For a window that is not high.
-    pub(super) fn low(self) -> Self {
+    pub(in crate::studio) fn low(self) -> Self {
         let (tile, lane) = if self.names { (40., 46.) } else { (26., 32.) };
         Self {
             tile,
@@ -171,7 +175,7 @@ impl Scale {
     }
 
     /// What the whole picture takes, whatever is in it.
-    pub(super) fn height(self) -> f32 {
+    pub(in crate::studio) fn height(self) -> f32 {
         self.high + if self.names { NAMES } else { 0. }
     }
 
@@ -301,7 +305,7 @@ impl Scale {
 #[cfg(test)]
 impl Scale {
     /// The steps that have their names under them.
-    pub(super) fn named(self, beads: &[Bead]) -> Vec<String> {
+    pub(in crate::studio) fn named(self, beads: &[Bead]) -> Vec<String> {
         let mut out = Drawn::default();
         self.put(beads, 0., 0., None, false, &mut out);
         { out.tiles.into_iter() }
@@ -379,7 +383,7 @@ fn closed(bead: &Bead, stopped: u32) -> Vec<Bead> {
 impl Scale {
     /// The steps that fit into this room: first the ways inside others go, then
     /// the middle, each with a count. The step where a run stopped never does.
-    pub(super) fn fit(self, beads: &[Bead], stopped: u32, room: f32) -> Vec<Bead> {
+    pub(in crate::studio) fn fit(self, beads: &[Bead], stopped: u32, room: f32) -> Vec<Bead> {
         let mut beads = beads.to_vec();
         while self.extent(&beads).1 > self.high {
             let height = |bead: &Bead| self.bead(bead).1;
@@ -471,7 +475,7 @@ impl Scale {
 
 /// `room` is how wide it may be. It always takes the same height, so nothing
 /// moves when a workflow comes in later than its card.
-pub(super) fn picture(
+pub(in crate::studio) fn picture(
     sketch: &Sketch,
     went: Went,
     mut scale: Scale,
@@ -495,7 +499,8 @@ pub(super) fn picture(
             Went::Through => scale.gap * 0.7 + 16.,
             _ => side,
         };
-        (begin + scale.gap * 0.7, side, tail)
+        let lead = if scale.bare { 0. } else { scale.gap * 0.7 };
+        (begin + lead, side, tail)
     };
     let fits = |scale: Scale| {
         let (lead, _, tail) = around(scale);
@@ -516,7 +521,7 @@ pub(super) fn picture(
         &beads,
         lead,
         middle,
-        Some((begin, 0, Family::Neutral)),
+        (!scale.bare).then_some((begin, 0, Family::Neutral)),
         false,
         &mut out,
     );

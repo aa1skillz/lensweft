@@ -42,6 +42,18 @@ fn a_subflow_runs_with_the_file_of_each_call(app: &mut TestAppContext) {
         click(cx, "runtime-v1-submit");
         wait_for(cx, "run-results-status");
         settle(cx);
+        let inside = cx.debug_bounds("flowchart-stopped-inside-two");
+        assert_eq!(inside.is_some(), changed, "the card says where it stopped");
+        assert!(cx.debug_bounds("flowchart-stopped-inside-one").is_none());
+        assert_eq!(says(cx, "Stopped at step 1 of 1"), changed);
+        if changed {
+            assert!(says(cx, "Open step 1"));
+            click(cx, "run-results-show-step");
+            assert!(cx.debug_bounds("subflow-frame").is_some());
+            assert!(cx.debug_bounds("r4-run-inside-mark-inside").is_some());
+            click(cx, "back-to-call");
+            assert!(cx.debug_bounds("subflow-frame").is_none());
+        }
         studio.read_with(cx, |s, _| {
             let report = s.last_report().unwrap();
             let summary = s.results_summary().unwrap();

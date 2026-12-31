@@ -11,12 +11,12 @@ pub(in crate::studio) const LASTS: Duration = Duration::from_millis(180);
 
 /// The small picture on a card, and where it was drawn.
 #[derive(Clone)]
-pub(super) struct Steps {
-    pub(super) sketch: Arc<Sketch>,
-    pub(super) went: Went,
-    pub(super) scale: Scale,
-    pub(super) room: f32,
-    pub(super) place: Bounds<Pixels>,
+pub(in crate::studio) struct Steps {
+    pub(in crate::studio) sketch: Arc<Sketch>,
+    pub(in crate::studio) went: Went,
+    pub(in crate::studio) scale: Scale,
+    pub(in crate::studio) room: f32,
+    pub(in crate::studio) place: Bounds<Pixels>,
 }
 
 pub(in crate::studio) struct Zoom {
@@ -30,7 +30,7 @@ pub(in crate::studio) struct Zoom {
 }
 
 impl Studio {
-    pub(super) fn zoom_from(
+    pub(in crate::studio) fn zoom_from(
         &mut self,
         card: Option<(Bounds<Pixels>, Option<Steps>)>,
         cx: &mut Context<Self>,
@@ -40,7 +40,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn zoom_back(
+    pub(in crate::studio) fn zoom_back(
         &mut self,
         card: Rc<Cell<Option<Bounds<Pixels>>>>,
         cx: &mut Context<Self>,

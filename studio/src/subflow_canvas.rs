@@ -1,11 +1,15 @@
 //! A pinned visit. Only the parent ever occupies Studio's document slot.
 //! No child file, history or run results cross this boundary.
+use super::home::zoom::Steps;
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
-use lensweft_editor::{Input, Scope};
+use lensweft_editor::{Input, Scalar, Scope};
+use std::sync::Arc;
 
 #[path = "subflow_edit.rs"]
 mod edit;
+#[path = "subflow_frame.rs"]
+mod frame;
 
 pub(super) struct Visit {
     edit: Option<edit::Edit>,
@@ -13,11 +17,28 @@ pub(super) struct Visit {
     pin: DraftPin,
     caller: Id,
     child: Draft,
-    calls: Vec<(String, Vec<String>)>,
+    calls: Vec<(Passed, Vec<Passed>)>,
+    origin: Origin,
+    /// Where the card was that opened it.
+    card: Option<Bounds<Pixels>>,
     back: FocusHandle,
     graph: ScrollHandle,
     data: ScrollHandle,
     data_focus: FocusHandle,
+}
+
+/// What opened the subflow. The keyboard goes back to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    Card,
+    Button,
+}
+
+/// One value between a call and its subflow: as it is shown, and with the ids
+/// that tell two of one name apart.
+struct Passed {
+    shown: String,
+    exact: String,
 }
 
 impl Visit {
@@ -35,10 +56,11 @@ impl Visit {
 
 // Inspect mappings themselves. A fixed argument has no variable read, and
 // transitive calls of a sibling are not calls of this document.
-fn callers(parent: &Draft, child: &Draft, locale: Locale) -> Vec<(String, Vec<String>)> {
+fn callers(parent: &Draft, child: &Draft, locale: Locale) -> Vec<(Passed, Vec<Passed>)> {
     let doc = parent.document();
     let target = child.document();
     let mut result = Vec::new();
+    let counts = file_form::name_counts(target.variables());
     for (name, owner) in std::iter::once((parent.authored_name(), doc)).chain(
         doc.subflows()
             .iter()
@@ -71,27 +93,53 @@ fn callers(parent: &Draft, child: &Draft, locale: Locale) -> Vec<(String, Vec<St
                 })
             };
             let step = source.localized_title(node, locale);
-            let heading = format!("{name} › {step} · {}", node.id().as_str());
+            let heading = Passed {
+                // Of this workflow itself the name of the step is enough.
+                shown: match owner.id() == doc.id() {
+                    true => step.to_owned(),
+                    false => format!("{name} › {step}"),
+                },
+                exact: format!("{name} › {step} · {}", node.id().as_str()),
+            };
             let mut lines = Vec::new();
+            let named = |id: &Id| {
+                let mut known = owner.variables().iter();
+                known
+                    .find(|variable| variable.id == *id)
+                    .map_or_else(|| id.as_str().to_owned(), |variable| variable.name.clone())
+            };
             for port in target.variables() {
                 let label = format!("{} ({})", port.name, port.id.as_str());
+                let name = file_form::variable_label(port, &counts);
                 match port.scope {
                     Scope::Input => {
                         let Some(value) = inputs.get(&port.id) else {
                             continue;
                         };
+                        if let Input::Variable(id) = value {
+                            lines.push(Passed {
+                                shown: format!("{} → {name}", named(id)),
+                                exact: format!("{} → {label}", id.as_str()),
+                            });
+                            continue;
+                        }
                         let from = match value {
-                            Input::Variable(id) => id.as_str(),
                             Input::TextParts(_) => {
                                 locale.label(Msg::Source("Composed text", "Văn bản ghép"))
                             }
                             _ => locale.label(Msg::Source("Fixed value", "Giá trị cố định")),
                         };
-                        lines.push(format!("{from} → {label}"));
+                        lines.push(Passed {
+                            shown: format!("{from} → {name}"),
+                            exact: format!("{from} → {label}"),
+                        });
                     }
                     Scope::Output => {
                         if let Some(to) = outputs.get(&port.id) {
-                            lines.push(format!("{label} → {}", to.as_str()));
+                            lines.push(Passed {
+                                shown: format!("{name} → {}", named(to)),
+                                exact: format!("{label} → {}", to.as_str()),
+                            });
                         }
                     }
                     Scope::Local => {}
@@ -124,67 +172,129 @@ impl Studio {
             .child(Icon::Canvas.glyph(self.theme().ink))
             .child(title);
         in_memory_run::pressed(button, cx, move |studio, w, c| {
-            if studio.blocked(c)
-                || studio.is_covered()
-                || !pin.matches(studio)
-                || !w.is_window_active()
-                || !studio.open_subflow_focus.is_rendered(w)
-                || studio.reorder.is_some()
-                || studio.workbench.drag.is_some()
-                || c.has_active_drag()
+            if pin.matches(studio) && studio.open_subflow_focus.is_rendered(w) && {
+                studio.document.editable()
+            }
+            .is_some_and(|parent| parent.selected.as_ref() == Some(&caller))
             {
-                return;
+                studio.open_subflow(Origin::Button, w, c);
             }
-            let Some(parent) = studio
-                .document
-                .editable()
-                .filter(|d| d.additional_steps.is_empty())
-            else {
-                return;
-            };
-            if parent.selected.as_ref() != Some(&caller) {
-                return;
-            }
-            // Commit pending edits before pinning. A later focus-out rename
-            // would advance the revision and immediately retire this visit.
-            studio.finish_step_name(true, w, c);
-            if studio.step_name.is_some() || studio.saved_value_holds(w, c) {
-                return;
-            }
-            let Some(parent) = studio.document.editable() else {
-                return;
-            };
-            let Some(Node::Call { id, subflow, .. }) = parent.selected_node() else {
-                return;
-            };
-            if id != &caller {
-                return;
-            }
-            let Some(child) = parent.workflow_draft().open_subflow(subflow) else {
-                return;
-            };
-            let child = Draft::new(child);
-            let calls = callers(parent, &child, studio.locale);
-            let back = c.focus_handle().tab_stop(true);
-            w.focus(&back, c);
-            studio.subflow_canvas = Some(Visit {
-                pin: DraftPin::for_draft(&studio.document_session, parent),
-                caller: caller.clone(),
-                edit: None,
-                cards: subflow_steps::all(child.document().body())
-                    .into_iter()
-                    .filter(|node| edit::field(&child, node).is_some())
-                    .map(|node| (node.id().clone(), c.focus_handle().tab_stop(true)))
-                    .collect(),
-                child,
-                calls,
-                back,
-                graph: ScrollHandle::new(),
-                data: ScrollHandle::new(),
-                data_focus: c.focus_handle().tab_stop(true),
-            });
-            c.notify();
         })
+    }
+
+    /// The steps of the chosen call, in the place of the canvas.
+    pub(super) fn open_subflow(&mut self, origin: Origin, w: &mut Window, c: &mut Context<Self>) {
+        if self.blocked(c)
+            || self.is_covered()
+            || !w.is_window_active()
+            || self.reorder.is_some()
+            || self.workbench.drag.is_some()
+            || c.has_active_drag()
+        {
+            return;
+        }
+        let alone = { self.document.editable() }.is_some_and(|draft| {
+            draft.additional_steps.is_empty()
+                && matches!(draft.selected_node(), Some(Node::Call { .. }))
+        });
+        if !alone {
+            return;
+        }
+        // Commit pending edits before pinning. A later focus-out rename
+        // would advance the revision and immediately retire this visit.
+        self.finish_step_name(true, w, c);
+        if self.step_name.is_some() || self.saved_value_holds(w, c) {
+            return;
+        }
+        let Some(parent) = self.document.editable() else {
+            return;
+        };
+        let Some(Node::Call { id, subflow, .. }) = parent.selected_node() else {
+            return;
+        };
+        let Some(child) = parent.workflow_draft().open_subflow(subflow) else {
+            return;
+        };
+        let child = Draft::new(child);
+        let calls = callers(parent, &child, self.locale);
+        let caller = id.clone();
+        let card = self.card_in_view(&caller);
+        let steps = card.and_then(|card| self.steps_on_card(parent, &caller, card));
+        let back = c.focus_handle().tab_stop(true);
+        w.focus(&back, c);
+        self.subflow_canvas = Some(Visit {
+            pin: DraftPin::for_draft(&self.document_session, parent),
+            caller,
+            edit: None,
+            cards: subflow_steps::all(child.document().body())
+                .into_iter()
+                .filter(|node| edit::field(&child, node).is_some())
+                .map(|node| (node.id().clone(), c.focus_handle().tab_stop(true)))
+                .collect(),
+            child,
+            calls,
+            origin,
+            card,
+            back,
+            graph: ScrollHandle::new(),
+            data: ScrollHandle::new(),
+            data_focus: c.focus_handle().tab_stop(true),
+        });
+        if let Some(visit) = &self.subflow_canvas {
+            self.bring_failed_step(visit);
+        }
+        // The card grows into what it holds.
+        self.zoom_from(card.map(|card| (card, steps)), c);
+        c.notify();
+    }
+
+    /// Where the card of this step is, when the window shows it.
+    fn card_in_view(&self, step: &Id) -> Option<Bounds<Pixels>> {
+        if self.document.editable()?.view == View::Steps {
+            return None;
+        }
+        let controls = self.canvas_controls.borrow();
+        let card = { controls.get(&format!("node-{}", step.as_str())) }?
+            .bounds
+            .get();
+        (!card.is_empty() && card.intersects(&self.scroll.bounds())).then_some(card)
+    }
+
+    /// The small picture on that card, which goes as the card grows.
+    fn steps_on_card(&self, draft: &Draft, step: &Id, card: Bounds<Pixels>) -> Option<Steps> {
+        let wide = match draft.editor().orientation() {
+            Orientation::Vertical => 272.,
+            Orientation::Horizontal => 216.,
+        };
+        let zoom = f32::from(card.size.width) / wide;
+        if !flowchart_paint::show_detail(zoom) {
+            return None;
+        }
+        let inside = self.inside(draft, draft.node(step)?)?;
+        let letters = flowchart_paint::letters(zoom);
+        let at = point(px(10. * zoom), card.size.height / 2. + px(-letters));
+        Some(Steps {
+            sketch: Arc::new(inside.sketch),
+            went: inside.went,
+            scale: subflow_card::scale(letters),
+            room: f32::from(card.size.width) - 20. * zoom - 24. * letters,
+            place: Bounds::new(card.origin + at, card.size),
+        })
+    }
+
+    /// The canvas as it was, and the keyboard on what opened the subflow.
+    pub(super) fn leave_subflow(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let Some(visit) = self.subflow_canvas.take() else {
+            return;
+        };
+        match visit.origin {
+            Origin::Button => w.focus(&self.open_subflow_focus, c),
+            Origin::Card => self.focus_step_in_view(w, c),
+        }
+        if let Some(card) = visit.card {
+            self.zoom_back(Rc::new(Cell::new(Some(card))), c);
+        }
+        c.notify();
     }
 
     fn back_to_call(&mut self, back: &FocusHandle, w: &mut Window, c: &mut Context<Self>) {
@@ -193,9 +303,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|v| &v.back == back && !v.editing() && v.current(self))
         {
-            self.subflow_canvas = None;
-            w.focus(&self.open_subflow_focus, c);
-            c.notify();
+            self.leave_subflow(w, c);
         }
     }
 
@@ -214,12 +322,24 @@ impl Studio {
         let locale = self.locale;
         let back = visit.back.clone();
         let escape = back.clone();
-        let label = locale.label(Msg::Source("Back to call", "Về bước gọi"));
+        let label = locale.label(Msg::Source("Back to", "Về"));
+        // The same name as above the canvas.
+        let whole = self.document.title();
+        let whole = whole.strip_suffix(".lwflow").unwrap_or(&whole).to_owned();
+        let label = format!("{label} {whole}");
         let button = Parts::new(theme, Density::Compact)
-            .action("back-to-call", Button::Secondary, label)
+            .action("back-to-call", Button::Quiet, label)
             .debug_selector(|| "back-to-call".into())
             .track_focus(&back)
-            .child(label);
+            .max_w(px(320.))
+            .child(Icon::Back.glyph(theme.muted).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(theme.muted))
+                    .child(whole),
+            );
         let title = format!("{}  ›  {}", parent.authored_name(), child.authored_name());
         let hint = locale.label(if visit.cards.is_empty() {
             edit::READ_ONLY
@@ -241,7 +361,7 @@ impl Studio {
             .font_family(adaptive::FAMILY)
             .text_size(px(metrics::BODY))
             .text_color(rgb(theme.ink))
-            .bg(rgb(theme.workspace))
+            .bg(rgb(theme.canvas))
             .on_action(|_: &Tab, w, c| {
                 w.focus_next(c);
                 c.stop_propagation();
@@ -275,28 +395,46 @@ impl Studio {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_3()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
+                    .gap(px(6.))
+                    .h(px(metrics::BAR))
+                    .px(px(metrics::SPACE_8))
                     .child(in_memory_run::pressed(button, cx, move |s, w, c| {
                         s.back_to_call(&back, w, c)
                     }))
+                    .child(Icon::Collapsed.glyph(theme.muted).flex_none())
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(child.authored_name().to_owned()),
                     )
-                    .child(div().text_color(rgb(theme.muted)).child(hint)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .pr(px(metrics::SPACE_8))
+                            .text_color(rgb(theme.muted))
+                            .child(hint),
+                    ),
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .when(narrow, |d| d.flex_col())
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _| {
+                                flowchart_paint::paint_dots(bounds, [12., 12.], 1., theme, window);
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .child(
                         div()
                             .id("subflow-canvas")
@@ -306,12 +444,11 @@ impl Studio {
                             .min_h_0()
                             .overflow_scroll()
                             .track_scroll(&visit.graph)
-                            .bg(rgb(theme.canvas))
                             .child(self.child_graph(visit, theme, cx)),
                     )
                     .child(
                         self.child_data(visit, theme)
-                            .when(narrow, |d| d.w_full().flex_1()),
+                            .when(narrow, |d| d.w_auto().flex_1()),
                     ),
             )
             .into_any_element()
@@ -321,148 +458,104 @@ impl Studio {
         let locale = self.locale;
         let child = &visit.child;
         let title = locale.label(data_page::TITLE);
-        let heading = |name: String| {
+        let heading = |name: &'static str, count: usize| {
+            let said = format!("{name} · {count}");
             div()
-                .id(SharedString::from(name.clone()))
+                .id(SharedString::from(said.clone()))
                 .role(Role::Label)
-                .aria_label(name.clone())
+                .aria_label(said)
+                .flex()
+                .gap(px(metrics::SPACE_8))
+                .pb(px(metrics::SPACE_4))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(metrics::TITLE))
                 .child(name)
+                .child(
+                    div()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(rgb(theme.muted))
+                        .child(count.to_string()),
+                )
         };
         let calls = &visit.calls;
         let direct = locale.label(Msg::Source("Direct calls", "Bước gọi trực tiếp"));
         let muted = |text: String| {
             div()
-                .text_size(px(metrics::BODY))
+                .text_size(px(metrics::CAPTION))
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
+        let variables = child.document().variables();
         div()
             .id("subflow-data")
             .debug_selector(|| "subflow-data".into())
             .role(Role::Group)
             .track_focus(&visit.data_focus)
             .aria_label(title)
-            .w(px(326.))
+            .flex_none()
+            .w(px(310.))
+            .m(px(metrics::SPACE_8))
+            .mt_0()
+            .max_h_full()
             .min_h_0()
+            .self_start()
             .overflow_y_scroll()
             .track_scroll(&visit.data)
+            .rounded(px(metrics::CARD_RADIUS))
+            .shadow(theme.floats())
+            .bg(rgb(theme.workspace))
             .border_1()
             .border_color(rgb(theme.border))
             .focus_visible(move |d| d.border_color(rgb(theme.accent)))
-            .p_3()
-            .child(heading(format!(
-                "{title} · {}",
-                child.document().variables().len()
-            )))
-            .children(child.document().variables().iter().map(|v| {
+            .p(px(metrics::SPACE_12))
+            .child(heading(title, variables.len()))
+            .children(variables.iter().map(|v| {
                 let scope = locale.label(match v.scope {
                     Scope::Input => Msg::Source("Input", "Đầu vào"),
                     Scope::Output => Msg::Source("Output", "Đầu ra"),
                     Scope::Local => Msg::Source("Local", "Cục bộ"),
                 });
-                let description = format!(
-                    "{scope} · {} · {}",
-                    data_page::type_words(v.ty, locale),
-                    v.id.as_str()
-                );
+                let ty = data_page::type_words(v.ty, locale);
+                let exact = format!("{ty} · {}", v.id.as_str());
                 div()
                     .id(SharedString::from(format!("port-{}", v.id.as_str())))
                     .role(Role::Label)
-                    .aria_label(format!("{} · {description}", v.name))
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(v.name.clone())
-                    .child(muted(description))
+                    .aria_label(format!("{} · {scope} · {exact}", v.name))
+                    .tooltip(rail::status_tip(theme, &exact))
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics::SPACE_8))
+                    .h(px(28.))
+                    .child(
+                        { subflow_card::type_icon(v.ty).glyph(theme.muted) }
+                            .size(px(14.))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(v.name.clone()),
+                    )
+                    .child(muted(scope.into()).flex_none())
             }))
-            .child(heading(format!("{direct} · {}", calls.len())).mt_3())
+            .child(heading(direct, calls.len()).mt(px(metrics::SPACE_12)))
             .children(calls.iter().enumerate().map(|(index, (name, lines))| {
                 let empty = locale.label(Msg::Source("No mappings", "Không có ánh xạ"));
-                let description = if lines.is_empty() {
-                    empty.to_owned()
-                } else {
-                    lines.join(", ")
+                let exact: Vec<_> = lines.iter().map(|line| line.exact.as_str()).collect();
+                let description = match exact.is_empty() {
+                    true => empty.to_owned(),
+                    false => exact.join(", "),
                 };
                 div()
                     .id(("direct-call", index))
                     .role(Role::Label)
-                    .aria_label(format!("{name} · {description}"))
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                    .aria_label(format!("{} · {description}", name.exact))
+                    .pt(px(metrics::SPACE_4))
+                    .child(div().truncate().child(name.shown.clone()))
                     .when(lines.is_empty(), |d| d.child(muted(empty.into())))
-                    .children(lines.iter().cloned().map(muted))
+                    .children({ lines.iter() }.map(|line| muted(line.shown.clone())))
             }))
-    }
-
-    fn child_graph(&self, visit: &Visit, theme: Theme, cx: &Context<Self>) -> Div {
-        let child = &visit.child;
-        let orientation = child.editor().orientation();
-        let graph = Graph::new(child.root(), orientation);
-        let paths = Self::graph_paths(&graph, orientation, 1., |_, _| theme.meaningful_edge.into());
-        let items = graph.items.into_iter().filter_map(|item| {
-            let (x, y) = item.origin;
-            let (w, h) = item.size;
-            let face = match item.kind {
-                Kind::Start | Kind::End => {
-                    let start = matches!(item.kind, Kind::Start);
-                    let label =
-                        self.locale
-                            .label(if start { Msg::FlowStart } else { Msg::FlowEnd });
-                    Self::flowchart_terminal(start, label.into(), 1., theme)
-                }
-                Kind::Node(node, _) => {
-                    let name = child.localized_title(node, self.locale).to_owned();
-                    let card = self.child_card(visit, node, &name, cx);
-                    card.size_full()
-                        .border_1()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .px_3()
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(rgb(theme.muted))
-                                .text_size(px(metrics::CAPTION))
-                                .child(format!(
-                                    "{} · {}",
-                                    node.id().as_str(),
-                                    self.locale.label(edit::card_label(visit, node))
-                                )),
-                        )
-                        .into_any_element()
-                }
-                Kind::Branch(label) => flowchart_paint::branch_caption(
-                    orientation,
-                    label == Msg::FlowThen || label == crate::model::TRY_ARM,
-                    self.locale.label(label),
-                    1.,
-                )
-                .text_color(rgb(theme.muted))
-                .into_any_element(),
-                Kind::Join => div()
-                    .size_full()
-                    .rounded_full()
-                    .bg(rgb(theme.meaningful_edge))
-                    .into_any_element(),
-                _ => return None,
-            };
-            Some(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(w))
-                    .h(px(h))
-                    .child(face)
-                    .into_any_element(),
-            )
-        });
-        Self::flowchart_frame(graph.size, 1., (vec![], paths), items)
     }
 }

@@ -1914,6 +1914,8 @@ impl Studio {
                 let text = self.locale.label(python_choice::selection_problem(reason));
                 finished.log.record(node, None, text);
             }
+            let inside = { self.document.editable() }
+                .and_then(|draft| subflow_steps::ended_inside(draft, &finished));
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
@@ -1942,6 +1944,7 @@ impl Studio {
                 utc_offset_seconds: active.entry.utc_offset_seconds(),
                 export_names: active.entry.take_export_names(),
                 report: finished,
+                inside,
                 python,
                 unsaved,
                 stopped,
