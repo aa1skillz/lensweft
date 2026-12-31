@@ -1374,7 +1374,7 @@ fn compared_before<'a>(
         .advance_clock(std::time::Duration::from_secs(1));
     mounted_frame(cx);
     // Two of its keys are only written in another way, and all amounts differ.
-    let other = folder.path().join("april.csv");
+    let other = place(folder, "april.csv");
     std::fs::write(&other, "No,Amount\n1,11\n2,21\n0003,31\n4,41\n").unwrap();
     studio.update_in(cx, |studio, window, cx| {
         more(studio);
@@ -1705,7 +1705,7 @@ fn the_rule_is_for_the_comparison_that_is_shown(app: &mut gpui::TestAppContext) 
         ("april.csv", "No,Amount\n1,10\n2,20\n4,40\n"),
     ];
     let paths = rows.map(|(name, rows)| {
-        let path = later.path().join(name);
+        let path = place(&later, name);
         std::fs::write(&path, rows).unwrap();
         path
     });
@@ -1788,7 +1788,7 @@ fn each_open_comparison_has_its_rule(app: &mut gpui::TestAppContext) {
         ("april.csv", "No,Amount\n1,10\n2,20\n4,40\n5,50\n"),
     ];
     let paths = rows.map(|(name, rows)| {
-        let path = later.path().join(name);
+        let path = place(&later, name);
         std::fs::write(&path, rows).unwrap();
         path
     });
