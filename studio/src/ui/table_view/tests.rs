@@ -1,4 +1,5 @@
-use super::{Cell, Columns, Motion, Selection, Sort, Source, extend_to, grid, model};
+use super::{Cell, ColumnKind, Columns, Motion, Selection, Sort, Source, extend_to, grid, model};
+use crate::catalog::Locale;
 use std::sync::atomic::AtomicBool;
 
 struct Rows {
@@ -118,6 +119,49 @@ fn sorting_and_finding_use_view_coordinates() {
 }
 
 #[test]
+fn numbers_stand_on_the_right_and_only_known_ones_get_signs() {
+    let rows = Rows {
+        names: &["id", "amount", "vi", "mixed", "none"],
+        rows: &[
+            &["0001", "2634817", "1.250.000", "12", ""],
+            &["0002", "", "-7", "n/a", " "],
+        ],
+    };
+    // A code is no number, and one word makes a column of words.
+    assert_eq!(
+        model::right_columns(&rows),
+        [false, true, true, false, false]
+    );
+    // Digits in a file may be a number or a code: they stay as they are.
+    assert_eq!(model::shown(&rows, 0, 1, Locale::Vi), "2634817");
+
+    struct Known(Rows);
+    impl Source for Known {
+        fn column_count(&self) -> usize {
+            self.0.column_count()
+        }
+        fn column_name(&self, column: usize) -> &str {
+            self.0.column_name(column)
+        }
+        fn row_count(&self) -> usize {
+            self.0.row_count()
+        }
+        fn cell(&self, row: usize, column: usize) -> &str {
+            self.0.cell(row, column)
+        }
+        fn column_kind(&self, column: usize) -> Option<ColumnKind> {
+            (column == 1).then_some(ColumnKind::Number)
+        }
+    }
+    let rows = Known(rows);
+    assert_eq!(model::shown(&rows, 0, 1, Locale::Vi), "2.634.817");
+    assert_eq!(model::shown(&rows, 0, 1, Locale::En), "2,634,817");
+    assert_eq!(model::shown(&rows, 0, 0, Locale::En), "0001");
+    let one = Selection::single(Cell { row: 0, col: 1 });
+    assert_eq!(model::copy(&rows, &[], one).unwrap().0, "2634817");
+}
+
+#[test]
 fn numeric_sort_supports_values_beyond_the_exact_sum_range() {
     let rows = Rows {
         names: &["Amount"],
@@ -186,7 +230,7 @@ fn motion_stays_inside_a_single_row_column_or_cell() {
 #[cfg(all(target_os = "linux", debug_assertions))]
 mod mounted {
     use super::{super::TableView, *};
-    use crate::{catalog::Locale, style::Theme};
+    use crate::style::Theme;
     use gpui::{
         Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
         MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,

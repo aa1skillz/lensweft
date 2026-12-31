@@ -1,12 +1,11 @@
 //! What a finished run gave. It stays while the user goes on editing, until the
 //! next report arrives or another workflow opens.
 use super::*;
-use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};
 use in_memory_run::{ExecutionStatus, run_summary::Summary};
 use lensweft_runtime::{
     run_control::RunIdentity,
-    runtime_v1::{Phase, RunReport, StepTable, Terminal, Value},
+    runtime_v1::{CompareSummary, Phase, RunReport, StepTable, Terminal, Value},
 };
 use run_results::SentInput;
 use std::{
@@ -18,8 +17,11 @@ use std::{
 pub(super) use view::{
     ITEM, first_rows_words, row_words, shown_text, took_words, value_icon, with_dots,
 };
+#[path = "results_menu.rs"]
+pub(super) mod results_menu;
 #[path = "results_view.rs"]
 mod view;
+pub(super) use view::INSET;
 
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "results_test.rs"]
@@ -35,10 +37,6 @@ pub(super) enum Page {
     Results,
     Steps,
     Earlier,
-}
-
-impl Page {
-    const ALL: [Self; 3] = [Self::Results, Self::Steps, Self::Earlier];
 }
 
 /// One thing to look at in the page Results and in the sheet.
@@ -123,9 +121,10 @@ pub(super) struct Results {
     pub(super) item: Option<Item>,
     has_final_table: bool,
     show_items: bool,
-    show_export_options: bool,
     pub(super) table_view: Option<FullTable>,
     rows: Option<RowsView>,
+    /// The open table read in pairs, where Compare tables made it.
+    differences: Option<results_differences::Differences>,
     /// The chosen value as it is read, when it is no table.
     text: String,
     /// The open table does not fit in the clipboard.
@@ -148,12 +147,7 @@ struct ResultsFocus {
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
     save: FocusHandle,
-    items: FocusHandle,
     log: FocusHandle,
-    export_options: FocusHandle,
-    /// What stands between two values in a saved table.
-    separators: [FocusHandle; Separator::ALL.len()],
-    copy: FocusHandle,
     full_table: FocusHandle,
     close_table: FocusHandle,
 }
@@ -345,6 +339,37 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
         .collect()
 }
 
+/// Both tables have rows, and none of them has a partner. That is most often
+/// the wrong column to match by, and seldom what one wanted to know.
+pub(super) fn none_matched(pairs: usize, only_left: usize, only_right: usize) -> bool {
+    pairs == 0 && only_left > 0 && only_right > 0
+}
+
+/// "2 same", "1 different", and what each table has alone.
+pub(super) fn compare_counts(
+    found: &CompareSummary,
+    [left, right]: [&str; 2],
+    locale: Locale,
+) -> [String; 4] {
+    let count = |number| locale.quantity(number);
+    let (same, different) = (count(found.same), count(found.different));
+    let (only_left, only_right) = (count(found.only_left), count(found.only_right));
+    match locale {
+        Locale::En => [
+            format!("{same} same"),
+            format!("{different} different"),
+            format!("{only_left} only in {left}"),
+            format!("{only_right} only in {right}"),
+        ],
+        Locale::Vi => [
+            format!("{same} giống"),
+            format!("{different} khác"),
+            format!("{only_left} chỉ trong {left}"),
+            format!("{only_right} chỉ trong {right}"),
+        ],
+    }
+}
+
 /// A retained step can still offer its own preview after losing the variable.
 pub(super) fn current_table<'a>(report: &'a RunReport, id: &Id) -> Option<&'a StepTable> {
     let table = report.tables.iter().rfind(|table| table.output == *id)?;
@@ -484,9 +509,9 @@ impl Results {
             item,
             has_final_table: final_table.is_some(),
             show_items,
-            show_export_options: false,
             table_view: None,
             rows: None,
+            differences: None,
             text: String::new(),
             too_large_to_copy: false,
             peek: None,
@@ -499,11 +524,7 @@ impl Results {
                 show: stop(),
                 caught,
                 save: stop(),
-                items: stop(),
                 log: stop(),
-                export_options: stop(),
-                separators: std::array::from_fn(|_| stop()),
-                copy: stop(),
                 full_table: stop(),
                 close_table: stop(),
             },
@@ -537,10 +558,6 @@ impl Results {
             part: self.until.is_some(),
             names: self.names,
         })
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.items.is_empty()
     }
 
     pub(super) fn status(&self) -> ExecutionStatus {
@@ -587,25 +604,53 @@ impl Results {
         items.find(|(item, _)| *item == wanted).map(|(_, f)| f)
     }
 
-    fn shows_item_list(&self, full: bool) -> bool {
-        if self.has_final_table {
-            self.show_items && self.items.len() > 1
-        } else {
-            (full || self.items.len() > 1) && !self.items.is_empty()
-        }
+    fn shows_item_list(&self) -> bool {
+        self.items.len() > 1 && (self.show_items || !self.folds())
+    }
+
+    /// One thing is the answer, a table or what went wrong, and the others wait
+    /// behind a button.
+    fn folds(&self) -> bool {
+        let problem = matches!(self.items.first(), Some((Item::Problem, _)));
+        self.items.len() > 1 && (self.has_final_table || problem)
     }
 
     /// Focus the selected row when the list is visible, or the reader otherwise.
-    fn first_focus(&self, sheet: &results_sheet::Sheet, cx: &App) -> FocusHandle {
-        if self.shows_item_list(sheet.full || sheet.low)
+    pub(super) fn first_focus(
+        &self,
+        sheet: &results_sheet::Sheet,
+        plain: bool,
+        cx: &App,
+    ) -> FocusHandle {
+        if self.shows_item_list()
             && let Some(focus) = self.item.and_then(|item| self.item_focus(item))
         {
             return focus.clone();
         }
         match &self.rows {
-            Some(rows) => rows.focus_handle(cx),
+            Some(_) => self.grid_focus(plain, cx),
             None if self.item.is_some() => self.focus.reading.clone(),
-            None => sheet.tabs[1].clone(),
+            None => sheet.bar.clone(),
+        }
+    }
+
+    fn is_grid(&self, focus: &FocusHandle, cx: &App) -> bool {
+        [false, true]
+            .map(|plain| self.grid_focus(plain, cx))
+            .contains(focus)
+    }
+
+    /// The table as it is read now: the differences, or its plain rows.
+    fn grid_focus(&self, plain: bool, cx: &App) -> FocusHandle {
+        let differences = self
+            .differences()
+            .filter(|shown| !plain && !shown.is_empty(cx));
+        if let Some(differences) = differences {
+            return differences.focus_handle(cx);
+        }
+        match &self.rows {
+            Some(rows) => rows.focus_handle(cx),
+            None => self.focus.reading.clone(),
         }
     }
 
@@ -676,7 +721,56 @@ impl Results {
         }
     }
 
+    pub(super) fn differences(&self) -> Option<&results_differences::Differences> {
+        self.differences.as_ref()
+    }
+
+    fn open_differences(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
+        self.differences = self.open_table().and_then(|at| {
+            let report = Arc::clone(&self.report);
+            let compare = self.compared()?;
+            results_differences::Differences::new(report, at, compare, locale, window, cx)
+        });
+    }
+
+    /// The output that is shown, with the run that has it.
+    fn held(&self) -> Option<(Arc<RunReport>, usize)> {
+        match self.item {
+            Some(Item::Output(at)) => Some((Arc::clone(&self.report), at)),
+            Some(Item::Previous(at)) => {
+                { self.previous.as_ref() }.map(|old| (Arc::clone(&old.report), at))
+            }
+            _ => None,
+        }
+    }
+
+    /// What was said in the language before is said again. The tables stay, so
+    /// the chosen row, the scroll and the keyboard stay with them.
+    fn set_locale(&mut self, locale: Locale, cx: &mut App) {
+        if let Some((shown, compare)) = self.differences.as_ref().zip(self.compared()) {
+            shown.set_locale(compare, locale, cx);
+        }
+        let held = self.held();
+        let held = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
+        self.text = held.map_or_else(String::new, |value| whole_text(value, locale));
+        if let Some(rows) = &mut self.rows {
+            rows.set_locale(locale, cx);
+            if matches!(held, Some(Value::ListText(_))) {
+                rows.rename(locale.label(LIST_HEAD), cx);
+            }
+        }
+        if let Some(mut peek) = self.peek.take() {
+            let tables = self.peeked(&peek.step, locale);
+            for ((name, rows), (words, _)) in peek.tables.iter_mut().zip(tables) {
+                *name = words;
+                rows.set_locale(locale, cx);
+            }
+            self.peek = Some(peek);
+        }
+    }
+
     fn open_rows(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
+        self.open_differences(locale, window, cx);
         let of = |cells, window: &mut Window, cx: &mut App| {
             Some(RowsView::of(cells, None, locale, window, cx))
         };
@@ -684,20 +778,10 @@ impl Results {
             Some(Value::Table(table)) => result_export::too_large_to_copy(table),
             _ => false,
         };
-        let held = match self.item {
-            Some(Item::Output(at)) => Some((Arc::clone(&self.report), at)),
-            Some(Item::Previous(at)) => {
-                { self.previous.as_ref() }.map(|old| (Arc::clone(&old.report), at))
-            }
-            _ => None,
-        };
-        self.text = match &held {
-            Some((report, at)) => match &report.outputs[*at].1 {
-                Value::Table(_) | Value::ListText(_) => String::new(),
-                value => view::shown_text(value, locale),
-            },
-            None => String::new(),
-        };
+        let held = self.held();
+        self.text = held.as_ref().map_or_else(String::new, |(report, at)| {
+            whole_text(&report.outputs[*at].1, locale)
+        });
         self.rows = match (self.item, held) {
             (Some(Item::Rows(at)), _) => {
                 few_cells(&self.report, &self.report.tables[at]).and_then(|few| of(few, window, cx))
@@ -705,7 +789,7 @@ impl Results {
             (_, Some((report, at))) => match &report.outputs[at].1 {
                 Value::Table(_) => of(Cells::Result(Arc::clone(&report), at), window, cx),
                 Value::ListText(texts) => {
-                    let name = locale.label(Msg::Source("Text", "Văn bản")).to_owned();
+                    let name = locale.label(LIST_HEAD).to_owned();
                     let rows = texts.iter().map(|text| vec![text.to_string()]);
                     let cells = Cells::Few {
                         names: vec![name],
@@ -728,28 +812,44 @@ impl Results {
     }
 
     /// The most rows and the most entries in the list that there are to see.
-    pub(super) fn extent(&self) -> (usize, usize) {
+    pub(super) fn extent(&self) -> (f32, usize) {
+        if self.item == Some(Item::Problem) && !self.shows_item_list() {
+            // A sentence and a button leave the room to the steps.
+            return (108., 0);
+        }
+        if let Some(Item::Output(at)) = self.item
+            && !self.shows_item_list()
+            && self.comparisons.contains_key(&at)
+            && matches!(&self.report.outputs[at].1, Value::Table(table) if table.rows().is_empty())
+        {
+            // The two tables are the same. There is one line to read.
+            return (results_differences::height_of(0), 0);
+        }
+        let lines = |rows: usize| (rows + 1) as f32 * metrics::ROW_COMPACT + 14.;
         let rows = self.items.iter().map(|(item, _)| match *item {
             Item::Output(at) => match &self.report.outputs[at].1 {
-                Value::Table(table) => table.rows().len(),
-                Value::ListText(texts) => texts.len(),
-                _ => 1,
+                Value::Table(table) => match self.comparisons.contains_key(&at) {
+                    true => results_differences::height_of(table.rows().len()),
+                    false => lines(table.rows().len()),
+                },
+                Value::ListText(texts) => lines(texts.len()),
+                _ => lines(1),
             },
             Item::Rows(at) => {
                 let table = &self.report.tables[at];
                 let kept = self.report.first_rows.get(&table.node, &table.output);
-                kept.map_or(0, |kept| kept.rows.len())
+                lines(kept.map_or(0, |kept| kept.rows.len()))
             }
             // Words, which have no height of their own here.
-            Item::Problem | Item::Caught | Item::Previous(_) => 8,
-            Item::Log => self.report.log.entries.len(),
-            Item::Answers => self.sent_inputs.len(),
+            Item::Problem | Item::Caught | Item::Previous(_) => lines(8),
+            Item::Log => lines(self.report.log.entries.len()),
+            Item::Answers => lines(self.sent_inputs.len()),
         });
         let list = match self.items.len() {
             1 => 0,
             items => items,
         };
-        (rows.max().unwrap_or(0), list)
+        (rows.fold(0., f32::max), list)
     }
 
     /// Show the table of this step, when the run has one. The keyboard stays.
@@ -764,29 +864,49 @@ impl Results {
         }
         self.item = Some(item);
         self.table_view = None;
-        self.show_export_options = false;
         self.open_rows(locale, window, cx);
         self.scroll[1].set_offset(point(px(0.), px(0.)));
         self.show_item();
         true
     }
 
-    fn open_peek(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) {
-        let tables = self
-            .report
-            .tables
-            .iter()
-            .filter(|table| table.node == *step);
+    /// The first rows of each table that this step gave, with their words.
+    fn peeked(&self, step: &Id, locale: Locale) -> Vec<(String, Cells)> {
+        let tables = self.report.tables.iter();
+        let tables = tables.filter(|table| table.node == *step);
         let tables = tables.filter_map(|table| {
             let cells = few_cells(&self.report, table)?;
             let words = view::first_rows_words(cells.count(), table.rows, locale);
-            let name = format!("{}. {words}", self.name(&table.output));
-            Some((name, RowsView::of(cells, None, locale, window, cx)))
+            Some((format!("{}. {words}", self.name(&table.output)), cells))
         });
+        tables.collect()
+    }
+
+    /// The table of the result, and those under a step.
+    #[cfg(test)]
+    pub(super) fn tables(&self) -> impl Iterator<Item = &RowsView> {
+        let peek = self.peek.iter().flat_map(|peek| &peek.tables);
+        self.rows.iter().chain(peek.map(|(_, rows)| rows))
+    }
+
+    fn open_peek(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) {
+        let tables = self.peeked(step, locale).into_iter();
+        let tables =
+            tables.map(|(name, cells)| (name, RowsView::of(cells, None, locale, window, cx)));
         self.peek = Some(Peek {
             step: step.clone(),
             tables: tables.collect(),
         });
+    }
+}
+
+const LIST_HEAD: Msg = Msg::Source("Text", "Văn bản");
+
+/// What is no table is shown as one text.
+fn whole_text(value: &Value, locale: Locale) -> String {
+    match value {
+        Value::Table(_) | Value::ListText(_) => String::new(),
+        value => view::shown_text(value, locale),
     }
 }
 
@@ -888,6 +1008,26 @@ fn preview_limits(
     }
 }
 
+impl Results {
+    /// The step whose table is on the screen, when it is of this run and whole
+    /// enough to say what the step gave.
+    pub(super) fn shown_step(&self) -> Option<&Id> {
+        if self.page != Page::Results || self.older {
+            return None;
+        }
+        match self.item? {
+            Item::Output(at) => {
+                let (id, Value::Table(_)) = self.report.outputs.get(at)? else {
+                    return None;
+                };
+                current_table(&self.report, id).map(|table| &table.node)
+            }
+            Item::Rows(at) => self.report.tables.get(at).map(|table| &table.node),
+            _ => None,
+        }
+    }
+}
+
 impl Studio {
     fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) {
@@ -908,7 +1048,12 @@ impl Studio {
             .unwrap_or_else(|| results.focus.full_table.clone());
         let view =
             cx.new(|cx| table_view::TableView::new(Arc::new(source), 0, locale, theme, window, cx));
-        window.focus(&view.read(cx).focus_handle(), cx);
+        let first = match results.differences().filter(|_| !self.plain_comparison) {
+            Some(shown) if shown.is_empty(cx) => results.focus.close_table.clone(),
+            Some(shown) => shown.focus_handle(cx),
+            None => view.read(cx).focus_handle(),
+        };
+        window.focus(&first, cx);
         results.table_view = Some(FullTable {
             view,
             title,
@@ -925,23 +1070,34 @@ impl Studio {
             .as_mut()
             .and_then(|results| results.table_view.take())
         {
-            w.focus(&table.return_focus, cx);
+            // The other way to read the result can be on now.
+            let focus = match self.results.as_ref() {
+                Some(results) if results.is_grid(&table.return_focus, cx) => {
+                    results.grid_focus(self.plain_comparison, cx)
+                }
+                _ => table.return_focus,
+            };
+            w.focus(&focus, cx);
             cx.notify();
         }
     }
 
-    fn reveal_results_dock(&mut self) {
-        self.close_data();
-        self.show_properties_tab();
-        self.sheet.results = true;
+    /// The canvas gets lower. The chosen step stays in sight on it.
+    fn reveal_results_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench.drawer = None;
-        self.workbench.right_dock_in_focus = self.workbench.focus;
+        self.sheet.leaving = None;
+        if std::mem::replace(&mut self.sheet.results, true) {
+            return;
+        }
+        self.cancel_resize();
+        self.keep_chosen_step_in_sight(window, cx);
     }
 
     /// The report of the run came. The workbench is free again.
     pub(super) fn show_ended_run(
         &mut self,
         ended: Ended,
+        had_keys: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -953,18 +1109,35 @@ impl Studio {
         let mut results = Results::new(ended, before, draft, self.locale, now, cx);
         results.open_rows(self.locale, window, cx);
         results.show_item();
-        // A low window has no room for both, so the results get all of it.
-        self.sheet.low = !Self::sheet_fits(window);
-        self.reveal_results_dock();
-        self.sheet.unread = true;
-        self.sheet.follow[lower_panel::Tab::Results as usize] = true;
-        if !self.lower_is_full() {
-            results.page = Page::Results;
-        }
-        let focus = results.first_focus(&self.sheet, cx);
-        window.focus(&focus, cx);
+        let failed = results.failed_step().cloned();
         self.results = Some(results);
+        self.reveal_results_dock(window, cx);
+        self.sheet.follow[lower_panel::Tab::Results as usize] = true;
+        // The run ended by itself: the keyboard stays where the user has it.
+        // Results that had it are made anew, and have it again then.
+        let focus = match had_keys {
+            Some(had) if had.is_rendered(window) => had,
+            Some(_) => self.focus.clone(),
+            None => { self.results.as_ref() }.map_or_else(
+                || self.focus.clone(),
+                |results| results.first_focus(&self.sheet, self.plain_comparison, cx),
+            ),
+        };
+        window.focus(&focus, cx);
+        if let Some(step) = failed.filter(|step| self.step_is_there(step)) {
+            self.show_failed_step(&step, window, cx);
+        }
         cx.notify();
+    }
+
+    /// The step that a run stopped at is chosen and in sight, so its settings
+    /// stand beside the words about it.
+    fn show_failed_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.document.editable_mut() {
+            draft.additional_steps.clear();
+            draft.selected = Some(step.clone());
+        }
+        self.keep_chosen_step_in_sight(window, cx);
     }
 
     /// Another workflow took the place of the one that ran.
@@ -984,7 +1157,8 @@ impl Studio {
         }
         let has_keys = self.sheet.results && self.results_have_keys(window, cx);
         let results = self.results.as_ref().filter(|_| has_keys);
-        let focus = results.map(|results| results.first_focus(&self.sheet, cx));
+        let focus =
+            results.map(|results| results.first_focus(&self.sheet, self.plain_comparison, cx));
         if let Some(focus) = &focus {
             window.focus(focus, cx);
         }
@@ -995,31 +1169,20 @@ impl Studio {
     pub(super) fn results_change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         if let Some(results) = &mut self.results {
-            if results.table_view.is_some() {
-                if let Some(rows) = &mut results.rows {
-                    rows.set_locale(locale, cx);
+            results.set_locale(locale, cx);
+            if results.table_view.is_some()
+                && let Some(item) = results.item
+            {
+                let (title, detail) = results.reader_words(item, locale);
+                if let Some(table) = &mut results.table_view {
+                    table.title = title;
+                    table.detail = detail;
+                    table
+                        .view
+                        .update(cx, |view, cx| view.change_locale(locale, window, cx));
                 }
-                if let Some(item) = results.item {
-                    let (title, detail) = results.reader_words(item, locale);
-                    if let Some(table) = &mut results.table_view {
-                        table.title = title;
-                        table.detail = detail;
-                        table
-                            .view
-                            .update(cx, |view, cx| view.change_locale(locale, window, cx));
-                    }
-                }
-            } else {
-                results.open_rows(locale, window, cx);
-            }
-            if let Some(peek) = results.peek.take() {
-                results.open_peek(&peek.step, locale, window, cx);
             }
         }
-    }
-
-    pub(super) fn sheet_fits(window: &Window) -> bool {
-        window_frame::screen_size(window).height >= px(640.)
     }
 
     /// The results, as long as they say what the workflow does now.
@@ -1032,6 +1195,10 @@ impl Studio {
     pub(super) fn last_run(&self) -> Option<(Arc<RunReport>, RunIdentity)> {
         let results = self.results.as_ref()?;
         Some((Arc::clone(&results.report), results.identity))
+    }
+
+    pub(super) fn last_failed_step(&self) -> Option<&Id> {
+        self.current_results()?.failed_step()
     }
 
     /// The last run is from before a change of the workflow.
@@ -1062,19 +1229,37 @@ impl Studio {
     /// The open results go along with the step that is chosen in the workflow.
     pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        if !self
-            .lower_tab()
-            .is_some_and(|tab| self.sheet.follow[tab as usize])
-        {
-            return;
-        }
-        if self.results_sheet().is_some()
+        let [data, results] = self.sheet.follow;
+        if results
+            && self.results_sheet().is_some()
             && !self.last_run_is_old()
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
         }
-        self.data_follows(step, window, cx);
+        if data {
+            self.data_follows(step, window, cx);
+        }
+    }
+
+    /// The rows of this table in the last run, where there is room for them.
+    pub(super) fn open_rows_of_data(
+        &mut self,
+        id: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.results.as_ref().and_then(|last| {
+            let report = &last.report;
+            if let Some(at) = report.outputs.iter().position(|(output, _)| output == id) {
+                return Some(Item::Output(at));
+            }
+            let table = current_table(report, id)?;
+            let at = { report.tables.iter() }.position(|one| std::ptr::eq(one, table))?;
+            item_at(report, at)
+        });
+        self.sheet.follow[lower_panel::Tab::Results as usize] = false;
+        self.open_rows_item(item, window, cx);
     }
 
     /// The rows of a step, under the workflow where both have room.
@@ -1128,8 +1313,7 @@ impl Studio {
 
     /// The results of a run, with the workflow above them.
     pub(super) fn results_sheet(&self) -> Option<&Results> {
-        let open = self.lower_split() == Some(lower_panel::Tab::Results);
-        self.results.as_ref().filter(|_| open)
+        self.results.as_ref().filter(|_| self.sheet.results)
     }
 
     /// A press meant for Stop, or the second half of a double click on it, can
@@ -1149,32 +1333,40 @@ impl Studio {
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
-        if self.saved_value_holds(window, cx) {
+        // Without a run there is nothing below the line.
+        if self.saved_value_holds(window, cx) || !self.results_can_open() {
             return;
         }
-        self.reveal_results_dock();
-        self.sheet.unread = false;
-        if let Some(results) = &self.results {
-            results.show_item();
-            let focus = match results.page {
-                Page::Results => results.first_focus(&self.sheet, cx),
-                page => results.focus.pages[page as usize].clone(),
-            };
-            window.focus(&focus, cx);
-        } else {
-            window.focus(&self.sheet.tabs[1], cx);
-        }
+        self.reveal_results_dock(window, cx);
+        self.focus_results(window, cx);
         self.open_run_list(window, cx);
         cx.notify();
     }
 
-    fn choose_results_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    /// The keyboard goes to what one reads first there.
+    pub(super) fn focus_results(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = self.results.as_ref().filter(|_| self.sheet.results) else {
+            return window.focus(&self.sheet.bar, cx);
+        };
+        results.show_item();
+        let focus = match results.page {
+            Page::Results => results.first_focus(&self.sheet, self.plain_comparison, cx),
+            page => results.focus.pages[page as usize].clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    pub(super) fn choose_results_page(
+        &mut self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let locale = self.locale;
         let Some(results) = &mut self.results else {
             return;
         };
         results.page = page;
-        results.show_export_options = false;
         if page == Page::Steps && results.peek.is_none() {
             let failed = results.failed_step().cloned();
             let first = || results.report.tables.last().map(|table| table.node.clone());
@@ -1200,10 +1392,10 @@ impl Studio {
         self.sheet.follow[lower_panel::Tab::Results as usize] = false;
         results.show(item, locale, window, cx);
         results.show_item();
-        let focus = if results.shows_item_list(self.sheet.full || self.sheet.low) {
+        let focus = if results.shows_item_list() {
             focus
         } else {
-            results.first_focus(&self.sheet, cx)
+            results.first_focus(&self.sheet, self.plain_comparison, cx)
         };
         window.focus(&focus, cx);
         cx.notify();
@@ -1239,6 +1431,18 @@ impl Studio {
     }
 
     /// Go to the step in the flowchart or in the list of steps.
+    /// Opens the step that a run stopped at, or shows it first where another
+    /// one is chosen.
+    fn mend_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = { self.document.editable() }.is_some_and(|draft| {
+            draft.selected.as_ref() == Some(step) && draft.additional_steps.is_empty()
+        });
+        match chosen && !self.blocked(cx) {
+            true => self.edit_step(window, cx),
+            false => self.show_run_step(step, window, cx),
+        }
+    }
+
     pub(super) fn show_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) || !self.step_is_there(step) {
             return;
@@ -1247,7 +1451,6 @@ impl Studio {
             draft.additional_steps.clear();
             draft.selected = Some(step.clone());
         }
-        self.uncover_workflow();
         window.focus(&self.focus, cx);
         cx.notify();
         // The step has to be drawn before it can be scrolled to.
@@ -1312,7 +1515,7 @@ impl Studio {
             took: old.took,
             until: None,
         };
-        self.show_ended_run(ended, window, cx);
+        self.show_ended_run(ended, None, window, cx);
     }
 
     #[cfg(all(test, target_os = "linux", debug_assertions))]

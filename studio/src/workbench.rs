@@ -4,7 +4,9 @@
 #[cfg(test)]
 mod regressions;
 
-const RIGHT_SHEET: (i32, i32, i32) = (310, 584, 544);
+/// The least and the most height that a person can give the open Results, and
+/// what they have before anybody chose one.
+const RESULTS: (i32, i32, i32) = (168, 1200, 300);
 /// The least width at which a panel docks beside the canvas in Focus.
 pub(crate) const FOCUS_DOCK_W: i32 = 520;
 
@@ -25,6 +27,8 @@ pub mod m {
     pub const KEY_STEP: i32 = 8;
     pub const KEY_STEP_LARGE: i32 = 32;
     pub const DRAWER_GAP: i32 = 48;
+    /// Results while they are closed: one line under the canvas.
+    pub const RESULTS_BAR: i32 = 40;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,8 +140,8 @@ pub struct State {
     /// overlay. The preference itself remains the user's Properties width.
     pub right_dock: bool,
     pub(crate) right_dock_in_focus: bool,
-    right_sheet: bool,
-    right_sheet_width: i32,
+    /// What Results want below the canvas, with their head. None: no Results.
+    pub(crate) results: Option<i32>,
     pub drawer: Option<Side>,
     pub drag: Option<Drag>,
     pub persisted: u32,
@@ -153,8 +157,7 @@ impl Default for State {
             focus: false,
             right_dock: false,
             right_dock_in_focus: false,
-            right_sheet: false,
-            right_sheet_width: RIGHT_SHEET.2,
+            results: None,
             drawer: None,
             drag: None,
             persisted: 0,
@@ -174,7 +177,7 @@ pub struct Chrome {
     pub subflow: i32,
     pub status: i32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -190,6 +193,8 @@ pub struct Layout {
     pub chrome: Chrome,
     pub panels: [Panel; 3],
     pub canvas: Rect,
+    /// Results, below the canvas and the panel at its right. Empty without them.
+    pub results: Rect,
     pub drawer: Option<Side>,
     pub focus: bool,
     side_strip: i32,
@@ -199,6 +204,13 @@ pub struct Layout {
 impl Layout {
     pub fn panel(&self, s: Side) -> Panel {
         self.panels[s.idx()]
+    }
+    /// From the lower end of the canvas to the end of the window.
+    pub fn below_canvas(&self) -> i32 {
+        match self.results.h {
+            0 => self.chrome.status,
+            height => self.chrome.status + height,
+        }
     }
     /// The ground between the canvas and the window where no panel is docked.
     pub fn side_strip_width(&self, s: Side) -> i32 {
@@ -227,37 +239,25 @@ impl State {
         }
         n
     }
-    pub(crate) fn with_right_sheet(&self) -> Self {
-        let mut next = self.with_right_dock(self.pref(Side::Right).size);
-        next.right_sheet = true;
-        next
-    }
-
-    pub(crate) fn keep_right_sheet_resize(&mut self, resized: Self) {
-        self.right_sheet_width = resized.right_sheet_width;
-        self.drag = resized.drag;
-    }
-
     pub(crate) fn panel_range(&self, side: Side) -> (i32, i32, i32) {
-        if self.right_sheet && side == Side::Right {
-            RIGHT_SHEET
+        if self.results.is_some() && side == Side::Bottom {
+            RESULTS
         } else {
             side.range()
         }
     }
 
-    fn preferred_width(&self, side: Side) -> i32 {
-        if self.right_sheet && side == Side::Right {
-            self.right_sheet_width
-        } else {
-            self.pref(side).size
+    fn preferred_size(&self, side: Side) -> i32 {
+        match self.results {
+            Some(height) if side == Side::Bottom => height,
+            _ => self.pref(side).size,
         }
     }
 
     fn size(&self, s: Side) -> i32 {
         let live = match self.drag {
             Some(d) if d.side == s => d.live,
-            _ => self.preferred_width(s),
+            _ => self.preferred_size(s),
         };
         let (lo, hi, _) = self.panel_range(s);
         live.clamp(lo, hi)
@@ -324,7 +324,7 @@ impl State {
         overflow: i32,
     ) -> Layout {
         let gutter = if self.focus { 0 } else { m::GUTTER };
-        self.solve_with_strip(w, h, chrome, (full, overflow), (0, gutter, gutter))
+        self.solve_with_strip(w, h, chrome, (full, overflow), (0, 0, gutter))
     }
     fn solve_with_strip(
         &self,
@@ -394,9 +394,7 @@ impl State {
                     .max(Side::Left.range().0);
             }
             let compact_canvas_min = (avail / 2).min(280);
-            let canvas_min = if self.right_sheet {
-                compact_canvas_min
-            } else if self.right_dock {
+            let canvas_min = if self.right_dock {
                 // Keep the normal canvas minimum while a compact Properties
                 // dock still has room for its fields.
                 m::CANVAS_MIN_W.min(
@@ -462,13 +460,14 @@ impl State {
                 drawer = Some(ds);
             }
         }
+        // The canvas goes up to the panels: what it holds passes under them.
         let lw = if p[l].mode == Mode::Docked {
-            p[l].size + 2 * gutter
+            p[l].size + gutter
         } else {
             side_strip
         };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size + 2 * gutter
+            p[r].size + gutter
         } else {
             side_strip
         };
@@ -478,18 +477,43 @@ impl State {
             0
         };
         let top = chrome.tabs + chrome.toolbar + chrome.subflow;
+        let mut canvas = Rect {
+            x: rail + lw,
+            y: top,
+            w: (w - rail - lw - rw).max(0),
+            h: (h - top - chrome.status - bh).max(0),
+        }; /* HO1-F4 */
+        let mut results = Rect::default();
+        if let Some(want) = self.results {
+            let want = match self.drag {
+                Some(drag) if drag.side == Side::Bottom => drag.live,
+                _ => want,
+            };
+            // The steps stay in sight, also in a low window.
+            let least = m::CANVAS_MIN_H.min(canvas.h * 2 / 5);
+            let height = want.min(canvas.h - least).max(0);
+            canvas.h -= height;
+            let right = match p[r].mode {
+                Mode::Docked => p[r].size,
+                _ => -gutter,
+            };
+            results = Rect {
+                x: canvas.x + gutter,
+                y: canvas.y + canvas.h,
+                // As wide as the canvas and the panel beside it: a table needs
+                // the width more than the panel needs its last lines.
+                w: (canvas.w - gutter + right).max(0),
+                h: height,
+            };
+        }
         Layout {
             band: b,
             rail,
             toolbar,
             chrome,
             panels: p,
-            canvas: Rect {
-                x: rail + lw,
-                y: top,
-                w: (w - rail - lw - rw).max(0),
-                h: (h - top - chrome.status - bh).max(0),
-            }, /* HO1-F4 */
+            canvas,
+            results,
             drawer,
             focus,
             side_strip,
@@ -533,22 +557,18 @@ impl State {
         n.drag = None;
         n
     }
+    #[cfg(test)]
     pub fn begin_drag(&self, s: Side) -> State {
-        let mut n = self.clone();
-        n.drag = Some(Drag {
-            side: s,
-            origin: n.preferred_width(s),
-            live: n.preferred_width(s),
-        });
-        n
+        self.begin_drag_at(s, self.preferred_size(s))
     }
 
-    pub(crate) fn begin_right_sheet_drag(&self, width: i32) -> Self {
+    /// `size`: what is on the screen, which can be less than what is kept.
+    pub fn begin_drag_at(&self, side: Side, size: i32) -> State {
         let mut n = self.clone();
         n.drag = Some(Drag {
-            side: Side::Right,
-            origin: width,
-            live: width,
+            side,
+            origin: size,
+            live: size,
         });
         n
     }
@@ -587,8 +607,8 @@ impl State {
 
     fn with_panel_size(&self, s: Side, size: i32) -> State {
         let mut n = self.clone();
-        if self.right_sheet && s == Side::Right {
-            n.right_sheet_width = size;
+        if n.results.is_some() && s == Side::Bottom {
+            n.results = Some(size);
         } else if size != n.pref(s).size {
             n.prefs[s.idx()].size = size;
             n.persisted += 1;
@@ -602,14 +622,21 @@ impl State {
     }
 
     pub fn key_resize_docked(&self, s: Side, dir: i32, large: bool, w: i32, h: i32) -> State {
-        let current = self.solve_r4(w, h).panel(s);
+        let place = |layout: Layout| match s {
+            Side::Bottom if self.results.is_some() => Panel {
+                mode: Mode::Docked,
+                size: layout.results.h,
+            },
+            _ => layout.panel(s),
+        };
+        let current = place(self.solve_r4(w, h));
         if current.mode != Mode::Docked || self.drag.is_some() {
             return self.clone();
         }
         // Start at the width that currently has keyboard focus. The saved
         // width can be larger while the canvas minimum compresses its dock.
         let next = self.step_panel_size(s, current.size, dir, large);
-        let candidate = self.with_panel_size(s, next).solve_r4(w, h).panel(s);
+        let candidate = place(self.with_panel_size(s, next).solve_r4(w, h));
         // A blocked or imperceptible step must never write a preference the
         // user didn't see. Commit only the effective accepted width.
         if candidate.mode != Mode::Docked || candidate.size == current.size {
@@ -793,8 +820,9 @@ mod r4_closed_panel_tests {
             .toggle_panel(Side::Left, 1288, 712)
             .toggle_panel(Side::Right, 1288, 712);
         let solved = closed.solve_r4(1288, 712);
-        assert_eq!(solved.canvas.x, solved.rail + m::GUTTER);
-        assert_eq!(solved.canvas.w, 1288 - solved.rail - 2 * m::GUTTER);
+        // Up to the edges of the window, without a strip beside it.
+        assert_eq!(solved.canvas.x, solved.rail);
+        assert_eq!(solved.canvas.w, 1288 - solved.rail);
         assert_eq!(
             solved.canvas.w - opened.canvas.w,
             opened.panel(Side::Left).size + opened.panel(Side::Right).size + 2 * m::GUTTER
@@ -802,7 +830,7 @@ mod r4_closed_panel_tests {
         let focused = closed.toggle_focus().solve_r4(1288, 712);
         assert_eq!(focused.canvas.w, 1288);
         let compact = state.solve_r4(352, 320);
-        assert_eq!(compact.canvas.w, 352 - compact.rail - 2 * m::GUTTER);
+        assert_eq!(compact.canvas.w, 352 - compact.rail);
     }
 
     #[test]
@@ -813,15 +841,47 @@ mod r4_closed_panel_tests {
         let properties = state.solve_r4(640, 480);
         assert_eq!(properties.panel(Side::Right).mode, Mode::Docked);
         assert!(properties.canvas.w >= m::CANVAS_MIN_W);
-        let data = state.with_right_sheet().solve_r4(640, 480);
-        assert_eq!(data.panel(Side::Right).mode, Mode::Docked);
-        assert_eq!(data.drawer, None);
-        assert_eq!(data.panel(Side::Right).size, 336);
-        assert!(data.canvas.w >= 280 && data.canvas.w < properties.canvas.w);
     }
 
     #[test]
-    fn transient_right_dock_keeps_data_wider_than_properties() {
+    fn results_take_their_height_from_the_canvas_and_the_right_panel() {
+        let state = |results| State {
+            results,
+            ..State::default()
+        };
+        for (w, h) in [(1280, 720), (1366, 768), (1440, 900), (1920, 1080)] {
+            let without = state(None).solve_r4(w, h);
+            let closed = state(Some(m::RESULTS_BAR)).solve_r4(w, h);
+            assert_eq!(closed.results.h, m::RESULTS_BAR);
+            assert_eq!(closed.canvas.h, without.canvas.h - m::RESULTS_BAR);
+            let open = state(Some(300)).solve_r4(w, h);
+            assert_eq!(
+                (open.canvas.x, open.canvas.w),
+                (without.canvas.x, without.canvas.w)
+            );
+            assert!(open.canvas.h >= m::CANVAS_MIN_H, "{w}x{h}");
+            assert_eq!(open.results.h, 300, "{w}x{h}");
+            // A gap stays between it and the panel on its left, and it ends
+            // where the right panel ends.
+            assert_eq!(open.results.x, open.canvas.x + m::GUTTER);
+            assert_eq!(open.results.x + open.results.w, w - m::GUTTER);
+            assert_eq!(
+                open.results.y + open.results.h + m::GUTTER,
+                h,
+                "it ends where the panels end"
+            );
+            // What was chosen in a large window never hides the steps.
+            let most = state(Some(1200)).solve_r4(w, h);
+            assert_eq!(most.canvas.h, m::CANVAS_MIN_H);
+        }
+        for (w, h) in [(640, 430), (352, 320), (100, 100), (0, 0)] {
+            let solved = state(Some(300)).solve_r4(w, h);
+            assert!(solved.canvas.h >= 0 && solved.results.h >= 0, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_wider_right_dock_takes_its_width_from_the_canvas() {
         let properties = State::default().solve_r4(1366, 768);
         let data = State::default().with_right_dock(414).solve_r4(1366, 768);
         assert_eq!(properties.panel(Side::Right).size, 310);

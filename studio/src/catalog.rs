@@ -100,7 +100,29 @@ impl Filter {
         }
     }
 
+    /// The panel asks for these a few times in every frame, and they are the
+    /// same until the words or the group change.
     pub fn results(&self, query: &str) -> Vec<&'static Entry> {
+        type Known = Vec<(Option<Group>, String, Vec<&'static Entry>)>;
+        const KNOWN: usize = 4;
+        thread_local! {
+            static LAST: std::cell::RefCell<Known> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        LAST.with_borrow_mut(|last| {
+            let same = |(group, words, _): &(Option<Group>, String, _)| {
+                (*group, words.as_str()) == (self.group, query)
+            };
+            if let Some((_, _, found)) = last.iter().find(|known| same(known)) {
+                return found.clone();
+            }
+            let found = self.search(query);
+            last.truncate(KNOWN - 1);
+            last.insert(0, (self.group, query.to_owned(), found.clone()));
+            found
+        })
+    }
+
+    fn search(&self, query: &str) -> Vec<&'static Entry> {
         if let Some((id, version)) = versioned_action_query(query.trim()) {
             // Search IDs copied from diagnostics or workflow descriptions
             // literally. Never substitute the latest action or bypass the
@@ -1898,10 +1920,12 @@ pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry>
 }
 
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
-    registered_entry(action.id(), action.version())
-        .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
-        // Its Properties open a form of its own.
-        .filter(|entry| !entry.has_own_form())
+    registered_entry(action.id(), action.version()).filter(|entry| {
+        entry.uses_binding_form()
+            && !entry.factory_insert_only()
+            // Its Properties open a form of its own.
+            && !entry.has_own_form()
+    })
 }
 
 impl Entry {
@@ -2380,7 +2404,29 @@ impl Entry {
         )
     }
 
+    /// The panel asks this of every action in every frame, and the answer lies
+    /// in the catalog, which never changes.
     pub fn uses_binding_form(&self) -> bool {
+        type Key = (&'static str, u32, usize, bool);
+        thread_local! {
+            static KNOWN: std::cell::RefCell<std::collections::HashMap<Key, bool>> =
+                Default::default();
+        }
+        let key = (
+            self.id,
+            self.version,
+            self.group as usize,
+            self.binding_form,
+        );
+        if let Some(known) = KNOWN.with_borrow(|all| all.get(&key).copied()) {
+            return known;
+        }
+        let binds = self.has_binding_form();
+        KNOWN.with_borrow_mut(|all| all.insert(key, binds));
+        binds
+    }
+
+    fn has_binding_form(&self) -> bool {
         if self.group == Group::Browser {
             return self.browser_insert();
         }

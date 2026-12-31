@@ -456,6 +456,8 @@ impl Studio {
             )
         };
         let row = |label, value: String, icon, tip: Option<String>| step_summary::Row {
+            table: None,
+            ink: None,
             label,
             value: value.into(),
             icon,
@@ -498,7 +500,7 @@ impl Studio {
             .flex_col()
             .min_w_0()
             .gap_3()
-            .child(step_summary::rows(rows, locale, theme))
+            .child(step_summary::rows(rows, locale, theme, cx))
             .child(self.edit_step_button("saved-read-edit", open, theme, cx))
             .child(self.step_rows(&step, theme, self.row_height()));
         // The one step of the shipped sample, which only tests can still try.

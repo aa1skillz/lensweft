@@ -1,79 +1,28 @@
-//! The tabs and the sheets of the right panel beside the workflow.
+//! The tabs of the left panel, the head of Properties, and Results below the
+//! workflow.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
+use crate::workbench::{Side, m};
+use gpui::{AnimationExt as _, SpringAnimation, SpringConfig, SpringPlayback};
+use std::time::Duration;
 
+/// What follows the chosen step, and can be pinned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     Data,
     Results,
 }
 
-impl Tab {
-    const fn name(self) -> Msg {
-        match self {
-            Self::Data => data_page::TITLE,
-            Self::Results => Msg::Source("Results", "Kết quả"),
-        }
-    }
-}
-
-pub(super) const NAMES: [Msg; 3] = [Msg::Properties, Tab::Data.name(), Tab::Results.name()];
+pub(super) const RESULTS: Msg = Msg::Source("Results", "Kết quả");
 pub(super) const COMPACT_RESULTS_WIDTH: f32 = 220.;
 
-/// Which tabs in the head of the panel say their name beside the icon.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum TabNames {
-    #[default]
-    All,
-    /// The head has no room for three names, so only the open one says its own.
-    /// The one with the keyboard has its name below it, over the panel: a name
-    /// inside would move the others away from a press that has just begun.
-    Open(Option<usize>),
-}
-
 const TAB: f32 = adaptive::TOGGLE;
-const NAME_IDS: [&str; 3] = ["properties-title", "dock-data-title", "dock-results-title"];
-/// Around a name: the icon, the gap after it, the ends and the outline.
-const TAB_ROOM: f32 = metrics::GLYPH + 4. + 2. * 7. + 2.;
-/// Room for the ring of one tab beside the ground of the next.
-const TAB_GAP: f32 = 3.;
+/// How long the content stays for the way down.
+const LEAVES: Duration = Duration::from_millis(200);
+/// It is there after about 160 ms and never goes past its place.
+const RISE: SpringConfig = SpringConfig::new(1700., 82.5, 1.);
 
-impl TabNames {
-    fn fit(panel: f32, names: [f32; 3], keyed: Option<usize>) -> Self {
-        let tabs = names.iter().map(|name| name + TAB_ROOM).sum::<f32>() + 2. * TAB_GAP;
-        let toggle = adaptive::TOGGLE + metrics::SPACE_4;
-        if tabs + toggle + 2. * adaptive::TOGGLE_INSET <= panel {
-            Self::All
-        } else {
-            Self::Open(keyed)
-        }
-    }
-}
-
-// Vertical sliders distinguish the inspector from the horizontal canvas controls.
-fn adjustments(ink: u32) -> Div {
-    let slider = |top| {
-        div()
-            .relative()
-            .w(px(2.))
-            .h(px(16.))
-            .rounded_full()
-            .bg(rgb(ink))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(-2.))
-                    .top(px(top))
-                    .w(px(6.))
-                    .h(px(4.))
-                    .rounded(px(1.))
-                    .bg(rgb(ink)),
-            )
-    };
-    div().flex().gap(px(5.)).child(slider(3.)).child(slider(9.))
-}
-
-/// On the icon of a tab: something waits behind it.
+/// On the icon of a panel: something waits behind it.
 fn mark_dot(theme: Theme) -> Div {
     div()
         .absolute()
@@ -85,119 +34,89 @@ fn mark_dot(theme: Theme) -> Div {
 }
 
 impl Studio {
-    pub(super) fn lower_tab(&self) -> Option<Tab> {
-        if self.data_open() {
-            Some(Tab::Data)
-        } else {
-            self.sheet.results.then_some(Tab::Results)
-        }
+    /// Data is the open tab of the left panel, and the panel stood on the
+    /// screen when the window was last drawn.
+    pub(super) fn data_shows(&self) -> bool {
+        let layout = { self.presentation() }.solve_r4(self.last_width, self.last_height);
+        self.data_open() && matches!(layout.panel(Side::Left).mode, Mode::Docked | Mode::Overlay)
     }
 
-    /// The panel has all the room: the user asked for it, or a low window has
-    /// none for both.
-    pub(super) fn lower_is_full(&self) -> bool {
-        self.sheet.full || self.sheet.low
+    pub(super) fn data_in_sight(&self, window: &Window) -> bool {
+        self.data_open() && self.show_panel(Panel::Actions, window)
     }
 
-    /// Data and Results keep the workflow visible beside the right dock.
-    pub(super) fn page_open(&self) -> bool {
-        // Data and Results are right-docked sheets. They never replace the
-        // workflow or create an overlay, including when an older command left
-        // the historical `full` flag set.
-        false
-    }
-
-    /// The tab that is open under the workflow, with the workflow above it.
-    pub(super) fn lower_split(&self) -> Option<Tab> {
-        // A drawer would lie over it. The sheet itself stays in the right dock.
-        let there = self.workbench.drawer.is_none();
-        self.lower_tab().filter(|_| there)
-    }
-
-    #[cfg(all(test, target_os = "linux", debug_assertions))]
-    pub(super) fn results_full(&self) -> bool {
-        self.sheet.results && self.lower_is_full()
-    }
-
-    /// The keyboard is in the panel, so the keys that change the chosen step
-    /// have nothing to do.
+    /// The keyboard is in Data or in Results, so the keys that change the
+    /// chosen step have nothing to do.
     pub(super) fn results_have_keys(&self, window: &Window, cx: &App) -> bool {
-        self.lower_split().is_some()
-            && !self.check_open()
-            && self.panel_focus[Panel::Properties as usize].contains_focused(window, cx)
+        self.data_has_keys(window, cx) || self.sheet.panel.contains_focused(window, cx)
     }
 
-    /// Bring back the current page after Focus or a drawer hid it.
-    pub(super) fn reveal_open_lower(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(tab) = self.lower_tab() else {
-            return false;
-        };
-        self.show_properties_tab();
-        self.workbench.drawer = None;
-        self.workbench.right_dock_in_focus = self.workbench.focus;
-        match tab {
-            Tab::Data => {
-                if !self.saved_value_holds(window, cx) {
-                    self.data_takes_keys(window, cx);
-                }
-            }
-            Tab::Results => window.focus(&self.sheet.tabs[1], cx),
+    pub(super) fn data_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.data_open() && self.panel_focus[Panel::Actions as usize].contains_focused(window, cx)
+    }
+
+    /// The left panel, docked or over the workflow, with the tab that is open.
+    pub(super) fn bring_left(&mut self, window: &Window) {
+        if !self.show_panel(Panel::Actions, window) {
+            let (width, height) = adaptive::viewport(window);
+            let next = self.workbench.toggle_panel(Side::Left, width, height);
+            self.cancel_resize();
+            self.accept_layout(next);
+            self.drawer_from = None;
         }
-        cx.notify();
+    }
+
+    /// Actions in the left panel. False when a value in Data has to be
+    /// repaired first.
+    pub(super) fn show_actions_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.data_open() && self.saved_value_holds(w, cx) {
+            return false;
+        }
+        self.close_data();
         true
     }
 
-    pub(super) fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saved_value_holds(window, cx) {
+    fn choose_left_tab(&mut self, data: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.leave_inline(w, cx) || self.blocked(cx) {
             return;
         }
-        let tab = self.lower_tab();
-        let right_dock_in_focus = self.workbench.right_dock_in_focus;
-        if (tab.is_some() || right_dock_in_focus)
-            && self
-                .workbench
-                .drag
-                .is_some_and(|drag| drag.side == Side::Right)
+        if data {
+            if !self.data_in_sight(w) {
+                self.bring_data(w, cx);
+            }
+        } else if self.show_actions_tab(w, cx) {
+            self.bring_left(w);
+            w.focus(&self.actions_tab, cx);
+        }
+        cx.notify();
+    }
+
+    /// Results go back to their bar, and the workflow has the keyboard.
+    pub(super) fn close_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.sheet.results) {
+            return;
+        }
+        if self
+            .workbench
+            .drag
+            .is_some_and(|drag| drag.side == Side::Bottom)
         {
             self.cancel_resize();
         }
-        if let Some(tab) = tab {
-            self.sheet.last = tab;
+        if self.sheet.glides && !cx.reduce_motion() {
+            self.sheet.leaving = Some(cx.spawn(async move |studio, cx| {
+                cx.background_executor().timer(LEAVES).await;
+                let _ = studio.update(cx, |s, cx| {
+                    s.sheet.leaving = None;
+                    cx.notify();
+                });
+            }));
         }
-        if self.close_data() | std::mem::take(&mut self.sheet.results) | right_dock_in_focus {
-            self.sheet.full = false;
-            self.workbench.right_dock_in_focus = false;
+        let edge = self.separators[Side::Bottom as usize].is_focused(window);
+        if edge || self.sheet.panel.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
-            cx.notify();
         }
-    }
-
-    /// The workflow has to be seen. The panel goes back under it.
-    pub(super) fn leave_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.uncover_workflow() {
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn uncover_workflow(&mut self) -> bool {
-        let covered = self.page_open();
-        self.sheet.full = false;
-        if covered && self.sheet.low {
-            self.close_data();
-            self.sheet.results = false;
-        }
-        covered
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn open_results_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet.full = true;
-        self.open_results(window, cx);
+        cx.notify();
     }
 
     /// Escape goes up one level. False when there is nothing to close here.
@@ -205,326 +124,179 @@ impl Studio {
         if self.dismiss_clearing(window, cx) {
             return true;
         }
-        if !self.results_have_keys(window, cx) {
+        if self.data_has_keys(window, cx) {
+            if self.dismiss_data(window, cx) {
+                return true;
+            }
+            // Over the workflow the panel itself is what lies on top.
+            if self.workbench.drawer.is_none() && !self.saved_value_holds(window, cx) {
+                window.focus(&self.focus, cx);
+                return true;
+            }
+            return self.workbench.drawer.is_none();
+        }
+        let edge = self.separators[Side::Bottom as usize].is_focused(window);
+        if !self.sheet.results || !edge && !self.sheet.panel.contains_focused(window, cx) {
             return false;
         }
-        if self.dismiss_run_list_page(window, cx) || self.dismiss_data(window, cx) {
-            return true;
-        }
-        if self.sheet.full && !self.sheet.low {
-            self.sheet.full = false;
-            // What had the keyboard may not be there in the smaller panel.
-            if !self.focus_open_result(window, cx) {
-                window.focus(&self.sheet.tabs[1], cx);
-            }
-            cx.notify();
-        } else {
-            self.close_lower(window, cx);
+        if !self.dismiss_run_list_page(window, cx) {
+            self.close_results(window, cx);
         }
         true
     }
 
-    pub(super) fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    /// The bar opens Results and closes them again.
+    pub(super) fn toggle_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_memory.is_some() {
             self.leave_run(window, cx);
         }
-        if self.in_memory.is_some() {
+        if self.in_memory.is_some() || !self.leave_inline(window, cx) {
             return;
         }
-        if self.lower_tab() == Some(tab) && (self.check_open() || self.workbench.drawer.is_some()) {
-            self.reveal_open_lower(window, cx);
+        if self.sheet.results {
+            self.close_results(window, cx);
+            window.focus(&self.sheet.bar, cx);
+        } else {
+            self.open_results(window, cx);
+        }
+    }
+
+    /// F6 goes round the parts of the window that are on the screen, in the
+    /// order in which Tab reaches them.
+    pub(super) fn next_region(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // What lies over the workflow keeps the keyboard.
+        if self.workbench.drawer.is_some() || !self.leave_inline(w, cx) || self.blocked(cx) {
             return;
         }
-        if !self.leave_inline(window, cx) || self.lower_tab() == Some(tab) {
-            return;
-        }
-        self.cancel_resize();
-        let visible_selection = self.document.editable().and_then(|draft| {
-            let selected = draft.selected.clone()?;
-            let id = format!("node-{}", selected.as_str());
-            let viewport = self.flow_bounds()?;
-            self.canvas_controls
-                .borrow()
-                .get(&id)
-                .filter(|card| card.drawn && viewport.contains(&card.bounds.get().center()))?;
-            Some((selected, id, viewport, self.fit_selection_paint(cx)?))
-        });
-        match tab {
-            Tab::Data => self.toggle_data(window, cx),
-            Tab::Results => self.open_results(window, cx),
-        }
-        if let Some((selected, id, old_viewport, paint)) = visible_selection
-            && self.lower_tab() == Some(tab)
-        {
-            let zoom = self.camera;
-            camera::after_designer_layout(window, cx, move |s, w, c| {
-                if s.lower_tab() == Some(tab)
-                    && s.camera == zoom
-                    && s.document
-                        .editable()
-                        .and_then(|draft| draft.selected.as_ref())
-                        == Some(&selected)
-                    && let Some(viewport) = s.flow_bounds()
-                    && viewport.size.width < old_viewport.size.width
-                    && s.canvas_controls.borrow().get(&id).is_none_or(|card| {
-                        !card.drawn || !viewport.contains(&card.bounds.get().center())
-                    })
-                {
-                    s.reveal_camera_selection(&paint, w, c);
-                }
-            });
+        let shows = |panel| self.show_panel(panel, w);
+        let regions = [
+            shows(Panel::Actions),
+            true,
+            shows(Panel::Properties),
+            self.sheet.bar.is_rendered(w),
+        ];
+        let here = [
+            self.panel_focus[Panel::Actions as usize].contains_focused(w, cx),
+            false,
+            self.panel_focus[Panel::Properties as usize].contains_focused(w, cx),
+            self.sheet.panel.contains_focused(w, cx),
+        ];
+        // The bar on top belongs to no part, so F6 begins with the workflow.
+        let at = here.iter().position(|here| *here).unwrap_or(1);
+        let step = if back { regions.len() - 1 } else { 1 };
+        let next = (1..=regions.len())
+            .map(|far| (at + far * step) % regions.len())
+            .find(|next| regions[*next]);
+        match next {
+            Some(0) if self.data_open() => w.focus(&self.sheet.data_tab, cx),
+            Some(0) => w.focus(&self.actions_tab, cx),
+            Some(1) => self.focus_step_in_view(w, cx),
+            Some(2) => self.focus_properties_entry(w, cx),
+            _ => self.focus_results(w, cx),
         }
         cx.notify();
     }
 
-    pub(super) fn dock_stops(&self) -> [&FocusHandle; 3] {
-        [
-            &self.dock_properties_tab,
-            &self.sheet.tabs[0],
-            &self.sheet.tabs[1],
-        ]
+    /// There is something to open: a run, or the list of earlier ones. That
+    /// list also says so when it is empty, and has its own settings.
+    pub(super) fn results_can_open(&self) -> bool {
+        self.results.is_some() || self.has_run_list()
     }
 
-    /// Settled before a frame is built, where the window is at hand.
-    pub(super) fn fit_dock_tabs(&self, shell: &Shell, window: &Window) {
-        let keyed = window
-            .last_input_was_keyboard()
-            .then(|| {
-                self.dock_stops()
-                    .iter()
-                    .position(|tab| tab.is_focused(window))
-            })
-            .flatten();
-        let panel = shell.layout.panel(Side::Right).size as f32;
-        self.tab_names
-            .set(TabNames::fit(panel, shell.tab_names, keyed));
-    }
-
-    /// Properties, Data and Results: in the head of the open panel, or as
-    /// icons in the corner of the canvas while it is closed.
-    pub(super) fn dock_tabs(
-        &self,
-        opened: bool,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let locale = self.locale;
-        let checking = self.check_open();
-        let open = self.lower_tab().filter(|_| opened && !checking);
-        let waits = self.in_memory.is_some() && !self.can_leave_run();
-        let mark = self.results.as_ref().filter(|_| self.in_memory.is_none());
-        let unread = self.sheet.unread && open != Some(Tab::Results) && mark.is_some();
-        let no_results = locale.label(Msg::Source(
-            "Run the workflow to see its results",
-            "Chạy quy trình để xem kết quả",
-        ));
-        let results_hint = mark.map_or_else(
-            || no_results.to_owned(),
-            |results| {
-                let last = locale.label(Msg::Source("Last run", "Lượt chạy gần nhất"));
-                format!("{last}: {}", results.heading(locale))
-            },
-        );
-        let mut data_hint = locale.label(super::shell_bar::DATA_HINT).to_owned();
-        let keys = palette::Command::Data.shortcut();
-        if !keys.is_empty() {
-            data_hint = format!("{data_hint} · {keys}");
+    /// What Results take below the canvas. None: they have no place now.
+    pub(super) fn results_room(&self) -> Option<i32> {
+        self.document.editable()?;
+        if self.run_needs_a_list() {
+            let height = self.results_height().max(240);
+            // A short list takes no more of the workflow than it needs.
+            return Some(self.run_list_height().map_or(height, |all| all.min(height)));
         }
-        let stop_first = locale.label(super::shell_bar::STOP_FIRST);
-        let new_results = locale.label(Msg::Source("New results", "Kết quả mới"));
-        let results_hint = if unread {
-            format!("{new_results} · {results_hint}")
-        } else {
-            results_hint
-        };
-        let stops = self.dock_stops();
-        // None while the list of Check stands in for Properties.
-        let chosen = match open {
-            None => (opened && !checking).then_some(0),
-            Some(tab) => Some(tab as usize + 1),
-        };
-        let tagged = match self.tab_names.get() {
-            TabNames::All => None,
-            TabNames::Open(keyed) => keyed,
-        };
-        let says = |index: usize| {
-            opened
-                && match self.tab_names.get() {
-                    TabNames::All => true,
-                    TabNames::Open(_) => chosen == Some(index),
-                }
-        };
-        let face = |index: usize,
-                    id: &'static str,
-                    selected,
-                    glyph: fn(u32) -> AnyElement,
-                    description: &str| {
-            let name = locale.label(NAMES[index]);
-            let description = if waits { stop_first } else { description };
-            let tip = if description.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name} · {description}")
-            };
-            let ink = if selected { theme.accent } else { theme.muted };
-            button_base(theme, id)
+        if self.sheet.results {
+            return Some(self.results_height());
+        }
+        // A run that goes on has its line, the first one too.
+        if self.progress_beside() && !self.stepping_beside() {
+            return Some(m::RESULTS_BAR);
+        }
+        // Before the first run there is nothing to say, so nothing stands here.
+        let says = self.results.is_some() || self.ran_before();
+        (!self.workbench.focus && says).then_some(m::RESULTS_BAR)
+    }
+
+    /// Actions and Data, in the head of the open panel.
+    pub(super) fn left_tabs(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let data = self.data_open();
+        let waits = self.in_memory.is_some();
+        let stops = [&self.actions_tab, &self.sheet.data_tab];
+        let face = |index: usize, id: &'static str, name: Msg, tip: String| {
+            let selected = (index == 1) == data;
+            let name = locale.label(name);
+            let tab = button_base(theme, id)
                 .debug_selector(move || id.into())
                 .track_focus(stops[index])
                 .role(Role::Tab)
                 .aria_label(name)
                 .aria_selected(selected)
-                .when(!description.is_empty(), |button| {
-                    button.aria_description(description.to_owned())
-                })
-                .tooltip(rail::status_tip(theme, &tip))
+                // The open one needs no words for what stands below it.
+                .when(!selected, |tab| tab.tooltip(rail::status_tip(theme, &tip)))
                 .relative()
                 .h(px(TAB))
-                .min_w(px(TAB))
-                .px(px(7.))
-                .gap(px(4.))
-                .flex_none()
+                .px(px(9.))
+                .min_w_0()
                 .justify_center()
-                // The same slot for each icon, so every tab has one shape.
                 .child(
                     div()
-                        .flex()
-                        .flex_none()
-                        .size(px(metrics::GLYPH))
-                        .items_center()
-                        .justify_center()
-                        .child(glyph(ink)),
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(rgb(if selected { theme.ink } else { theme.muted }))
+                        .child(name),
                 )
-                .when(says(index), |button| {
-                    let heading = NAME_IDS[index];
-                    // The narrowest panel cuts even the one name.
-                    button.flex_shrink(1.).child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .debug_selector(move || heading.into())
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(!selected, |name| name.text_color(rgb(theme.muted)))
-                            .child(name),
-                    )
+                .when(!selected && !waits, |tab| {
+                    tab.hover(move |tab| tab.bg(rgb(theme.hover)))
                 })
-                .when(tagged == Some(index) && !says(index), |button| {
-                    let heading = NAME_IDS[index];
-                    let tag = div()
-                        .debug_selector(move || heading.into())
-                        .absolute()
-                        .top(px(TAB + 6.))
-                        .right_0()
-                        .px(px(9.))
-                        .py(px(6.))
-                        .rounded(px(metrics::CARD_RADIUS))
-                        .shadow(theme.lifted())
-                        .bg(rgb(theme.workspace))
-                        .text_size(px(metrics::CAPTION))
-                        .line_height(px(metrics::CAPTION_LINE))
-                        .whitespace_nowrap()
-                        .child(name);
-                    button.child(gpui::deferred(tag))
-                })
-                // The ground alone is too faint to say which one is open.
-                .when(selected, |button| {
-                    button.bg(rgb(theme.selection)).child(
-                        div()
-                            .debug_selector(|| "open-tab-line".into())
-                            .absolute()
-                            .left(px(7.))
-                            .right(px(7.))
-                            .bottom(px(2.))
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(rgb(theme.accent)),
-                    )
-                })
-                .when(!selected && !waits, |button| {
-                    button.hover(move |button| button.bg(rgb(theme.hover)))
-                })
-                .when(waits, |button| {
-                    button.cursor_default().tab_stop(false).opacity(0.65)
-                })
-        };
-        // Closed, the panel still says that there is a step to look at.
-        let waiting =
-            !opened && { self.document.editable() }.is_some_and(|draft| draft.selected.is_some());
-        let properties = face(
-            0,
-            "right-properties-tab",
-            chosen == Some(0),
-            |ink| adjustments(ink).into_any_element(),
-            if waiting {
-                locale.label(Msg::Source("A step is chosen", "Đang chọn một bước"))
+                .when(waits, |tab| {
+                    tab.cursor_default().tab_stop(false).opacity(0.65)
+                });
+            if waits {
+                tab
             } else {
-                ""
-            },
-        )
-        .when(waiting, |face| {
-            face.child(mark_dot(theme).debug_selector(|| "r4-properties-selected-dot".into()))
-        })
-        .when(!waits, |button| {
-            in_memory_run::pressed(button, cx, move |s, w, c| {
-                if opened {
-                    s.show_properties_dock(w, c);
-                } else {
-                    s.toggle_panel(Panel::Properties, w, c);
-                }
-            })
-        });
-        let data = face(
-            1,
-            "lower-data",
-            open == Some(Tab::Data),
-            |ink| Icon::Table.glyph(ink).into_any_element(),
-            &data_hint,
-        )
-        .when(!waits, |button| {
-            in_memory_run::pressed(button, cx, |s, w, c| s.show_tab(Tab::Data, w, c))
-        });
-        let results = face(
-            2,
-            "lower-results",
-            open == Some(Tab::Results),
-            |ink| Icon::Runs.glyph(ink).into_any_element(),
-            &results_hint,
-        )
-        .when(unread, |face| {
-            face.child(
-                mark_dot(theme)
-                    .id("results-mark")
-                    .debug_selector(|| "results-mark".into()),
-            )
-        })
-        .when(!waits, |button| {
-            in_memory_run::pressed(button, cx, |s, w, c| s.show_tab(Tab::Results, w, c))
-        });
+                in_memory_run::pressed(tab, cx, move |s, w, c| s.choose_left_tab(index == 1, w, c))
+            }
+        };
+        let mut data_tip = locale.label(super::shell_bar::DATA_HINT).to_owned();
+        let keys = palette::Command::Data.shortcut();
+        if !keys.is_empty() {
+            data_tip = format!("{data_tip} · {keys}");
+        }
+        let actions_tip = locale.label(Msg::Source(
+            "Everything that a step can do",
+            "Mọi việc mà một bước có thể làm",
+        ));
         div()
-            .id("right-panel-tabs")
-            .debug_selector(move || {
-                if opened {
-                    "right-panel-tabs".into()
-                } else {
-                    "closed-panel-tabs".into()
-                }
-            })
+            .id("left-panel-tabs")
+            .debug_selector(|| "left-panel-tabs".into())
             .role(Role::TabList)
             .aria_orientation(gpui::Orientation::Horizontal)
-            .aria_label(locale.label(Msg::Source("Right panel", "Bảng bên phải")))
+            .aria_label(locale.label(Msg::Source("Left panel", "Bảng bên trái")))
             .key_context("PanelHeader")
             .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
                 if waits || e.keystroke.modifiers != gpui::Modifiers::default() {
                     return;
                 }
-                let tabs = s.dock_stops();
-                let Some(index) = tabs.iter().position(|tab| tab.is_focused(w)) else {
+                let tabs = [&s.actions_tab, &s.sheet.data_tab];
+                let Some(at) = tabs.iter().position(|tab| tab.is_focused(w)) else {
                     return;
                 };
                 let next = match e.keystroke.key.as_str() {
-                    "left" | "up" => (index + 2) % 3,
-                    "right" | "down" => (index + 1) % 3,
+                    "left" | "up" | "right" | "down" => 1 - at,
                     "home" => 0,
-                    "end" => 2,
+                    "end" => 1,
                     _ => return,
                 };
                 w.focus(tabs[next], c);
@@ -533,108 +305,80 @@ impl Studio {
                 c.notify();
             }))
             .flex()
-            .min_w(px(3. * TAB + 2. * TAB_GAP))
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .gap(px(TAB_GAP))
-            .child(properties)
-            .child(
-                div()
-                    .id("lower-tabs")
-                    .debug_selector(|| "lower-tabs".into())
-                    .flex()
-                    .min_w(px(2. * TAB + TAB_GAP))
-                    .gap(px(TAB_GAP))
-                    .child(data)
-                    .child(results),
-            )
+            .gap(px(2.))
+            .child(face(0, "actions-tab", Msg::Actions, actions_tip.into()))
+            .child(face(1, "data-tab", data_page::TITLE, data_tip))
     }
 
-    pub(super) fn footer_controls_width(&self, _shell: &Shell) -> f32 {
-        0.
-    }
-
-    pub(super) fn stacked_footer(&self, _shell: &Shell) -> bool {
-        false
-    }
-
-    pub(super) fn dock_bar(&self, theme: Theme, cx: &Context<Self>) -> Div {
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(adaptive::PANEL_HEAD))
+    /// Data on the ground of the canvas, while the left panel is closed.
+    pub(super) fn closed_data_button(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let name = self.locale.label(data_page::TITLE);
+        let button = button_base(theme, "data-tab")
+            .debug_selector(|| "data-tab".into())
+            .track_focus(&self.sheet.data_tab)
+            .key_context("PanelHeader")
+            .aria_label(name)
+            .tooltip(rail::status_tip(theme, name))
+            .size(px(TAB))
             .flex_none()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.border)),
-            )
-            // The tabs stand at the edge that stays when the panel gets wider,
-            // so another tab does not move away from under the pointer.
-            .justify_end()
-            .gap(px(metrics::SPACE_4))
-            .child(self.dock_heading(if self.check_open() {
-                check::TITLE
-            } else {
-                NAMES[self.lower_tab().map_or(0, |tab| tab as usize + 1)]
-            }))
-            .child(self.dock_tabs(true, theme, cx))
-            .pr(px(adaptive::TOGGLE_INSET))
-            .child(self.panel_toggle(Panel::Properties, true, theme, cx))
+            .justify_center()
+            .hover(move |button| button.bg(rgb(theme.hover)))
+            .child(Icon::Table.glyph(theme.muted));
+        in_memory_run::pressed(button, cx, |s, w, c| s.choose_left_tab(true, w, c))
     }
 
-    pub(super) fn show_properties_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lower_tab().is_none() && !self.check_open() {
-            return;
-        }
-        let right_dock_in_focus = self.workbench.right_dock_in_focus;
-        self.close_lower(window, cx);
-        if self.lower_tab().is_some() {
-            return;
-        }
-        self.workbench.right_dock_in_focus = right_dock_in_focus;
-        self.cancel_resize();
-        self.show_properties_tab();
-        if !self.workbench.focus && self.workbench.drawer != Some(Side::Right) {
-            self.workbench.right_dock = true;
-        }
-        self.focus_properties_entry(window, cx);
-        cx.notify();
+    /// Closed, Properties still say that there is a step to look at.
+    pub(super) fn waiting_step_dot(&self, theme: Theme) -> Option<Div> {
+        let draft = self.document.editable()?;
+        draft.selected.as_ref()?;
+        Some(mark_dot(theme).debug_selector(|| "r4-properties-selected-dot".into()))
     }
 
-    pub(super) fn dock_panel_content(
+    /// The head of the right panel: what it is about, and the button that
+    /// closes it. There is one heading and no second one below it.
+    pub(super) fn properties_head(
         &self,
-        content_width: f32,
+        title: impl IntoElement,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         div()
-            .id("right-panel-content")
-            .debug_selector(|| "right-panel-content".into())
+            .debug_selector(|| "properties-head".into())
+            .key_context("PanelHeader")
             .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .rounded(px(metrics::CARD_RADIUS))
-            .overflow_hidden()
-            .bg(rgb(theme.workspace))
-            .text_color(rgb(theme.ink))
-            .child(self.dock_bar(theme, cx))
-            .children(
-                self.lower_tab()
-                    .map(|tab| self.lower_view(tab, content_width, theme, cx)),
+            .flex_none()
+            .items_start()
+            .gap_1()
+            .min_h(px(adaptive::PANEL_HEAD))
+            .pl_3()
+            .pr(px(adaptive::TOGGLE_INSET))
+            // The name stands on one line with the tabs of the left panel.
+            .pt(px((adaptive::PANEL_HEAD - adaptive::TOGGLE) / 2.))
+            .pb_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_col()
+                    .justify_center()
+                    .min_w_0()
+                    .min_h(px(adaptive::TOGGLE))
+                    .child(title),
             )
+            .child(self.panel_toggle(Panel::Properties, true, theme, cx))
     }
 
     /// Choosing a row manually pins this panel. Unpin to resume following
     /// the selected step, leaving the other panel's preference alone.
-    pub(super) fn selection_pin(&self, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let tab = self.lower_split()?;
+    pub(super) fn selection_pin(
+        &self,
+        tab: Tab,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         if self.in_memory.is_some() || (tab == Tab::Results && self.last_run_is_old()) {
             return None;
         }
@@ -654,108 +398,251 @@ impl Studio {
             )
         });
         let ink = if pinned { theme.ink } else { theme.muted };
+        let id = match tab {
+            Tab::Data => "data-follow",
+            Tab::Results => "results-follow",
+        };
         let pin = Parts::new(theme, Density::Compact)
-            .action("lower-follow", Button::Icon, name)
-            .debug_selector(|| "lower-follow".into())
+            .action(id, Button::Icon, name)
+            .debug_selector(move || id.into())
             .aria_toggled(toggled(pinned))
             .aria_description(tip)
             .tooltip(rail::status_tip(theme, tip))
-            .track_focus(&self.sheet.chip)
+            .track_focus(&self.sheet.pins[tab as usize])
             .flex_none()
             .when(pinned, |pin| pin.bg(rgb(theme.selection)))
             .child(Icon::Pin.glyph(ink).when(!pinned, |glyph| {
                 glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.125)))
             }));
         Some(in_memory_run::pressed(pin, cx, move |s, w, c| {
-            if pinned && s.saved_value_holds(w, c) {
-                return;
-            }
-            s.sheet.follow[tab as usize] = pinned;
-            if pinned
-                && let Some(step) = s
-                    .document
-                    .editable()
-                    .filter(|draft| draft.additional_steps.is_empty())
-                    .and_then(|draft| draft.selected.clone())
-            {
-                s.follow_step(&step, w, c);
-            }
-            c.notify();
+            s.pin_selection(tab, w, c);
         }))
     }
 
-    /// The sheet above the footer, in the same column as the workflow.
-    pub(super) fn lower_view(
+    /// Pins what is chosen, or lets it follow the chosen step again.
+    pub(super) fn pin_selection(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
+        let pinned = !self.sheet.follow[tab as usize];
+        if pinned && self.saved_value_holds(w, cx) {
+            return;
+        }
+        self.sheet.follow[tab as usize] = pinned;
+        if pinned
+            && let Some(step) = self
+                .document
+                .editable()
+                .filter(|draft| draft.additional_steps.is_empty())
+                .and_then(|draft| draft.selected.clone())
+        {
+            self.follow_step(&step, w, cx);
+        }
+        cx.notify();
+    }
+
+    /// Results below the canvas: one quiet line, or the line with what the run
+    /// gave under it. The canvas has its new size at once, and only the sheet
+    /// moves.
+    pub(super) fn results_dock(
         &self,
-        tab: Tab,
-        width: f32,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let area = shell.layout.results;
+        if area.h <= 0 {
+            return None;
+        }
+        let bar = m::RESULTS_BAR as f32;
+        let open = self.sheet.results && area.h > m::RESULTS_BAR;
+        let width = area.w as f32;
+        if open {
+            self.sheet.height.set(area.h);
+        }
+        let drawn = open || self.sheet.leaving.is_some();
+        let high = if drawn {
+            self.sheet.height.get() as f32
+        } else {
+            bar
+        };
+        let sheet = div()
+            .id("results-dock")
+            .debug_selector(|| "results-dock".into())
+            .role(Role::Group)
+            .aria_label(self.locale.label(RESULTS))
+            .track_focus(&self.sheet.panel)
+            .occlude()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            // Closed, it is no wider than its words.
+            .map(|sheet| match drawn {
+                true => sheet.right_0(),
+                false => sheet.max_w_full(),
+            })
+            .overflow_hidden()
+            .rounded(px(metrics::CARD_RADIUS))
+            .shadow(theme.floats())
+            .bg(rgb(theme.workspace))
+            .text_color(rgb(theme.ink))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(high))
+                    .min_w_0()
+                    .children(self.sheet_threads(open, theme))
+                    .child(self.results_head(open, theme, cx))
+                    .when(drawn, |sheet| {
+                        sheet.child(self.results_body(width, theme, cx))
+                    }),
+            );
+        let sheet = match open {
+            true => self.full_view_key(sheet, cx),
+            false => sheet,
+        };
+        let resizes = self
+            .workbench
+            .drag
+            .is_some_and(|drag| drag.side == Side::Bottom);
+        let rise = SpringAnimation::new(RISE)
+            .to(if open { 1. } else { 0. })
+            .playback(if resizes || !self.sheet.glides {
+                SpringPlayback::Completed
+            } else {
+                SpringPlayback::Running
+            });
+        let sheet = sheet.with_spring("results-rise", rise, move |sheet, at: f32| {
+            sheet.h(px(bar + (high - bar) * at.clamp(0., 1.)))
+        });
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .h(px(area.h as f32))
+                .child(sheet)
+                .when(open, |dock| dock.child(self.results_separator(area.h, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// The one line that stays: the answer first, then how the run went.
+    fn results_head(&self, open: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let line = div()
+            .id("results-bar")
+            .debug_selector(|| "results-bar".into())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .w_full()
+            .h(px(m::RESULTS_BAR as f32))
+            .pl(px(results::INSET))
+            .pr(px(4.));
+        let Some(results) = self
+            .results
+            .as_ref()
+            .filter(|results| results.page != results::Page::Earlier || !open)
+        else {
+            // Nothing ran yet, or only runs of another day can be looked at.
+            let can = self.results_can_open();
+            let words = match (open, can) {
+                (true, _) => say("Earlier runs", "Lượt chạy trước"),
+                (_, true) => say("Not run yet. Earlier runs", "Chưa chạy. Lượt chạy trước"),
+                _ => say("Not run yet", "Chưa chạy"),
+            };
+            let name = locale.label(RESULTS);
+            let line = line
+                .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                .child(
+                    div()
+                        .id("results-none")
+                        .debug_selector(|| "results-none".into())
+                        .role(Role::Status)
+                        .aria_label(words)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.muted))
+                        .child(words),
+                );
+            // From the list of runs back to what the last one gave.
+            use results::results_menu::SheetMenu;
+            let line = line.children(
+                { self.results.as_ref().filter(|_| open) }
+                    .and_then(|results| self.sheet_menu(results, SheetMenu::View, theme, cx)),
+            );
+            return if can {
+                self.results_press(line, open, name.into(), theme, cx)
+            } else {
+                line
+            };
+        };
+        let spoken = format!("{}. {}", results.answer(locale), results.heading(locale));
+        let line = line.child(self.run_outcome(results, open, theme, cx));
+        let line = line.when(open, |line| {
+            use results::results_menu::SheetMenu;
+            let output = results.page == results::Page::Results;
+            let save = output
+                .then(|| self.sheet_menu(results, SheetMenu::Export, theme, cx))
+                .flatten();
+            line.children(self.sheet_menu(results, SheetMenu::View, theme, cx))
+                .children(save)
+                .children(self.full_view_button(results, theme, cx))
+        });
+        self.results_press(line, open, spoken, theme, cx)
+    }
+
+    /// The whole closed line opens Results. Open, only its button closes them.
+    fn results_press(
+        &self,
+        line: Stateful<Div>,
+        open: bool,
+        spoken: String,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let results = self.results.as_ref().filter(|_| tab == Tab::Results);
-        let compact = width < COMPACT_RESULTS_WIDTH;
-        let head = results.map(|results| {
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .items_start()
-                .py_2()
-                .px_4()
-                .gap_2()
-                .min_w_0()
-                .min_h(px(results_sheet::HEAD))
-                .border_b_1()
-                .border_color(rgb(theme.border))
-                .when(compact, |head| head.px_2().py_1().gap_1())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .w_full()
-                        .child(self.run_outcome(results, compact, theme))
-                        .when(results.page == results::Page::Results, |line| {
-                            let reserve_pin = self.in_memory.is_some()
-                                && self.lower_split() == Some(Tab::Results)
-                                && !self.last_run_is_old();
-                            line.children(self.selection_pin(theme, cx))
-                                .when(reserve_pin, |line| {
-                                    let control = Parts::new(theme, Density::Compact);
-                                    line.child(div().size(px(control.height())).flex_none())
-                                })
-                        }),
-                )
-                .child(self.results_pages(results, compact, theme, cx))
+        let locale = self.locale;
+        let waits = self.in_memory.is_some() && !self.can_leave_run();
+        let name = locale.label(if open {
+            Msg::Source("Close Results", "Đóng Kết quả")
+        } else {
+            Msg::Source("Open Results", "Mở Kết quả")
         });
-        let body = match self.data_page_view(width, theme, cx) {
-            Some(data) => data,
-            None => self.results_body(width, theme, cx),
+        let icon = if open {
+            Icon::Expanded
+        } else {
+            Icon::Collapsed
         };
-        div()
-            .id("lower-panel")
-            .debug_selector(|| "lower-panel".into())
-            .role(Role::Group)
-            .aria_label(self.locale.label(tab.name()))
-            .track_focus(&self.sheet.panel)
-            .occlude()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
-            .bg(rgb(theme.workspace))
-            .text_color(rgb(theme.ink))
-            .when(tab == Tab::Results && self.sheet.unread, |sheet| {
-                sheet
-                    .capture_any_mouse_down(cx.listener(|s, _, _, _| s.sheet.unread = false))
-                    .capture_key_down(
-                        cx.listener(|s, _: &KeyDownEvent, _, _| s.sheet.unread = false),
-                    )
+        let glyph = icon.glyph(theme.muted).when(!open, |glyph| {
+            glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.75)))
+        });
+        let toggle = Parts::new(theme, Density::Compact)
+            .action("results-toggle", Button::Icon, name)
+            .debug_selector(|| "results-toggle".into())
+            .aria_expanded(open)
+            .aria_description(spoken)
+            .tooltip(commands::tip(theme, name))
+            .track_focus(&self.sheet.bar)
+            .flex_none()
+            .child(glyph);
+        let toggle = if waits {
+            toggle.tab_stop(false).cursor_default().opacity(0.65)
+        } else {
+            in_memory_run::pressed(toggle, cx, |s, w, c| {
+                // The line behind it would do it once more.
+                c.stop_propagation();
+                s.toggle_results(w, c);
             })
-            .children(head)
-            .child(body)
+        };
+        line.when(!open && !waits, |line| {
+            line.cursor_pointer()
+                .hover(move |line| line.bg(rgb(theme.hover)))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(|s, _, w, c| s.toggle_results(w, c)))
+        })
+        .child(toggle)
     }
 }

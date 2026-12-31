@@ -54,7 +54,7 @@ mod run_files_journey {
     }
 
     fn says(cx: &mut VisualTestContext, text: &str) -> bool {
-        cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+        cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
     }
 
     fn read_last_result_row(cx: &mut VisualTestContext, selector: &'static str) {

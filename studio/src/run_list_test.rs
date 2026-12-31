@@ -1,16 +1,24 @@
 use super::*;
 use crate::run_log::{Files, Keeper, Step};
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
-use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+use lensweft_editor::{
+    EditorSession, WorkflowDocument,
+    workflow::{OpenedWorkflow, WorkflowDraft},
+};
 
 const FLOW: &str = "Unpaid orders";
 const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// The place of the file that `listed` opens.
+const HERE: u64 = 1;
 
 fn run(workflow: &str, ago: Duration, end: End) -> Run {
     let failed = matches!(end, End::Failed);
     Run {
         pending: None,
         workflow: workflow.into(),
+        flow: Some(Id::new("flow").unwrap()),
+        place: Some(HERE),
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,
@@ -49,7 +57,11 @@ fn listed(
         let file = kept.path().join(format!("{FLOW}.lwflow"));
         s.document.editable_mut().unwrap().save_as(&file).unwrap();
         let log = Keeper::open(kept.path().into());
-        for run in runs {
+        let file = s.document.path().unwrap();
+        for mut run in runs {
+            if run.place == Some(HERE) {
+                run.place = Some(run_log::place_of(run.flow.as_ref().unwrap(), file));
+            }
             log.record(run);
         }
         s.run_log = Some(log.into());
@@ -79,7 +91,7 @@ fn look(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 }
 
 fn open(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    studio.update_in(cx, |s, w, c| s.open_results(w, c));
     look(studio, cx);
 }
 
@@ -90,7 +102,7 @@ fn press(cx: &mut VisualTestContext, name: &'static str) {
 }
 
 fn says(cx: &mut VisualTestContext, text: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
 }
 
 fn name(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
@@ -103,11 +115,8 @@ fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) {
-    let (studio, _kept, cx) = listed(app, (352., 320.), vec![]);
+    let (studio, _kept, cx) = listed(app, (352., 320.), vec![run(FLOW, HOUR, End::Finished)]);
     settle(cx);
-    if cx.debug_bounds("right-panel-tabs").is_none() {
-        press(cx, "toggle-properties");
-    }
     for (locale, data, results) in [
         (Locale::En, "Data", "Results"),
         (Locale::Vi, "Dữ liệu", "Kết quả"),
@@ -118,8 +127,7 @@ fn the_active_dock_group_has_the_localized_sheet_name(app: &mut TestAppContext) 
         });
         settle(cx);
         // Data's own group sits inside the newly labelled sheet group.
-        for (selector, expected, count) in [("lower-data", data, 2), ("lower-results", results, 1)]
-        {
+        for (selector, expected, count) in [("data-tab", data, 1), ("results-toggle", results, 1)] {
             press(cx, selector);
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -144,7 +152,10 @@ fn the_runs_of_this_workflow_are_listed_and_the_keyboard_walks_them(app: &mut Te
     let runs = vec![
         run(FLOW, HOUR * 50, End::Finished),
         run(FLOW, HOUR * 26, End::Failed),
-        run("another", HOUR, End::Finished),
+        Run {
+            flow: Some(Id::new("another").unwrap()),
+            ..run("another", HOUR, End::Finished)
+        },
         run(FLOW, HOUR * 25, End::Stopped),
     ];
     let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
@@ -191,7 +202,7 @@ fn the_runs_of_this_workflow_are_listed_and_the_keyboard_walks_them(app: &mut Te
     assert_eq!(chosen(&studio, cx), 2);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("results-page").is_none());
+    assert!(cx.debug_bounds("results-sheet").is_none());
 }
 
 #[gpui::test]
@@ -245,7 +256,7 @@ fn the_list_is_turned_off_and_removed_only_after_a_question(app: &mut TestAppCon
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("run-list-remove").is_none());
-    assert!(cx.debug_bounds("results-page").is_some());
+    assert!(cx.debug_bounds("results-sheet").is_some());
     assert_eq!(kept(&studio, cx).0, 2);
     press(cx, "run-list-clear");
     press(cx, "run-list-remain");
@@ -311,7 +322,7 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
             c.notify();
         });
         settle(cx);
-        press(cx, "results-tab-earlier");
+        crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let names = match locale {
@@ -468,7 +479,7 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
     assert!(says(cx, "No run of this workflow is in the list."));
     cx.simulate_keystrokes("ctrl-f5");
     wait_for_log_report(&studio, cx);
-    press(cx, "results-tab-earlier");
+    crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
     look(&studio, cx);
     assert!(cx.debug_bounds("run-list-row-0").is_some());
     assert!(cx.debug_bounds("run-list-row-1").is_none());
@@ -488,6 +499,68 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
         cx.debug_bounds("run-list-row-0").is_some(),
         "its first run stays"
     );
+}
+
+/// After Save As the workflow is another file. What ran before that ran in the
+/// first one, so its runs carry the mark and nothing is compared with them.
+#[gpui::test]
+fn the_runs_from_before_save_as_are_of_the_other_file(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![]);
+    let ran = |cx: &mut VisualTestContext, ago| {
+        studio.update(cx, |s, _| {
+            let mut one = run(FLOW, HOUR * ago, End::Finished);
+            one.workflow = s.workflow_name();
+            let path = s.document.path().unwrap();
+            one.place = Some(run_log::place_of(one.flow.as_ref().unwrap(), path));
+            s.own_runs.begin(one.started, &one.workflow);
+            s.run_log.as_ref().unwrap().record(one);
+        });
+        look(&studio, cx);
+        cx.simulate_keystrokes("home");
+        settle(cx);
+    };
+    open(&studio, cx);
+    ran(cx, 9);
+    ran(cx, 5);
+    assert!(says(cx, "4 fewer than the last time it succeeded"));
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    studio.update(cx, |s, _| {
+        let file = kept.path().join("B.lwflow");
+        s.document.editable_mut().unwrap().save_as(&file).unwrap();
+    });
+    look(&studio, cx);
+    for mark in ["run-list-by-name-0", "run-list-by-name-1"] {
+        assert!(cx.debug_bounds(mark).is_some(), "{mark}");
+    }
+    assert!(!says(cx, "than the last time it succeeded"));
+    ran(cx, 1);
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    assert!(cx.debug_bounds("run-list-by-name-1").is_some());
+    assert!(!says(cx, "than the last time it succeeded"));
+}
+
+/// What starts from an example keeps the ID of the example. With another name
+/// its runs are still in the list, with the mark.
+#[gpui::test]
+fn a_renamed_workflow_from_an_example_finds_its_runs(app: &mut TestAppContext) {
+    let workflow = onboarding::Example::Review.draft().unwrap();
+    let id = workflow.editor().document().id().clone();
+    let ran = Run {
+        flow: Some(id),
+        ..run("First name", HOUR, End::Finished)
+    };
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![ran]);
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::from_template(workflow);
+        draft
+            .save_as(&kept.path().join("Second name.lwflow"))
+            .unwrap();
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+    });
+    open(&studio, cx);
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+    assert!(cx.debug_bounds("run-list-by-name-0").is_some());
 }
 
 /// Another window keeps the file busy, so the writing thread cannot save.
@@ -618,7 +691,7 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         look(&studio, cx);
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let canvas = cx.debug_bounds("designer-scroll").unwrap();
-        assert!(canvas.right() <= panel.left());
+        assert!(canvas.bottom() <= panel.top());
         let inside = |cx: &mut VisualTestContext, name: &'static str| {
             let at = cx
                 .debug_bounds(name)
@@ -631,20 +704,32 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
             );
             at
         };
-        for name in [
-            "run-list",
-            "run-list-foot",
-            "run-list-keep",
-            "run-list-clear",
-            "run-list-all",
-        ] {
+        for name in ["run-list", "run-list-all"] {
             inside(cx, name);
+        }
+        // A low sheet keeps what the list stores behind a button.
+        let low = cx.debug_bounds("run-list-foot").is_none();
+        assert_eq!(low, panel.size.height < px(LOW), "{extent:?}");
+        let storage = |cx: &mut VisualTestContext| {
+            if low {
+                press(cx, "run-list-settings");
+            }
+        };
+        storage(cx);
+        inside(cx, "run-list-keep");
+        inside(cx, "run-list-clear");
+        if low {
+            press(cx, "run-list-settings-back");
         }
         let row = inside(cx, "run-list-row-0");
         assert_eq!(row.size.height, px(ROW));
         assert!(row.size.width >= px(160.), "{extent:?}: {row:?}");
         let ended = inside(cx, "run-list-ended-0").size.width;
         assert!(ended >= px(88.), "{extent:?}: {ended:?}");
+        // The numbers stand below their names.
+        if let Some(name) = cx.debug_bounds("run-list-took") {
+            assert_eq!(inside(cx, "run-list-took-0").right(), name.right());
+        }
         inside(cx, "run-list-details");
         press(cx, "run-list-row-0");
         cx.simulate_keystrokes("tab");
@@ -722,12 +807,16 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         inside(cx, "run-list-row-0");
         // Only what is in sight is drawn.
         assert!(cx.debug_bounds("run-list-row-59").is_none());
+        storage(cx);
         press(cx, "run-list-clear");
         inside(cx, "run-list-question");
         inside(cx, "run-list-remove");
         inside(cx, "run-list-remain");
         press(cx, "run-list-remain");
         assert!(cx.debug_bounds("run-list-question").is_none());
+        if low {
+            press(cx, "run-list-settings-back");
+        }
         inside(cx, "run-list-row-0");
     }
 }
@@ -762,8 +851,18 @@ fn the_run_files_can_be_read_with_the_keyboard_in_a_tiny_dock(app: &mut TestAppC
     assert!(says(cx, "orders.csv") && says(cx, "customers.csv"));
     cx.simulate_keystrokes("end");
     settle(cx);
+    settle(cx);
+    // End shows the end, which is what the run made. The last file stands right
+    // above that, one page up.
+    let made = cx.debug_bounds("run-details-made").unwrap();
+    assert!(details.contains(&made.center()), "{made:?} {details:?}");
+    cx.simulate_keystrokes("pageup");
+    settle(cx);
     let last_file = cx.debug_bounds("run-details-file-7").unwrap();
-    assert!(details.contains(&last_file.center()));
+    assert!(
+        details.contains(&last_file.center()),
+        "{last_file:?} {details:?}"
+    );
     cx.simulate_keystrokes("shift-tab enter");
     settle(cx);
     assert!(cx.debug_bounds("run-list-details").is_some());
@@ -836,4 +935,135 @@ fn a_run_that_went_on_after_an_error_is_a_problem_in_the_list(app: &mut TestAppC
     press(cx, "run-list-problems");
     assert!(cx.debug_bounds("run-list-row-0").is_some());
     assert!(cx.debug_bounds("run-list-row-1").is_none());
+}
+
+#[gpui::test]
+fn two_files_with_one_name_have_separate_runs(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![]);
+    studio.update_in(cx, |s, w, c| {
+        let log = s.run_log.clone().unwrap();
+        let mut other = run(FLOW, HOUR, End::Finished);
+        other.files = Files::of(vec!["only-in-first-workflow.csv".into()], false);
+        log.record(other);
+        assert!(log.flush(Duration::from_secs(10)));
+
+        let other_dir = kept.path().join("other-folder");
+        std::fs::create_dir(&other_dir).unwrap();
+        let doc = WorkflowDocument::with_variables(
+            Id::new("distinct-workflow").unwrap(),
+            0,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc));
+        s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+        s.document
+            .editable_mut()
+            .unwrap()
+            .save_as(&other_dir.join(format!("{FLOW}.lwflow")))
+            .unwrap();
+    });
+    open(&studio, cx);
+    let other_file = says(cx, "only-in-first-workflow.csv");
+    assert!(
+        cx.debug_bounds("run-list-row-0").is_none(),
+        "the second workflow shows the first one's row, including its filename: {other_file}"
+    );
+}
+
+/// An entry from before the list kept the ID, and one of a workflow that has an
+/// ID like many others: the list shows them and says how it found them.
+#[gpui::test]
+fn a_run_that_is_found_only_by_its_name_says_so(app: &mut TestAppContext) {
+    let older = |ago, flow: Option<&str>| Run {
+        flow: flow.map(|id| Id::new(id).unwrap()),
+        place: flow.map(|_| HERE),
+        ..run(FLOW, HOUR * ago, End::Finished)
+    };
+    let runs = vec![older(1, Some("flow")), older(2, None)];
+    let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
+    open(&studio, cx);
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    let row = cx.debug_bounds("run-list-row-1").unwrap();
+    let mark = cx.debug_bounds("run-list-by-name-1").unwrap();
+    assert_eq!(row.intersect(&mark), mark);
+    assert!(says(cx, Locale::En.label(ONLY_BY_NAME)));
+    press(cx, "run-list-row-0");
+    press(cx, "run-list-details");
+    assert!(cx.debug_bounds("run-details-by-name").is_none());
+    press(cx, "run-details-back");
+    press(cx, "run-list-row-1");
+    press(cx, "run-list-details");
+    assert!(cx.debug_bounds("run-details-by-name").is_some());
+}
+
+/// A copy has the name and the ID of its original. Its list shows the runs of
+/// both, says which are not certain, and compares only certain ones.
+#[gpui::test]
+fn the_runs_of_a_copied_file_are_marked_and_measure_nothing(app: &mut TestAppContext) {
+    let runs = vec![
+        run(FLOW, HOUR * 9, End::Finished),
+        run(FLOW, HOUR * 5, End::Finished),
+    ];
+    let (studio, kept, cx) = listed(app, (1440., 900.), runs);
+    open(&studio, cx);
+    assert!(says(cx, "4 fewer than the last time it succeeded"));
+    assert!(cx.debug_bounds("run-list-by-name-0").is_none());
+    let copy = kept.path().join("B").join(format!("{FLOW}.lwflow"));
+    std::fs::create_dir(copy.parent().unwrap()).unwrap();
+    std::fs::copy(kept.path().join(format!("{FLOW}.lwflow")), &copy).unwrap();
+    let show = |file: &std::path::Path, cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            let opened = lensweft_editor::workflow::open(file).unwrap();
+            let OpenedWorkflow::Editable(draft) = opened else {
+                panic!("a copy that cannot be edited")
+            };
+            s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+        });
+        open(&studio, cx);
+        look(&studio, cx);
+    };
+    show(&copy, cx);
+    let by_name = |cx: &mut VisualTestContext| {
+        [
+            "run-list-by-name-0",
+            "run-list-by-name-1",
+            "run-list-by-name-2",
+        ]
+        .map(|id| cx.debug_bounds(id).is_some())
+    };
+    assert_eq!(by_name(cx), [true, true, false]);
+    assert!(
+        !says(cx, "than the last time it succeeded"),
+        "two of a file"
+    );
+    // Its own run comes, with nothing certain before it.
+    studio.update(cx, |s, _| {
+        let mut own = run(FLOW, HOUR, End::Finished);
+        let path = s.document.path().unwrap();
+        own.place = Some(run_log::place_of(own.flow.as_ref().unwrap(), path));
+        s.run_log.as_ref().unwrap().record(own);
+    });
+    look(&studio, cx);
+    assert_eq!(by_name(cx), [false, true, true]);
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    assert!(
+        !says(cx, "than the last time it succeeded"),
+        "of another file"
+    );
+    // A file that was moved and got another name keeps its runs, with the mark.
+    let moved = kept.path().join("B").join("Orders of May.lwflow");
+    std::fs::rename(&copy, &moved).unwrap();
+    show(&moved, cx);
+    assert_eq!(by_name(cx), [true; 3]);
+}
+
+#[test]
+fn a_new_workflow_has_an_id_of_its_own() {
+    use onboarding::Example;
+    let id = |one: Example| one.draft().unwrap().editor().document().id().clone();
+    let (first, second) = (id(Example::Blank), id(Example::Blank));
+    assert_ne!(first, second);
 }

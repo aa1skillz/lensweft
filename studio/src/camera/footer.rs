@@ -1,30 +1,11 @@
-//! The controls of the camera, in the lower right corner of the canvas. They
-//! stand in a column at its edge, because a workflow goes down the middle, and
-//! lie in a row only where the canvas is too low for that. No camera or
-//! document mutations.
+//! The controls of the camera: one row in the lower right corner, whatever
+//! panel is open. No camera or document mutations.
 use super::*;
 
 /// Under them, as beside them.
 pub(super) const VERTICAL_SPACE: f32 = metrics::SPACE_8;
 /// Between the two groups.
 pub(super) const GAP: f32 = 8.;
-
-/// Around the column, and what one control of it takes.
-pub(super) const EDGE: f32 = 6.;
-const CELL: (f32, f32) = (32., 28.);
-/// The six that always stand there, two for steps inside another step, the way
-/// back and the sign of a partial fit.
-const MOST_CELLS: f32 = 10.;
-/// Below this a card (270) has no room beside a column and stands off its middle.
-const LEAST_WIDTH: f32 = 360.;
-
-/// The size of one control in a column, or None where the canvas is too small.
-pub(super) fn column((width, height): (f32, f32), line: f32) -> Option<(f32, f32)> {
-    let cell = (CELL.0.max(line + 8.), CELL.1.max(line + 4.));
-    // The buttons of a closed panel stand in the upper corner.
-    let room = height - adaptive::PANEL_HEAD - 4. * EDGE;
-    (width >= LEAST_WIDTH && MOST_CELLS * cell.1 <= room).then_some(cell)
-}
 
 pub(super) struct Footer {
     pub(super) cell: f32,
@@ -39,16 +20,6 @@ impl Footer {
     const EXTRA: usize = 3;
     /// Beside the text of the percentage.
     const ROOM: f32 = 14.;
-
-    /// All controls of a column are equally wide.
-    pub(super) fn column(cell: f32, text: f32) -> Self {
-        Self {
-            cell,
-            percent: cell,
-            chevron: false,
-            text: ((cell - 3.) / text).min(1.),
-        }
-    }
 
     /// `text` is the width of the widest percentage. Large text widens the
     /// button until nothing else would fit, then it stops growing.
@@ -82,13 +53,20 @@ impl Footer {
 }
 
 /// The two groups share one surface.
-pub(super) fn group(stands: bool) -> Div {
+pub(super) fn group() -> Div {
+    div().relative().flex().flex_none().items_center()
+}
+
+/// Plus or minus, as large as the drawings beside it.
+pub(super) fn sign(plus: bool, color: u32) -> Div {
+    let line = || div().absolute().rounded_full().bg(rgb(color));
     div()
         .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .when(stands, |group| group.flex_col())
+        .size(px(metrics::GLYPH))
+        .child(line().left(px(3.)).top(px(7.)).w(px(10.)).h(px(1.5)))
+        .when(plus, |sign| {
+            sign.child(line().left(px(7.25)).top(px(2.75)).w(px(1.5)).h(px(10.)))
+        })
 }
 
 pub(super) fn tooltip_with_keys(

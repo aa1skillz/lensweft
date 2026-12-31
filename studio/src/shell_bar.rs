@@ -221,7 +221,6 @@ impl Studio {
     pub(super) fn notice_view(
         &self,
         shell: &Shell,
-        reserve: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
@@ -243,9 +242,8 @@ impl Studio {
                 .absolute()
                 .left(px(canvas.x as f32 + NOTICE_INSET))
                 .w(px(room))
-                .bottom(px(shell.layout.chrome.status as f32
-                    + reserve
-                    + shell.control_edges().1
+                .bottom(px(shell.layout.below_canvas() as f32
+                    + shell.canvas_bar()
                     + NOTICE_INSET))
                 .flex()
                 .justify_center()
@@ -647,7 +645,6 @@ impl Studio {
                         if this.in_memory.is_some() {
                             return;
                         }
-                        this.leave_results(w, c);
                         if this.reason(cmd).is_none() {
                             this.execute(cmd, w, c);
                         }

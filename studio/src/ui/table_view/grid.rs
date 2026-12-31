@@ -452,6 +452,7 @@ impl TableView {
                     .h_full()
                     .flex()
                     .items_center()
+                    .when(self.right[col], |name| name.justify_end())
                     .pl_2()
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(theme.hover)))
@@ -534,23 +535,18 @@ impl TableView {
         let theme = self.theme;
         let from = model::source_row(&self.order, at.row);
         let cut = self.source.cell_cut(from, at.col);
-        let shown;
-        let cell = if cut {
-            shown = displayed(self.source.as_ref(), from, at.col);
-            &shown
-        } else {
-            self.cell(at)
-        };
+        let shown = model::shown(self.source.as_ref(), from, at.col, self.locale);
         let selection = self.selection.filter(|selection| selection.contains(at));
         let active = self
             .selection
             .is_some_and(|selection| selection.active == at);
         let matched = self.finding && self.hits.binary_search(&at).is_ok();
-        let number = self
-            .source
-            .column_kind(at.col)
-            .map_or_else(|| model::numeric(cell), |kind| kind == ColumnKind::Number);
-        let mut words = cell_words(cell, self.locale);
+        let number = self.right[at.col];
+        // A screen reader reads the number itself, without the signs in it.
+        let mut words = match cut {
+            true => cell_words(&shown, self.locale),
+            false => cell_words(self.cell(at), self.locale),
+        };
         if cut {
             words.push_str(self.locale.label(Msg::Source(
                 ", shortened preview",
@@ -575,19 +571,19 @@ impl TableView {
                 cell.bg(rgb(theme.hover))
             })
             .px_2()
-            .child(cell_text(cell, number, rgb(theme.warning).into()))
+            .child(cell_text(&shown, number, rgb(theme.warning).into()))
             .children(selection.map(|selection| {
                 let rows = selection.rows();
                 let columns = selection.cols();
                 div().absolute().inset_0().when_else(
                     active,
                     |edge| {
-                        // Keep all four sides inside the row and column grid lines.
-                        edge.top(px(1.))
+                        // All four sides stay inside the lines of the grid.
+                        edge.top_0()
                             .right(px(1.))
                             .bottom(px(1.))
-                            .left(px(1.))
-                            .border_1()
+                            .left_0()
+                            .border_2()
                             .border_color(rgb(theme.focus))
                     },
                     |edge| {

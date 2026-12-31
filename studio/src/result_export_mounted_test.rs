@@ -71,34 +71,30 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             test.run_until_parked();
         };
         install(test, source("original"));
-        wait_for(test, "run-export-copy");
-        // Both controls are in the dock's forward Tab order. Use the same
+        wait_for(test, "results-export-menu");
+        // The menu stands in the line over the rows. Use the same
         // path again after the native dialogs return, with the current table.
-        let tab_to = |test: &mut VisualTestContext, selector, button: results::tests::Button| {
-            let viewer = test.debug_bounds("result-viewer").unwrap();
-            let bounds = test.debug_bounds(selector).expect(selector);
-            assert!(viewer.contains(&bounds.center()), "{selector}: {bounds:?}");
-            let results_tab = studio.read_with(test, |s, _| s.sheet.tabs[1].clone());
+        let open_menu = |test: &mut VisualTestContext| {
+            let results_tab = studio.read_with(test, |s, _| s.sheet.bar.clone());
             test.update(|w, c| w.focus(&results_tab, c));
-            let mut save_seen = false;
             for _ in 0..12 {
-                test.simulate_keystrokes("tab");
-                let (in_dock, save, target) = test.update(|w, c| {
+                test.simulate_keystrokes("shift-tab");
+                let (in_dock, target) = test.update(|w, c| {
                     let s = studio.read(c);
                     (
                         s.results_have_keys(w, c),
-                        results::tests::save_button(s).is_focused(w),
-                        button(s).is_focused(w),
+                        results::tests::export_menu(s).is_focused(w),
                     )
                 });
-                assert!(in_dock, "Tab left Results before {selector} in {locale:?}");
-                save_seen |= save;
+                assert!(in_dock, "Tab left Results before the menu in {locale:?}");
                 if target {
-                    assert!(save_seen, "Tab reached Copy before Save in {locale:?}");
+                    test.simulate_keystrokes("enter");
+                    test.run_until_parked();
+                    wait_for(test, "sheet-menu");
                     return;
                 }
             }
-            panic!("could not reach {selector} with Tab in {locale:?}");
+            panic!("could not reach the menu with Tab in {locale:?}");
         };
         let enter = |test: &mut VisualTestContext| {
             test.simulate_keystrokes("enter");
@@ -123,30 +119,28 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         } else {
             "Lưu thành CSV…"
         };
-        test.update(|w, _| {
-            let tree = w.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains(copy_label));
-            assert!(tree.contains(save_label));
-        });
         let rows = test.debug_bounds("result-rows").unwrap();
         assert!(
             rows.size.height > px(36.),
             "a heading and a row of {rows:?}"
         );
-        tab_to(test, "run-export-copy", results::tests::copy_button);
-        test.simulate_keystrokes("shift-tab");
-        assert!(test.update(|w, c| results::tests::options_button(studio.read(c)).is_focused(w)));
-        assert!(test.debug_bounds("run-export-separators").is_none());
+        open_menu(test);
+        test.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains(copy_label));
+            assert!(tree.contains(save_label));
+        });
+        // How the values are set apart is chosen here too, and nothing is saved.
+        test.simulate_keystrokes("down down");
         enter(test);
-        wait_for(test, "run-export-semicolon");
         assert!(!test.did_prompt_for_new_path());
-        enter(test);
+        assert!(test.debug_bounds("sheet-menu").is_some());
+        test.simulate_keystrokes("escape");
         test.run_until_parked();
-        assert!(test.debug_bounds("run-export-separators").is_none());
-        test.simulate_keystrokes("shift-tab");
-        assert!(test.update(|w, c| results::tests::save_button(studio.read(c)).is_focused(w)));
-        test.simulate_keystrokes("tab tab");
-        assert!(test.update(|w, c| results::tests::copy_button(studio.read(c)).is_focused(w)));
+        assert!(test.debug_bounds("sheet-menu").is_none());
+        assert!(test.update(|w, c| results::tests::export_menu(studio.read(c)).is_focused(w)));
+        open_menu(test);
+        test.simulate_keystrokes("down");
         enter(test);
         test.update(|_, c| {
             let copied = c.read_from_clipboard().unwrap().text().unwrap();
@@ -157,14 +151,14 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Báo cáo.csv");
-        tab_to(test, "run-export-save", results::tests::save_button);
+        open_menu(test);
         enter(test);
         assert!(test.did_prompt_for_new_path());
         test.simulate_new_path_selection(|_| None);
         wait_for_save(test);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
-        tab_to(test, "run-export-save", results::tests::save_button);
+        open_menu(test);
         enter(test);
         assert!(test.did_prompt_for_new_path());
         install(test, source("replacement"));
@@ -183,7 +177,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         // The second Save As still chooses a path, even though the first just used it.
         for replace in [false, true] {
-            tab_to(test, "run-export-save", results::tests::save_button);
+            open_menu(test);
             enter(test);
             assert!(test.did_prompt_for_new_path());
             test.simulate_new_path_selection(|_| Some(path.clone()));
@@ -227,7 +221,7 @@ fn closing_during_a_csv_save_asks_and_then_does_what_was_chosen(app: &mut TestAp
         r.show_table("kept");
         let path = r.dir.path().join("kept.csv");
         let files = std::fs::read_dir(r.dir.path()).unwrap().count();
-        r.click("run-export-save");
+        r.save();
         r.test.simulate_new_path_selection(|_| Some(path.clone()));
         while !r.studio.read_with(r.test, |s, _| {
             s.result_export.active.is_some() && !s.file_busy
