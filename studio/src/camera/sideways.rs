@@ -47,7 +47,9 @@ impl Studio {
 
     /// The flowchart as it is painted.
     pub(in super::super) fn flow_graph<'a>(&self, draft: &'a Draft) -> Graph<'a> {
-        let folds = Rc::new(draft.folds());
+        let mut folds = draft.folds();
+        folds.rooms.clone_from(&self.navigation.rooms.borrow());
+        let folds = Rc::new(folds);
         match self.navigation.rows.get() {
             Some(width) => Graph::rows(draft.root(), width, folds),
             None => {
@@ -118,7 +120,8 @@ impl Studio {
 
     pub(in super::super) fn sideways_bar(&self, theme: Theme, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.scroll.clone();
-        let wide = scroll.max_offset().x >= px(1.);
+        let held = self.navigation.held.get().is_some();
+        let wide = !held && scroll.max_offset().x >= px(1.);
         let after_layout = scroll.clone();
         let owner = cx.entity().downgrade();
         div()

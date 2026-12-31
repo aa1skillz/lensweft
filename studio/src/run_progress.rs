@@ -355,6 +355,7 @@ impl Studio {
         let mut shell = self.measure_shell(window, c.text_scale_factor());
         // An open drawer would take the place of the list.
         shell.layout.drawer = None;
+        let shown = self.stage(active, &shell, window, c);
         let room = self.progress_room(&shell).filter(|_| !self.run_on_page());
         let page = self.run_on_page();
         let gap = shell.layout.chrome.status;
@@ -398,7 +399,11 @@ impl Studio {
                 .then(|| self.runtime_run_trigger.clone()),
         );
         match active.stepping.as_ref().filter(|_| self.stepping_shows()) {
-            Some(stepping) => stops.extend(stepping.stops()),
+            Some(stepping) => {
+                let (before, after) = stepping.stops();
+                stops.splice(..0, before);
+                stops.extend(after);
+            }
             None => stops.extend([
                 self.sheet.bar.clone(),
                 active.progress.list.clone(),
@@ -409,6 +414,9 @@ impl Studio {
             w.prevent_default();
             c.stop_propagation();
         };
+        let values = shown.as_ref();
+        let values = values.and_then(|shown| self.stop_on_canvas(active, shown, theme, c));
+        let holds = shown.is_some();
         div()
             .id("runtime-v1-run-designer")
             .debug_selector(|| "runtime-v1-run-designer".into())
@@ -453,15 +461,35 @@ impl Studio {
                             .absolute()
                             .inset_0()
                             .occlude()
-                            .on_mouse_down(MouseButton::Left, still)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                c.listener(move |s, event: &gpui::MouseDownEvent, w, c| {
+                                    still(event, w, c);
+                                    if let Some(step) = s.stop_dot_at(event.position) {
+                                        s.turn_mark(step, c);
+                                    }
+                                }),
+                            )
                             .on_mouse_down(MouseButton::Right, still)
+                            // Nothing can be changed, but it can be looked at.
+                            .when(holds, |scrim| {
+                                scrim.on_scroll(c.listener(|s, event: &gpui::ScrollEvent, _, c| {
+                                    let by = event.delta.pixel_delta(px(40.));
+                                    let by = match event.modifiers.shift && by.x == px(0.) {
+                                        true => point(by.y, px(0.)),
+                                        false => by,
+                                    };
+                                    s.move_held_canvas(by, c);
+                                }))
+                            })
                             // Actions cannot be used now, and looks like it.
                             .when(actions > 0. && !page && active.progress.shown, |scrim| {
                                 let veil = gpui::Hsla::from(rgb(theme.ground)).opacity(0.55);
                                 scrim.child(
                                     div().absolute().left_0().w(px(actions)).h_full().bg(veil),
                                 )
-                            }),
+                            })
+                            .children(values),
                     )
                     .children(surface),
             )
@@ -489,6 +517,15 @@ impl Studio {
                 }
             }
             "f10" if plain => self.step_key_in_run(w, c),
+            "f5" if plain => self.go_on_key(w, c),
+            "f9" if plain => {
+                if !event.is_held {
+                    self.mark_held_step(c);
+                }
+            }
+            "escape" if plain && self.close_whole(w, c) => {}
+            // The rows that are open have keys of their own.
+            _ if self.whole_has_focus(w, c) && key.key != "tab" => return,
             // A press on Stop that lasts must not close what comes in its place.
             "enter" | "space" if event.is_held => {}
             "escape" if plain => {

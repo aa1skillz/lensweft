@@ -48,6 +48,7 @@ pub(super) struct Readers {
     opens: Arc<Slots>,
     pub(super) conflict: Arc<Slots>,
     pub(super) startup: Arc<Slots>,
+    pub(super) marks: Arc<Slots>,
 }
 
 impl Default for Readers {
@@ -57,6 +58,8 @@ impl Default for Readers {
             opens: Arc::new(Slots::new(3)),
             conflict: Arc::new(Slots::new(1)),
             startup: Arc::new(Slots::new(2)),
+            // One after the other, so the last change is the one that stays.
+            marks: Arc::new(Slots::new(1)),
         }
     }
 }
@@ -365,6 +368,7 @@ impl Studio {
         };
         self.replace_document(document, "", window, cx);
         self.status = status;
+        self.recall_marks();
         self.remember_opened(relocated_from, cx);
     }
 

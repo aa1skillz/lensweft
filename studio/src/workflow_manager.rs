@@ -693,6 +693,7 @@ impl Studio {
     }
 
     pub(super) fn remember_workflow(&mut self, cx: &mut Context<Self>) {
+        self.keep_marks(cx);
         // Preserve the opening time across ordinary in-place saves.
         if self.document.path() != self.recent_workflows.first().map(PathBuf::as_path) {
             self.remember_opened(None, cx);

@@ -73,6 +73,13 @@ pub fn join_options(node: &CatalogAction) -> Option<join::JoinOptions> {
     .ok()
 }
 
+/// The names of the columns that this table step works with, as they are saved.
+pub fn used_names(node: &CatalogAction) -> HashSet<String> {
+    let columns = references(node).unwrap_or_default();
+    let names = columns.iter().filter_map(ColumnRef::saved_name);
+    names.map(str::to_owned).collect()
+}
+
 /// Whether each column of this table step is saved with its name. Without one
 /// the step asks for its columns again after the workflow is reopened.
 pub fn keeps_names(node: &CatalogAction) -> Option<bool> {

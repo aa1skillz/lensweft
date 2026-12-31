@@ -449,7 +449,7 @@ impl RunningMark {
 
     pub(super) fn glyph(self, theme: Theme) -> (Icon, u32) {
         match self {
-            Self::Next => (Icon::Pause, theme.ink),
+            Self::Next => (Icon::Pause, theme.accent),
             Self::Now => (Icon::Start, theme.ink),
             Self::Done => (Icon::Check, theme.success),
             Self::Failed => (Icon::Warning, theme.warning),
@@ -985,6 +985,18 @@ impl Studio {
         }
     }
 
+    /// F5 at a stop goes on up to the next mark. The key that started the run
+    /// can still be down at the first one.
+    pub(super) fn go_on_key(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let now = c.background_executor().now();
+        let held = { self.run_key }.is_some_and(|last| now.duration_since(last.at) < KEY_REPEATS);
+        let refused = self.run_key.is_some_and(|last| last.refused);
+        self.run_key = Some(RunPress { at: now, refused });
+        if !held && self.stepping_shows() {
+            self.step_on(true, w, c);
+        }
+    }
+
     /// F10 while something runs: it goes on from a stop, and never starts a
     /// run. The key that started it can still be down at the first stop.
     pub(super) fn step_key_in_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -1377,13 +1389,16 @@ impl Studio {
         let columns = self.run_columns();
         let reach = panel.reach.clone();
         let draft = self.document.editable().expect("matching draft pin");
-        let stepping =
-            (reach == Reach::StepByStep).then(|| stepping::Stepping::new(results::names(draft), c));
+        let marks = self.stop_marks(draft);
+        let stepping = (reach == Reach::StepByStep || !marks.is_empty()).then(|| {
+            let on = reach != Reach::StepByStep;
+            stepping::Stepping::new(results::names(draft), (on, marks), c)
+        });
         let walker = { stepping.as_ref() }.map(|stepping| stepping.walker(draft, self.locale));
         let gate = stepping.as_ref().map(stepping::Stepping::gate);
         let mut progress = progress::Progress::new(draft, part.as_ref(), self.locale, c);
         // It waits at once, so there is no short run that would blink.
-        progress.shown = stepping.is_some() || python.is_some() || web.is_some();
+        progress.shown = reach == Reach::StepByStep || python.is_some() || web.is_some();
         let pause = pause::Pause::default();
         let waits = pause.watch(
             self.document

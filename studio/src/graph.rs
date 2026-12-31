@@ -6,7 +6,7 @@ mod folds;
 #[path = "graph/rows.rs"]
 mod rows;
 
-pub use folds::{Folds, Frame, Under};
+pub use folds::{Folds, Frame, Room, Under};
 use std::rc::Rc;
 
 use crate::model::{CATCH_ARM, Sequence, TRY_ARM, Target};
@@ -52,6 +52,8 @@ pub struct Segment<'a> {
     pub to: Coordinate,
     pub source: Source<'a>,
     pub arm: Option<usize>,
+    /// The way goes beside this piece, so it is only hinted at.
+    pub quiet: bool,
 }
 
 pub struct Arrow<'a> {
@@ -249,6 +251,7 @@ impl<'a> Graph<'a> {
                 }
                 None => {}
             }
+            p = self.way_in(node, p, c);
             self.push(
                 p,
                 c,
@@ -258,6 +261,9 @@ impl<'a> Graph<'a> {
             );
             p += node_length;
             self.source = Some(node);
+            if matches!(node, Node::Action { .. } | Node::Call { .. }) {
+                p = self.way_out(node, p, c);
+            }
             if let Some((id, first, second)) = self.lanes(node) {
                 let then_seq = sequence.branch(id, first.branch, first.nodes);
                 let else_seq = sequence.branch(id, second.branch, second.nodes);
@@ -491,6 +497,7 @@ impl<'a> Graph<'a> {
             to,
             source: self.source,
             arm: self.arm,
+            quiet: false,
         });
     }
 

@@ -153,6 +153,18 @@ pub(super) struct Navigation {
     pub(super) edges: Cell<(f32, f32)>,
     /// The bounds of those controls, as painted last.
     pub(super) buttons: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// While a run waits at a step, the flowchart lies where that step says.
+    pub(super) held: Cell<Option<Pose>>,
+    pub(super) rooms: RefCell<Vec<crate::graph::Room>>,
+    /// Where the canvas goes back to.
+    before_held: Cell<Option<Point<Pixels>>>,
+}
+
+/// Where the start of the flowchart is, from the corner of the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Pose {
+    pub(super) start: (f32, f32),
+    pub(super) zoom: f32,
 }
 
 struct Pan {
@@ -501,6 +513,33 @@ impl Studio {
 }
 
 impl Studio {
+    /// The canvas lies at `pose` until the run goes on without a stop.
+    pub(super) fn hold_canvas(&self, pose: Option<Pose>, rooms: Vec<crate::graph::Room>) {
+        let nav = &self.navigation;
+        if pose.is_some() && nav.held.get().is_none() {
+            nav.before_held.set(Some(self.scroll.offset()));
+        }
+        nav.held.set(pose);
+        *nav.rooms.borrow_mut() = rooms;
+    }
+
+    /// All around the flowchart there is a whole canvas of ground while it is
+    /// held, so that each step can come to the same place.
+    pub(super) fn held_ground(&self, (width, height): (f32, f32)) -> Option<(Pose, (f32, f32))> {
+        if self.in_memory.is_none() {
+            self.hold_canvas(None, Vec::new());
+        }
+        let Some(pose) = self.navigation.held.get() else {
+            if let Some(offset) = self.navigation.before_held.take() {
+                self.scroll.set_offset(offset);
+            }
+            return None;
+        };
+        let offset = (pose.start.0 - width, pose.start.1 - height);
+        self.scroll.set_offset(point(px(offset.0), px(offset.1)));
+        Some((pose, (width, height)))
+    }
+
     /// Where a step has to be to be seen, clear of the footer.
     pub(super) fn clear_view(&self) -> Bounds<Pixels> {
         let mut bounds = self.scroll.bounds();
@@ -528,6 +567,10 @@ impl Studio {
     // Window DIP, including the centered margins of the flex child in flowchart().
     pub(super) fn world_to_screen(&self, world: (f32, f32)) -> Option<Point<Pixels>> {
         let b = self.flow_bounds()?;
+        if let Some(Pose { start, zoom }) = self.navigation.held.get() {
+            let at = (start.0 + world.0 * zoom, start.1 + world.1 * zoom);
+            return Some(b.origin + point(px(at.0), px(at.1)));
+        }
         let extent = self.navigation.extent.get();
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
         let z = self.camera.scale(extent, (w, h));
@@ -1918,6 +1961,9 @@ impl Studio {
 
     /// The zoom the canvas shows now.
     pub(super) fn flow_zoom(&self) -> f32 {
+        if let Some(pose) = self.navigation.held.get() {
+            return pose.zoom;
+        }
         self.flow_bounds().map_or(1., |view| {
             self.camera.scale(
                 self.navigation.extent.get(),

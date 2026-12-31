@@ -283,7 +283,8 @@ pub(super) fn dots_in_view(view: f32, origin: f32, dots: Dots) -> std::ops::Rang
 /// A fine dotted ground under the Flowchart. It moves and scales with the
 /// steps, and draws only the dots in view, whatever the size of the workflow.
 pub(super) fn grid(
-    scroll: gpui::ScrollHandle,
+    // Where the workflow starts, when it does not follow from the scrolling.
+    (scroll, start): (gpui::ScrollHandle, Option<(f32, f32)>),
     extent: (f32, f32),
     // The ends of the view that hold no step: at the right, and below.
     (right, under): (f32, f32),
@@ -309,6 +310,7 @@ pub(super) fn grid(
                     .map(|(view, extent, offset)| {
                         canvas_origin(view.into(), extent * zoom, offset.into())
                     });
+                    let first = start.map_or(first, |(x, y)| [x, y]);
                     paint_dots(bounds, first, zoom, theme, window);
                 },
             )
