@@ -4,6 +4,7 @@ use crate::studio::{Action, Draft, Node, results};
 use lensweft_editor::{Id, Input};
 use lensweft_runtime::{
     csv::DataTable,
+    limits::Quantity,
     runtime_v1::{RunReport, Value},
     table_file::{self, CellKind, ComparisonWorkbook, SheetError, WorkbookLanguage},
 };
@@ -191,14 +192,100 @@ fn reason(locale: Locale, error: SheetError) -> io::Error {
             "An Excel sheet can hold at most 1,048,576 rows (including the header) and 16,384 columns.",
             "Một trang tính Excel chứa tối đa 1.048.576 dòng (gồm tiêu đề) và 16.384 cột.",
         ).to_owned(),
-        SheetError::OverLimit(excess) => format!(
-            "{} ({excess:?})",
-            say("The workbook exceeds the export size limit.", "Sổ làm việc vượt giới hạn dung lượng xuất."),
-        ),
+        SheetError::OverLimit(excess) => {
+            let limit = match excess.what {
+                Quantity::DecodedBytes => say(
+                    "The uncompressed worksheet data exceeds the size limit",
+                    "Dữ liệu trang tính chưa nén vượt giới hạn dung lượng",
+                ),
+                Quantity::FileBytes => say(
+                    "The compressed Excel file exceeds the size limit",
+                    "Tệp Excel đã nén vượt giới hạn dung lượng",
+                ),
+                _ => say(
+                    "The workbook exceeds the export size limit",
+                    "Sổ làm việc vượt giới hạn dung lượng xuất",
+                ),
+            };
+            let action = say(
+                "Save as CSV or leave out some columns and try again.",
+                "Hãy lưu dưới dạng CSV hoặc bỏ bớt cột rồi thử lại.",
+            );
+            format!("{limit} ({} MiB). {action}", excess.limit / (1024 * 1024))
+        }
         SheetError::Name | SheetError::Kinds | SheetError::Comparison => say(
             "This result could not be represented as an Excel workbook.",
             "Không thể biểu diễn kết quả này dưới dạng sổ làm việc Excel.",
         ).to_owned(),
     };
     io::Error::other(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::result_export::{
+        Cancellation, Destination, SaveError, save_staged, tests::read_report,
+    };
+    use std::{fs, time::UNIX_EPOCH};
+
+    #[test]
+    fn workbook_xml_refusal_leaves_existing_destination_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.xlsx");
+        fs::write(&path, b"keep").unwrap();
+        // The source is below the table limit. Each ampersand takes five bytes in XML.
+        let row = format!("{}\n", "&".repeat(20_000));
+        let report = read_report(format!("Text\n{}", row.repeat(1_400)).as_bytes(), vec![]);
+        assert_eq!(
+            report.terminal,
+            lensweft_runtime::runtime_v1::Terminal::Succeeded
+        );
+        let Value::Table(table) = &report.outputs[0].1 else {
+            panic!("expected a table");
+        };
+        for (locale, limit, action) in [
+            (
+                Locale::En,
+                "The uncompressed worksheet data",
+                "Save as CSV or leave out some columns",
+            ),
+            (
+                Locale::Vi,
+                "Dữ liệu trang tính chưa nén",
+                "Hãy lưu dưới dạng CSV hoặc bỏ bớt cột",
+            ),
+        ] {
+            let selection = Selection {
+                comparison: None,
+                started: UNIX_EPOCH,
+                utc_offset_seconds: None,
+                partial: false,
+                earlier: false,
+                locale,
+            };
+            let cancel = Cancellation::default();
+            let dest = Destination::inspect(path.clone(), &cancel).unwrap();
+            let result = save_staged(
+                &dest,
+                &cancel,
+                |stage| {
+                    let result = selection.write(&report, table, &mut *stage, &|| cancel.check());
+                    assert!(stage.file.is_none());
+                    result
+                },
+                |_, _, _| panic!("publish after refusal"),
+            );
+            let Err(SaveError::Io(error)) = result else {
+                panic!("expected workbook size error");
+            };
+            let message = error.to_string();
+            assert!(
+                message.contains(limit) && message.contains("128 MiB") && message.contains(action),
+                "{message}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"keep");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
 }

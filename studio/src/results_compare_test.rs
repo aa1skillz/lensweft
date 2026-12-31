@@ -359,6 +359,9 @@ fn window_of<'a>(
         s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
         s.show_ended_run(
             Ended {
+                started: std::time::UNIX_EPOCH,
+                utc_offset_seconds: Some(0),
+                export_names: Default::default(),
                 pin: DraftPin::current(s).unwrap(),
                 identity: RunIdentity {
                     run: NonZeroU64::MIN,

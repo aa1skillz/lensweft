@@ -16,7 +16,7 @@ use crate::{
 use lensweft_editor::{
     workflow::{
         typed_join::JoinCompare,
-        typed_table::{CellCompare, ExactNumber, Separator},
+        typed_table::{CellCompare, ExactNumber, NumberFormat, Separator},
     },
     Date,
 };
@@ -144,7 +144,7 @@ pub fn write_comparison_workbook(
         &view,
         [&names[0], &names[1]],
         &short_names,
-    );
+    )?;
     let describe: &ReadRow<'_> = &|at, cells| {
         let (label, cell) = &summary_rows[at];
         cells.push(SheetCell::text(label.as_str()));
@@ -360,7 +360,7 @@ fn summary_rows(
     view: &ComparisonWorkbook<'_>,
     names: [&str; 2],
     short_names: &[String; 2],
-) -> Vec<(String, SheetCell<'static>)> {
+) -> Result<Vec<(String, SheetCell<'static>)>, SheetError> {
     let say = |en, vi| view.language.say(en, vi);
     let [a, b] = view.names;
     let mut rows = Vec::new();
@@ -418,6 +418,42 @@ fn summary_rows(
             SheetCell::text(rule_text(view.language, pair.rule, short_names)),
         ));
     }
+    for unread in summary.unread.iter().filter(|unread| unread.count != 0) {
+        let name = names.get(unread.side).ok_or(SheetError::Comparison)?;
+        let column = &unread.column;
+        let label = match view.language {
+            WorkbookLanguage::English => {
+                format!("Values that could not be read in {column} ({name})")
+            }
+            WorkbookLanguage::Vietnamese => {
+                format!("Giá trị không đọc được ở cột {column} ({name})")
+            }
+        };
+        let reading = match unread.compare {
+            CellCompare::Number(format) => {
+                let kind = say("Number", "Số");
+                let marks = number_marks(format, view.language);
+                if marks.is_empty() {
+                    kind.to_owned()
+                } else {
+                    format!("{kind} ({})", marks.join(say(" and ", " và ")))
+                }
+            }
+            CellCompare::Date(pattern) => {
+                format!("{} ({})", say("Date", "Ngày"), pattern.as_str())
+            }
+            CellCompare::Text { .. } => say("Text", "Văn bản").to_owned(),
+        };
+        rows.push((
+            format!("{label} · {reading}"),
+            SheetCell {
+                text: Cow::Owned(unread.count.to_string()),
+                kind: CellKind::Number,
+                changed: false,
+                format: CellFormat::Plain,
+            },
+        ));
+    }
     for (side, source) in snapshot.sources.iter().enumerate() {
         let description = say("Columns not compared", "Cột không được so sánh");
         let label = format!("{description} ({})", names[side]);
@@ -434,7 +470,7 @@ fn summary_rows(
             rows.extend(unused.map(|(column, _)| (label.clone(), SheetCell::text(column.clone()))));
         }
     }
-    rows
+    Ok(rows)
 }
 
 fn rule_text(lang: WorkbookLanguage, rule: JoinCompare, names: &[String; 2]) -> String {
@@ -450,6 +486,8 @@ fn rule_text(lang: WorkbookLanguage, rule: JoinCompare, names: &[String; 2]) -> 
         JoinCompare::Text {
             ignore_case,
             ignore_spaces,
+            normalize_nfc,
+            ignore_leading_zeros,
         } => {
             let mut label = say("Text", "Văn bản").to_owned();
             if ignore_case {
@@ -458,25 +496,18 @@ fn rule_text(lang: WorkbookLanguage, rule: JoinCompare, names: &[String; 2]) -> 
             if ignore_spaces {
                 label.push_str(say(", spaces ignored", ", bỏ qua khoảng trắng thừa"));
             }
+            if normalize_nfc {
+                label.push_str(say(", Unicode normalized", ", chuẩn hóa Unicode"));
+            }
+            if ignore_leading_zeros {
+                label.push_str(say(", leading zeros ignored", ", bỏ qua số 0 ở đầu"));
+            }
             label
         }
         JoinCompare::Number { left, right } => {
             let mut notes = Vec::new();
             for (name, format) in names.iter().zip([left, right]) {
-                let mut punctuation = Vec::new();
-                if format.decimal() == Separator::Comma {
-                    punctuation.push(say("a decimal comma", "dấu phẩy thập phân"));
-                }
-                if let Some(group) = format.group() {
-                    punctuation.push(match group {
-                        Separator::Dot => {
-                            say("dots between digit groups", "dấu chấm phân nhóm chữ số")
-                        }
-                        Separator::Comma => {
-                            say("commas between digit groups", "dấu phẩy phân nhóm chữ số")
-                        }
-                    });
-                }
+                let punctuation = number_marks(format, lang);
                 if !punctuation.is_empty() {
                     notes.push(format!(
                         "{name} {} {}",
@@ -499,6 +530,22 @@ fn rule_text(lang: WorkbookLanguage, rule: JoinCompare, names: &[String; 2]) -> 
             describe(say("Date", "Ngày").to_owned(), notes)
         }
     }
+}
+
+fn number_marks(format: NumberFormat, lang: WorkbookLanguage) -> Vec<&'static str> {
+    let mut marks = Vec::new();
+    if format.decimal() == Separator::Comma {
+        marks.push(lang.say("a decimal comma", "dấu phẩy thập phân"));
+    }
+    if let Some(group) = format.group() {
+        marks.push(match group {
+            Separator::Dot => lang.say("dots between digit groups", "dấu chấm phân nhóm chữ số"),
+            Separator::Comma => {
+                lang.say("commas between digit groups", "dấu phẩy phân nhóm chữ số")
+            }
+        });
+    }
+    marks
 }
 
 fn separator(separator: Separator) -> &'static str {
@@ -582,7 +629,7 @@ fn localized_timestamp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lensweft_editor::workflow::typed_table::{DatePattern, NumberFormat};
+    use lensweft_editor::workflow::typed_table::DatePattern;
 
     #[test]
     fn workbook_labels_use_source_stems_and_only_describe_non_default_rules() {
@@ -593,6 +640,8 @@ mod tests {
         let text = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: true,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
         assert_eq!(rule_text(English, text, &names), "Text, spaces ignored");
         assert_eq!(

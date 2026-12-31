@@ -651,6 +651,151 @@ mod tests {
     }
 
     #[test]
+    fn comparison_workbook_summary_reports_unread_values_from_the_run() {
+        use crate::table_file::{write_comparison_workbook, ComparisonWorkbook, WorkbookLanguage};
+        use calamine::{Data, Reader as _, Xlsx};
+        use std::{io::Cursor, time::UNIX_EPOCH};
+
+        let mut first = workbook_fixture(0, 0);
+        first.rows.truncate(1);
+        let mut second = workbook_fixture(0, 0);
+        second.rows.truncate(1);
+        std::sync::Arc::make_mut(&mut first.rows[0].cells)[1] = "1,000".into();
+        std::sync::Arc::make_mut(&mut second.rows[0].cells)[1] = "1000".into();
+        let mut notes = StepNotes::default();
+        let result = workbook_inputs()
+            .evaluate([&first, &second], &mut notes, &|| Ok(()))
+            .unwrap();
+        let summary = notes.compare.as_ref().unwrap();
+        assert_eq!(summary.different, 1);
+        assert_eq!(summary.unread.len(), 1);
+        assert_eq!(summary.unread[0].count, 1);
+        assert_eq!(summary.unread[0].side, 0);
+        assert_eq!(summary.unread[0].column, "v");
+
+        for (language, sheet, label) in [
+            (
+                WorkbookLanguage::English,
+                "Summary",
+                "Values that could not be read in v (A.csv) · Number",
+            ),
+            (
+                WorkbookLanguage::Vietnamese,
+                "Tổng quan",
+                "Giá trị không đọc được ở cột v (A.csv) · Số",
+            ),
+        ] {
+            let mut bytes = Cursor::new(Vec::new());
+            write_comparison_workbook(
+                &result,
+                summary,
+                ComparisonWorkbook {
+                    names: ["A.csv", "B.csv"],
+                    started: UNIX_EPOCH,
+                    utc_offset_seconds: None,
+                    earlier: false,
+                    partial: false,
+                    language,
+                },
+                &mut bytes,
+                &|| Ok(()),
+            )
+            .unwrap();
+            let mut workbook = Xlsx::new(bytes).unwrap();
+            let range = workbook.worksheet_range(sheet).unwrap();
+            let count_rows: Vec<_> = range
+                .rows()
+                .filter(|row| {
+                    matches!(&row[0], Data::String(text)
+                        if text.starts_with("Values that could not be read")
+                            || text.starts_with("Giá trị không đọc được"))
+                })
+                .collect();
+            assert_eq!(
+                count_rows,
+                [&[Data::String(label.into()), Data::Float(1.0)]]
+            );
+        }
+    }
+
+    #[test]
+    fn large_comparison_workbook_is_refused_before_accessing_output() {
+        use crate::{
+            limits::Quantity,
+            table_file::{
+                write_comparison_workbook, ComparisonWorkbook, SheetError, WorkbookLanguage,
+            },
+        };
+        use lensweft_editor::workflow::typed_table::NumberFormat;
+        use std::{io::Cursor, time::UNIX_EPOCH};
+
+        let clock = std::time::Instant::now();
+        let mut step = workbook_inputs().step;
+        step.values.truncate(1);
+        step.pairs[0].compare = JoinCompare::Number {
+            left: NumberFormat::PLAIN,
+            right: NumberFormat::PLAIN,
+        };
+        let step = Compare::admit(step, &[]).unwrap();
+        let columns: Vec<_> = ["key".into(), "v".into()]
+            .into_iter()
+            .chain((1..=17).map(|i| format!("Text {i}")))
+            .collect();
+        let kinds = vec![Scalar::Text; columns.len()];
+        let second = DataTable {
+            columns: columns.clone(),
+            kinds: kinds.clone(),
+            rows: Vec::new(),
+        };
+        let first = DataTable {
+            columns,
+            kinds,
+            rows: (1..=100_000)
+                .map(|i| Row {
+                    line: i + 1,
+                    cells: [i.to_string(), "1000".into()]
+                        .into_iter()
+                        .chain((0..17).map(|_| "abcdefghijklmno".to_owned()))
+                        .collect(),
+                })
+                .collect(),
+        };
+        let mut notes = StepNotes::default();
+        let result = step
+            .evaluate([&first, &second], &mut notes, &|| Ok(()))
+            .unwrap();
+        let summary = notes.compare.as_ref().unwrap();
+        assert_eq!(summary.only_left, 100_000);
+        assert_eq!(summary.only_right, 0);
+
+        let build = clock.elapsed();
+        let mut output = Cursor::new(b"keep".to_vec());
+        let clock = std::time::Instant::now();
+        let export = write_comparison_workbook(
+            &result,
+            summary,
+            ComparisonWorkbook {
+                names: ["A.csv", "B.csv"],
+                started: UNIX_EPOCH,
+                utc_offset_seconds: None,
+                earlier: false,
+                partial: false,
+                language: WorkbookLanguage::English,
+            },
+            &mut output,
+            &|| Ok(()),
+        );
+        eprintln!(
+            "Build and compare: {build:?}. Export: {:?}.",
+            clock.elapsed()
+        );
+        assert!(matches!(export, Err(SheetError::OverLimit(excess))
+            if excess.what == Quantity::DecodedBytes && excess.limit == 128 * 1024 * 1024));
+        assert_eq!(output.position(), 0);
+        assert_eq!(output.into_inner(), b"keep");
+    }
+
+    #[test]
     fn comparison_workbook_golden_parts_and_disclosed_cut() {
         use crate::table_file::{write_comparison_workbook, ComparisonWorkbook, WorkbookLanguage};
         use std::{

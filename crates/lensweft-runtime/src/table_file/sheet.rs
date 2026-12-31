@@ -10,7 +10,7 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     fmt::Write as _,
-    io::{self, BufWriter, Seek, Write},
+    io::{self, BufWriter, Seek, SeekFrom, Write},
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
 
@@ -66,13 +66,22 @@ pub enum SheetError {
 
 impl From<io::Error> for SheetError {
     fn from(error: io::Error) -> Self {
+        if let Some(limit) = error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<ZipLimit>())
+        {
+            return Self::OverLimit(limit.0);
+        }
         Self::Io(error)
     }
 }
 
 impl From<zip::result::ZipError> for SheetError {
     fn from(error: zip::result::ZipError) -> Self {
-        Self::Io(error.into())
+        match error {
+            zip::result::ZipError::Io(error) => Self::from(error),
+            other => Self::Io(other.into()),
+        }
     }
 }
 
@@ -159,16 +168,63 @@ impl<'a> Sheet<'a> {
             (self.read)(at - 1, cells);
         }
     }
+
+    fn linked(&self, row: usize) -> bool {
+        self.links.iter().any(|(at, _)| *at == row + 1)
+    }
+
+    fn start(xml: &mut String, widths: &[usize]) {
+        xml.push_str(DECLARATION);
+        xml.push_str(SHEET);
+        if !widths.is_empty() {
+            xml.push_str("<cols>");
+            for (at, width) in widths.iter().enumerate() {
+                let column = at + 1;
+                write!(
+                    xml,
+                    r#"<col min="{column}" max="{column}" width="{width}" customWidth="1"/>"#
+                )
+                .expect("writing to String");
+            }
+            xml.push_str("</cols>");
+        }
+        xml.push_str("<sheetData>");
+    }
+
+    fn end(&self, xml: &mut String) {
+        xml.push_str("</sheetData>");
+        if let Some(last) = self.header.len().checked_sub(1) {
+            xml.push_str("<autoFilter ref=\"A1:");
+            letters(last, xml);
+            write!(xml, "{}\"/>", self.rows + 1).expect("writing to String");
+        }
+        if !self.links.is_empty() {
+            xml.push_str("<hyperlinks>");
+            for (row, target) in self.links {
+                write!(
+                    xml,
+                    r#"<hyperlink ref="A{row}" location="'{}'!A1"/>"#,
+                    escaped_location(target)
+                )
+                .expect("writing to String");
+            }
+            xml.push_str("</hyperlinks>");
+        }
+        xml.push_str("</worksheet>");
+    }
 }
 
 pub(super) fn write_sheets(
     sheets: &[Sheet<'_>],
-    out: impl Write + Seek,
+    mut out: impl Write + Seek,
     check: &dyn Fn() -> io::Result<()>,
 ) -> Result<usize, SheetError> {
     let mut names = HashSet::new();
     let mut widths = Vec::new();
     let mut cells = Vec::new();
+    // Replay the same serializer without touching the output. Column widths
+    // are known only after scanning the rows, so count the sheet wrapper last.
+    let mut measured = Rows::new(io::sink(), 0);
     for sheet in sheets {
         check()?;
         if !is_sheet_name(sheet.name) || !names.insert(sheet.name.to_lowercase()) {
@@ -201,11 +257,22 @@ pub(super) fn write_sheets(
                 };
                 *width = (*width).max(formatted);
             }
+            measured.add(row, &cells, sheet.linked(row), check)?;
         }
+        Sheet::start(&mut measured.line, &width);
+        sheet.end(&mut measured.line);
+        measured.send()?;
         widths.push(width);
     }
 
-    let mut zip = ZipWriter::new(out);
+    check()?;
+    let position = out.stream_position()?;
+    let mut zip = ZipWriter::new(LimitedZip {
+        out,
+        position,
+        limit: MAX_TABLE_FILE_BYTES,
+        exceeded: None,
+    });
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (part, content) in package(sheets) {
         check()?;
@@ -218,62 +285,78 @@ pub(super) fn write_sheets(
     for (at, (sheet, widths)) in sheets.iter().zip(widths).enumerate() {
         check()?;
         zip.start_file(format!("xl/worksheets/sheet{}.xml", at + 1), options)?;
-        let mut rows = Rows {
-            out: BufWriter::with_capacity(64 * 1024, &mut zip),
-            line: String::new(),
-            size: decoded,
-        };
-        rows.line.push_str(DECLARATION);
-        rows.line.push_str(SHEET);
-        if !widths.is_empty() {
-            rows.line.push_str("<cols>");
-            for (at, width) in widths.into_iter().enumerate() {
-                let column = at + 1;
-                write!(
-                    rows.line,
-                    r#"<col min="{column}" max="{column}" width="{width}" customWidth="1"/>"#
-                )
-                .expect("writing to String");
-            }
-            rows.line.push_str("</cols>");
-        }
-        rows.line.push_str("<sheetData>");
+        let mut rows = Rows::new(BufWriter::with_capacity(64 * 1024, &mut zip), decoded);
+        Sheet::start(&mut rows.line, &widths);
         for row in 0..=sheet.rows {
             check()?;
             sheet.row(row, &mut cells);
-            let linked = sheet.links.iter().any(|(at, _)| *at == row + 1);
-            unfit += rows.add(row, &cells, linked, check)?;
+            unfit += rows.add(row, &cells, sheet.linked(row), check)?;
         }
-        rows.line.push_str("</sheetData>");
-        if let Some(last) = sheet.header.len().checked_sub(1) {
-            rows.line.push_str("<autoFilter ref=\"A1:");
-            letters(last, &mut rows.line);
-            write!(rows.line, "{}\"/>", sheet.rows + 1).expect("writing to String");
-        }
-        if !sheet.links.is_empty() {
-            rows.line.push_str("<hyperlinks>");
-            for (row, target) in sheet.links {
-                write!(
-                    rows.line,
-                    r#"<hyperlink ref="A{row}" location="'{}'!A1"/>"#,
-                    escaped_location(target)
-                )
-                .expect("writing to String");
-            }
-            rows.line.push_str("</hyperlinks>");
-        }
-        rows.line.push_str("</worksheet>");
+        sheet.end(&mut rows.line);
         rows.send()?;
         rows.out.flush()?;
         decoded = rows.size;
     }
     let mut out = zip.finish()?;
     check()?;
-    Quantity::FileBytes
-        .within(out.stream_position()?, MAX_TABLE_FILE_BYTES)
-        .map_err(SheetError::OverLimit)?;
     out.flush()?;
     Ok(unfit)
+}
+
+#[derive(Debug)]
+struct ZipLimit(Excess);
+
+impl std::fmt::Display for ZipLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Workbook ZIP exceeds {} bytes", self.0.limit)
+    }
+}
+
+impl std::error::Error for ZipLimit {}
+
+struct LimitedZip<W> {
+    out: W,
+    position: u64,
+    limit: usize,
+    exceeded: Option<Excess>,
+}
+
+impl<W: Write> Write for LimitedZip<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // ZIP can seek back to update headers. Count the end offset of this
+        // write so rewrites do not count twice. Keep refusing on ZIP drop.
+        let end = self.position.saturating_add(bytes.len() as u64);
+        if let Some(excess) = self
+            .exceeded
+            .or_else(|| Quantity::FileBytes.within(end, self.limit).err())
+        {
+            self.exceeded = Some(excess);
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                ZipLimit(excess),
+            ));
+        }
+        let size = self.out.write(bytes)?;
+        self.position += size as u64;
+        Ok(size)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl<W: Seek> Seek for LimitedZip<W> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if let Some(excess) = self.exceeded {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                ZipLimit(excess),
+            ));
+        }
+        self.position = self.out.seek(to)?;
+        Ok(self.position)
+    }
 }
 
 struct Rows<W: Write> {
@@ -283,6 +366,14 @@ struct Rows<W: Write> {
 }
 
 impl<W: Write> Rows<W> {
+    fn new(out: W, size: usize) -> Self {
+        Self {
+            out,
+            line: String::new(),
+            size,
+        }
+    }
+
     fn add(
         &mut self,
         row: usize,
@@ -502,3 +593,34 @@ const PARTS: &str =
 /// Styles 1–7 are date, header, changed, changed date, signed decimal, date-time, link, and signed whole.
 const STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="4"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/><numFmt numFmtId="165" formatCode="+0.##############;-0.##############;0"/><numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss"/><numFmt numFmtId="167" formatCode="+0;-0;0"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF0C7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
 const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn compressed_limit_interrupts_zip_writes_and_stops_after_rewinding() {
+        let mut file = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(LimitedZip {
+            out: &mut file,
+            position: 0,
+            limit: 256,
+            exceeded: None,
+        });
+        zip.start_file(
+            "data",
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(&[0; 64]).unwrap();
+        assert!(matches!(
+            zip.write_all(&[0; 256]).map_err(SheetError::from),
+            Err(SheetError::OverLimit(excess))
+                if excess.what == Quantity::FileBytes && excess.limit == 256
+        ));
+        assert!(matches!(zip.finish().map_err(SheetError::from),
+            Err(SheetError::OverLimit(excess)) if excess.what == Quantity::FileBytes));
+        assert!(file.get_ref().len() < 256);
+    }
+}

@@ -13,7 +13,7 @@ use lensweft_runtime::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -214,15 +214,66 @@ fn save(
     )
 }
 
+// The workbook writer can refuse its XML size before it touches this sink.
+struct Stage<'a> {
+    directory: &'a Path,
+    file: Option<NamedTempFile>,
+}
+
+impl Stage<'_> {
+    fn open(&mut self) -> io::Result<&mut File> {
+        if self.file.is_none() {
+            self.file = Some(NamedTempFile::new_in(self.directory)?);
+        }
+        Ok(self.file.as_mut().expect("stage was opened").as_file_mut())
+    }
+}
+
+impl Write for Stage<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.open()?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.open()?.flush()
+    }
+}
+
+impl Seek for Stage<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.open()?.seek(to)
+    }
+}
+
 fn save_with(
     destination: &Destination,
     cancel: &Cancellation,
     write: impl FnOnce(&mut File) -> io::Result<usize>,
     publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
 ) -> Result<ExportStats, SaveError> {
+    save_staged(
+        destination,
+        cancel,
+        |stage| write(stage.open()?),
+        publish_stage,
+    )
+}
+
+fn save_staged(
+    destination: &Destination,
+    cancel: &Cancellation,
+    write: impl FnOnce(&mut Stage<'_>) -> io::Result<usize>,
+    publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
+) -> Result<ExportStats, SaveError> {
     cancel.check()?;
-    let mut stage = NamedTempFile::new_in(destination.path.parent().expect("resolved path"))?;
-    let formulas = write(stage.as_file_mut())?;
+    let mut stage = Stage {
+        directory: destination.path.parent().expect("resolved path"),
+        file: None,
+    };
+    let formulas = write(&mut stage)?;
+    let stage = stage
+        .file
+        .ok_or_else(|| io::Error::other("No result stage was written"))?;
     let stats = ExportStats {
         formulas,
         bytes: stage.as_file().metadata()?.len(),
@@ -535,7 +586,7 @@ impl Studio {
                             SaveAs::Csv(delimiter) => {
                                 save(table, delimiter, &destination, &worker_cancel)
                             }
-                            SaveAs::Workbook(selection) => save_with(
+                            SaveAs::Workbook(selection) => save_staged(
                                 &destination,
                                 &worker_cancel,
                                 |stage| {
