@@ -152,9 +152,10 @@ pub fn wire(variables: &[(&str, &str, &str)], body: Vec<Json>) -> Vec<u8> {
 }
 
 pub fn run_key(wire: &[u8]) -> RunKey {
+    let document: Json = serde_json::from_slice(wire).expect("saved workflow JSON");
     RunKey {
         workflow_id: id("demo"),
-        revision: 7,
+        revision: document["revision"].as_u64().expect("workflow revision"),
         revision_hash: Sha256::digest(wire).into(),
         generation: 3,
     }

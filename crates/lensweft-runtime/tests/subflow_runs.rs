@@ -11,7 +11,7 @@ mod tables;
 use folder::{pick, Folder};
 use lensweft_editor::{
     formula::Formula,
-    workflow::{decode, OpenedWorkflow},
+    workflow::{column_identity::saved::decode_for_run, decode, OpenedWorkflow},
     Id, Scalar,
 };
 use lensweft_runtime::{file_grants::FileGrants, runtime_v1::*, ReadError};
@@ -29,6 +29,7 @@ use tables::*;
 struct Files {
     fail: Cell<usize>,
     seen: RefCell<Vec<(Vec<String>, String)>>,
+    content: Option<Vec<u8>>,
 }
 
 impl FileHost for Files {
@@ -49,7 +50,10 @@ impl FileHost for Files {
             self.fail.set(self.fail.get() - 1);
             return Err(ReadError::InUse);
         }
-        Ok(format!("Customer\n{}\n", read.path).into_bytes())
+        Ok(self
+            .content
+            .clone()
+            .unwrap_or_else(|| format!("Customer\n{}\n", read.path).into_bytes()))
     }
 }
 
@@ -696,4 +700,459 @@ fn call_renders_parts_before_entering_the_callee_and_checks_sources_before_effec
     let long = with("a".repeat(4096));
     assert_eq!(long.terminal, Terminal::Failed(Failure::Limit));
     assert!(long.log.entries.is_empty());
+}
+
+fn trim_step(node: &str, from: Json, destination: &str) -> Json {
+    step(
+        node,
+        "text.trim",
+        json!({"text":from}),
+        json!({"text":destination}),
+    )
+}
+
+fn log_step(node: &str, message: Json) -> Json {
+    step(node, "system.log", json!({"message":message}), json!({}))
+}
+
+fn text(value: &str) -> Json {
+    literal("Text", json!(value))
+}
+
+fn extract_oracle(wire: Vec<u8>, fail_reads: usize, expected: Terminal) {
+    use lensweft_editor::{workflow::WorkflowDraft, BranchStep, Command, Node, SubflowSelection};
+
+    type Siblings = (Vec<BranchStep>, Vec<Id>);
+
+    fn selections(body: &[Node], scope: &mut Vec<BranchStep>, into: &mut Vec<Siblings>) {
+        for start in 0..body.len() {
+            for end in start + 1..=body.len() {
+                into.push((
+                    scope.clone(),
+                    body[start..end]
+                        .iter()
+                        .map(|node| node.id().clone())
+                        .collect(),
+                ));
+            }
+            for (branch, arm) in body[start].arms() {
+                scope.push(BranchStep {
+                    parent: body[start].id().clone(),
+                    branch,
+                });
+                selections(arm, scope, into);
+                scope.pop();
+            }
+        }
+    }
+
+    fn draft(wire: &[u8]) -> WorkflowDraft {
+        let opened = decode_for_run(wire).unwrap();
+        match opened {
+            OpenedWorkflow::Editable(draft) => draft,
+            OpenedWorkflow::ReadOnly(draft) => panic!(
+                "fixture refused: {:?}\n{}",
+                draft.reason(),
+                String::from_utf8_lossy(wire)
+            ),
+        }
+    }
+
+    fn report(wire: &[u8], fail_reads: usize) -> RunReport {
+        let files = Files::default();
+        files.fail.set(fail_reads);
+        run(wire, &files)
+    }
+
+    fn outputs(report: &RunReport) -> Vec<(&Id, Json)> {
+        report
+            .outputs
+            .iter()
+            .map(|(id, value)| {
+                let value = match value {
+                    Value::Text(text) => json!(["Text", text]),
+                    Value::Integer(number) => json!(["Integer", number]),
+                    Value::Table(table) => {
+                        let columns: Vec<_> = table
+                            .columns()
+                            .map(|column| {
+                                (column.name, format!("{:?}", column.ty), column.nullable)
+                            })
+                            .collect();
+                        let rows: Vec<_> = table
+                            .rows()
+                            .iter()
+                            .map(|row| (row.end_line(), row.cells()))
+                            .collect();
+                        json!(["DataTable", columns, rows])
+                    }
+                    _ => panic!("unexpected value type in fixture"),
+                };
+                (id, value)
+            })
+            .collect()
+    }
+
+    fn logs(report: &RunReport) -> Vec<&str> {
+        report
+            .log
+            .entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect()
+    }
+
+    let original = draft(&wire);
+    let document = original.editor().document();
+    let baseline = report(&wire, fail_reads);
+    assert_eq!(baseline.terminal, expected);
+    let canonical = original.to_bytes().unwrap();
+    let mut targets = Vec::new();
+    for (owner, body) in std::iter::once((None, document.body())).chain(
+        document
+            .subflows()
+            .iter()
+            .map(|subflow| (Some(subflow.document.id().clone()), subflow.document.body())),
+    ) {
+        let mut one = Vec::new();
+        selections(body, &mut Vec::new(), &mut one);
+        targets.extend(
+            one.into_iter()
+                .map(|(scope, steps)| (owner.clone(), scope, steps)),
+        );
+    }
+    assert!(!targets.is_empty());
+    for (owner, scope, steps) in targets {
+        let mut changed = draft(&canonical);
+        let selection = SubflowSelection {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            owner,
+            scope,
+            steps,
+            name: "Extracted".into(),
+            call: id("new-call"),
+            subflow: id("new-flow"),
+        };
+        let state = changed.editor().history_state();
+        changed
+            .preview_subflow(&selection)
+            .unwrap_or_else(|error| panic!("{selection:?}: {error:?}"));
+        assert_eq!(changed.editor().history_state(), state);
+        assert_eq!(changed.to_bytes().unwrap(), canonical);
+        changed
+            .dispatch(Command::ExtractSubflow(selection.clone()))
+            .unwrap();
+        assert_eq!(changed.editor().undo_depth(), 1);
+        let after = changed.to_bytes().unwrap();
+        let result = report(&after, fail_reads);
+        assert_eq!(result.terminal, baseline.terminal, "{selection:?}");
+        assert_eq!(
+            result.rejected_node, baseline.rejected_node,
+            "{selection:?}"
+        );
+        assert_eq!(outputs(&result), outputs(&baseline), "{selection:?}");
+        assert_eq!(logs(&result), logs(&baseline), "{selection:?}");
+        assert_eq!(result.caught, baseline.caught, "{selection:?}");
+
+        changed.dispatch(Command::Undo).unwrap();
+        assert_eq!(changed.editor().history_state(), state);
+        let undone = changed.to_bytes().unwrap();
+        // Every edit and Undo issues a revision, so even a stale selection
+        // referring to the original workflow revision cannot be applied.
+        let mut restored: Json = serde_json::from_slice(&undone).unwrap();
+        restored["revision"] = json!(document.revision());
+        assert_eq!(
+            serde_json::to_string_pretty(&restored).unwrap() + "\n",
+            String::from_utf8(canonical.clone()).unwrap()
+        );
+        changed.redo().unwrap();
+        let mut redone: Json = serde_json::from_slice(&changed.to_bytes().unwrap()).unwrap();
+        redone["revision"] = json!(document.revision() + 1);
+        assert_eq!(redone, serde_json::from_slice::<Json>(&after).unwrap());
+    }
+}
+
+#[test]
+fn extraction_preserves_runs_for_every_contiguous_selection() {
+    let straight = wire(
+        &[("temporary", "Text", "local"), ("result", "Text", "output")],
+        vec![
+            trim_step("make", text(" one "), "temporary"),
+            log_step("say", from("temporary")),
+            trim_step("replace", text(" two "), "temporary"),
+            trim_step("publish", from("temporary"), "result"),
+            log_step("done", from("result")),
+        ],
+    );
+    extract_oracle(straight, 0, Terminal::Succeeded);
+
+    for condition in [false, true] {
+        let branches = vec![
+            json!({"id":"choose","kind":"if","condition":literal("Boolean",json!(condition)),
+                "then":[trim_step("then-set", text("yes"), "picked"), log_step("then-say", from("picked"))],
+                "else":[trim_step("else-set", text("no"), "picked"), log_step("else-say", from("picked"))]}),
+            trim_step("publish", from("picked"), "result"),
+        ];
+        extract_oracle(
+            wire(
+                &[("picked", "Text", "local"), ("result", "Text", "output")],
+                branches,
+            ),
+            0,
+            Terminal::Succeeded,
+        );
+        extract_oracle(
+            wire(
+                &[("value", "Text", "local")],
+                vec![
+                    step(
+                        "seed",
+                        "var.set",
+                        json!({"value":text("before")}),
+                        json!({"value":"value"}),
+                    ),
+                    json!({"id":"choose","kind":"if","condition":literal("Boolean",json!(condition)),
+                        "then":[trim_step("replace", text("after"), "value")],"else":[]}),
+                    log_step("say", from("value")),
+                ],
+            ),
+            0,
+            Terminal::Succeeded,
+        );
+    }
+
+    let mut rows = each(
+        "rows",
+        "orders",
+        "row",
+        vec![
+            log_step("number", from("row")),
+            log_step("name", from("customer")),
+        ],
+    );
+    rows["version"] = json!(2);
+    rows["cells"] = json!([{"column":{"table_id":"orders","provider_id":"p","schema_id":"s",
+        "schema_revision":"r","column_id":"column_p_0000000000000001:Customer"},"item":"customer"}]);
+    let tables = wire(
+        &[
+            ("orders", "DataTable", "output"),
+            ("row", "Text", "local"),
+            ("customer", "Text", "local"),
+            ("unread", "DataTable", "local"),
+        ],
+        vec![
+            read("load", "a.csv", "orders"),
+            rows,
+            read("unread-load", "b.csv", "unread"),
+        ],
+    );
+    extract_oracle(tables.clone(), 0, Terminal::Succeeded);
+    let failed = run(&tables, &{
+        let host = Files::default();
+        host.fail.set(1);
+        host
+    });
+    assert_ne!(failed.terminal, Terminal::Succeeded);
+    assert_eq!(failed.rejected_node, Some(id("load")));
+    extract_oracle(tables, 1, failed.terminal);
+
+    let attempts = vec![
+        json!({"id":"retry","kind":"try","version":1,"attempts":1,"wait_seconds":0,
+        "body":[read("read", "a.csv", "orders")],
+        "catch":[read("fallback", "b.csv", "orders"), log_step("caught",text("fallback"))]}),
+        log_step("done", text("done")),
+    ];
+    let retried = wire(&[("orders", "DataTable", "output")], attempts);
+    extract_oracle(retried.clone(), 0, Terminal::Succeeded);
+    extract_oracle(retried, 1, Terminal::Succeeded);
+
+    let nested = subflow(
+        "outer",
+        &[
+            ("outer-path", "FilePath", "input"),
+            ("outer-orders", "DataTable", "output"),
+        ],
+        json!([
+            log_step("starting", text("starting")),
+            call(
+                "inner",
+                "month",
+                json!({"path":from("outer-path")}),
+                json!({"orders":"outer-orders"})
+            ),
+        ]),
+    );
+    let called = flow(
+        json!([month(), nested]),
+        &[("result", "DataTable", "output")],
+        vec![
+            call(
+                "make",
+                "outer",
+                json!({"outer-path":file("a.csv")}),
+                json!({"outer-orders":"result"}),
+            ),
+            log_step("done", text("done")),
+        ],
+    );
+    extract_oracle(called, 0, Terminal::Succeeded);
+}
+
+#[test]
+fn extraction_refuses_seeding_long_text_from_a_file_inside_try() {
+    use lensweft_editor::{
+        Branch, BranchStep, Command, EditError, SubflowRefusal, SubflowSelection,
+    };
+
+    let source = wire(
+        &[("value", "Text", "local")],
+        vec![
+            read_from("load", "file.read_text", file("long.txt"), "value"),
+            json!({"id":"guard","kind":"try","version":1,"attempts":1,"wait_seconds":0,
+                "body":[
+                    {"id":"choose","kind":"if","condition":literal("Boolean",json!(true)),
+                        "then":[trim_step("replace", text("new"), "value")],"else":[]},
+                    log_step("say", from("value")),
+                ],
+                "catch":[log_step("caught",text("caught"))]}),
+        ],
+    );
+    let baseline = run(
+        &source,
+        &Files {
+            content: Some(vec![b'x'; 8193]),
+            ..Files::default()
+        },
+    );
+    assert_eq!(baseline.terminal, Terminal::Succeeded);
+    assert!(baseline.caught.is_empty());
+    assert_eq!(baseline.log.entries.len(), 1);
+    assert_eq!(baseline.log.entries[0].text, "new");
+
+    let OpenedWorkflow::Editable(mut draft) = decode(&source).unwrap() else {
+        panic!("editable fixture");
+    };
+    let document = draft.editor().document();
+    let selection = SubflowSelection {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        owner: None,
+        scope: vec![BranchStep {
+            parent: id("guard"),
+            branch: Branch::Try,
+        }],
+        steps: vec![id("choose"), id("say")],
+        name: "Choose text".into(),
+        call: id("call"),
+        subflow: id("extracted"),
+    };
+    let before = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    let refusal = EditError::ExtractSubflow(SubflowRefusal::SharedInitialValue(id("value")));
+    assert_eq!(draft.preview_subflow(&selection), Err(refusal.clone()));
+    assert_eq!(
+        draft.dispatch(Command::ExtractSubflow(selection)),
+        Err(refusal)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert_eq!(draft.editor().history_state(), history);
+}
+
+#[test]
+fn extraction_reports_call_outputs_in_the_order_they_were_last_written() {
+    use lensweft_editor::{Command, SubflowSelection};
+
+    // Both declaration and ID order put the last writer first.
+    let source = wire(
+        &[
+            ("last", "DataTable", "output"),
+            ("first", "DataTable", "output"),
+        ],
+        vec![
+            read("first-read", "first.csv", "first"),
+            read("last-read", "last.csv", "last"),
+        ],
+    );
+    let baseline = run(&source, &Files::default());
+    let OpenedWorkflow::Editable(mut draft) = decode(&source).unwrap() else {
+        panic!("editable fixture");
+    };
+    draft
+        .dispatch(Command::ExtractSubflow(SubflowSelection {
+            workflow: id("demo"),
+            revision: 7,
+            owner: None,
+            scope: vec![],
+            steps: vec![id("first-read"), id("last-read")],
+            name: "Tables".into(),
+            call: id("call"),
+            subflow: id("extracted"),
+        }))
+        .unwrap();
+    let report = run(&draft.to_bytes().unwrap(), &Files::default());
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let tables = |report: &RunReport, ids: &[Id]| {
+        report
+            .tables
+            .iter()
+            .filter(|table| ids.contains(&table.node))
+            .map(|table| table.output.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tables(&baseline, &[id("first-read"), id("last-read")]),
+        [id("first"), id("last")]
+    );
+    assert_eq!(tables(&report, &[id("call")]), [id("first"), id("last")]);
+    for name in ["first", "last"] {
+        assert_eq!(output(&report, name), output(&baseline, name));
+    }
+}
+
+#[test]
+fn extraction_rejects_exposing_a_table_previously_written_in_a_loop() {
+    use lensweft_editor::{Command, EditError, SubflowRefusal, SubflowSelection};
+
+    let source = wire(
+        &[
+            ("quiet", "DataTable", "local"),
+            ("items", "DataTable", "local"),
+            ("row", "Text", "local"),
+        ],
+        vec![
+            read("first", "first.csv", "quiet"),
+            read("items-load", "items.csv", "items"),
+            each(
+                "rows",
+                "items",
+                "row",
+                vec![read("each-load", "other.csv", "quiet")],
+            ),
+        ],
+    );
+    let baseline = run(&source, &Files::default());
+    assert_eq!(baseline.terminal, Terminal::Succeeded);
+    assert!(baseline.outputs.is_empty());
+    let OpenedWorkflow::Editable(mut draft) = decode(&source).unwrap() else {
+        panic!("editable fixture");
+    };
+    let selection = SubflowSelection {
+        workflow: id("demo"),
+        revision: 7,
+        owner: None,
+        scope: vec![],
+        steps: vec![id("rows")],
+        name: "Rows".into(),
+        call: id("call"),
+        subflow: id("extracted"),
+    };
+    let before = draft.to_bytes().unwrap();
+    let refusal = EditError::ExtractSubflow(SubflowRefusal::TableResult(id("quiet")));
+    assert_eq!(draft.preview_subflow(&selection), Err(refusal.clone()));
+    assert_eq!(
+        draft.dispatch(Command::ExtractSubflow(selection)),
+        Err(refusal)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), before);
 }
