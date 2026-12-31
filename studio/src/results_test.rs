@@ -687,7 +687,12 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     click(cx, "result-previous-first");
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
-    saves_no_table(cx, false);
+    // A workbook says on its first sheet that the run is an earlier one. A CSV
+    // cannot say it, so there is none.
+    click(cx, "results-export-menu");
+    assert!(cx.debug_bounds("run-export-workbook").is_some());
+    assert!(cx.debug_bounds("run-export-save").is_none());
+    assert!(cx.debug_bounds("run-export-copy").is_none());
 }
 
 /// Results of a part never look like those of all, not even after the next run.
