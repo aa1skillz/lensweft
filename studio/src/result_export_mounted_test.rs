@@ -129,9 +129,12 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             let tree = w.debug_a11y_tree_json().unwrap();
             assert!(tree.contains(copy_label));
             assert!(tree.contains(save_label));
+            assert!(tree.contains(locale.label(Msg::Source(
+                "Excel workbook (.xlsx)", "Sổ làm việc Excel (.xlsx)",
+            ))));
         });
         // How the values are set apart is chosen here too, and nothing is saved.
-        test.simulate_keystrokes("down down");
+        test.simulate_keystrokes("down down down");
         enter(test);
         assert!(!test.did_prompt_for_new_path());
         assert!(test.debug_bounds("sheet-menu").is_some());
@@ -140,7 +143,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         assert!(test.debug_bounds("sheet-menu").is_none());
         assert!(test.update(|w, c| results::tests::export_menu(studio.read(c)).is_focused(w)));
         open_menu(test);
-        test.simulate_keystrokes("down");
+        test.simulate_keystrokes("down down");
         enter(test);
         test.update(|_, c| {
             let copied = c.read_from_clipboard().unwrap().text().unwrap();
@@ -148,6 +151,13 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             assert!(copied.contains("original20\t=1+2"), "the whole table");
         });
         assert!(notice(test).contains("21"));
+
+        open_menu(test);
+        test.simulate_keystrokes("down");
+        enter(test);
+        assert!(test.did_prompt_for_new_path());
+        test.simulate_new_path_selection(|_| None);
+        wait_for_save(test);
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Báo cáo.csv");
