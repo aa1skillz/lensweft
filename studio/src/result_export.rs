@@ -567,7 +567,7 @@ impl Studio {
                     s.file_busy = false;
                     s.result_export.about = Some(source);
                     let saving = if excel {
-                        Msg::Source("Saving Excel workbook…", "Đang lưu sổ làm việc Excel…")
+                        Msg::Source("Saving as Excel…", "Đang lưu thành Excel…")
                     } else {
                         Msg::Source("Saving CSV…", "Đang lưu CSV…")
                     };
@@ -705,7 +705,7 @@ impl Studio {
         let reason = match result {
             Ok((path, stats)) => {
                 let saved = if excel {
-                    label(l, "Excel workbook saved to", "Đã lưu sổ làm việc Excel vào")
+                    label(l, "Excel file saved to", "Đã lưu tệp Excel vào")
                 } else {
                     label(l, "CSV saved to", "Đã lưu CSV vào")
                 };
@@ -753,8 +753,8 @@ impl Studio {
         let failed = if excel {
             label(
                 l,
-                "Could not save the Excel workbook.",
-                "Không thể lưu sổ làm việc Excel.",
+                "Could not save the Excel file.",
+                "Không thể lưu tệp Excel.",
             )
         } else {
             label(l, "Could not save CSV.", "Không thể lưu CSV.")

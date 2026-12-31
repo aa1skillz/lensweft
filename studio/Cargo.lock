@@ -3818,6 +3818,7 @@ version = "0.1.0"
 dependencies = [
  "ctor",
  "embed-resource",
+ "futures-channel",
  "gpui",
  "gpui-component",
  "gpui_platform",

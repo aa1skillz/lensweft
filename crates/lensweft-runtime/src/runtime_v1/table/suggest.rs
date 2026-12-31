@@ -312,17 +312,13 @@ impl<'a> Search<'a> {
     fn shortlist(&self, names: &ColumnMatches) -> Result<Vec<Evidence>, Cancelled> {
         let mut probes = HashMap::new();
         let mut present = [[false; WIDTH]; 2];
-        for (side, nonempty) in present.iter_mut().enumerate() {
-            for i in 0..self.rows[side] {
-                self.check()?;
-                for (j, cell) in self.tables[side].rows[i]
-                    .cells
-                    .iter()
-                    .take(self.widths[side])
-                    .enumerate()
-                {
-                    nonempty[j] |= !cell.is_empty();
-                }
+        for row in &self.tables[0].rows[..self.rows[0]] {
+            self.check()?;
+            for (j, cell) in row.cells.iter().take(self.widths[0]).enumerate() {
+                present[0][j] |= !cell.is_empty();
+            }
+            if present[0][..self.widths[0]].iter().all(|&found| found) {
+                break;
             }
         }
         for i in self.samples(0) {
@@ -343,6 +339,7 @@ impl<'a> Search<'a> {
                 .take(self.widths[1])
                 .enumerate()
             {
+                present[1][j] |= !cell.is_empty();
                 if let Some((mask, seen)) = probes.get_mut(cell.as_str()) {
                     if *seen & (1 << j) != 0 {
                         continue;
@@ -356,12 +353,8 @@ impl<'a> Search<'a> {
                 }
             }
         }
-        let sketches = |side: usize| {
-            (0..self.widths[side])
-                .map(|c| self.sketch(side, c))
-                .collect::<Result<Vec<_>, Cancelled>>()
-        };
-        let (left, right) = (sketches(0)?, sketches(1)?);
+        let mut left = std::array::from_fn::<_, WIDTH, _>(|_| None);
+        let mut right = std::array::from_fn::<_, WIDTH, _>(|_| None);
         let mut pairs = Vec::new();
         for (l, row) in hits.iter().take(self.widths[0]).enumerate() {
             self.check()?;
@@ -373,7 +366,19 @@ impl<'a> Search<'a> {
                     let shared = if score > 0 {
                         score + SAMPLE
                     } else {
-                        left[l].intersection(&right[r]).count()
+                        // A normalized sample only matters when there were no
+                        // exact hits and this pair is eligible for the shortlist.
+                        if left[l].is_none() {
+                            left[l] = Some(self.sketch(0, l)?);
+                        }
+                        if right[r].is_none() {
+                            right[r] = Some(self.sketch(1, r)?);
+                        }
+                        left[l]
+                            .as_ref()
+                            .unwrap()
+                            .intersection(right[r].as_ref().unwrap())
+                            .count()
                     };
                     pairs.push(Evidence {
                         pair,
@@ -473,7 +478,12 @@ impl<'a> Search<'a> {
         )
     }
 
-    fn keys(&self, pairs: &[Evidence], names: &ColumnMatches) -> Result<Vec<Candidate>, Cancelled> {
+    fn keys(
+        &self,
+        pairs: &[Evidence],
+        names: &ColumnMatches,
+        mut exact_first: impl FnMut(&Candidate),
+    ) -> Result<Vec<Candidate>, Cancelled> {
         let mut keys = Vec::new();
         for &Evidence {
             pair, populated, ..
@@ -487,7 +497,15 @@ impl<'a> Search<'a> {
             {
                 continue;
             }
-            keys.push(self.exact(&[pair])?.candidate(vec![pair]));
+            let key = self.exact(&[pair])?.candidate(vec![pair]);
+            // The score cannot be improved by any later single or composite key.
+            if key.matched > 0
+                && key.matched == self.rows[0].min(self.rows[1])
+                && key.duplicates == [0, 0]
+            {
+                exact_first(&key);
+            }
+            keys.push(key);
             if keys.len() == SHORTLIST {
                 break;
             }
@@ -611,6 +629,8 @@ impl<'a> Search<'a> {
     }
 
     fn value_rule(&self, pair: Pair) -> JoinCompare {
+        #[cfg(test)]
+        tests::VALUE_RULE_STARTED.set(true);
         let number = |side: usize| {
             self.value_format(side, pair[side], numbers(), |format, cell| {
                 let digits = cell.strip_prefix('-').unwrap_or(cell);
@@ -794,6 +814,17 @@ pub fn suggest_with(
     used: Option<&[Pair]>,
     cancel: &AtomicBool,
 ) -> Result<Suggestions, Cancelled> {
+    suggest_with_first(tables, used, cancel, |_, _| {})
+}
+
+/// Deliver the exact-text candidates as soon as they are counted, before text
+/// rule hints and the full-table Number/Date checks for value pairs.
+pub fn suggest_with_first(
+    tables: [&DataTable; 2],
+    used: Option<&[Pair]>,
+    cancel: &AtomicBool,
+    first: impl FnOnce([usize; 2], Option<&Candidate>),
+) -> Result<Suggestions, Cancelled> {
     let rows = tables.map(|t| t.rows.len().min(ROWS));
     let widths = tables.map(|t| t.columns.len().min(WIDTH));
     let search = Search {
@@ -807,7 +838,16 @@ pub fn suggest_with(
     let columns = tables.map(|table| table.columns.iter().map(String::as_str).collect::<Vec<_>>());
     let names = ColumnMatches::new(columns.each_ref().map(Vec::as_slice));
     let pairs = search.shortlist(&names)?;
-    let keys = search.keys(&pairs, &names)?;
+    let mut first = Some(first);
+    let keys = search.keys(&pairs, &names, |key| {
+        if let Some(first) = first.take() {
+            first(rows, Some(key));
+        }
+    })?;
+    search.check()?;
+    if let Some(first) = first {
+        first(rows, keys.first());
+    }
     let mut hints = Vec::new();
     if let Some(best) = keys.first() {
         hints = search.hints(best)?;

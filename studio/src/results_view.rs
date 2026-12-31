@@ -536,7 +536,10 @@ impl Studio {
                                     .text_color(rgb(theme.warning))
                             })
                     }))
-                    .children(self.export_note(results, theme).filter(|_| open)),
+                    .children(
+                        self.export_note(results, theme)
+                            .filter(|_| open && self.workbench.drawer.is_some()),
+                    ),
             );
         running.unwrap_or(finished)
     }
@@ -1103,7 +1106,8 @@ impl Studio {
         Some(in_memory_run::pressed(button, cx, Self::open_results_table))
     }
 
-    /// What became of the last save or copy, beside the answer.
+    /// What became of the last save or copy. The message over the canvas says
+    /// it, and only where that one has no place it stands beside the answer.
     pub(in crate::studio) fn export_note(
         &self,
         results: &Results,

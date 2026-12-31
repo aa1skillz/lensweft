@@ -2,7 +2,7 @@ use super::*;
 use lensweft_editor::workflow::column_identity::authoring_provider::MAX_SESSION_SCHEMA_COLUMNS;
 use lensweft_runtime::{
     ReadError, RememberedFile, SelectedFile,
-    csv::{DataTable, Delimiter},
+    csv::Delimiter,
     limits::MAX_TABLE_FILE_BYTES,
     runtime_v1::suggest::ColumnMatches,
     table_intake::{self, Format, Preview},
@@ -10,7 +10,7 @@ use lensweft_runtime::{
 use lensweft_wait::{Deadline, StopSignal, WaitControl};
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -139,33 +139,11 @@ pub(super) struct Ready {
     pub cloths: [Option<Cloth>; 2],
 }
 
-pub(super) trait KeySuggestion {
-    fn suggest(
-        &self,
-        tables: [&DataTable; 2],
-        locale: Locale,
-        cancel: &AtomicBool,
-    ) -> Option<Advice>;
-}
-
-pub(super) struct Match;
-
-impl KeySuggestion for Match {
-    fn suggest(
-        &self,
-        tables: [&DataTable; 2],
-        locale: Locale,
-        cancel: &AtomicBool,
-    ) -> Option<Advice> {
-        table_form::matching::suggest(tables, locale, cancel)
-    }
-}
-
 pub(super) fn inspect(
     sources: &mut [Source],
     locale: Locale,
     cancel: &Cancel,
-    matching: impl KeySuggestion,
+    first: impl FnOnce(&str),
 ) -> Result<Outcome, Msg> {
     let (control, deadline) = cancel.budget();
     let mut selected = Vec::with_capacity(sources.len());
@@ -192,14 +170,25 @@ pub(super) fn inspect(
         };
         selected.push(held);
     }
+    let read = |at: usize, control: &WaitControl| {
+        let (source, file) = (&sources[at], &selected[at]);
+        match source.kind {
+            Kind::Csv => table_intake::csv(file, source.separator, control, deadline),
+            Kind::Excel => table_intake::excel(file, source.sheet.as_deref(), control, deadline),
+        }
+        .map_err(read_error)
+    };
+    let previews = if sources.len() == 2 {
+        let pair = cancel.stop.control();
+        Vec::from(read_pair(&pair, read)?)
+    } else {
+        (0..sources.len())
+            .map(|at| read(at, &control))
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let mut tables = Vec::with_capacity(sources.len());
     let mut data = Vec::with_capacity(sources.len());
-    for (at, (source, file)) in sources.iter().zip(&selected).enumerate() {
-        let preview = match source.kind {
-            Kind::Csv => table_intake::csv(file, source.separator, &control, deadline),
-            Kind::Excel => table_intake::excel(file, source.sheet.as_deref(), &control, deadline),
-        }
-        .map_err(read_error)?;
+    for (at, preview) in previews.into_iter().enumerate() {
         match preview {
             Preview::ChooseSeparator => return Ok(Outcome::Ask(Question::Separator(at))),
             Preview::ChooseSheet(sheets) => return Ok(Outcome::Ask(Question::Sheet(at, sheets))),
@@ -215,7 +204,11 @@ pub(super) fn inspect(
     }
     let advice = match data.as_slice() {
         [left, right] if !tables.iter().any(Table::above_schema_limit) => {
-            matching.suggest([left, right], locale, &cancel.flag)
+            table_form::matching::suggest([left, right], locale, &cancel.flag, |line| {
+                if verify_with(sources, control.clone(), deadline).is_ok() {
+                    first(line);
+                }
+            })
         }
         _ => None,
     };
@@ -236,6 +229,37 @@ pub(super) fn inspect(
         data,
         cloths,
     })))
+}
+
+pub(super) fn read_pair<T: Send>(
+    control: &WaitControl,
+    read: impl Fn(usize, &WaitControl) -> Result<T, Msg> + Sync,
+) -> Result<[T; 2], Msg> {
+    let error = Mutex::new(None);
+    let read = |at| {
+        read(at, control).inspect_err(|&words| {
+            if words != CANCELLED {
+                error.lock().unwrap().get_or_insert(words);
+                control.cancel();
+            }
+        })
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        match std::thread::Builder::new().spawn_scoped(scope, || read(0)) {
+            Ok(left) => {
+                let right = read(1);
+                (left.join().unwrap_or(Err(UNREADABLE)), right)
+            }
+            Err(_) => match read(0) {
+                Ok(left) => (Ok(left), read(1)),
+                Err(words) => (Err(words), Err(CANCELLED)),
+            },
+        }
+    });
+    if let Some(words) = error.into_inner().unwrap() {
+        return Err(words);
+    }
+    Ok([left?, right?])
 }
 
 pub(super) fn verify(sources: &[Source], cancel: &Cancel) -> Result<(), Msg> {

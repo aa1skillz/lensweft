@@ -389,7 +389,16 @@ impl Studio {
                     .into_any_element()
             }
             (preview::State::Stopped(words), _) => self
-                .stopped_view(form, *words, theme, cx)
+                .stopped_view(
+                    form,
+                    if form.join().is_some_and(Join::awaiting_column_omissions) {
+                        preview::RESUME_FOR_OMISSIONS
+                    } else {
+                        *words
+                    },
+                    theme,
+                    cx,
+                )
                 .into_any_element(),
             (_, Some(shown)) => self
                 .shown_rows(form, shown, width, theme, cx)

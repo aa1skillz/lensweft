@@ -128,9 +128,10 @@ pub(in crate::studio::table_form) struct CompareForm {
     names_focus: FocusHandle,
     add_value_focus: FocusHandle,
     show_focus: [FocusHandle; 2],
-    /// The button that accepts the suggested columns, while the tables share
-    /// more than one step can compare and nobody has accepted that.
-    too_many: Option<FocusHandle>,
+    /// Shared columns are left out because their number exceeds the step limit.
+    pub(in crate::studio::table_form) too_many: Option<bool>,
+    pub(in crate::studio::table_form) columns_accepted: bool,
+    accept_columns_focus: FocusHandle,
     /// Both table selectors remain usable if a saved binding loses its source.
     pub(super) unavailable: [Option<Msg>; 2],
 }
@@ -348,7 +349,9 @@ impl CompareForm {
             names_focus: new_stop(cx),
             add_value_focus: new_stop(cx),
             show_focus: std::array::from_fn(|_| new_stop(cx)),
-            too_many: None,
+            too_many: Some(false),
+            columns_accepted: false,
+            accept_columns_focus: new_stop(cx),
             unavailable,
         }
     }
@@ -460,7 +463,7 @@ impl CompareForm {
                 .map(|value| (value.pair.columns.clone(), value.pair.compare))
                 .collect(),
             names: self.names().map(|name| name.text(cx).to_owned()).collect(),
-            accepts_columns: self.too_many.is_none(),
+            accepts_columns: self.columns_accepted || self.too_many == Some(false),
         }
     }
 
@@ -696,7 +699,8 @@ impl Join {
         self.pairs.push(key);
         let compare = self.comparison.as_mut().unwrap();
         compare.values.clear();
-        compare.too_many = too_many.then(|| new_stop(cx));
+        compare.too_many = Some(too_many);
+        compare.columns_accepted = false;
         for columns in common.into_iter().skip(1) {
             let value = self.comparison_pair(true, Some(columns), cx);
             self.comparison
@@ -731,15 +735,17 @@ impl Join {
         )
     }
 
+    pub(in crate::studio::table_form) fn awaiting_column_omissions(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(|compare| compare.too_many.is_none())
+    }
+
     /// The button to press before Apply, when shared columns were left out unasked.
     pub(in crate::studio::table_form) fn unaccepted_columns(&self) -> Option<&FocusHandle> {
         let compare = self.comparison.as_ref()?;
-        let stop = compare.too_many.as_ref()?;
-        let coverage = self.column_coverage(compare);
-        shared_columns(&self.sides)
-            .into_iter()
-            .any(|pair| (0..2).all(|side| coverage[side].omitted.contains(&pair[side])))
-            .then_some(stop)
+        (compare.too_many == Some(true) && !compare.columns_accepted)
+            .then_some(&compare.accept_columns_focus)
     }
 
     pub(in crate::studio::table_form) fn compare_blocks(
@@ -962,6 +968,7 @@ impl Studio {
         };
         let mut compare = CompareForm::new(&sides, unavailable, locale, cx);
         compare.rows = saved.rows;
+        compare.columns_accepted = true;
         let CompareStatus {
             name,
             only_left,
@@ -1158,7 +1165,7 @@ impl Studio {
                     };
                     problem_line("compare-too-many", words, theme)
                 }))
-                .children(unaccepted.map(|stop| {
+                .children(unaccepted.filter(|_| form.preview.compare_left_out().is_some()).map(|stop| {
                     let accept = Parts::new(theme, Density::Compact)
                         .button(
                             "compare-accept-columns",
@@ -1172,12 +1179,14 @@ impl Studio {
                             if studio.table_form_current(window, cx)
                                 && let Some(form) =
                                     studio.picker.as_mut().and_then(|p| p.table_form.as_mut())
+                                && form.preview.compare_left_out().is_some()
                                 && let Some(join) = form.join_mut()
+                                && join.unaccepted_columns().is_some()
                                 && let Some(compare) = join.comparison.as_mut()
                             {
                                 // Consent acknowledges the columns of the current preview.
                                 join.pair_edited = true;
-                                compare.too_many = None;
+                                compare.columns_accepted = true;
                                 window.focus(&compare.add_value_focus, cx);
                                 form.problem = None;
                                 form.leaving.edited = true;
