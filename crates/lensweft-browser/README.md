@@ -29,31 +29,45 @@ avoids a DNS lookup and does not change the browser's TLS server name.
   to [disable_non_proxied_udp](https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/WebRtc/WebRtcIPHandling.yaml).
   This restricts UDP. It does not disable the WebRTC implementation.
 
-**Open containment gap.** No OS egress filter or packet capture. These flags
-cannot guarantee Edge honors them in every service, under managed policy,
-in a separate resolver, native socket, WebRTC TCP path or component process.
-An alternate service or system certificate lookup outside the guarded stack
-is not proven confined. Job membership bounds lifetime, not networking.
-Independent enforcement and observation are needed before live use.
+## Protocol, profile and trust
 
-## Protocol and trust
+Only one pending top-level GET for a fixed route may continue. Fetch fails
+other requests before recording up to 64 refusals. The next refusal returns
+Limit after queuing the failure. Diagnostics retain only a fixed kind and
+same/other origin class. Losing the primary target, renderer or inspector
+revokes the Job. Scripts are disabled, service workers bypassed, extra
+targets paused and refused, and downloads denied. WebSocket creation
+triggers termination on observation.
 
-Only the pending top-level GET for a fixed route can continue once. Fetch
-fails everything else. Blocked resources are recorded separately so the
-synthetic table remains readable. Redirect and unexpected document requests
-also interrupt navigation. Diagnostics retain a fixed kind and at most the
-parsed host. Page scripts are disabled, service workers bypassed, extra
-targets paused and refused, downloads denied. Network.webSocketCreated
-stops the Job on observation. It is not a pre-handshake interception API.
-The popup test alone enables script on an empty startup document.
+Edge starts with `--inprivate`. Require one startup page whose context ID
+differs from Chromium's [original profile](https://github.com/chromium/chromium/blob/main/chrome/browser/devtools/devtools_browser_context_manager.cc).
+Fail closed if the build omits defaultBrowserContextId. Intercept that
+page and deny downloads there. The kill test requires the server to receive
+session and persistent cookies before killing their owner. It scans the
+remaining files for UTF-8 and UTF-16LE marker bytes and queries each Cookies
+database read-only for the fixture host. Recovery preserves the marker
+until data deletion succeeds. A cleanup failure blocks the next start.
+Recovery shares the launch deadline.
 
-Keep major version 136 or later and WinVerifyTrust publisher verification.
-Use [cache-only signature verification](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)
-and a [cached signer chain check](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certgetcertificatechain).
-Explicit revocation fails even with unknown status elsewhere. A cache miss
-can conceal revocation. This checks the executable. Browser TLS validation
-remains enabled without certificate exceptions. The HTTP fixture provides
-no evidence of server TLS, revocation freshness or server certificate policy.
+Keep major version 136 or later and [cache-only WinVerifyTrust](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data).
+For the executable signer, a [cached chain check](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certgetcertificatechain)
+refuses explicit revocation. Unknown or offline status permits one worker
+call with online retrieval before browser launch. The caller refuses unknown
+status or a 10-second timeout. A timed-out Windows call may finish later.
+Browser TLS verification stays enabled. The PowerShell 7 fixture creates
+a wrong self-signed certificate in memory, records SNI and requires a
+certificate error without changing machine trust.
+
+## Unproven
+
+* Successful trusted HTTPS, HSTS and DNS rebinding.
+* OS-wide confinement of native services, alternate resolvers, WebRTC TCP,
+  managed overrides and traffic before a WebSocket event.
+* Whether Edge actually attempted speculative hints. The trap checks zero
+  accepts. Special schemes are refused before dispatch, without invoking
+  OS handlers.
+* Exited Job members, all profile file opens, other storage types and
+  interactive Windows behavior. No live use or independent certification.
 
 ## Evidence and negative controls
 
@@ -72,6 +86,11 @@ no evidence of server TLS, revocation freshness or server certificate policy.
   port, bracketed by successful navigations. Removing the subtractive rule
   can still leave the resolver blocking traffic, so zero accepts alone would
   be insufficient.
+* Separate local probes disable Fetch to isolate proxy and script behavior.
+  A scripts-enabled control must report inline, external, onload and
+  javascript-link execution at the server. The disabled run must report none.
+  Active worker and socket probes require an arming request. The POST
+  redirect fixture reads the exact body before returning 307.
 * Race two independent starts. Require distinct roots, inspect all live Job
   command lines, kill one Job without Stop, require a failed pipe read,
   cleanup, sibling navigation and a new working profile. Inject conflicting

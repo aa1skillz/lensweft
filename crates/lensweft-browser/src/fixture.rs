@@ -469,6 +469,9 @@ fn scan_profile(path: &std::path::Path) {
         return;
     }
     let bytes = std::fs::read(path).unwrap();
+    if path.file_name().unwrap() == "Cookies" {
+        assert!(no_cookie_rows(path));
+    }
     let mut tokens = vec![COOKIE];
     if path
         .file_name()
@@ -716,4 +719,49 @@ fn speculative_links_and_non_network_navigation() {
     thread::sleep(Duration::from_secs(1));
     session.close().unwrap();
     site.verify();
+}
+
+// Read only through the Windows system SQLite library. A missing database
+// is fine. A database we cannot inspect is not evidence of absence.
+fn no_cookie_rows(path: &std::path::Path) -> bool {
+    use std::{
+        ffi::{c_char, c_void, CString},
+        ptr::{null, null_mut},
+    };
+    #[link(name = "winsqlite3")]
+    unsafe extern "C" {
+        fn sqlite3_open_v2(
+            path: *const c_char,
+            db: *mut *mut c_void,
+            flags: i32,
+            vfs: *const c_char,
+        ) -> i32;
+        fn sqlite3_prepare_v2(
+            db: *mut c_void,
+            query: *const c_char,
+            len: i32,
+            statement: *mut *mut c_void,
+            tail: *mut *const c_char,
+        ) -> i32;
+        fn sqlite3_step(statement: *mut c_void) -> i32;
+        fn sqlite3_finalize(statement: *mut c_void) -> i32;
+        fn sqlite3_close(db: *mut c_void) -> i32;
+    }
+    const READ_ONLY: i32 = 1;
+    const DONE: i32 = 101;
+    let path = CString::new(path.to_str().unwrap()).unwrap();
+    let sql = c"SELECT 1 FROM cookies WHERE host_key IN ('localhost','.localhost') LIMIT 1";
+    let mut db = null_mut();
+    let mut stmt = null_mut();
+    // SAFETY: both strings are terminated and live, SQLite owns the opaque
+    // handles until finalize/close. Never step an unsuccessful prepare.
+    unsafe {
+        let empty = sqlite3_open_v2(path.as_ptr(), &mut db, READ_ONLY, null()) == 0
+            && sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut stmt, null_mut()) == 0
+            && !stmt.is_null()
+            && sqlite3_step(stmt) == DONE;
+        let finalized = stmt.is_null() || sqlite3_finalize(stmt) == 0;
+        let closed = db.is_null() || sqlite3_close(db) == 0;
+        empty && finalized && closed
+    }
 }
