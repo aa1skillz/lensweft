@@ -283,8 +283,10 @@ fn exercise(vendor: Vendor, headless: bool) {
             s.wait(Css("#orders"), Duration::from_secs(20)),
             Err(Error::Stopped)
         );
-        rx.recv_timeout(Duration::from_secs(7)).unwrap().unwrap();
-        assert!(t.elapsed() < Duration::from_secs(8));
+        // Ok also proves that the Job emptied within its own five seconds.
+        // The rest of this time is profile deletion, which a busy host slows.
+        rx.recv_timeout(Duration::from_secs(21)).unwrap().unwrap();
+        assert!(t.elapsed() < Duration::from_secs(21));
     } else {
         assert_eq!(
             s.wait(Css("#orders"), Duration::from_millis(150)),
@@ -509,7 +511,17 @@ fn scan_profile(path: &std::path::Path) {
         }
         return;
     }
-    let bytes = std::fs::read(path).unwrap();
+    // Another process may still hold a file just after the owner was killed.
+    // Wait for each file. A file that stays locked is a failure, not a skip.
+    let end = Instant::now() + Duration::from_secs(10);
+    let bytes = loop {
+        match std::fs::read(path) {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) && Instant::now() < end => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            read => break read.unwrap(),
+        }
+    };
     if path.file_name().unwrap() == "Cookies" {
         assert!(no_cookie_rows(path));
     }

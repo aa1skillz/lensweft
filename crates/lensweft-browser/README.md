@@ -78,7 +78,10 @@ Linux replay passed 24 tests.
 A [parallel failure on the same source](https://github.com/aa1skillz/lensweft/actions/runs/52969941374)
 exceeded the eight-second independent Stop assertion (10.4 seconds for
 data deletion) and hit OS error 33 reading the killed owner's profile.
-Both remain open. These are synthetic producer tests only.
+The slow part of the Stop was deletion, after an empty Job. What held
+the profile file is not known. The Stop test now allows the documented 21
+seconds, and the profile scan waits up to ten seconds for a locked file
+before it fails. These are synthetic producer tests only.
 
 ## Earlier BR-B2b producer results
 
