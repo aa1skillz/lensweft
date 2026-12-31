@@ -260,11 +260,21 @@ fn launch(
     Err(Error::Launch)
 }
 
-fn cleanup(job: &OwnedHandle, path: &Path) -> Result<()> {
-    let end = Instant::now() + Duration::from_secs(5);
+const JOB_LIMIT: Duration = Duration::from_secs(5);
+const DELETE_LIMIT: Duration = Duration::from_secs(15);
+
+fn stop_job(job: &OwnedHandle) -> Result<()> {
+    let start = Instant::now();
+    let end = start + JOB_LIMIT;
+    let mut active = 0;
     // SAFETY: the job handle stays live until accounting and cleanup finish.
     unsafe {
         if TerminateJobObject(job.as_raw_handle(), 1) == 0 {
+            eprintln!(
+                "cleanup job terminate os error {} ms={}",
+                GetLastError(),
+                start.elapsed().as_millis()
+            );
             return Err(Error::Cleanup);
         }
         while Instant::now() < end {
@@ -277,16 +287,25 @@ fn cleanup(job: &OwnedHandle, path: &Path) -> Result<()> {
                 null_mut(),
             ) == 0
             {
+                eprintln!(
+                    "cleanup job query os error {} ms={}",
+                    GetLastError(),
+                    start.elapsed().as_millis()
+                );
                 return Err(Error::Cleanup);
             }
-            if stats.ActiveProcesses == 0
-                && (std::fs::remove_dir_all(path).is_ok() || matches!(path.try_exists(), Ok(false)))
-            {
+            active = stats.ActiveProcesses;
+            if active == 0 {
+                eprintln!("cleanup job empty ms={}", start.elapsed().as_millis());
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(20));
         }
     }
+    eprintln!(
+        "cleanup job still has {active} processes ms={}",
+        start.elapsed().as_millis()
+    );
     Err(Error::Cleanup)
 }
 
@@ -303,7 +322,7 @@ impl Stop {
     pub fn stop(&self) -> Result<()> {
         self.cancelled.store(true, Ordering::Release);
         let _ = self.request.send(());
-        let end = Instant::now() + Duration::from_secs(6);
+        let end = Instant::now() + JOB_LIMIT + DELETE_LIMIT + Duration::from_secs(1);
         while Instant::now() < end {
             if let Some(result) = self.done.get() {
                 if self.cleanup_failed.load(Ordering::Acquire) {
@@ -368,20 +387,12 @@ fn supervise(
         let _ = rx.recv_timeout(Duration::from_secs(90));
         cancelled.store(true, Ordering::Release);
         phase(Phase::Cleanup);
-        let result = cleanup(&job, &dir.path().join("data"));
+        let result = stop_job(&job);
         drop(job);
-        let closed = match result.and_then(|_| {
-            profile::directory_lock(&std::env::temp_dir()).map_err(|_| Error::Cleanup)
-        }) {
-            Ok(_guard) => {
-                drop(lease);
-                dir.close().map_err(|_| Error::Cleanup)
-            }
-            Err(error) => {
-                let _ = dir.keep();
-                Err(error)
-            }
-        };
+        // TempDir::close consumes the owner even on failure. Keep the
+        // marked directory until both stages have explicitly succeeded.
+        let path = dir.keep();
+        let closed = result.and_then(|()| profile::delete(&path, lease, DELETE_LIMIT));
         let _ = done.set(closed);
     });
     match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
