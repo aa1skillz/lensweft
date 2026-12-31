@@ -111,12 +111,19 @@ impl Session {
         let nodes = &doc["nodes"];
         let layout = &doc["layout"];
         let mut i = index(&nodes["backendNodeId"], id)?;
+        if i == 0 {
+            return Err(Error::Inactive);
+        }
+        let zero_size_ok =
+            node["nodeName"] == "A" && attr(node, "href").is_some_and(|href| !href.is_empty());
         while i > 0 {
             if let Ok(row) = index(&layout["nodeIndex"], i as u64) {
                 if nodes["backendNodeId"][i] == id
-                    && ![2, 3]
-                        .into_iter()
-                        .all(|k: usize| layout["bounds"][row][k].as_f64().is_some_and(|n| n > 0.))
+                    && ![2, 3].into_iter().all(|k: usize| {
+                        layout["bounds"][row][k]
+                            .as_f64()
+                            .is_some_and(|n| n > 0. || (zero_size_ok && n == 0.))
+                    })
                 {
                     return Err(Error::Inactive);
                 }

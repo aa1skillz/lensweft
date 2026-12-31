@@ -219,14 +219,20 @@ impl CellText {
 // One TH row, an optional adjacent filter row, and rectangular TD rows.
 #[cfg(any(test, windows))]
 fn table(node: &Value) -> Result<Table> {
+    fn structural_children(node: &Value) -> Result<impl Iterator<Item = &Value> + Clone> {
+        Ok(children(node)?
+            .iter()
+            .filter(|n| n["nodeName"] != "#comment"))
+    }
+
     if node["nodeName"] != "TABLE" {
         return Err(Error::Shape);
     }
     let mut lines = Vec::new();
-    for section in children(node)? {
+    for section in structural_children(node)? {
         match section["nodeName"].as_str() {
             Some("TR") => lines.push(section),
-            Some("THEAD" | "TBODY" | "TFOOT") => lines.extend(children(section)?),
+            Some("THEAD" | "TBODY" | "TFOOT") => lines.extend(structural_children(section)?),
             _ => return Err(Error::Shape),
         }
     }
@@ -243,12 +249,13 @@ fn table(node: &Value) -> Result<Table> {
         if line["nodeName"] != "TR" {
             return Err(Error::Shape);
         }
-        let cells = children(line)?;
-        if cells.len() > 32 {
+        let cells = structural_children(line)?;
+        let width = cells.clone().count();
+        if width > 32 {
             return Err(Error::Limit);
         }
         let mut row = Vec::new();
-        let mut header = !cells.is_empty();
+        let mut header = width != 0;
         let mut data = true;
         let mut filter = false;
         let mut filter_only = index == 0 || (index == 1 && leading_filter_width.is_none());
@@ -509,4 +516,34 @@ fn excessive_rows_or_columns_are_refused_before_extraction() {
     doc["children"] =
         json!([{"nodeName":"TR","childNodeCount":33,"children":vec![Value::Null;33]}]);
     assert_eq!(table(&doc).err(), Some(Error::Limit));
+}
+
+#[test]
+fn table_comments_do_not_count_as_structural_children() {
+    use serde_json::json;
+    let comment = json!({"nodeName":"#comment","nodeValue":"separator"});
+    let header = json!({"nodeName":"TH","attributes":[]});
+    let cell = json!({"nodeName":"TD","attributes":[]});
+    let mut doc = json!({"nodeName":"TABLE","childNodeCount":3,"children":[
+        {"nodeName":"THEAD","childNodeCount":1,"children":[
+            {"nodeName":"TR","childNodeCount":32,"children":vec![header;32]}
+        ]},
+        comment,
+        {"nodeName":"TBODY","childNodeCount":2,"children":[
+            comment,
+            {"nodeName":"TR","childNodeCount":33,"children":vec![cell;33]}
+        ]}
+    ]});
+    let last = &mut doc["children"][2]["children"][1]["children"][16];
+    *last = comment;
+    let parsed = table(&doc).unwrap();
+    assert_eq!(parsed.columns.len(), 32);
+    assert_eq!(parsed.rows[0].len(), 32);
+    let row = &mut doc["children"][2]["children"][1];
+    row["childNodeCount"] = json!(32);
+    assert_eq!(table(&doc).err(), Some(Error::Protocol));
+    let row = &mut doc["children"][2]["children"][1];
+    row["children"][16] = json!({"nodeName":"DIV","attributes":[]});
+    row["children"].as_array_mut().unwrap().pop();
+    assert_eq!(table(&doc).err(), Some(Error::Shape));
 }

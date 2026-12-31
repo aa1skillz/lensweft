@@ -194,7 +194,13 @@ impl Site {
                 body.push_str(
                     "</tbody></table><table id=merged><tr><th colspan=2>X</th></tr></table>",
                 );
-                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; img-src http:; base-uri 'none'; form-action 'none'; sandbox\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",body.len());
+                body.push_str(
+                    r#"<a id=icon-link href="/next" style="display:inline-block;width:0;height:0"><span style="float:right"></span></a>
+                    <button id=zero-button style="width:0;height:0;padding:0;border:0"></button>
+                    <a id=invisible-link href="/next" style="visibility:hidden">Invisible</a>
+                    <a id=no-layout-link href="/next" style="display:none">No layout</a>"#,
+                );
+                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; img-src http:; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; sandbox\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",body.len());
                 if stream.write_all(headers.as_bytes()).is_ok() {
                     thread::sleep(Duration::from_millis(200));
                     let _ = stream.write_all(body.as_bytes());
@@ -245,9 +251,20 @@ fn chrome_pipe_orders_and_independent_stop() {
     reason = "Send phase timing directly to the outer watchdog"
 )]
 fn exercise(vendor: Vendor, headless: bool) {
+    use crate::session::{
+        actions::{Check, Effect},
+        Setup,
+    };
+
     let site = Site::new();
+    let setup = Setup::new(
+        site.origin().clone(),
+        vec!["/orders".into(), "/next".into()],
+        vec![("/next".into(), vec![])],
+    )
+    .unwrap();
     let start = Instant::now();
-    let mut s = Session::open(vendor, headless, site.setup()).unwrap();
+    let mut s = Session::open(vendor, headless, setup).unwrap();
     let started = start.elapsed();
     writeln!(
         std::io::stderr(),
@@ -284,6 +301,31 @@ fn exercise(vendor: Vendor, headless: bool) {
         elapsed.as_millis()
     )
     .unwrap();
+    let check = || Check {
+        target: Css("#changed"),
+        page: 1,
+        expected: None,
+    };
+    for selector in ["#zero-button", "#invisible-link", "#no-layout-link"] {
+        assert_eq!(
+            s.press(
+                Css(selector),
+                || panic!("unexpected intent"),
+                check(),
+                Duration::from_secs(5),
+            ),
+            Effect::NotDone(Error::Inactive)
+        );
+    }
+    assert_eq!(
+        s.press(
+            Css("#icon-link"),
+            || Ok(()),
+            check(),
+            Duration::from_secs(5)
+        ),
+        Effect::Done
+    );
     s.go(1, Ready::Interactive).unwrap();
     assert!(s.read_table(Css("#changed")).unwrap().rows[0][0] == "ĐH-201");
     if headless {
