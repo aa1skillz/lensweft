@@ -509,6 +509,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", BackTab, Some("Home")),
         KeyBinding::new("down", NextCommand, Some("Home")),
         KeyBinding::new("up", PreviousCommand, Some("Home")),
+        KeyBinding::new("right", home::Right, Some("Home")),
+        KeyBinding::new("left", home::Left, Some("Home")),
+        KeyBinding::new("ctrl-enter", home::RunHere, Some("Home")),
         KeyBinding::new("down", NextCommand, Some("HomeSearch > Input")),
         KeyBinding::new("up", PreviousCommand, Some("HomeSearch > Input")),
         KeyBinding::new("enter", Submit, Some("HomeSearch > Input")),
@@ -637,6 +640,9 @@ pub struct Studio {
     drop_hint: Option<drop_files::Hint>,
     /// The comparison of two dropped files is on its way to its first run.
     drop_runs: bool,
+    /// The card of Home that grows into this workflow, or takes it back.
+    zoom: Option<home::Zoom>,
+    zooms: usize,
     drop_chooser: Option<Rc<()>>,
     compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
@@ -1113,6 +1119,8 @@ impl Studio {
             drop_visit: None,
             drop_hint: None,
             drop_runs: false,
+            zoom: None,
+            zooms: 0,
             drop_chooser: None,
             compare_files_focus: cx.focus_handle().tab_stop(true),
             settings: None,
@@ -5989,11 +5997,17 @@ impl Render for Studio {
             None => screen,
         };
         let frame = self.framed(screen, window, cx);
-        div().relative().size_full().child(frame).children(
-            self.web_manager
-                .clone()
-                .map(|manager| deferred(manager).with_priority(3)),
-        )
+        let zoom = self.zoom_view(self.theme());
+        div()
+            .relative()
+            .size_full()
+            .child(frame)
+            .children(zoom.map(|zoom| deferred(zoom).with_priority(4)))
+            .children(
+                self.web_manager
+                    .clone()
+                    .map(|manager| deferred(manager).with_priority(3)),
+            )
     }
 }
 

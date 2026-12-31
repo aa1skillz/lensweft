@@ -1044,9 +1044,13 @@ impl Studio {
     /// the only ones that this workflow reads, so nothing is left to ask. If
     /// one of them cannot be opened again, the usual questions show.
     pub(super) fn run_dropped(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if !self.only_compares_files() {
-            return;
+        if self.only_compares_files() {
+            self.run_given(w, c);
         }
+    }
+
+    /// Runs as soon as the files are open that this window was given.
+    pub(super) fn run_given(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.drop_runs = true;
         self.settle_dropped_run(w, c);
     }

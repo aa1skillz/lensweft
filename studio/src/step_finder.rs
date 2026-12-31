@@ -115,7 +115,12 @@ impl Studio {
     }
 
     /// Choose this step, bring it into sight and give it the keyboard.
-    fn go_to_step(&mut self, step: Id, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::studio) fn go_to_step(
+        &mut self,
+        step: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.blocked(cx) {
             return;
         }

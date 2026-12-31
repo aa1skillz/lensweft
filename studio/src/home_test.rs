@@ -107,15 +107,23 @@ fn home_keeps_the_workflow_as_it_was_and_asks_nothing(app: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn the_first_start_has_templates_and_no_empty_list(app: &mut TestAppContext) {
-    let (studio, cx) = mount(app, (640., 430.));
+fn the_first_start_has_a_sample_and_no_empty_list(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1024., 760.));
     studio.update_in(cx, |s, w, c| s.start_at_home(w, c));
     settle(cx);
     assert!(cx.debug_bounds("home-recent").is_none());
-    assert!(cx.debug_bounds("home-start-3").is_some());
+    for id in [
+        "home-try",
+        "home-sample-gives",
+        "home-first-0",
+        "home-compare-files",
+        "home-first-4",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
     assert!(
-        cx.debug_bounds("home-start-4").is_none(),
-        "four to begin with"
+        cx.debug_bounds("home-start-0").is_none(),
+        "on their own page"
     );
     // There is nothing to go back to.
     keys(cx, "escape");
@@ -123,6 +131,8 @@ fn the_first_start_has_templates_and_no_empty_list(app: &mut TestAppContext) {
     assert!(at_home(&studio, cx));
     click(cx, "home-templates");
     assert!(cx.debug_bounds("home-start-5").is_some(), "all of them");
+    click(cx, "home-workflows");
+    assert!(cx.debug_bounds("home-start-0").is_none());
     click(cx, "home-new");
     assert!(!at_home(&studio, cx));
     studio.read_with(cx, |s, _| {
@@ -175,8 +185,8 @@ fn a_row_opens_and_its_button_also_runs(app: &mut TestAppContext) {
     click(cx, "designer-home");
     let text = tree(cx);
     assert!(
-        text.contains("December orders, Edited just now"),
-        "name and time as one sentence"
+        text.contains("December orders, Not run yet, edited just now, 2 steps"),
+        "all of it as one sentence"
     );
     assert!(!text.contains(".lwflow"), "names only");
     assert!(
@@ -215,7 +225,7 @@ fn a_file_that_is_gone_says_so_and_can_be_found_or_forgotten(app: &mut TestAppCo
     let dir = tempfile::tempdir().unwrap();
     let (old, new) = (dir.path().join("Old.lwflow"), dir.path().join("New.lwflow"));
     let lost = dir.path().join("Lost.lwflow");
-    let (studio, cx) = mount(app, (640., 430.));
+    let (studio, cx) = mount(app, (640., 1100.));
     know(&studio, cx, &lost);
     know(&studio, cx, &old);
     std::fs::write(&new, include_bytes!("../samples/start-bill.lwflow")).unwrap();
@@ -254,58 +264,86 @@ fn a_file_that_is_gone_says_so_and_can_be_found_or_forgotten(app: &mut TestAppCo
     });
 }
 
+/// What has the keyboard on Home.
+fn at(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
+    cx.update(|w, c| {
+        let home = studio.read(c).home.as_ref().unwrap();
+        let find = |all: &[FocusHandle]| all.iter().position(|focus| focus.is_focused(w));
+        let row =
+            |of: fn(&Stop) -> &FocusHandle| home.rows.iter().position(|row| of(row).is_focused(w));
+        if home.search.focus_handle(c).is_focused(w) {
+            "search".to_owned()
+        } else if let Some(at) = find(&home.places) {
+            format!("place {at}")
+        } else if let Some(at) = row(|row| &row.row) {
+            format!("card {at}")
+        } else if let Some(at) = row(|row| &row.act) {
+            format!("run {at}")
+        } else if let Some(at) = find(&home.firsts) {
+            format!("first {at}")
+        } else if let Some(at) = find(&home.starts) {
+            format!("start {at}")
+        } else {
+            "other".to_owned()
+        }
+    })
+}
+
 #[gpui::test]
-fn the_keyboard_walks_the_bar_the_entries_recent_and_templates(app: &mut TestAppContext) {
+fn the_arrows_go_to_what_is_drawn_there(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (studio, cx) = mount(app, (1440., 900.));
-    for name in ["A.lwflow", "B.lwflow"] {
+    for name in ["A.lwflow", "B.lwflow", "C.lwflow", "D.lwflow"] {
         keep(&studio, cx, &dir.path().join(name));
     }
     click(cx, "designer-home");
-    let at = |cx: &mut VisualTestContext| {
-        cx.update(|w, c| {
-            let home = studio.read(c).home.as_ref().unwrap();
-            let rows = home.rows.iter().enumerate();
-            let starts = home.starts.iter().enumerate();
-            if home.search.focus_handle(c).is_focused(w) {
-                "search".to_owned()
-            } else if let Some(at) = home.places.iter().position(|f| f.is_focused(w)) {
-                format!("place {at}")
-            } else if let Some((at, _)) = rows.clone().find(|(_, row)| row.row.is_focused(w)) {
-                format!("row {at}")
-            } else if let Some((at, _)) = rows.clone().find(|(_, row)| row.act.is_focused(w)) {
-                format!("run {at}")
-            } else if let Some((at, _)) = starts.clone().find(|(_, f)| f.is_focused(w)) {
-                format!("start {at}")
-            } else {
-                "other".to_owned()
-            }
-        })
-    };
-    keys(cx, "ctrl-k");
-    assert_eq!(at(cx), "search");
+    // Down begins with the first card. Under it are two in a line.
+    for (key, there) in [
+        ("down", "card 0"),
+        ("down", "card 1"),
+        ("right", "card 2"),
+        ("down", "card 4"),
+        ("left", "card 3"),
+        ("left", "card 3"),
+        ("up", "card 1"),
+        ("up", "card 0"),
+        ("up", "card 0"),
+        ("right", "first 0"),
+        ("down", "first 1"),
+        ("up", "first 0"),
+        ("left", "card 0"),
+    ] {
+        keys(cx, key);
+        assert_eq!(at(&studio, cx), there, "after {key}");
+    }
+    // Tab stops once in the cards, and at the button of the one it is on.
+    keys(cx, "down ctrl-k");
     let mut seen = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..9 {
         keys(cx, "tab");
-        seen.push(at(cx));
+        seen.push(at(&studio, cx));
     }
     assert_eq!(
         seen,
         [
-            "place 0", "other", "other", "other", "row 0", "run 0", "start 0"
+            "place 3", "place 2", "run 0", "card 1", "run 1", "other", "other", "first 0",
+            "place 1"
         ]
     );
-    keys(cx, "down right down");
-    assert_eq!(at(cx), "start 2");
-    // The row shows its Run button while the row itself has the keyboard.
-    keys(cx, "shift-tab");
-    assert_eq!(at(cx), "row 0");
-    keys(cx, "tab");
-    assert_eq!(at(cx), "run 0");
-    keys(cx, "down");
-    assert_eq!(at(cx), "row 1");
-    keys(cx, "up up up");
-    assert_eq!(at(cx), "row 0");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.document.path().map(Path::to_path_buf)),
+        None
+    );
+    // Enter opens the card and Ctrl+Enter also runs it.
+    keys(cx, "ctrl-k down down ctrl-enter");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(
+            s.document.path(),
+            Some(dir.path().join("D.lwflow").as_path())
+        );
+        assert!(s.home.is_none());
+        assert!(s.in_memory.is_some() || s.last_report().is_some());
+    });
 }
 
 #[gpui::test]
@@ -317,7 +355,7 @@ fn the_search_looks_in_workflows_and_templates(app: &mut TestAppContext) {
     keys(cx, "ctrl-k");
     cx.simulate_input("don hang");
     settle(cx);
-    assert!(tree(cx).contains("Đơn hàng, Edited"));
+    assert!(tree(cx).contains("Đơn hàng, Not run yet, edited"));
     assert!(cx.debug_bounds("home-row-1").is_none() && cx.debug_bounds("home-start-0").is_none());
     keys(cx, "ctrl-a");
     cx.simulate_input("json");
@@ -342,8 +380,9 @@ fn the_search_looks_in_workflows_and_templates(app: &mut TestAppContext) {
 
 #[gpui::test]
 fn home_and_help_disclose_the_fixed_attachment_condition(app: &mut TestAppContext) {
-    let (studio, cx) = mount(app, (1024., 700.));
+    let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "designer-home");
+    click(cx, "home-templates");
     for (locale, condition, effect, heading) in [
         (
             Locale::En,
@@ -431,14 +470,15 @@ fn home_fits_every_window(app: &mut TestAppContext) {
                     "{at}"
                 );
                 for id in [
-                    "home-heading",
                     "home-new",
+                    "home-open",
                     "home-recent",
                     "home-row-told-1",
                     "home-row-find-1",
                     "home-row-forget-1",
-                    "home-start-0",
-                    "home-start-1",
+                    "home-first-0",
+                    "home-first-4",
+                    "home-templates",
                 ] {
                     let part = cx.debug_bounds(id).unwrap_or_else(|| panic!("{at}: {id}"));
                     assert!(
@@ -448,7 +488,7 @@ fn home_fits_every_window(app: &mut TestAppContext) {
                 }
                 let help = cx.debug_bounds("home-help").unwrap();
                 assert!(
-                    help.bottom() <= px(height) && help.right() <= panel.left(),
+                    help.bottom() <= panel.top() && help.right() <= px(width),
                     "{at}"
                 );
             }
@@ -476,18 +516,14 @@ fn escape_and_tab_keep_the_keyboard_after_a_search(app: &mut TestAppContext) {
         keep(&studio, cx, &dir.path().join(name));
     }
     click(cx, "designer-home");
-    let search = |cx: &mut VisualTestContext| {
-        cx.update(|w, c| {
-            let home = studio.read(c).home.as_ref().unwrap();
-            home.search.focus_handle(c).is_focused(w)
-        })
-    };
     // The page of the templates draws no rows once the words are gone.
     click(cx, "home-templates");
     keys(cx, "ctrl-k");
     cx.simulate_input("alpha");
-    keys(cx, "down escape");
-    assert!(search(cx), "the search has the keyboard");
+    keys(cx, "down");
+    assert_eq!(at(&studio, cx), "card 0");
+    keys(cx, "escape");
+    assert_eq!(at(&studio, cx), "search");
     // One match is left, whatever row was the last one.
     click(cx, "home-workflows");
     keys(cx, "ctrl-k down down down down ctrl-k");
@@ -542,9 +578,10 @@ fn files_that_do_not_open_say_so_and_offer_no_run(app: &mut TestAppContext) {
         });
         cx.update(|w, c| w.focus(&row, c));
         settle(cx);
-        for button in ["run", "find", "forget"] {
+        // One that does not open can still leave the list.
+        for (button, there) in [("run", false), ("find", false), ("forget", index == 2)] {
             let id: &'static str = format!("home-row-{button}-{index}").leak();
-            assert!(cx.debug_bounds(id).is_none(), "{id}");
+            assert_eq!(cx.debug_bounds(id).is_some(), there, "{id}");
         }
     }
 }

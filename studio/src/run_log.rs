@@ -166,6 +166,8 @@ pub(crate) struct Run {
     /// Where that file was, from `place_of`. A copy of a file has its name and
     /// its ID. None when it was not saved yet, and in an older entry.
     pub(crate) place: Option<u64>,
+    /// What the workflow was when it ran, from `body_of`. None in an older entry.
+    pub(crate) body: Option<u64>,
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
     pub(crate) end: End,
@@ -439,10 +441,61 @@ pub(crate) fn place_of(flow: &Id, path: &Path) -> u64 {
     } else {
         hash.update(path.as_os_str().as_encoded_bytes());
     }
+    short(hash)
+}
+
+fn short(hash: Sha256) -> u64 {
     let hash: [u8; 32] = hash.finalize().into();
     hash[..8]
         .iter()
         .fold(0, |all, &byte| all << 8 | u64::from(byte))
+}
+
+/// What of a workflow's file only a person sees: of the whole, of a subflow and
+/// of a step. Every other field counts for what it does. A test knows them all,
+/// so a new one has to be put on one side.
+const SEEN: [&[&str]; 3] = [
+    &["workflow_id", "revision", "name", "layout"],
+    &["name", "layout"],
+    &["label", "disabled"],
+];
+
+/// The fingerprint of what a workflow does, from its file. Its name, those of
+/// its steps, its picture and its groups are not in it.
+pub(crate) fn body_of(wire: &[u8]) -> Option<u64> {
+    let mut whole: Value = serde_json::from_slice(wire).ok()?;
+    let [file, subflow, _] = SEEN;
+    let without = |value: &mut Value, names: &[&str]| {
+        if let Some(fields) = value.as_object_mut() {
+            fields.retain(|name, _| !names.contains(&name.as_str()));
+        }
+    };
+    without(&mut whole, file);
+    unnamed(&mut whole["body"]);
+    for part in whole["subflows"].as_array_mut()? {
+        without(part, subflow);
+        unnamed(&mut part["body"]);
+    }
+    // The order in which a file has its fields says nothing either.
+    whole.sort_all_objects();
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&whole).ok()?);
+    Some(short(hash))
+}
+
+/// These steps and all inside them, without what only a person sees. What a
+/// step is given stays as it is.
+fn unnamed(steps: &mut Value) {
+    match steps {
+        Value::Array(steps) => steps.iter_mut().for_each(unnamed),
+        Value::Object(step) => {
+            step.retain(|name, _| !SEEN[2].contains(&name.as_str()));
+            { step.iter_mut() }
+                .filter(|(name, _)| matches!(name.as_str(), "then" | "else" | "body" | "catch"))
+                .for_each(|(_, steps)| unnamed(steps));
+        }
+        _ => {}
+    }
 }
 
 /// The start and the name with which this run is in the list.
@@ -495,6 +548,7 @@ impl Run {
             workflow: tidy(&self.workflow),
             flow: self.flow,
             place: self.place,
+            body: self.body,
             started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
             end: self.end,
@@ -539,6 +593,9 @@ impl Run {
         if let Some(place) = self.place {
             value["workflow_place"] = json!(place);
         }
+        if let Some(body) = self.body {
+            value["workflow_body"] = json!(body);
+        }
         // Keep the original provisional field name so earlier rows still load.
         if let Some(id) = self.pending {
             value["pending_python"] = json!(id);
@@ -561,7 +618,14 @@ impl Run {
         }
         let flow = value.get("workflow_id");
         let place = value.get("workflow_place").map(number).transpose()?;
-        let extra = [authored, pending.is_some(), flow.is_some(), place.is_some()];
+        let body = value.get("workflow_body").map(number).transpose()?;
+        let extra = [
+            authored,
+            pending.is_some(),
+            flow.is_some(),
+            place.is_some(),
+            body.is_some(),
+        ];
         fields(
             value,
             11 + extra.into_iter().map(usize::from).sum::<usize>(),
@@ -592,6 +656,7 @@ impl Run {
                 .map(|id| Id::new(text(id)?).map_err(|_| Problem::Damaged))
                 .transpose()?,
             place,
+            body,
             started: UNIX_EPOCH
                 .checked_add(Duration::from_millis(number(&value["started"])?))
                 .ok_or(Problem::Damaged)?,
@@ -1051,6 +1116,7 @@ mod tests {
             workflow: workflow.into(),
             flow: None,
             place: None,
+            body: None,
             started: UNIX_EPOCH + Duration::from_millis(started),
             // Real entries arrive after their end, never before it.
             duration: Duration::ZERO,
@@ -1741,5 +1807,107 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, [FILE, LOCK, "ui-prefs.json"]);
+    }
+
+    /// The reader of a workflow's file lists all fields that it knows.
+    #[test]
+    fn every_field_of_a_workflow_counts_or_is_only_seen() {
+        const DOES: [&[&str]; 3] = [
+            &[
+                "schema_version",
+                "variables",
+                "resources",
+                "subflows",
+                "body",
+            ],
+            &["id", "variables", "body"],
+            &[
+                "kind",
+                "id",
+                "action",
+                "version",
+                "inputs",
+                "outputs",
+                "policy",
+                "items",
+                "item",
+                "cells",
+                "body",
+                "subflow",
+                "attempts",
+                "wait_seconds",
+                "catch",
+                "condition",
+                "then",
+                "else",
+            ],
+        ];
+        let reader = include_str!("../../crates/lensweft-editor/src/workflow/v1.rs");
+        let fields = |of: &str| {
+            let lists = reader.split("only(").skip(1).filter_map(|call| {
+                let (value, rest) = call.split_once(',')?;
+                (value.trim() == of).then(|| rest.split_once(']').unwrap().0)
+            });
+            let names = lists.flat_map(|list| list.split('"').skip(1).step_by(2));
+            names.collect::<std::collections::BTreeSet<_>>()
+        };
+        for (at, of) in ["root", "wire", "node"].into_iter().enumerate() {
+            let known: std::collections::BTreeSet<_> =
+                DOES[at].iter().chain(SEEN[at]).copied().collect();
+            assert_eq!(
+                known.len(),
+                DOES[at].len() + SEEN[at].len(),
+                "{of}: on one side"
+            );
+            assert_eq!(fields(of), known, "{of}");
+        }
+    }
+
+    #[test]
+    fn only_what_a_workflow_does_changes_its_fingerprint() {
+        let wire = |change: &dyn Fn(&mut Value)| {
+            let mut wire = json!({
+                "schema_version": 1, "workflow_id": "a", "revision": 1, "name": "A",
+                "layout": {"positions": {}}, "variables": [], "resources": [],
+                "subflows": [{"id": "s", "name": "S", "variables": [], "layout": {}, "body": [
+                    {"kind": "stop", "id": "inner", "label": "Inner", "version": 1},
+                ]}],
+                "body": [{"kind": "if", "id": "i", "label": "I", "condition": true, "then": [
+                    {"kind": "action", "id": "log", "label": "Log", "action": "system.log",
+                     "version": 1, "inputs": {"label": "given"}, "outputs": {}},
+                ], "else": []}],
+            });
+            change(&mut wire);
+            body_of(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        };
+        let was = wire(&|_| {});
+        for (at, change) in [
+            (
+                0,
+                &(|w: &mut Value| w["name"] = json!("B")) as &dyn Fn(&mut Value),
+            ),
+            (1, &|w| w["revision"] = json!(2)),
+            (2, &|w| w["layout"]["positions"]["i"] = json!([1, 2])),
+            (3, &|w| w["body"][0]["then"][0]["label"] = json!("Other")),
+            (4, &|w| w["subflows"][0]["name"] = json!("T")),
+            (5, &|w| {
+                w["subflows"][0]["body"][0]["label"] = json!("Other")
+            }),
+        ] {
+            assert_eq!(wire(change), was, "seen {at}");
+        }
+        for (at, change) in [
+            (
+                0,
+                &(|w: &mut Value| w["body"][0]["condition"] = json!(false)) as &dyn Fn(&mut Value),
+            ),
+            (1, &|w| {
+                w["body"][0]["then"][0]["inputs"]["label"] = json!("other")
+            }),
+            (2, &|w| w["subflows"][0]["body"][0]["kind"] = json!("break")),
+            (3, &|w| w["variables"] = json!([{"id": "v"}])),
+        ] {
+            assert_ne!(wire(change), was, "does {at}");
+        }
     }
 }

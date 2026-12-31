@@ -15,10 +15,10 @@ const OUT_APART: f32 = 0.8;
 const WIDTH: f32 = 1.75;
 const DRAWS: Duration = Duration::from_millis(260);
 
-type Place = (f32, f32);
+pub(super) type Place = (f32, f32);
 
 /// A line with round corners, as short straight pieces.
-fn rounded(corners: &[Place], radius: f32) -> Vec<Place> {
+pub(super) fn rounded(corners: &[Place], radius: f32) -> Vec<Place> {
     let mut line = Vec::with_capacity(corners.len() * 7);
     for (at, &corner) in corners.iter().enumerate() {
         let (Some(&before), Some(&after)) = (

@@ -280,6 +280,17 @@ impl Store {
         Ok(store)
     }
 
+    /// The file of a sample, in a folder of its own beside the preferences.
+    pub(super) fn keep_sample(&self, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let folder = self.dir.join("samples");
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(name);
+        if fs::read(&path).ok().as_deref() != Some(bytes) {
+            fs::write(&path, bytes)?;
+        }
+        Ok(path)
+    }
+
     pub(super) fn load(dir: PathBuf) -> Result<Self, ()> {
         match dir.symlink_metadata() {
             Ok(meta) if meta.is_dir() => (),
