@@ -671,7 +671,7 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool) {
         assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order);
         s.fill(Css(&t.editor), &mark).unwrap();
         assert_eq!(
-            s.press_set(Css(&t.save), intent, WAIT),
+            s.press_set(Css("#save"), intent, WAIT),
             Effect::NotDone(Error::WrongControl)
         );
         s.close().unwrap();

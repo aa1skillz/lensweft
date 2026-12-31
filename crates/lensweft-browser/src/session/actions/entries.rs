@@ -20,6 +20,28 @@ fn encode(out: &mut Vec<u8>, text: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// The Fetch gate compares the paused body byte for byte with this packet.
+pub(super) fn check_save(button: &Value, body: &Packet, form: &SaveForm) -> Result<()> {
+    let (fields, submit) = form;
+    if attr(button, "name") != Some(submit) {
+        return Err(Error::WrongControl);
+    }
+    for (name, value) in fields {
+        let mut key = Vec::new();
+        encode(&mut key, name.as_bytes())?;
+        let mut expected = Vec::new();
+        encode(&mut expected, value.as_bytes())?;
+        let mut matches = body.0.split(|b| *b == b'&').filter_map(|pair| {
+            let idx = pair.iter().position(|b| *b == b'=')?;
+            (pair[..idx] == key).then_some(&pair[idx + 1..])
+        });
+        if matches.next() != Some(expected.as_slice()) || matches.next().is_some() {
+            return Err(Error::WrongControl);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(n: &Value) -> Result<()> {
     if ["form", "dirname", "contenteditable"]
         .iter()

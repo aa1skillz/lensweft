@@ -682,11 +682,19 @@ impl Session {
         if route.method == "POST" {
             self.setup.check_post(&route, login.is_some())?;
         }
+        let live_save = route.method == "POST" && login.is_none() && self.setup.save_form.is_some();
         let (refused, body) = match login {
             Some((target, body)) => (Some(target), Some(body)),
             None if node["nodeName"] == "A" => (None, None),
             None => (None, Some(self.entries(&node, None, end)?)),
         };
+        if live_save {
+            entries::check_save(
+                &node,
+                body.as_ref().ok_or(Error::WrongControl)?,
+                self.setup.save_form.as_ref().ok_or(Error::WrongControl)?,
+            )?;
+        }
         if route.method == "GET" {
             if let Some(body) = &body {
                 if let Some(query) = route.url.find('?') {
@@ -707,21 +715,32 @@ impl Session {
         }
         self.arrived = None;
         self.lifecycle.clear();
-        intent(self)?;
+        let mut intent = Some(intent);
+        if !live_save {
+            intent.take().ok_or(Error::Protocol)?(self)?;
+        }
+        let mut on_post = |session: &mut Self| {
+            if let Some(write) = intent.take() {
+                write(session)?;
+            }
+            Ok(())
+        };
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
         self.gate = Gate::Armed(route, body);
         self.loaded = None;
-        self.call(
+        self.call_with_intent(
             "Input.dispatchKeyEvent",
             json!({"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"text":"\r"}),
             end,
+            &mut on_post,
         )?;
-        self.call(
+        self.call_with_intent(
             "Input.dispatchKeyEvent",
             json!({"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}),
             end,
+            &mut on_post,
         )?;
         loop {
             if let (Gate::Loaded(url), Some((current, loader))) = (&self.gate, &self.arrived) {
@@ -735,7 +754,7 @@ impl Session {
                     break;
                 }
             }
-            self.receive(end)?;
+            self.receive_with_intent(end, &mut on_post)?;
         }
         let doc = self.call("DOM.getDocument", json!({"depth":0}), end)?;
         let refresh = self.call(

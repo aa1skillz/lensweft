@@ -47,11 +47,14 @@ fn after_stop(result: Result<()>, fallback: Error) -> Error {
     }
 }
 
+pub(crate) type SaveForm = (std::collections::BTreeMap<String, String>, String);
+
 pub struct Setup {
     origin: Origin,
     pages: Vec<String>,
     follow: gate::Follow,
     posts: Option<[String; 2]>,
+    save_form: Option<SaveForm>,
 }
 
 impl Setup {
@@ -60,7 +63,7 @@ impl Setup {
         if !origin.is_loopback() {
             return Err(Error::Navigation("invalid setup"));
         }
-        Self::validated(origin, pages, follow, None)
+        Self::validated(origin, pages, follow, None, None)
     }
 
     #[cfg(all(windows, feature = "live-note"))]
@@ -69,12 +72,13 @@ impl Setup {
         pages: Vec<String>,
         follow: gate::Follow,
         posts: [String; 2],
+        save_form: SaveForm,
         confirmation: &crate::live_note::Confirmed,
     ) -> Result<Self> {
         if !confirmation.matches(&origin) {
             return Err(Error::Navigation("invalid setup"));
         }
-        Self::validated(origin, pages, follow, Some(posts))
+        Self::validated(origin, pages, follow, Some(posts), Some(save_form))
     }
 
     fn validated(
@@ -82,6 +86,7 @@ impl Setup {
         pages: Vec<String>,
         follow: gate::Follow,
         posts: Option<[String; 2]>,
+        save_form: Option<SaveForm>,
     ) -> Result<Self> {
         if pages.is_empty()
             || pages.iter().any(|page| gate::query_pairs(page).is_none())
@@ -97,6 +102,7 @@ impl Setup {
             pages,
             follow,
             posts,
+            save_form,
         })
     }
 
@@ -446,6 +452,14 @@ impl Session {
         Error::Timeout
     }
     fn receive(&mut self, end: Instant) -> Result<Value> {
+        self.receive_with_intent(end, &mut |_| Ok(()))
+    }
+
+    fn receive_with_intent(
+        &mut self,
+        end: Instant,
+        intent: &mut impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<Value> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 return Err(self.stopped());
@@ -571,6 +585,8 @@ impl Session {
                             continue;
                         }
                     }
+                    let first_post =
+                        matches!(self.gate, Gate::Armed(ref route, _) if route.method == "POST");
                     let decision = self.gate.continuation(
                         p,
                         &self.main,
@@ -579,6 +595,9 @@ impl Session {
                     );
                     gate::erase_body(&mut p["request"]);
                     if let Some(params) = decision? {
+                        if first_post {
+                            intent(self)?;
+                        }
                         self.send("Fetch.continueRequest", params)?;
                         continue;
                     }
@@ -677,6 +696,16 @@ impl Session {
     }
 
     fn call(&mut self, method: &str, params: Value, end: Instant) -> Result<Value> {
+        self.call_with_intent(method, params, end, &mut |_| Ok(()))
+    }
+
+    fn call_with_intent(
+        &mut self,
+        method: &str,
+        params: Value,
+        end: Instant,
+        intent: &mut impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<Value> {
         if Instant::now() >= end {
             return Err(self.expired());
         }
@@ -686,11 +715,19 @@ impl Session {
         #[cfg(windows)]
         phase(Phase::Reply);
         let id = self.send(method, params)?;
-        self.reply(id, end)
+        self.reply_with_intent(id, end, intent)
     }
     fn reply(&mut self, id: u64, end: Instant) -> Result<Value> {
+        self.reply_with_intent(id, end, &mut |_| Ok(()))
+    }
+    fn reply_with_intent(
+        &mut self,
+        id: u64,
+        end: Instant,
+        intent: &mut impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<Value> {
         loop {
-            let mut msg = self.receive(end)?;
+            let mut msg = self.receive_with_intent(end, intent)?;
             if msg["id"] == id {
                 return msg
                     .get_mut("result")

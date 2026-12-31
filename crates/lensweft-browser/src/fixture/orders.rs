@@ -27,6 +27,9 @@ pub(crate) enum LiveFault {
     SignInAction,
     SaveAction,
     SaveFormAction,
+    WrongOrder,
+    DuplicateOrder,
+    WrongSubmit,
 }
 
 #[derive(Default)]
@@ -202,7 +205,15 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                         Some(LiveFault::SaveFormAction) => (action, r#"formaction="/other""#),
                         _ => (action, submit),
                     };
-                    format!(r#"<p id=order>7</p><form method=post action="{action}"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value=7><textarea name=note>{memo_note}</textarea><input type=submit name=modify value=yes {submit}><input type=submit name=cancel value=yes></form>"#)
+                    let (id, extra, button) = (7, "", "modify");
+                    #[cfg(feature = "live-note")]
+                    let (id, extra, button) = match fault {
+                        Some(LiveFault::WrongOrder) => (8, extra, button),
+                        Some(LiveFault::DuplicateOrder) => (id, r#"<input type=hidden name=id value=7>"#, button),
+                        Some(LiveFault::WrongSubmit) => (id, extra, "other"),
+                        _ => (id, extra, button),
+                    };
+                    format!(r#"<p id=order>7</p><form method=post action="{action}"><input type=hidden name=action value=save><input type=hidden name=token value={memo_token}><input type=hidden name=id value={id}>{extra}<textarea name=note>{memo_note}</textarea><input type=submit name={button} id=save value=yes {submit}><input type=submit name=cancel value=yes></form>"#)
                 }
                 "POST /memo/note.php HTTP/1.1" if mode == Mode::CallerPages && signed && cookie => {
                     n.modify.fetch_add(1, Ordering::SeqCst);
@@ -726,6 +737,9 @@ fn live_note_flow(site: &Site, n: &Counts) {
         LiveFault::SignInAction,
         LiveFault::SaveAction,
         LiveFault::SaveFormAction,
+        LiveFault::WrongOrder,
+        LiveFault::DuplicateOrder,
+        LiveFault::WrongSubmit,
     ] {
         *n.live_fault.lock().unwrap() = Some(fault);
         crate::live_note::run::fixture_refusal(

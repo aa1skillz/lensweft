@@ -18,6 +18,7 @@ to 64 KiB and has these fields.
 | `user`, `order_id` | User name and decimal order ID as strings |
 | `pages` | Four root-relative routes in order for login, list, note, and editor |
 | `posts` | Object with exactly two root-relative POST routes, `sign_in` and `save`, each with its exact query |
+| `save_fields`, `save_submit` | One to eight exact save field names and values, including the order ID as a value, and the save button name |
 | `read_rules` | Objects with `path` and a `query` object. Query values are exact strings or `null` for a plain value |
 | `selectors` | CSS strings named `user`, `secret_input`, `sign_in`, `signed_in`, `refused`, `list`, `open_note`, `order`, `note`, `edit`, `editor`, and `save` |
 | `signed_in_text`, `refused_text` | Exact text for the two sign-in markers |
@@ -25,7 +26,7 @@ to 64 KiB and has these fields.
 The `order` selector must read the exact ID on both the note and editor
 pages. The editor must be a textarea. The program displays the target and
 mark, asks for the exact host name, and reads the password without echo.
-Before Enter, it flushes a create-new `live-note.intent` next to the plan.
+Before releasing the checked POST, it flushes a create-new `live-note.intent` next to the plan.
 Keep the plan and intent together. On restart an unfinished intent triggers
 read-only reconciliation. A completed intent ends that plan directory's run.
 `live-note.log` contains fixed outcome words, timings, counts and Edge major.

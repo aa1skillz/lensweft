@@ -1,7 +1,7 @@
 //! Owner-confirmed, single-intent note probe. Browser data never enters diagnostics.
 use crate::{
     origin::Origin,
-    session::{actions::QueryValue, gate::query_pairs},
+    session::{actions::QueryValue, gate::query_pairs, SaveForm},
     Error, Result,
 };
 use serde_json::{Map, Value};
@@ -29,6 +29,7 @@ pub(super) struct Plan {
     user: String,
     pages: Vec<String>,
     posts: [String; 2],
+    save_form: SaveForm,
     rules: Vec<(String, Vec<(String, QueryValue)>)>,
     order: String,
     selectors: Selectors,
@@ -116,6 +117,26 @@ impl Plan {
         if !post_map.is_empty() || posts.iter().any(|route| query_pairs(route).is_none()) {
             return Err(BAD_PLAN);
         }
+        let save_fields = object(plan.remove("save_fields").ok_or(BAD_PLAN)?)?
+            .into_iter()
+            .map(|(name, value)| {
+                if name.is_empty() || name.chars().any(char::is_control) {
+                    return Err(BAD_PLAN);
+                }
+                match value {
+                    Value::String(value) if !value.chars().any(char::is_control) => {
+                        Ok((name, value))
+                    }
+                    _ => Err(BAD_PLAN),
+                }
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        if !(1..=8).contains(&save_fields.len())
+            || !save_fields.values().any(|value| value == &order)
+        {
+            return Err(BAD_PLAN);
+        }
+        let save_form = (save_fields, string(plan.remove("save_submit"))?);
         let Some(Value::Array(rules)) = plan.remove("read_rules") else {
             return Err(BAD_PLAN);
         };
@@ -173,6 +194,7 @@ impl Plan {
             user,
             pages,
             posts,
+            save_form,
             rules,
             order,
             selectors: target,
@@ -223,6 +245,7 @@ impl Confirmed {
             plan.pages.clone(),
             plan.rules.clone(),
             plan.posts.clone(),
+            plan.save_form.clone(),
             self,
         )
     }
@@ -238,6 +261,8 @@ fn fixture_plan(port: u16) -> Value {
         "order_id": "7",
         "pages": ["/index.php?mainmenu=home", "/list.php", "/memo/note.php?id=7", "/memo/editor.php"],
         "posts": {"sign_in":"/index.php?mainmenu=home","save":"/memo/note.php"},
+        "save_fields": {"action":"save","id":"7"},
+        "save_submit": "modify",
         "read_rules": [
             {"path":"/list.php","query":{}},
             {"path":"/memo/note.php","query":{"id":"7"}},
