@@ -83,6 +83,11 @@ impl<'a> WireAnswer<'a> {
         }
     }
 
+    /// Body size before decoding or credential masking.
+    pub fn wire_bytes(&self) -> usize {
+        self.answer.bytes.len()
+    }
+
     pub fn finish<E>(
         self,
         decode: impl FnOnce(&Answer) -> Result<String, E>,
