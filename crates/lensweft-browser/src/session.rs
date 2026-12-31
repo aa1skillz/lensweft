@@ -460,6 +460,12 @@ impl Session {
         if nav["isDownload"] == true {
             return Err(Error::Navigation("download"));
         }
+        if nav["errorText"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("net::ERR_CERT_"))
+        {
+            return Err(Error::Navigation("certificate"));
+        }
         if nav.get("errorText").is_some() {
             return Err(Error::Navigation("navigate error"));
         }
@@ -1077,6 +1083,12 @@ impl Session {
         ] {
             let nav = self.call("Page.navigate", json!({"url":url}), end)?;
             if url == control {
+                if nav["errorText"]
+                    .as_str()
+                    .is_some_and(|e| e.starts_with("net::ERR_CERT_"))
+                {
+                    return Err(Error::Navigation("certificate"));
+                }
                 if nav.get("errorText").is_some() {
                     return Err(Error::Navigation("control failed"));
                 }

@@ -68,6 +68,17 @@ impl Origin {
         }
     }
 
+    #[cfg(windows)]
+    pub fn tls_fixture(port: u16) -> Self {
+        assert_ne!(port, 0);
+        Self {
+            scheme: "https",
+            host: "pinned.test".into(),
+            port,
+            address: Ipv4Addr::LOCALHOST,
+        }
+    }
+
     pub fn page(&self, index: usize) -> Result<String> {
         let route = ["orders", "next"]
             .get(index)

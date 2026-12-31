@@ -497,3 +497,46 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
     }
     assert!(!path.try_exists().unwrap());
 }
+
+#[test]
+fn pinned_sni_and_wrong_certificate() {
+    use std::{fs, process::Command};
+    let root = tempfile::tempdir().unwrap();
+    let mut server = Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("tls-fixture.ps1"),
+        ])
+        .current_dir(root.path())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !root.path().join("port").is_file() {
+            assert!(server.try_wait().unwrap().is_none() && Instant::now() < end);
+            thread::sleep(Duration::from_millis(50));
+        }
+        let port = fs::read_to_string(root.path().join("port"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut site = Site::new();
+        site.origin = Origin::tls_fixture(port);
+        let mut session = Session::open(Vendor::Edge, true, &site).unwrap();
+        assert_eq!(
+            session.go(0, Ready::Complete),
+            Err(Error::Navigation("certificate"))
+        );
+        session.close().unwrap();
+        assert!(fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
+        assert!(!root.path().join("application-data").try_exists().unwrap());
+        site.verify();
+    }));
+    let _ = server.kill();
+    server.wait().unwrap();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
