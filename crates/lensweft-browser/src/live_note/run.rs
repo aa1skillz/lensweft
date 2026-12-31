@@ -42,6 +42,7 @@ use windows_sys::Win32::{
 
 const FILE_ERROR: Error = Error::Navigation("intent or log unavailable");
 const CONSOLE_ERROR: Error = Error::Navigation("console input unavailable");
+const INTENT_LIMIT: u64 = PLAN_LIMIT + 4096;
 const WAIT: Duration = Duration::from_secs(12);
 
 pub fn main() -> ExitCode {
@@ -75,8 +76,8 @@ fn command() -> Result<Outcome> {
         None => new_mark()?,
     };
     println!(
-        "Server {}\nAddress {}\nOrder {}\nMark {}",
-        plan.server, plan.address, plan.order, mark
+        "Server {}\nAddress {}\nOrder ID {}\nOrder reference {}\nMark {}",
+        plan.server, plan.address, plan.order, plan.order_text, mark
     );
     print!("Type the server host name: ");
     io::stdout().flush().map_err(|_| CONSOLE_ERROR)?;
@@ -361,10 +362,10 @@ impl Intent {
         ordinary_file(&file)?;
         let mut data = Vec::new();
         (&mut file)
-            .take(4097)
+            .take(INTENT_LIMIT + 1)
             .read_to_end(&mut data)
             .map_err(|_| FILE_ERROR)?;
-        if data.len() > 4096 {
+        if data.len() as u64 > INTENT_LIMIT {
             return Err(FILE_ERROR);
         }
         let record_end = data.iter().position(|b| *b == b'\n').ok_or(FILE_ERROR)? + 1;
@@ -373,9 +374,10 @@ impl Intent {
             .as_str()
             .filter(|mark| is_mark(mark))
             .ok_or(FILE_ERROR)?;
-        if record.as_object().map(serde_json::Map::len) != Some(4)
+        if record.as_object().map(serde_json::Map::len) != Some(5)
             || record["origin"] != plan.server
             || record["order"] != plan.order
+            || record["order_text"] != plan.order_text
             || record["state"] != "intent"
         {
             return Err(FILE_ERROR);
@@ -399,7 +401,7 @@ impl Intent {
         writeln!(
             file,
             "{}",
-            json!({"mark":mark,"origin":plan.server,"order":plan.order,"state":"intent"})
+            json!({"mark":mark,"origin":plan.server,"order":plan.order,"order_text":plan.order_text,"state":"intent"})
         )
         .map_err(|_| FILE_ERROR)?;
         file.sync_all().map_err(|_| FILE_ERROR)?;
@@ -580,7 +582,7 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         Css(&t.secret_input),
         Css(&t.sign_in),
         work.secret,
-        (1, Css(&t.signed_in), Css(&t.refused)),
+        (0, Css(&t.signed_in), Css(&t.refused)),
         || Ok(()),
     );
     match login {
@@ -597,23 +599,38 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         }
     }
     let started = Instant::now();
+    s.go(1, Ready::Complete)?;
     let table = s.read_table(Css(&t.list))?;
     let (rows, columns) = (table.rows.len(), table.columns.len());
     log.write("list", started, "ok", rows, columns)?;
     println!("Rows {rows}, columns {columns}");
 
     let started = Instant::now();
-    if s.press(
-        Css(&t.open_note),
-        || Ok(()),
+    if s.press_link(
+        Css(&t.open_order),
+        &plan.pages[2],
         Check {
             page: 2,
+            target: Css(&t.order),
+            expected: None,
+        },
+        WAIT,
+    ) != Effect::Done
+        || s.read_text(Css(&t.order))? != plan.order_text
+    {
+        return Err(Error::Readback);
+    }
+    if s.press_link(
+        Css(&t.open_note),
+        &plan.pages[3],
+        Check {
+            page: 3,
             target: Css(&t.note),
             expected: None,
         },
         WAIT,
     ) != Effect::Done
-        || s.read_text(Css(&t.order))? != plan.order
+        || s.read_text(Css(&t.order))? != plan.order_text
     {
         return Err(Error::Readback);
     }
@@ -630,11 +647,11 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         return Ok(result);
     }
     let before = s.begin_set(Check {
-        page: 2,
+        page: 3,
         target: Css(&t.note),
         expected: Some(&work.mark),
     })?;
-    if s.read_text(Css(&t.order))? != plan.order {
+    if s.read_text(Css(&t.order))? != plan.order_text {
         return Err(Error::Readback);
     }
     if !before.lines().all(is_mark) {
@@ -647,13 +664,13 @@ fn operate(s: &mut Session, plan: &Plan, mut work: Work<'_>, log: &mut Log) -> R
         Css(&t.edit),
         || Ok(()),
         Check {
-            page: 3,
+            page: 4,
             target: Css(&t.editor),
             expected: None,
         },
         WAIT,
     ) != Effect::Done
-        || s.read_text(Css(&t.order))? != plan.order
+        || s.read_text(Css(&t.order))? != plan.order_text
         || s.read_editor(Css(&t.editor))? != before
     {
         return Err(Error::Readback);
@@ -685,7 +702,7 @@ fn save_outcome(s: &mut Session, plan: &Plan, effect: Effect) -> Outcome {
     match effect {
         Effect::Done
             if s.read_text(Css(&plan.selectors.order))
-                .is_ok_and(|order| order == plan.order) =>
+                .is_ok_and(|order| order == plan.order_text) =>
         {
             Outcome::Written
         }
@@ -778,6 +795,27 @@ pub(crate) fn fixture(
     assert_eq!(run(absent_root.path(), &plan_a), Outcome::Absent);
     assert_eq!(run(absent_root.path(), &plan_a), Outcome::Absent);
     assert_eq!(posts.load(SeqCst), 0);
+    let mut changed = fixture_plan(port);
+    changed["order_text"] = json!("EXAMPLE-008");
+    let changed = Plan::parse(changed.to_string().as_bytes()).unwrap();
+    let changed_store = Store::open(absent_root.path(), &changed).unwrap();
+    assert_eq!(changed_store.intent, absent.intent);
+    assert!(matches!(
+        Intent::open(&changed_store, &changed),
+        Err(FILE_ERROR)
+    ));
+    assert_eq!(posts.load(SeqCst), 0);
+    let legacy_root = tempfile::tempdir().unwrap();
+    let legacy = Store::open(legacy_root.path(), &plan).unwrap();
+    fs::write(
+        &legacy.intent,
+        format!(
+            "{}\n",
+            json!({"mark":mark,"origin":plan.server,"order":plan.order,"state":"intent"})
+        ),
+    )
+    .unwrap();
+    assert!(matches!(Intent::open(&legacy, &plan), Err(FILE_ERROR)));
     assert_eq!(run(root.path(), &plan_a), Outcome::Written);
     assert_eq!(run(root.path(), &plan_b), Outcome::Written);
     assert_eq!(posts.load(SeqCst), 1);
@@ -794,6 +832,7 @@ pub(crate) fn fixture(
             "pinned.test",
             "192.168.0.1",
             &plan.user,
+            &plan.order_text,
             &mark,
             foreign,
             password,
@@ -801,6 +840,27 @@ pub(crate) fn fixture(
             assert!(!log.contains(canary), "canary reached the log");
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_order_refusal(origin: Origin, password: &str) {
+    let port = origin.base().rsplit_once(':').unwrap().1.parse().unwrap();
+    let plan = Plan::parse(fixture_plan(port).to_string().as_bytes()).unwrap();
+    let confirmation = plan.confirm_fixture("pinned.test", origin).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path(), &plan).unwrap();
+    let result = execute(
+        &plan,
+        confirmation.setup(&plan).unwrap(),
+        Work {
+            store: &store,
+            mark: new_mark().unwrap(),
+            pending: None,
+            secret: Secret::new(password.as_bytes().to_vec()),
+        },
+    );
+    assert_eq!(result, Err(Error::Readback));
+    assert!(!store.intent.exists());
 }
 
 #[cfg(test)]
@@ -822,25 +882,25 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool, pau
                 Css(&t.secret_input),
                 Css(&t.sign_in),
                 Secret::new(password.as_bytes().to_vec()),
-                (1, Css(&t.signed_in), Css(&t.refused)),
+                (0, Css(&t.signed_in), Css(&t.refused)),
                 intent,
             ),
             Login::Unknown
         ));
     } else {
         s.begin_set(Check {
-            page: 2,
+            page: 3,
             target: Css(&t.note),
             expected: Some(&mark),
         })
         .unwrap();
-        assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order);
+        assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order_text);
         assert_eq!(
             s.press(
                 Css(&t.edit),
                 || Ok(()),
                 Check {
-                    page: 3,
+                    page: 4,
                     target: Css(&t.editor),
                     expected: None
                 },
@@ -848,7 +908,7 @@ pub(crate) fn fixture_refusal(origin: Origin, password: &str, sign_in: bool, pau
             ),
             Effect::Done
         );
-        assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order);
+        assert_eq!(s.read_text(Css(&t.order)).unwrap(), plan.order_text);
         s.fill(Css(&t.editor), &mark).unwrap();
         if paused_body {
             let mut pending = None;

@@ -44,7 +44,8 @@ jobs:
             "pinned_address": "192.168.0.1",
             "user": "reader",
             "order_id": "7",
-            "pages": ["/login", "/list", "/note?id=7", "/editor"],
+            "order_text": "EXAMPLE-007",
+            "pages": ["/login", "/list", "/card?id=7&save_lastsearch_values=1", "/note?id=7", "/editor"],
             "posts": {"sign_in": "/login", "save": "/note"},
             "order_field": "id",
             "save_fields": {},
@@ -53,7 +54,7 @@ jobs:
             "selectors": {
               "user": "#user", "secret_input": "#password", "sign_in": "#sign-in",
               "signed_in": "#signed-in", "refused": "#refused", "list": "#records",
-              "open_note": "#open", "order": "#order", "note": "#note", "edit": "#edit",
+              "open_order": "#open-order", "open_note": "#open-note", "order": "#order", "note": "#note", "edit": "#edit",
               "editor": "textarea", "save": "[name=modify]"
             },
             "signed_in_text": "Signed in",
