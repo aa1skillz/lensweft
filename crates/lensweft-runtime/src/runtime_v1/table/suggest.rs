@@ -5,7 +5,7 @@ use super::{
     typed_join::{self, text_key, text_part},
     DataTable,
 };
-use crate::runtime_v1::KeyCells;
+use crate::runtime_v1::{DuplicateKeyRows, KeyCells};
 use lensweft_editor::workflow::{
     typed_join::{JoinCompare, MAX_COMPARE_VALUES, MAX_JOIN_PAIRS},
     typed_table::{CellCompare, DatePattern, ExactNumber, NumberFormat, Separator, DATE_PATTERNS},
@@ -209,6 +209,19 @@ impl Reason {
 pub struct KeyCollision {
     pub side: usize,
     pub rows: [usize; 2],
+}
+
+impl KeyCollision {
+    /// Display evidence from the same tables passed to `rule_effect`.
+    pub fn duplicate_rows(self, tables: [&DataTable; 2], columns: Pair) -> DuplicateKeyRows {
+        let rows = self.rows.map(|at| &tables[self.side].rows[at]);
+        let cells = rows.map(|row| row.cells[columns[self.side]].as_str());
+        DuplicateKeyRows {
+            right: self.side == 1,
+            lines: rows.map(|row| row.end_line()),
+            keys: typed_join::compare::duplicate_spellings(cells).map(|cell| vec![cell]),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

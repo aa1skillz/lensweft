@@ -125,6 +125,32 @@ pub(super) struct Current {
     pub values: Vec<Choice>,
 }
 
+pub(super) fn preview_omissions(
+    tables: [&DataTable; 2],
+    current: &Current,
+    locale: Locale,
+) -> [String; 2] {
+    let columns = tables.map(|table| {
+        table
+            .columns()
+            .map(|column| column.name)
+            .collect::<Vec<_>>()
+    });
+    let columns = columns.each_ref().map(Vec::as_slice);
+    let resolve = |choices: &[Choice]| {
+        choices
+            .iter()
+            .filter_map(|(names, _)| resolve_names(columns, names))
+            .collect::<Vec<_>>()
+    };
+    let part = coverage(
+        columns.map(|names| names.len()),
+        &resolve(&current.keys),
+        &resolve(&current.values),
+    );
+    omitted_words(columns, &part, locale)
+}
+
 /// Keep raw column names for resolving against the live authoring lease.
 /// Only the line, rule label and info are intended for display.
 pub(in crate::studio) struct Advice {
@@ -332,9 +358,8 @@ fn describe(
                     }
                     Some(RuleEffect::Collision(collision)) if advice.info.is_none() => {
                         let side = collision.side;
-                        let [left, right] = collision
-                            .rows
-                            .map(|row| display(&tables[side].rows()[row].cells()[columns[side]]));
+                        let rows = collision.duplicate_rows(tables, columns);
+                        let values = run_results::duplicate_keys(&rows, locale);
                         let action = text_rule_words(reason, locale);
                         let table = match (locale, side) {
                             (Locale::En, 0) => "the first table",
@@ -343,13 +368,9 @@ fn describe(
                             (Locale::Vi, _) => "bảng thứ hai",
                         };
                         advice.info = Some(if en {
-                            format!(
-                                "{action} would give “{left}” and “{right}” the same key in {table}."
-                            )
+                            format!("{action} would give the same key in {table} for {values}.")
                         } else {
-                            format!(
-                                "{action} sẽ làm “{left}” và “{right}” trùng khóa trong {table}."
-                            )
+                            format!("{action} sẽ làm trùng khóa trong {table} với {values}.")
                         });
                     }
                     _ => {}
@@ -405,7 +426,12 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::result_export::tests::read_table;
+    use crate::studio::result_export::tests::{read_table, run_fixture};
+    use serde_json::json;
+
+    mod workbook {
+        include!("../../../crates/lensweft-runtime/tests/support/workbook.rs");
+    }
 
     fn advice(a: &str, b: &str, locale: Locale) -> Advice {
         let [a, b] = [a, b].map(|text| read_table(text.as_bytes()));
@@ -484,13 +510,113 @@ mod tests {
         assert!(unrelated.keys.is_empty());
         let collision = advice("id\n001\n1\n002\n", "id\n1\n2\n", Locale::En);
         assert!(collision.rule.is_none());
-        assert!(collision.info.unwrap().contains("“001” and “1”"));
+        assert!(
+            collision
+                .info
+                .unwrap()
+                .contains("“001” (row 2) / “1” (row 3)")
+        );
         let loss = advice("id\nA\n0001\n2.0\n", "id\nA\n1\n2\n", Locale::En);
         assert_eq!(loss.rule.unwrap().0, "Ignore leading zeros · 1 more");
         let unicode = advice("id\nế\n", "id\ne\u{302}\u{301}\n", Locale::Vi);
         assert!(unicode.rule.unwrap().0.contains("Chuẩn hóa Unicode (NFC)"));
         let space = advice("id\nA  B\nX\n", "id\nA B\nX\n", Locale::Vi);
         assert!(space.rule.unwrap().0.contains("khoảng trắng"));
+    }
+
+    #[test]
+    fn match_suggest_leading_zeros_collision_shows_source_rows_and_long_key_difference() {
+        for padding in [0, 105] {
+            let first = "0".repeat(padding + 1);
+            let second = format!("{first}0");
+            let left = format!("id,notes\n{first},same\n{second},same\n,same\nBASE,same\n");
+            let found = advice(&left, "id,notes\n0,same\n,same\nBASE,same\n", Locale::En);
+            assert!(found.rule.is_none());
+            let [first, second] = if padding == 0 {
+                [first, second]
+            } else {
+                [50, 51].map(|len| format!("…{}", "0".repeat(len)))
+            };
+            assert_eq!(
+                found.info.unwrap(),
+                format!(
+                    "Ignore leading zeros would give the same key in the first table for “{first}” (row 2) / “{second}” (row 3)."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn match_suggest_preview_omissions_follow_sheet_header_and_separator() {
+        let read = |bytes: &[u8], action: &str, mut inputs: serde_json::Value| {
+            inputs["path"] =
+                json!({"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}});
+            let wire = serde_json::to_vec(&json!({
+                "schema_version":1,"workflow_id":"export","name":"Export","revision":1,
+                "resources":[],"subflows":[],"layout":{"positions":{}},
+                "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"}],
+                "body":[{"kind":"action","id":"reader","action":action,"version":1,
+                         "inputs":inputs,"outputs":{"table":"table"}}]
+            }))
+            .unwrap();
+            let mut report = run_fixture(bytes, &wire);
+            assert_eq!(report.terminal, Terminal::Succeeded, "{inputs}");
+            let (_, Value::Table(table)) = report.outputs.pop().unwrap() else {
+                panic!("table output")
+            };
+            table
+        };
+        let literal = |value: &str| json!({"kind":"literal","value":{"type":"Text","value":value}});
+        let first = workbook::rows(&[
+            &["ID", "Amount", "FirstHeader"],
+            &["ID", "Amount", "NextHeader"],
+            &["A", "10", "note"],
+        ]);
+        let second = workbook::rows(&[&["SheetOnly", "Amount", "ID"], &["note", "10", "A"]]);
+        let book = workbook::xlsx(&[("First", &first), ("Second", &second)], &[]);
+        let csv = b"ID;Amount;SeparatorOnly\nA;10;note\n";
+        let left = read_table(b"ID,Amount\nA,10\n");
+        let current = Current {
+            keys: vec![(["ID".into(), "ID".into()], EXACT)],
+            values: vec![(["Amount".into(), "Amount".into()], EXACT)],
+        };
+        let comma = read(csv, "csv.read", json!({"delimiter":literal(",")}));
+        assert_eq!(
+            preview_omissions([&left, &comma], &current, Locale::En),
+            [
+                "Left out of the first table (2) · ID, Amount",
+                "Left out of the second table (1) · ID;Amount;SeparatorOnly",
+            ]
+        );
+        for (right, omitted) in [
+            (
+                read(&book, "excel.read_file", json!({"sheet":literal("First")})),
+                "FirstHeader",
+            ),
+            (
+                read(&book, "excel.read_file", json!({"sheet":literal("Second")})),
+                "SheetOnly",
+            ),
+            (
+                read(
+                    &book,
+                    "excel.read_file",
+                    json!({"sheet":literal("First"),"range":literal("A2:C3")}),
+                ),
+                "NextHeader",
+            ),
+            (
+                read(csv, "csv.read", json!({"delimiter":literal(";")})),
+                "SeparatorOnly",
+            ),
+        ] {
+            let [first, second] = preview_omissions([&left, &right], &current, Locale::En);
+            assert_eq!(first, "Left out of the first table (0)");
+            assert_eq!(
+                second,
+                format!("Left out of the second table (1) · {omitted}")
+            );
+        }
     }
 
     #[test]

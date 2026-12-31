@@ -953,6 +953,48 @@ fn compare_tables_matches_different_columns_and_number_formats(app: &mut TestApp
 }
 
 #[gpui::test]
+fn compare_tables_refreshes_omissions_when_a_preview_file_changes(app: &mut TestAppContext) {
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1440., 900.));
+    let original = "ID,Amount\nA,10\nB,20\n";
+    compare_fresh(&studio, cx, directory.path(), [original; 2]);
+    wait_for_comparison(cx, "2 same · 0 different");
+    assert!(says(cx, "Left out of the second table (0)"));
+    let before = bytes(&studio, cx);
+
+    let replacement = directory.path().join("replacement.csv");
+    for (data, old_counts, counts, omitted) in [
+        (
+            "AuditOnly,Amount,ID\nnote,10,A\nnote,30,B\n",
+            "2 same · 0 different",
+            "1 same · 1 different",
+            "Left out of the second table (1) · AuditOnly",
+        ),
+        (
+            "ID,NewOnDisk,Amount\nA,note,30\nB,note,30\n",
+            "1 same · 1 different",
+            "0 same · 2 different",
+            "Left out of the second table (1) · NewOnDisk",
+        ),
+    ] {
+        std::fs::write(&replacement, data).unwrap();
+        presses::delay_preview(&studio, cx);
+        click(cx, "run-file-other-1");
+        assert!(!says(cx, "Left out of the second table"));
+        assert!(!says(cx, old_counts));
+        select_comparison_file(cx, &replacement);
+        comparison_pause(cx);
+        assert!(!says(cx, "Left out of the second table"));
+        assert!(!says(cx, old_counts));
+        wait_for_comparison(cx, counts);
+        assert!(says(cx, omitted));
+        assert!(says(cx, "Left out of the first table (0)"));
+    }
+    assert_eq!(bytes(&studio, cx), before);
+}
+
+#[gpui::test]
 fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppContext) {
     use table_form::{Open, PairPart};
 
@@ -966,7 +1008,7 @@ fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppCont
     let new_file = directory.path().join("ledger-revised.csv");
     std::fs::write(
         &new_file,
-        COMPARE_INVOICES[1].replace("amount_minor", "net_minor"),
+        "invoice,net_minor,AuditOnly\n0004,10,one\n0002,24999,two\n0005,7200,three\n0001,12000,four\n",
     )
     .unwrap();
     keys(cx, "ctrl-f");
@@ -989,6 +1031,7 @@ fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppCont
     assert!(cx.debug_bounds("table-form").is_some());
     presses::choose(&studio, cx, Open::Pair(1, PairPart::Column(1)), 1);
     wait_for_comparison(cx, "2 same · 1 different");
+    assert!(says(cx, "Left out of the second table (1) · AuditOnly"));
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("table-form").is_none());
 }

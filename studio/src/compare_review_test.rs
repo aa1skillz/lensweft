@@ -615,10 +615,9 @@ fn review_forty_shared_columns(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("table-form").is_none());
     click(cx, "saved-table-edit");
     assert!(cx.debug_bounds("compare-too-many").is_none());
-    assert!(hears(
-        cx,
-        "Left out of the first table (23) · Cột số 1, Cột số 17"
-    ));
+    wait_until(cx, "reopened comparison shows omitted columns", |cx| {
+        hears(cx, "Left out of the first table (23) · Cột số 1, Cột số 17")
+    });
     keys(cx, "escape");
     assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
     let out = exported(&studio, cx, &dir.path().join("out.csv"));

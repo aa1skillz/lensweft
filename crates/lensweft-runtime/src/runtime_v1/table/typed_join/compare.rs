@@ -59,7 +59,7 @@ fn shortened(cell: &str) -> String {
 }
 
 /// Keep the first differing character visible when the common prefix is long.
-fn duplicate_spellings(cells: [&str; 2]) -> [String; 2] {
+pub(in crate::runtime_v1::table) fn duplicate_spellings(cells: [&str; 2]) -> [String; 2] {
     let common = cells[0]
         .chars()
         .zip(cells[1].chars())

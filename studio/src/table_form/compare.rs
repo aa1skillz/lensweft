@@ -1125,15 +1125,6 @@ impl Studio {
                 ))
                 .into_any_element(),
         );
-        let columns = join.sides.each_ref().map(|side| {
-            side.columns
-                .iter()
-                .map(|col| col.caption.as_str())
-                .collect::<Vec<_>>()
-        });
-        let coverage = join.column_coverage(compare);
-        let left_out =
-            matching::omitted_words(columns.each_ref().map(Vec::as_slice), &coverage, locale);
         let unaccepted = join.unaccepted_columns();
         blocks.push(
             div()
@@ -1142,7 +1133,7 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .child(parts.section("compare-values-heading", say("Compare", "So sánh")))
-                .child(
+                .children(form.preview.compare_left_out().map(|left_out| {
                     div()
                         .id("compare-left-out")
                         .debug_selector(|| "compare-left-out".into())
@@ -1151,8 +1142,8 @@ impl Studio {
                         .text_size(px(metrics::CAPTION))
                         .line_height(px(metrics::CAPTION_LINE))
                         .text_color(rgb(theme.muted))
-                        .children(left_out.map(|words| div().child(words))),
-                )
+                        .children(left_out.iter().cloned().map(|words| div().child(words)))
+                }))
                 .children(unaccepted.map(|_| {
                     let words = match locale {
                         Locale::En => format!(
@@ -1175,15 +1166,20 @@ impl Studio {
                         .debug_selector(|| "compare-accept-columns".into())
                         .track_focus(stop)
                         .on_click(cx.listener(|studio, _, window, cx| {
-                            studio.change_table_form(window, cx, |form, window, cx| {
-                                let Some(join) = form.join_mut() else { return };
-                                // Else a new choice of table would ask again.
+                            if studio.table_form_current(window, cx)
+                                && let Some(form) =
+                                    studio.picker.as_mut().and_then(|p| p.table_form.as_mut())
+                                && let Some(join) = form.join_mut()
+                                && let Some(compare) = join.comparison.as_mut()
+                            {
+                                // Consent acknowledges the columns of the current preview.
                                 join.pair_edited = true;
-                                if let Some(compare) = join.comparison.as_mut() {
-                                    compare.too_many = None;
-                                    window.focus(&compare.add_value_focus, cx);
-                                }
-                            });
+                                compare.too_many = None;
+                                window.focus(&compare.add_value_focus, cx);
+                                form.problem = None;
+                                form.leaving.edited = true;
+                                cx.notify();
+                            }
                         }));
                     div().flex().flex_none().child(accept)
                 }))

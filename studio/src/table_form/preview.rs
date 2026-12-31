@@ -159,6 +159,7 @@ pub(super) struct Preview {
     pub(super) state: State,
     pub(super) shown: Option<Shown>,
     pub(super) duplicate: Option<String>,
+    compare_left_out: Option<[String; 2]>,
     /// The pile that is open now.
     pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
@@ -227,6 +228,11 @@ struct Job {
 /// The workflows to run, the step and its tables.
 type Wires = (Vec<StagedWire>, Id, Vec<Id>);
 
+struct ComparisonEvidence {
+    left_out: [String; 2],
+    advice: Option<matching::Advice>,
+}
+
 struct Made {
     /// What the step gave with each of the settings.
     tables: Vec<Vec<Arc<DataTable>>>,
@@ -247,6 +253,8 @@ enum Ending {
     Incomplete(&'static str),
     Tried(script::Tried),
     NotReached,
+    /// Rejected before the upstream steps or their cache were used.
+    Rejected(Failure, bool),
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
     CompareColumn(String, String, CompareColumnProblem),
@@ -257,9 +265,13 @@ enum Ending {
 impl Ending {
     fn with_incomplete(self, incomplete: Option<&'static str>) -> Self {
         match (self, incomplete) {
-            (Self::Made(_) | Self::Duplicate(..) | Self::Failed(_, true), Some(words)) => {
-                Self::Incomplete(words)
-            }
+            (
+                Self::Made(_)
+                | Self::Duplicate(..)
+                | Self::Rejected(_, true)
+                | Self::Failed(_, true),
+                Some(words),
+            ) => Self::Incomplete(words),
             (ending, _) => ending,
         }
     }
@@ -349,7 +361,8 @@ impl Job {
                 Terminal::TimedOut => {
                     return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
                 }
-                Terminal::Rejected(failure) | Terminal::Failed(failure) => {
+                Terminal::Rejected(failure) => return Ending::Rejected(failure, here),
+                Terminal::Failed(failure) => {
                     if here && let Some(rows) = run.report.first_rows.duplicate_key_rows(&self.step)
                     {
                         return Ending::Duplicate(lensweft_runtime::runtime_v1::DuplicateKeyRows {
@@ -425,6 +438,7 @@ impl Preview {
             state: State::Waiting,
             shown: None,
             duplicate: None,
+            compare_left_out: None,
             pile: "",
             piles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             asked_later: false,
@@ -444,6 +458,13 @@ impl Preview {
             #[cfg(test)]
             hold: Duration::ZERO,
         }
+    }
+
+    pub(super) fn compare_left_out(&self) -> Option<&[String; 2]> {
+        // A file picker or hold can be pending before the next preview starts.
+        self.compare_left_out
+            .as_ref()
+            .filter(|_| self.files.as_ref().is_some_and(Files::all_chosen))
     }
 
     pub(super) fn stage(&self, cx: &App) -> Option<Stage> {
@@ -479,6 +500,7 @@ impl Preview {
     pub(super) fn halt(&mut self) {
         self.cancel_match.store(true, Ordering::Relaxed);
         self.stop.stop();
+        self.compare_left_out = None;
         self.left = self.files.iter().flat_map(Files::opening).collect();
         let words = if self.script {
             CODE_STOPPED
@@ -1438,7 +1460,7 @@ impl Studio {
             #[cfg(test)]
             hold.await;
             let ending = job.run(&mut kept);
-            let advice = comparison.and_then(|ids| {
+            let evidence = comparison.and_then(|ids| {
                 if !matches!(
                     ending,
                     Ending::Made(_)
@@ -1451,18 +1473,22 @@ impl Studio {
                 let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.table(id)) else {
                     return None;
                 };
-                matching::with_current_rules([left, right], &current, locale, &cancel)
+                let tables = [left, right];
+                Some(ComparisonEvidence {
+                    left_out: matching::preview_omissions(tables, &current, locale),
+                    advice: matching::with_current_rules(tables, &current, locale, &cancel),
+                })
             });
             // A probe exists only to read the two inputs, never to show a
             // result or a duplicate-key error from invented settings.
             let ending = ending.with_incomplete(incomplete);
-            (ending, kept, advice)
+            (ending, kept, evidence)
         });
         let (visit, own) = (visit.clone(), preview.own.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let (ending, kept, advice) = work.await;
+            let (ending, kept, evidence) = work.await;
             let _ = this.update_in(cx, |studio, window, cx| {
-                studio.show_preview((&own, &visit), (ending, advice), kept, window, cx);
+                studio.show_preview((&own, &visit), (ending, evidence), kept, window, cx);
             });
         })
         .detach();
@@ -1534,7 +1560,7 @@ impl Studio {
     fn show_preview(
         &mut self,
         (own, visit): (&Rc<()>, &Rc<()>),
-        (ending, advice): (Ending, Option<matching::Advice>),
+        (ending, evidence): (Ending, Option<ComparisonEvidence>),
         kept: StepPreview,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1564,6 +1590,10 @@ impl Studio {
             && let Some(compare) = &mut join.comparison
         {
             preview.cancel_match.store(true, Ordering::Relaxed);
+            let (left_out, advice) = evidence.map_or((None, None), |evidence| {
+                (Some(evidence.left_out), evidence.advice)
+            });
+            preview.compare_left_out = left_out;
             compare.advice = advice.map(Rc::new);
         }
         if let Ending::Guessed(found) = ending {
@@ -1586,8 +1616,10 @@ impl Studio {
                 Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
                     State::Stopped(CODE_TOO_LONG)
                 }
-                Ending::Failed(failure, _) => run_results::data_message(failure, locale)
-                    .map_or_else(|| none(CODE_NOT_TRIED), |words| State::None(words.into())),
+                Ending::Rejected(failure, _) | Ending::Failed(failure, _) => {
+                    run_results::data_message(failure, locale)
+                        .map_or_else(|| none(CODE_NOT_TRIED), |words| State::None(words.into()))
+                }
                 Ending::NotReached => none(CODE_NOT_REACHED),
                 _ => none(CODE_NOT_TRIED),
             };
@@ -1624,7 +1656,7 @@ impl Studio {
                 preview.duplicate = Some(format!("{reason} {next}"));
                 (State::None(reason.into()), None)
             }
-            Ending::Failed(failure, here) => {
+            Ending::Rejected(failure, here) | Ending::Failed(failure, here) => {
                 let words = form.kind.failure_words(failure, here, locale);
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
                 (state, None)
@@ -1689,6 +1721,7 @@ impl TableForm {
     fn reset_match(&mut self) {
         if let Some(compare) = self.join_mut().and_then(|join| join.comparison.as_mut()) {
             compare.advice = None;
+            self.preview.compare_left_out = None;
             self.preview.cancel_match.store(true, Ordering::Relaxed);
             self.preview.cancel_match = Arc::default();
         }

@@ -121,7 +121,12 @@ fn drop_suggests_leading_zeros_for_keys_even_if_number_would_match_more() {
     let (_, advice) = prepared(&mut sources);
     let advice = advice.unwrap();
     assert!(advice.rule.is_none());
-    assert!(advice.info.unwrap().contains("“0001” and “1”"));
+    assert!(
+        advice
+            .info
+            .unwrap()
+            .contains("“0001” (row 2) / “1” (row 3)")
+    );
 }
 
 #[test]
