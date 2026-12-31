@@ -248,12 +248,14 @@ impl Drop for Secret {
 
 #[derive(Debug, PartialEq)]
 pub enum Effect {
+    Ended { effect: Box<Effect>, cleanup: Error },
     Done,
     NotDone(Error),
     Unknown,
 }
 #[derive(Debug, PartialEq)]
 pub enum Login {
+    UnknownWithCleanup(Error),
     SignedIn,
     Refused,
     Unknown,
@@ -392,11 +394,13 @@ impl Session {
         self.tx.try_send(packet).map_err(|_| Error::Protocol)?;
         self.reply(self.id, end).map(drop)
     }
-    fn terminate(&mut self) {
+    fn terminate(&mut self) -> Result<()> {
         self.gate = Gate::Idle;
         self.cancelled.store(true, Ordering::Release);
         #[cfg(windows)]
-        let _ = self.stop.stop();
+        return self.stop.stop();
+        #[cfg(not(windows))]
+        Ok(())
     }
     pub fn sign_in(
         &mut self,
@@ -467,8 +471,10 @@ impl Session {
                 Err(e) => eprintln!("sign-in submission {e}"),
             }
         }
-        self.terminate();
-        Login::Unknown
+        match self.terminate() {
+            Ok(()) => Login::Unknown,
+            Err(e) => Login::UnknownWithCleanup(e),
+        }
     }
     // Read the before-state BEFORE opening the editor. The same owned
     // check is consumed by the next set, even on refusal.
@@ -531,16 +537,19 @@ impl Session {
         }
         match result {
             Ok(true) => Effect::Done,
-            Err(e) if matches!(self.gate, Gate::Idle | Gate::Refused) => {
-                if matches!(self.gate, Gate::Refused) {
-                    self.terminate();
+            Err(e) if matches!(self.gate, Gate::Idle) => Effect::NotDone(e),
+            other => {
+                let effect = match other {
+                    Err(e) if matches!(self.gate, Gate::Refused) => Effect::NotDone(e),
+                    _ => Effect::Unknown,
+                };
+                match self.terminate() {
+                    Ok(()) => effect,
+                    Err(cleanup) => Effect::Ended {
+                        effect: Box::new(effect),
+                        cleanup,
+                    },
                 }
-                self.gate = Gate::Idle;
-                Effect::NotDone(e)
-            }
-            _ => {
-                self.terminate();
-                Effect::Unknown
             }
         }
     }

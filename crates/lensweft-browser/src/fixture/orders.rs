@@ -451,6 +451,7 @@ fn trusted_https() {
         thread::sleep(Duration::from_millis(30));
     }
     site.verify();
+    std::fs::write(std::env::var_os("FIXTURE_DONE").unwrap(), b"complete").unwrap();
 }
 
 #[test]
