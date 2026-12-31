@@ -634,7 +634,9 @@ pub struct Studio {
     /// The program has just started: there is no workflow to go back to.
     nothing_open: bool,
     drop_visit: Option<drop_files::Visit>,
-    drop_hint: Option<(bool, Msg)>,
+    drop_hint: Option<drop_files::Hint>,
+    /// The comparison of two dropped files is on its way to its first run.
+    drop_runs: bool,
     drop_chooser: Option<Rc<()>>,
     compare_files_focus: FocusHandle,
     settings: Option<settings::Settings>,
@@ -1040,6 +1042,7 @@ impl Studio {
         let returning = Cell::new(false);
         cx.observe_window_activation(window, move |this, window, cx| {
             if window.is_window_active() {
+                this.settle_dropped_run(window, cx);
                 if returning.replace(false) {
                     this.check_disk(window, cx);
                     this.refresh_document_connections(cx);
@@ -1109,6 +1112,7 @@ impl Studio {
             nothing_open: false,
             drop_visit: None,
             drop_hint: None,
+            drop_runs: false,
             drop_chooser: None,
             compare_files_focus: cx.focus_handle().tab_stop(true),
             settings: None,

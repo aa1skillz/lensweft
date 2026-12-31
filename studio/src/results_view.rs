@@ -460,6 +460,7 @@ impl Studio {
             .filter(|_| open && other.is_none() && results.page == Page::Results)
             .filter(|_| !self.plain_comparison)
             .and_then(|shown| self.differences_answer(shown, theme, cx));
+        let rule = parts.as_ref().and_then(|_| self.rule_offer(theme, cx));
         let quiet = |text: String| {
             div()
                 .flex_initial()
@@ -486,7 +487,10 @@ impl Studio {
                     .min_w_0()
                     .child(parts)
                     .into_any_element(),
-            ],
+            ]
+            .into_iter()
+            .chain(rule.map(IntoElement::into_any_element))
+            .collect(),
             (None, Some((_, name, caption))) => vec![
                 words(name).into_any_element(),
                 quiet(caption).into_any_element(),
@@ -957,10 +961,12 @@ impl Studio {
                     .mb_3()
                     // Leave space for the table's outset keyboard focus ring.
                     .map(|grid| match pairs {
-                        Some(pairs) => grid.child(pairs.view(&name, theme, cx)),
-                        None => grid.child(rows.result_view(&name, cx)),
-                    })
-                    .into_any_element(),
+                        Some(pairs) => {
+                            let grid = grid.child(pairs.view(&name, theme, cx));
+                            pairs.with_chosen(grid, room - INSET - GRID_INSET, theme, cx)
+                        }
+                        None => grid.child(rows.result_view(&name, cx)).into_any_element(),
+                    }),
                 None => {
                     let text = results.text.clone();
                     self.reading(results, theme)

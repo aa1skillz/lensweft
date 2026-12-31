@@ -101,6 +101,9 @@ pub(super) struct Results {
     pin: DraftPin,
     identity: RunIdentity,
     pub(super) comparisons: HashMap<usize, super::results_compare::ResultsCompare>,
+    /// The rule that would tie more rows of the two tables.
+    pub(super) rule_offer: Option<table_form::RuleOffer>,
+    pub(super) rule_asked: table_form::Asked,
     report: Arc<RunReport>,
     python: Option<python_run::Outcome>,
     unsaved: bool,
@@ -497,6 +500,8 @@ impl Results {
             summary,
             rounds: rounds(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
+            rule_offer: None,
+            rule_asked: Default::default(),
             report: Arc::new(report),
             python,
             unsaved,
@@ -946,6 +951,18 @@ pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
     few_cells(report, current_table(report, id)?)
 }
 
+/// The names of all columns that this table had in the run. None where the run
+/// kept only a part of them.
+pub(super) fn all_column_names<'a>(report: &'a RunReport, id: &Id) -> Option<Vec<&'a str>> {
+    let step = current_table(report, id)?;
+    if let Some((_, Value::Table(table))) = report.outputs.iter().find(|(output, _)| output == id) {
+        return Some(table.columns().map(|column| column.name).collect());
+    }
+    let few = report.first_rows.get(&step.node, id)?;
+    let whole = few.columns.len() == step.columns && !few.columns.iter().any(|name| name.cut);
+    whole.then(|| few.columns.iter().map(|name| name.text.as_str()).collect())
+}
+
 /// Names can repeat. Only then the place that a name has in the workflow says
 /// which one it is.
 pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
@@ -1111,6 +1128,7 @@ impl Studio {
         results.show_item();
         let failed = results.failed_step().cloned();
         self.results = Some(results);
+        self.look_for_rule(cx);
         self.reveal_results_dock(window, cx);
         self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         // The run ended by itself: the keyboard stays where the user has it.
@@ -1183,6 +1201,8 @@ impl Studio {
                 }
             }
         }
+        // Its words are of one language.
+        self.look_for_rule(cx);
     }
 
     /// The results, as long as they say what the workflow does now.

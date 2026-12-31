@@ -447,7 +447,10 @@ impl Studio {
                             // away again it would be a flash.
                             .on_mouse_down(MouseButton::Left, still)
                             .on_mouse_down(MouseButton::Right, still)
-                            .child(TabPlace::Below.wrap(dialog)),
+                            // Files that were dropped a moment ago ask nothing.
+                            .when(!self.drop_runs, |place| {
+                                place.child(TabPlace::Below.wrap(dialog))
+                            }),
                     ),
             )
             .into_any_element()

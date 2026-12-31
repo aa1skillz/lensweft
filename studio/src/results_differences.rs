@@ -43,6 +43,11 @@ const LOOKED_AT: usize = 4_000;
 const LETTER: f32 = 7.5;
 /// The words that there is no difference.
 const NONE: f32 = 26.;
+/// The chosen row stands large beside the table where this much is free.
+const CHOSEN: f32 = 280.;
+const CHOSEN_WIDEST: f32 = 480.;
+/// How many letters of a large value are drawn, with the difference in sight.
+const CHOSEN_LETTERS: usize = 90;
 /// What stays in front of a difference that is far inside a long text.
 const BEFORE: usize = 8;
 
@@ -1440,6 +1445,134 @@ impl Differences {
     }
 }
 
+impl Differences {
+    /// The table, and beside it the chosen row when `room` has space for both.
+    pub(super) fn with_chosen(&self, table: Div, room: f32, theme: Theme, cx: &App) -> AnyElement {
+        let wide = self.width(cx);
+        let chosen = (room - wide >= CHOSEN).then(|| self.chosen(theme, cx));
+        let Some(chosen) = chosen.flatten() else {
+            return table.into_any_element();
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(table.flex_none().w(px(wide)))
+            .child(chosen)
+            .into_any_element()
+    }
+
+    /// Which row is chosen. Without one it is the first that is shown.
+    fn chosen_place(&self, cx: &App) -> Option<usize> {
+        let table = self.table.read(cx);
+        let row = { table.selected_cell().map(|(row, _)| row) }.or_else(|| table.selected_row());
+        let place = table.delegate().place(row.unwrap_or(0));
+        (place < table.delegate().facts.rows.len()).then_some(place)
+    }
+
+    /// One row, for the eye: its key, and what differs in it with both values
+    /// large. The table beside it says all of it to a screen reader.
+    fn chosen(&self, theme: Theme, cx: &App) -> Option<Stateful<Div>> {
+        let place = self.chosen_place(cx)?;
+        let grid = self.table.read(cx).delegate();
+        let (facts, locale) = (&grid.facts, grid.locale);
+        let fact = facts.rows.get(place)?;
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        let small = |text: SharedString| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(text)
+        };
+        let keys = facts.keys.iter().map(|(column, name)| {
+            let text = clean(grid.cell(place, *column));
+            let empty = text.trim().is_empty();
+            div().min_w_0().child(small(name.clone())).child(
+                div()
+                    .truncate()
+                    .text_size(px(metrics::HEADING))
+                    .line_height(px(metrics::HEADING_LINE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(match empty {
+                        true => locale.label(EMPTY).to_owned(),
+                        false => text,
+                    }),
+            )
+        });
+        let inks = theme.yarn().tables;
+        let tables = &facts.tables;
+        let differ = facts.pairs.iter().enumerate();
+        let differ = differ.filter(|(_, pair)| fact.changed & (1 << pair.at) != 0);
+        let values = differ.filter_map(|(at, pair)| {
+            let Drawn::Two(lines) = grid.drawn(place, at, Some(CHOSEN_LETTERS)) else {
+                return None;
+            };
+            let lines = lines.into_iter().enumerate().map(|(side, line)| {
+                let value = div()
+                    .min_w_0()
+                    .flex_1()
+                    .line_clamp(3)
+                    .text_size(px(metrics::HEADING))
+                    .line_height(px(metrics::HEADING_LINE));
+                let value = match line.text.is_empty() {
+                    true => value
+                        .italic()
+                        .text_color(warning)
+                        .child(locale.label(EMPTY)),
+                    false => value.child(marked(line, warning, muted)),
+                };
+                let name = div()
+                    .flex_none()
+                    .w(px(84.))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .text_size(px(metrics::CAPTION))
+                    .line_height(px(metrics::HEADING_LINE))
+                    .text_color(rgb(inks[side]))
+                    .child(tables[side].clone());
+                div().flex().items_start().child(name).child(value)
+            });
+            Some(
+                div()
+                    .debug_selector(move || format!("difference-chosen-{at}"))
+                    .child(small(pair.name.clone()))
+                    .children(lines),
+            )
+        });
+        let alone = fact.state != RowState::Different;
+        Some(
+            div()
+                .id("difference-chosen")
+                .debug_selector(|| "difference-chosen".into())
+                .flex_1()
+                .min_w_0()
+                .max_w(px(CHOSEN_WIDEST))
+                .overflow_y_scroll()
+                .pl(px(40.))
+                .pr(px(16.))
+                .pt(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(div().flex().gap(px(24.)).children(keys))
+                .children(values)
+                .when(alone, |row| {
+                    let words = facts.state_words(fact.state, locale);
+                    row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(results_weave::sign(fact.state, 28., theme))
+                            .child(words),
+                    )
+                }),
+        )
+    }
+}
+
 impl Studio {
     pub(super) fn differences_notice(
         &self,
@@ -1496,6 +1629,7 @@ impl Studio {
                 c.notify();
             })
         });
+        let rule = self.rule_offer(theme, cx).filter(|_| !open);
         div()
             .id("differences-unmatched")
             .debug_selector(|| "differences-unmatched".into())
@@ -1514,6 +1648,7 @@ impl Studio {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_color(rgb(theme.muted)).child(more)),
             )
+            .children(rule)
             .children(change)
     }
 

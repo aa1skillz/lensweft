@@ -706,6 +706,7 @@ impl Studio {
                 w.focus(&panel.launch.clone(), c);
             }
         }
+        self.settle_dropped_run(w, c);
         c.notify();
     }
 
