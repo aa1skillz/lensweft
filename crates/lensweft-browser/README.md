@@ -41,6 +41,30 @@ a short-lived CA and leaf, imports the public root into machine trust,
 runs the same flow through an SNI-checking loopback TLS listener, and removes
 the trust and keys in a finally block. No browser trust override.
 
+## BR-B2b producer results
+
+[Run A](https://github.com/aa1skillz/lensweft/actions/runs/52966421065)
+and [run B](https://github.com/aa1skillz/lensweft/actions/runs/52966782634)
+used the browser sources at `61532784bd1ddfb5f54103efa01ff011a2749cf6`.
+On windows-latest each passed 37 tests serially and 37 with default
+parallelism. Chrome and trusted HTTPS were ignored in those invocations.
+Both separate trusted HTTPS runs passed, including SNI and the full flow.
+The fixture observed one modify POST, zero cancel POSTs and a fresh read
+of the run mark on the order. The repeated pass read the mark first.
+Timeout, Stop and 307 each produced Unknown without another submission.
+Linux replay passed 20 tests.
+
+**Open reliability issue.** A [serial failure on the same sources](https://github.com/aa1skillz/lensweft/actions/runs/52966417402)
+reported Cleanup when closing the last uncertain session after a 307.
+The cause remains unresolved. Passing runs do not clear this failure.
+Earlier probes also found [verification uncertainty](https://github.com/aa1skillz/lensweft/actions/runs/52965937970),
+[TLS fixture startup delay](https://github.com/aa1skillz/lensweft/actions/runs/52965474716)
+and [process snapshot churn](https://github.com/aa1skillz/lensweft/actions/runs/52965481629).
+The harness now waits for frame loading to stop before verification,
+uses an inline icon, and allows 30 seconds for negative TLS startup and
+six seconds to re-enumerate exited processes. Stop and the 90-second
+outer watchdog are unchanged. No live or independent qualification.
+
 ## Before the first browser thread runs
 
 * [Manual proxy rules](https://chromium.googlesource.com/chromium/src/+/main/net/docs/proxy.md)
@@ -94,7 +118,7 @@ certificate error without changing machine trust.
 
 ## Unproven
 
-* Successful trusted HTTPS, HSTS and DNS rebinding.
+* HSTS, DNS rebinding and trust outside the disposable local fixture.
 * OS-wide confinement of native services, alternate resolvers, WebRTC TCP,
   managed overrides and traffic before a WebSocket event.
 * Whether Edge actually attempted speculative hints. The trap checks zero
