@@ -481,6 +481,18 @@ impl Session {
                     ));
                     return Ok(msg);
                 }
+                Some("Page.frameStoppedLoading")
+                    if p["frameId"] == self.main && matches!(self.gate, Gate::Loaded(_)) =>
+                {
+                    if let Some((_, loader)) = &self.arrived {
+                        if self.lifecycle.len() >= 64 {
+                            return Err(Error::Limit);
+                        }
+                        self.lifecycle
+                            .push((loader.clone(), "frameStoppedLoading".into()));
+                        return Ok(msg);
+                    }
+                }
                 Some("Page.lifecycleEvent") if p["frameId"] == self.main => {
                     if self.lifecycle.len() >= 64 {
                         return Err(Error::Limit);

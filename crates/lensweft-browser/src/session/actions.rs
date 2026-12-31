@@ -513,10 +513,11 @@ impl Session {
         loop {
             if let (Gate::Loaded(url), Some((current, loader))) = (&self.gate, &self.arrived) {
                 if url == current
-                    && self
-                        .lifecycle
-                        .iter()
-                        .any(|(l, e)| l == loader && e == "load")
+                    && ["load", "frameStoppedLoading"].iter().all(|event| {
+                        self.lifecycle
+                            .iter()
+                            .any(|(l, e)| l == loader && e == event)
+                    })
                 {
                     break;
                 }

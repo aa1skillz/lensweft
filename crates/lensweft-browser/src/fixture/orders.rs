@@ -158,6 +158,13 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     continue;
                 }
             };
+            // Keep unrelated favicon loads out of the interval between the
+            // form answer and the independent GET.
+            let html = if status == "200 OK" {
+                format!(r#"<link rel="icon" href="data:,">{html}"#)
+            } else {
+                html
+            };
             let _=write!(stream,"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",html.len());
         }
     });
