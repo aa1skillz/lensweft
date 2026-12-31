@@ -297,6 +297,7 @@ actions!(
         ChooseSetting,
         SearchCommands,
         FindStep,
+        NextThreads,
         NextCommand,
         PreviousCommand,
         RunCommand,
@@ -497,6 +498,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
         KeyBinding::new("ctrl-0", ResetZoom, canvas_keys),
         KeyBinding::new("f", Fit, canvas_keys),
+        KeyBinding::new("t", NextThreads, canvas_keys),
         KeyBinding::new("alt-1", Vertical, workspace),
         KeyBinding::new("alt-2", Horizontal, workspace),
         KeyBinding::new("alt-3", Steps, workspace),
@@ -6473,6 +6475,13 @@ impl Studio {
                 }
             }))
             .on_action(cx.listener(|this, _: &Fit, w, c| this.execute(Cmd::Fit, w, c)))
+            .on_action(cx.listener(|this, _: &NextThreads, _, c| {
+                match this.threads_reason() {
+                    Some(reason) => this.set_notice(reason, false),
+                    None => this.show_threads(this.choices.threads.next(), c),
+                }
+                c.notify();
+            }))
             .on_action(cx.listener(|this, _: &ResetZoom, w, c| this.reset_zoom(w, c)))
             .on_action(cx.listener(|this, _: &ZoomIn, w, c| this.change_zoom(Some(0.1), w, c)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, c| this.change_zoom(Some(-0.1), w, c)))
