@@ -23,7 +23,7 @@ type Result<T> = std::result::Result<T, Error>;
 enum Error {
     Request {
         kind: &'static str,
-        host: Option<String>,
+        class: OriginClass,
     },
     Protocol,
     Limit,
@@ -46,6 +46,18 @@ enum Error {
         url_class: &'static str,
         stage: &'static str,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OriginClass {
+    Same,
+    Other,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
 }
 
 const MAX_FRAME: u64 = 4 << 20;

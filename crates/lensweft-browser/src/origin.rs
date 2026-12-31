@@ -72,11 +72,15 @@ impl Origin {
         let route = ["orders", "next"]
             .get(index)
             .ok_or(Error::Navigation("unknown page"))?;
+        Ok(format!("{}/{route}", self.base()))
+    }
+
+    fn base(&self) -> String {
         let port = match (self.scheme, self.port) {
             ("https", 443) | ("http", 80) => String::new(),
             (_, p) => format!(":{p}"),
         };
-        Ok(format!("{}://{}{port}/{route}", self.scheme, self.host))
+        format!("{}://{}{port}", self.scheme, self.host)
     }
 
     pub fn switches(&self) -> String {
@@ -89,24 +93,17 @@ impl Origin {
     }
 }
 
-// Only canonical network hosts are printable. Drop ambiguous input wholesale.
-pub fn refused_host(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
-        return None;
+impl Origin {
+    pub fn classify(&self, url: &str) -> super::OriginClass {
+        let same = url
+            .strip_prefix(&self.base())
+            .is_some_and(|tail| tail.starts_with('/'));
+        if same {
+            super::OriginClass::Same
+        } else {
+            super::OriginClass::Other
+        }
     }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-    if let Some(literal) = host_port.strip_prefix('[') {
-        return literal
-            .split_once(']')?
-            .0
-            .parse::<std::net::Ipv6Addr>()
-            .ok()
-            .map(|ip| ip.to_string());
-    }
-    let host = host_port.split(':').next()?;
-    dns_name(host).then(|| host.to_owned())
 }
 
 #[test]

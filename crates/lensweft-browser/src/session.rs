@@ -136,13 +136,21 @@ impl Session {
         origin: Origin,
     ) -> Result<Self> {
         let (tx, out) = mpsc::sync_channel::<Vec<u8>>(16);
-        let (input, rx) = mpsc::sync_channel(32);
+        let (input, rx) = mpsc::sync_channel(128);
+        let identity = Arc::new(std::sync::OnceLock::<(String, String)>::new());
+        let watch = identity.clone();
+        let kill = stop.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(read);
             loop {
                 let msg = frame(&mut reader);
                 let failed = msg.is_err();
-                if input.send(msg).is_err() || failed {
+                // Revoke even while the caller is idle or its event queue is full.
+                let revoke = watch.get().is_some_and(|(session, primary)| {
+                    msg.as_ref().is_ok_and(|m| lost(m, session, primary))
+                });
+                if input.try_send(msg).is_err() || failed || revoke {
+                    let _ = kill.stop();
                     break;
                 }
             }
@@ -154,7 +162,9 @@ impl Session {
                 }
             }
         });
-        Self::configure(tx, rx, origin, stop.cancelled.clone(), stop)
+        let s = Self::configure(tx, rx, origin, stop.cancelled.clone(), stop)?;
+        let _ = identity.set((s.session.clone(), s.primary.clone()));
+        Ok(s)
     }
 
     fn configure(
@@ -282,6 +292,12 @@ impl Session {
             };
             // Browser and child-session events must precede the session filter.
             // Never resume another target. Unexpected attachments revoke the Job.
+            if lost(&msg, &self.session, &self.primary) {
+                self.cancelled.store(true, Ordering::Release);
+                #[cfg(windows)]
+                self.stop.stop()?;
+                return Err(Error::Navigation("primary lost"));
+            }
             if msg["method"] == "Target.attachedToTarget" {
                 let p = &msg["params"];
                 let info = &p["targetInfo"];
@@ -348,9 +364,6 @@ impl Session {
                     if admit(p, &self.main, &mut self.pending) {
                         self.send("Fetch.continueRequest", json!({"requestId":id}))?;
                     } else {
-                        if self.blocked.len() >= 64 {
-                            return Err(Error::Limit);
-                        }
                         let kind = if p.get("redirectedRequestId").is_some() {
                             "redirect"
                         } else if p["resourceType"] == "Document" {
@@ -362,13 +375,16 @@ impl Session {
                         };
                         let error = Error::Request {
                             kind,
-                            host: origin::refused_host(identifier(&p["request"]["url"])?),
+                            class: self.origin.classify(identifier(&p["request"]["url"])?),
                         };
-                        self.blocked.push(error.clone());
                         self.send(
                             "Fetch.failRequest",
                             json!({"requestId":id,"errorReason":"BlockedByClient"}),
                         )?;
+                        if self.blocked.len() >= 64 {
+                            return Err(Error::Limit);
+                        }
+                        self.blocked.push(error.clone());
                         if matches!(kind, "redirect" | "navigation") {
                             return Err(error);
                         }
@@ -390,13 +406,12 @@ impl Session {
                     self.stop.stop()?;
                     return Err(Error::Request {
                         kind: "websocket",
-                        host: origin::refused_host(identifier(&p["url"])?),
+                        class: self.origin.classify(identifier(&p["url"])?),
                     });
                 }
                 Some("Page.downloadWillBegin") => return Err(Error::Navigation("download")),
                 Some("Page.frameAttached") => return Err(Error::Navigation("frame attached")),
                 Some("Page.windowOpen") => return Err(Error::Navigation("window open")),
-                Some("Inspector.detached") => return Err(Error::Navigation("inspector detached")),
                 _ => {}
             }
         }
@@ -757,7 +772,7 @@ fn replay(late: bool) {
         s.blocked,
         [Error::Request {
             kind: "image",
-            host: Some("127.0.0.1".into())
+            class: OriginClass::Other
         }]
     );
     assert_eq!(
@@ -932,19 +947,41 @@ fn test_origin() -> Origin {
 }
 
 #[test]
-fn refused_requests_disclose_only_the_host() {
-    for url in [
-        "https://name:password@other.test:9443/private?q=secret#body",
-        "wss://other.test?token",
+fn errors_never_render_page_data() {
+    let origin = Origin::fixture("127.0.0.1:1234".parse().unwrap());
+    let url = "https://other.test/private?q=secret";
+    let class = origin.classify(url);
+    assert_eq!(class, OriginClass::Other);
+    assert_eq!(
+        origin.classify("http://localhost:1234/private"),
+        OriginClass::Same
+    );
+    let info = json!({"url":url,"type":"page text"});
+    for error in [
+        Error::Request {
+            kind: "image",
+            class,
+        },
+        refusal("attachment type", &info, None, "first"),
+        Error::Protocol,
+        Error::Limit,
+        Error::Missing,
+        Error::Ambiguous(2),
+        Error::Header,
+        Error::Merged,
+        Error::Shape,
+        Error::Timeout,
+        Error::Stopped,
+        Error::Navigation("download"),
+        #[cfg(windows)]
+        Error::Launch,
+        #[cfg(windows)]
+        Error::Cleanup,
     ] {
-        assert_eq!(origin::refused_host(url).as_deref(), Some("other.test"));
-    }
-    for url in [
-        "file:///private",
-        "data:text/plain,secret",
-        "https://bad\\host/private",
-    ] {
-        assert_eq!(origin::refused_host(url), None);
+        let output = format!("{error} {error:?}");
+        for forbidden in ["other.test", "private", "secret", "page text"] {
+            assert!(!output.contains(forbidden));
+        }
     }
 }
 
@@ -960,7 +997,7 @@ fn pipe_rejects_download_socket_and_each_worker_kind() {
             json!({"method":"Network.webSocketCreated","params":{"url":"wss://other.test/private?token"}}),
             Error::Request {
                 kind: "websocket",
-                host: Some("other.test".into()),
+                class: OriginClass::Other,
             },
         ),
     ];
@@ -995,11 +1032,15 @@ impl Session {
         self.go(0, Ready::Complete)?;
         let end = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(error) = self
-                .blocked
-                .iter()
-                .find(|e| matches!(e,Error::Request{kind:"image",host:Some(h)} if h=="127.0.0.1"))
-            {
+            if let Some(error) = self.blocked.iter().find(|e| {
+                matches!(
+                    e,
+                    Error::Request {
+                        kind: "image",
+                        class: OriginClass::Other
+                    }
+                )
+            }) {
                 return Err(error.clone());
             }
             self.receive(end)?;
@@ -1033,5 +1074,64 @@ impl Session {
             }
         }
         Ok(())
+    }
+}
+
+fn lost(msg: &Value, session: &str, primary: &str) -> bool {
+    let p = &msg["params"];
+    match msg["method"].as_str() {
+        Some("Target.detachedFromTarget") => {
+            (!session.is_empty() && p["sessionId"] == session)
+                || (!primary.is_empty() && p["targetId"] == primary)
+        }
+        Some("Target.targetCrashed") => p["targetId"] == primary,
+        Some("Inspector.detached" | "Inspector.targetCrashed") => {
+            msg["sessionId"] == session || msg.get("sessionId").is_none()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn loss_with_paused_request_is_terminal() {
+    for event in [
+        json!({"method":"Target.detachedFromTarget","params":{"sessionId":"s"}}),
+        json!({"method":"Target.targetCrashed","params":{"targetId":"t"}}),
+        json!({"method":"Inspector.detached","sessionId":"s"}),
+        json!({"method":"Inspector.targetCrashed","sessionId":"s"}),
+    ] {
+        let (tx, commands) = mpsc::sync_channel(8);
+        let (reply, rx) = mpsc::sync_channel(8);
+        let mut session = Session {
+            tx,
+            rx,
+            session: "s".into(),
+            primary: "t".into(),
+            main: "f".into(),
+            id: 0,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            saw_attachment: true,
+            startup_background: None,
+            built_in_count: 0,
+            pending: None,
+            blocked: vec![Error::Protocol; 64],
+            lifecycle: vec![],
+            origin: test_origin(),
+            loaded: None,
+        };
+        let end = Instant::now() + Duration::from_secs(1);
+        let paused = json!({"method":"Fetch.requestPaused","sessionId":"s","params":{"requestId":"x","request":{"url":"https://other.test/private"}}});
+        reply.send(Ok(paused.clone())).unwrap();
+        assert_eq!(session.receive(end), Err(Error::Limit));
+        assert_eq!(
+            frame(&mut commands.try_recv().unwrap().as_slice()).unwrap()["method"],
+            "Fetch.failRequest"
+        );
+        reply.send(Ok(event)).unwrap();
+        reply.send(Ok(paused)).unwrap();
+        assert_eq!(session.receive(end), Err(Error::Navigation("primary lost")));
+        assert_eq!(session.go(0, Ready::Complete), Err(Error::Stopped));
+        assert!(commands.try_recv().is_err());
     }
 }

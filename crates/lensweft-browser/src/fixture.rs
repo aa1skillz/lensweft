@@ -321,7 +321,7 @@ fn edge_refuses_page_escapes() {
             "frame attached" | "download" => Error::Navigation(expected),
             kind => Error::Request {
                 kind,
-                host: Some("127.0.0.1".into()),
+                class: OriginClass::Other,
             },
         };
         assert_eq!(refusal, expected, "{attack:?}");
@@ -358,7 +358,10 @@ fn concurrent_edge_sessions_and_recovery() {
     b.stop.audit().unwrap();
     let old = a.stop.profile.clone();
     a.stop.kill_for_test().unwrap();
-    assert!(matches!(a.read_text(Css("h1")), Err(Error::Protocol)));
+    assert!(matches!(
+        a.read_text(Css("h1")),
+        Err(Error::Protocol | Error::Stopped)
+    ));
     a.close().unwrap();
     assert!(!old.try_exists().unwrap());
     b.go(1, Ready::Complete).unwrap();
