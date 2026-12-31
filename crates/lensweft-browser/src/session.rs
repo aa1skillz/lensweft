@@ -59,6 +59,7 @@ pub struct Session {
     main: String,
     pending: Option<String>,
     gate: Gate,
+    follow: gate::Follow,
     submitted: Vec<String>,
     form: Option<Value>,
     edits: std::collections::BTreeMap<u64, String>,
@@ -234,6 +235,7 @@ impl Session {
             main: String::new(),
             pending: None,
             gate: Gate::Idle,
+            follow: &[],
             submitted: vec![],
             form: None,
             edits: Default::default(),
@@ -447,7 +449,9 @@ impl Session {
             match method.as_str() {
                 Some("Fetch.requestPaused") => {
                     let id = identifier(&p["requestId"])?.to_owned();
-                    let decision = self.gate.continuation(p, &self.main, &self.origin);
+                    let decision = self
+                        .gate
+                        .continuation(p, &self.main, &self.origin, self.follow);
                     gate::erase_body(&mut p["request"]);
                     if let Some(params) = decision? {
                         self.send("Fetch.continueRequest", params)?;
@@ -980,6 +984,7 @@ fn replay(late: bool, detach: bool) {
             Check {
                 page: 0,
                 target: missing,
+                follow: &[],
                 expected: None
             },
             Duration::from_secs(1)
@@ -1365,6 +1370,7 @@ fn loss_with_paused_request_is_terminal() {
             built_in_count: 0,
             pending: None,
             gate: Gate::Idle,
+            follow: &[],
             submitted: vec![],
             form: None,
             edits: Default::default(),

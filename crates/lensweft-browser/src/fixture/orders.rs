@@ -186,6 +186,7 @@ fn check(page: usize, target: Target) -> Check {
     Check {
         page,
         target,
+        follow: &[],
         expected: None,
     }
 }
@@ -231,6 +232,7 @@ fn save(s: &mut Session, timeout: u64) -> Effect {
         Check {
             page: 2,
             target: Css("#note"),
+            follow: &[("/order", &["id"])],
             expected: Some(MARK),
         },
         Duration::from_secs(timeout),

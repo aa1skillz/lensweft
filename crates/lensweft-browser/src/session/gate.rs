@@ -1,4 +1,26 @@
 use super::*;
+pub type Follow = &'static [(&'static str, &'static [&'static str])];
+fn permitted(origin: &Origin, url: &str, rules: Follow) -> bool {
+    let Some(tail) = url.strip_prefix(&origin.base()) else {
+        return false;
+    };
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    rules.iter().any(|(route, keys)| {
+        if path != *route || !path.starts_with('/') || path.contains(['%', '\\', '#']) {
+            return false;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        query.is_empty()
+            || query.split('&').all(|pair| {
+                pair.split_once('=').is_some_and(|(k, v)| {
+                    keys.contains(&k)
+                        && seen.insert(k)
+                        && v.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                })
+            })
+    })
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Route {
@@ -51,6 +73,7 @@ impl Gate {
         p: &Value,
         main: &str,
         origin: &Origin,
+        rules: Follow,
     ) -> Result<Option<Value>> {
         let id = identifier(&p["requestId"])?;
         if p["frameId"] != main || p["resourceType"] != "Document" {
@@ -85,7 +108,7 @@ impl Gate {
             }
             Self::Response(r, expected, hops) if id == expected && matches(r) => {
                 let next = match status.and_then(Value::as_u64) {
-                    Some(301..=303) if *hops < 5 => Self::Redirect(id.into(), hops + 1),
+                    Some(301..=303) if *hops < 2 => Self::Redirect(id.into(), hops + 1),
                     Some(200) => Self::Loaded(url.into()),
                     _ => return Ok(None),
                 };
@@ -94,7 +117,8 @@ impl Gate {
             Self::Redirect(previous, hops)
                 if redirect.and_then(Value::as_str) == Some(previous)
                     && status.is_none()
-                    && request["method"] == "GET" =>
+                    && request["method"] == "GET"
+                    && permitted(origin, url, rules) =>
             {
                 (
                     Self::Response(
@@ -128,7 +152,11 @@ fn form_exchange_is_single_use() {
             origin.route("POST", "/n?t=1").unwrap(),
             Some(Packet(b"a=x".to_vec())),
         );
-        let allow = |g: &mut Gate, p: &Value| g.continuation(p, "f", &origin).unwrap().is_some();
+        let allow = |g: &mut Gate, p: &Value| {
+            g.continuation(p, "f", &origin, &[("/n", &[])])
+                .unwrap()
+                .is_some()
+        };
         for (key, value) in [
             ("/frameId", "x"),
             ("/request/method", "GET"),
@@ -264,4 +292,19 @@ fn only_exact_ack_proves_refusal() {
     }
     assert!(gate.acknowledged(&json!({"id":3,"result":{}})));
     assert!(matches!(gate, Gate::Refused));
+}
+
+#[test]
+fn only_declared_read_paths_and_keys() {
+    let o = Origin::fixture("127.0.0.1:1234".parse().unwrap());
+    let ok = |tail: &str| permitted(&o, &format!("{}{tail}", o.base()), &[("/order", &["id"])]);
+    assert!(ok("/order?id=7"));
+    for s in [
+        "/write",
+        "/order?delete=7",
+        "/order?id=7&id=8",
+        "/order?id=7%26x",
+    ] {
+        assert!(!ok(s))
+    }
 }

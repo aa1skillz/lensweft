@@ -262,6 +262,7 @@ pub enum Login {
 pub struct Check<'a> {
     pub page: usize,
     pub target: Target<'a>,
+    pub follow: gate::Follow,
     pub expected: Option<&'a str>,
 }
 
@@ -427,6 +428,7 @@ impl Session {
             let check = Check {
                 page: proof.0,
                 target: proof.1,
+                follow: &[],
                 expected: None,
             };
             match self.submit(button, intent, check, end, Some((proof.2, body))) {
@@ -514,6 +516,7 @@ impl Session {
         if route.method == "POST" {
             self.submitted.push(route.url.clone());
         }
+        self.follow = check.follow;
         self.gate = Gate::Armed(route, body);
         self.loaded = None;
         self.call(
