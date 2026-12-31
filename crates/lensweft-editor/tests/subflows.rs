@@ -1239,9 +1239,7 @@ fn extraction_refuses_a_file_over_the_wire_limit() {
 }
 
 #[test]
-fn extraction_refuses_a_read_with_two_possible_value_origins() {
-    use lensweft_editor::SubflowRefusal;
-
+fn extraction_accepts_a_read_with_two_possible_value_origins() {
     let document = flow(
         json!([]),
         json!([
@@ -1258,9 +1256,7 @@ fn extraction_refuses_a_read_with_two_possible_value_origins() {
     );
     let mut draft = open(&document).unwrap();
     let selection = extraction(&draft, &["choose", "say"]);
-    check_extraction_refused(
-        &mut draft,
-        selection,
-        SubflowRefusal::SharedInitialValue(id("value")),
-    );
+    draft.preview_subflow(&selection).unwrap();
+    draft.dispatch(Command::ExtractSubflow(selection)).unwrap();
+    assert_eq!(draft.editor().undo_depth(), 1);
 }

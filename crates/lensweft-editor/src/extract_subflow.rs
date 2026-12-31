@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{
-    all_nodes, body_at, control, loop_edit, subflow::Walk, workflow, Action, BranchStep, Callees,
-    Control, EditError, EditorSession, Id, Input, Node, Scalar, Scope, Signature, Subflow,
+    all_nodes, body_at, control, loop_edit, subflow::Walk, workflow, Action, Bindings, BranchStep,
+    Callees, Control, EditError, EditorSession, Id, Input, Node, Scalar, Scope, Signature, Subflow,
     Variable, WorkflowDocument, MAX_CONTROL_DEPTH, MAX_SUBFLOWS,
 };
 
@@ -188,7 +188,7 @@ impl EditorSession {
             if (session
                 && (input || output || outside_writes.contains(id) || outside_reads.contains(id)))
                 || (input
-                    && (matches!(var.ty, Scalar::Json | Scalar::List)
+                    && (var.ty == Scalar::List
                         || (matches!(var.ty, Scalar::FilePath | Scalar::FolderPath)
                             && var.scope != Scope::Input)))
             {
@@ -250,13 +250,37 @@ impl EditorSession {
                 .iter()
                 .map(|(id, fresh)| (*id, fresh))
                 .collect();
-            Rebind {
+            let mut rebind = Rebind {
                 source,
                 identities: &identities,
                 locals: &locals,
                 initial: &initial,
+                seeded: HashSet::new(),
+            };
+            rebind.sequence(selected, &mut body, Reaching::default())?;
+            let [value, destination] =
+                crate::set_variable_scalar_fields().ok_or_else(|| refuse(InvalidReplacement))?;
+            // Use an ordinary v1 Set step to carry the incoming value across
+            // branches that may overwrite its writable copy.
+            let mut seeds = Vec::new();
+            for (id, port) in &split_inputs {
+                if rebind.seeded.contains(id) {
+                    let action = Action::from_saved(
+                        crate::SET_VARIABLE_ID,
+                        crate::SET_VARIABLE_SCALAR_VERSION,
+                        Bindings {
+                            inputs: [(value.key.into(), Input::Variable(port.clone()))].into(),
+                            outputs: [(destination.key.into(), locals[id].clone())].into(),
+                        },
+                    )
+                    .map_err(|_| refuse(InvalidReplacement))?;
+                    seeds.push(Node::Action {
+                        id: fresh.next().expect("bounded workflow"),
+                        action,
+                    });
+                }
             }
-            .sequence(selected, &mut body, Reaching::default())?;
+            body.splice(..0, seeds);
         }
         let mut subflow = Subflow::new(selection.subflow.clone(), selection.name.clone())?;
         subflow.document = WorkflowDocument::from_projected(
@@ -409,17 +433,18 @@ struct Reaching<'a> {
 }
 
 /// A read before the first write uses the Input. Later reads use the writable
-/// declaration. Merging paths that could read either would need a mutable Input.
+/// declaration, initialized on entry if those paths can meet.
 struct Rebind<'a, 'b> {
     source: &'a WorkflowDocument,
     identities: &'b HashMap<&'a Id, &'a Id>,
     locals: &'b HashMap<&'a Id, &'b Id>,
     initial: &'b HashMap<&'a Id, &'b Id>,
+    seeded: HashSet<&'a Id>,
 }
 
 impl<'a> Rebind<'a, '_> {
     fn sequence(
-        &self,
+        &mut self,
         original: &'a [Node],
         copy: &mut [Node],
         mut reaching: Reaching<'a>,
@@ -432,14 +457,23 @@ impl<'a> Rebind<'a, '_> {
                     .get(&id)
                     .filter(|_| !reaching.definite.contains(&id))
                 {
-                    if reaching.possible.contains(&id) {
-                        return Err(refuse(SharedInitialValue(id)));
-                    }
                     let (key, _) = self
                         .locals
                         .get_key_value(&id)
                         .expect("writable declaration");
-                    reads.insert(*key, *port);
+                    if reaching.possible.contains(&id) {
+                        let variable =
+                            &self.source.variables.ordered[self.source.variables.by_id[&id]];
+                        if !matches!(
+                            variable.ty,
+                            Scalar::Text | Scalar::Integer | Scalar::Boolean
+                        ) {
+                            return Err(refuse(SharedInitialValue(id)));
+                        }
+                        self.seeded.insert(*key);
+                    } else {
+                        reads.insert(*key, *port);
+                    }
                 }
             }
             loop_edit::rename_occurrence(changed, self.identities, &reads, self.locals, true)

@@ -644,6 +644,85 @@ mod invoices {
         assert_eq!(missing, ["INV-01"]);
     }
 
+    #[test]
+    fn extraction_passes_parsed_web_json_across_the_call() {
+        use lensweft_editor::{Command, SubflowSelection};
+
+        let (wire, _, connection) = workflow();
+        let mut wire: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+        wire["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"selected","name":"Selected","type":"JSON","scope":"output"}));
+        let mut extract = step(
+            "extract",
+            "data.extract_json",
+            json!({"value":from("open"),"path":text("/0/ref")}),
+            json!({"value":"selected"}),
+        );
+        extract["version"] = json!(2);
+        wire["body"].as_array_mut().unwrap().insert(2, extract);
+        let wire = serde_json::to_vec(&wire).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        store
+            .write(&connection, &Secret::new(KEY.to_owned().into()).unwrap())
+            .unwrap();
+        let run = |wire: &[u8]| {
+            let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
+                panic!("editable fixture");
+            };
+            let needs = web_needs(draft.editor().document());
+            let report = execute(
+                wire,
+                &ConfirmedWeb {
+                    run: &run_key(wire),
+                    confirmed: &needs,
+                    connections: std::slice::from_ref(&connection),
+                    store: store.clone(),
+                    preflight_stopped: &|| false,
+                    send: invoices,
+                },
+            );
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            report
+                .outputs
+                .into_iter()
+                .filter_map(|(id, value)| match value {
+                    Value::Json(value) => Some((id, value.as_value().clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let baseline = run(&wire);
+        assert_eq!(baseline[1].1, json!("INV-01"));
+        let steps = ["get", "parse", "extract", "read"];
+        for start in 0..steps.len() {
+            for end in start + 1..=steps.len() {
+                let OpenedWorkflow::Editable(mut draft) = decode(&wire).unwrap() else {
+                    panic!("editable fixture");
+                };
+                let document = draft.editor().document();
+                let selection = SubflowSelection {
+                    workflow: document.id().clone(),
+                    revision: document.revision(),
+                    owner: None,
+                    scope: vec![],
+                    steps: steps[start..end].iter().map(|step| id(step)).collect(),
+                    name: "Web answer".into(),
+                    call: id("call"),
+                    subflow: id("extracted"),
+                };
+                draft
+                    .preview_subflow(&selection)
+                    .unwrap_or_else(|err| panic!("{selection:?}: {err:?}"));
+                draft
+                    .dispatch(Command::ExtractSubflow(selection.clone()))
+                    .unwrap();
+                assert_eq!(run(&draft.to_bytes().unwrap()), baseline, "{selection:?}");
+            }
+        }
+    }
+
     use lensweft_connections::{ConnectionId, StoreError};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},

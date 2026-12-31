@@ -483,6 +483,9 @@ pub enum Command {
         outputs: BTreeMap<Id, Id>,
     },
     /// Extract adjacent siblings into a new subflow and replace them by one call.
+    /// The call costs a step and its input bytes. Any steps that initialize
+    /// writable copies also count, so a run near a limit can stop earlier with
+    /// the limit's message. Missing initial values are reported at the call.
     ExtractSubflow(SubflowSelection),
     /// The subflows of the workflow from now on, in any order: a new one, one
     /// changed in its own draft, one with another name, or one less. The edit is
@@ -866,9 +869,11 @@ impl WorkflowDocument {
             .enumerate()
             .map(|(i, v)| (v.id.clone(), i))
             .collect();
+        let subflow = matches!(&callees, Callees::Before(_));
         if by_id.len() != variables.len()
             || variables.iter().any(|v| {
-                (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
+                (v.scope == Scope::Input
+                    && (v.ty == Scalar::List || v.ty == Scalar::Json && !subflow))
                     || (matches!(
                         v.ty,
                         Scalar::ExcelSession | Scalar::WordSession | Scalar::BrowserSession

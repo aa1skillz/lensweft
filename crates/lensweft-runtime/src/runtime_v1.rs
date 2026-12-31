@@ -1401,6 +1401,8 @@ struct Trace<'a> {
     first_rows: &'a mut FirstRows,
     // Outputs whose most recent write no longer has a step in tables.
     expired_writers: HashSet<Id>,
+    // Only writes inside calls are needed to order the return mappings.
+    call_writes: Vec<Id>,
     log: &'a mut RunLog,
     business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
@@ -1427,6 +1429,7 @@ struct Mark {
     tables: usize,
     first_rows: usize,
     expired_writers: HashSet<Id>,
+    call_writes: usize,
 }
 
 impl Trace<'_> {
@@ -1457,6 +1460,7 @@ impl Trace<'_> {
             tables: self.tables.len(),
             first_rows: self.first_rows.len(),
             expired_writers: self.expired_writers.clone(),
+            call_writes: self.call_writes.len(),
         }
     }
 
@@ -1468,6 +1472,7 @@ impl Trace<'_> {
         self.first_rows.truncate(before.first_rows);
         self.refused_column_table = None;
         self.expired_writers.clone_from(&before.expired_writers);
+        self.call_writes.truncate(before.call_writes);
         let last = self.events.iter().rev();
         let step = last.clone().find(|event| event.phase == Phase::Started);
         let step = step.map_or(node, |event| &event.node).clone();
@@ -1700,6 +1705,9 @@ fn execute(
                         trace.table(id, destination, table, &source_rows, notes.right_alone);
                     }
                     values.insert(destination.clone(), value);
+                    if !budget.calls.is_empty() {
+                        trace.call_writes.push(destination.clone());
+                    }
                 }
                 trace.emit(id, Phase::Completed);
             }
@@ -1845,8 +1853,12 @@ fn execute(
                 for (input, from) in *inputs {
                     let value = given_value(from, host, values)
                         .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
+                    let bytes = match &value {
+                        Value::Json(json) => json.as_value().to_string().len(),
+                        value => value.host_bytes().unwrap_or_default(),
+                    };
                     budget
-                        .charge(value.host_bytes().unwrap_or_default())
+                        .charge(bytes)
                         .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
                     given.insert(input.clone(), value);
                 }
@@ -1856,6 +1868,7 @@ fn execute(
                 // Steps look for an answer of the user in the one place and for
                 // a table in the other.
                 values.extend(given.iter().map(|(id, value)| (id.clone(), value.copy())));
+                let before = trace.call_writes.len();
                 budget.calls.push((*id).clone());
                 let calls = budget.calls.clone();
                 let files = InCall {
@@ -1864,6 +1877,7 @@ fn execute(
                 };
                 let result = execute(body, &given, &files, values, trace, budget, iteration);
                 budget.calls.pop();
+                let writes = trace.call_writes.split_off(before);
                 if !matches!(result, Ok(Flow::Next)) {
                     for variable in own {
                         values.remove(&variable.id);
@@ -1874,13 +1888,20 @@ fn execute(
                     };
                 }
                 budget.check()?;
-                for (output, destination) in *outputs {
+                let last: HashMap<_, _> =
+                    writes.iter().enumerate().map(|(at, id)| (id, at)).collect();
+                let mut ordered: Vec<_> = outputs.iter().collect();
+                ordered.sort_by_key(|(output, _)| last.get(output));
+                for (output, destination) in ordered {
                     match values.remove(output) {
                         Some(value) => {
                             if let Value::Table(table) = &value {
                                 trace.table(id, destination, table, &[], None);
                             }
                             values.insert(destination.clone(), value);
+                            if !budget.calls.is_empty() {
+                                trace.call_writes.push(destination.clone());
+                            }
                         }
                         None => {
                             if matches!(values.remove(destination), Some(Value::Table(_))) {
@@ -2750,6 +2771,7 @@ fn run_session(
             events: &mut report.events,
             cells: &mut report.cells,
             expired_writers: HashSet::new(),
+            call_writes: Vec::new(),
             tables: &mut report.tables,
             first_rows: &mut report.first_rows,
             log: &mut report.log,
@@ -3000,6 +3022,7 @@ mod tests {
             events: &mut events,
             cells: &mut Vec::new(),
             expired_writers: HashSet::new(),
+            call_writes: Vec::new(),
             tables: &mut Vec::new(),
             first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),

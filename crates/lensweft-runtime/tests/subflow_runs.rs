@@ -907,6 +907,19 @@ fn extraction_preserves_runs_for_every_contiguous_selection() {
             0,
             Terminal::Succeeded,
         );
+        extract_oracle(
+            wire(
+                &[("value", "Text", "local")],
+                vec![
+                    trim_step("seed", text("before"), "value"),
+                    json!({"id":"choose","kind":"if","condition":literal("Boolean",json!(condition)),
+                        "then":[trim_step("replace", text("after"), "value")],"else":[]}),
+                    log_step("say", from("value")),
+                ],
+            ),
+            0,
+            Terminal::Succeeded,
+        );
     }
 
     let mut rows = each(
@@ -984,6 +997,57 @@ fn extraction_preserves_runs_for_every_contiguous_selection() {
         ],
     );
     extract_oracle(called, 0, Terminal::Succeeded);
+}
+
+#[test]
+fn extraction_reports_call_outputs_in_the_order_they_were_last_written() {
+    use lensweft_editor::{Command, SubflowSelection};
+
+    // Both declaration and ID order put the last writer first.
+    let source = wire(
+        &[
+            ("last", "DataTable", "output"),
+            ("first", "DataTable", "output"),
+        ],
+        vec![
+            read("first-read", "first.csv", "first"),
+            read("last-read", "last.csv", "last"),
+        ],
+    );
+    let baseline = run(&source, &Files::default());
+    let OpenedWorkflow::Editable(mut draft) = decode(&source).unwrap() else {
+        panic!("editable fixture");
+    };
+    draft
+        .dispatch(Command::ExtractSubflow(SubflowSelection {
+            workflow: id("demo"),
+            revision: 7,
+            owner: None,
+            scope: vec![],
+            steps: vec![id("first-read"), id("last-read")],
+            name: "Tables".into(),
+            call: id("call"),
+            subflow: id("extracted"),
+        }))
+        .unwrap();
+    let report = run(&draft.to_bytes().unwrap(), &Files::default());
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let tables = |report: &RunReport, ids: &[Id]| {
+        report
+            .tables
+            .iter()
+            .filter(|table| ids.contains(&table.node))
+            .map(|table| table.output.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tables(&baseline, &[id("first-read"), id("last-read")]),
+        [id("first"), id("last")]
+    );
+    assert_eq!(tables(&report, &[id("call")]), [id("first"), id("last")]);
+    for name in ["first", "last"] {
+        assert_eq!(output(&report, name), output(&baseline, name));
+    }
 }
 
 #[test]

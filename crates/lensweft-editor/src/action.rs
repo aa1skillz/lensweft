@@ -2703,7 +2703,7 @@ impl Action {
                         && (variable.scope != Scope::Input
                             || matches!(ty, Scalar::List | Scalar::Json))
                 }) {
-                    if variable.scope == Scope::Input
+                    if (variable.scope == Scope::Input && expected != Scalar::Json)
                         || node.bindings.outputs.values().any(|dest| dest == id)
                     {
                         return Err(EditError::InvalidScope);
