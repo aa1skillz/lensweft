@@ -536,10 +536,6 @@ pub(super) fn step_field_name(draft: &Draft, index: usize, locale: Locale) -> Op
     Some(field_anatomy::caption(field, label(field, locale), locale))
 }
 
-pub(super) fn step_position(draft: &Draft, step: &Id) -> Option<usize> {
-    prior_text_picker::position(draft, step)
-}
-
 pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
     saved_all::editable(draft)
 }
@@ -9561,6 +9557,7 @@ impl Studio {
                 .into_any_element()
             } else {
                 configuration_header::Header {
+                    step_below: false,
                     entry: form.entry,
                     authored,
                     locale,
@@ -11115,6 +11112,7 @@ impl Studio {
             theme,
             surface: "r4-properties",
             compact: false,
+            step_below: true,
             step: draft
                 .selected
                 .as_ref()
@@ -11135,45 +11133,84 @@ impl Studio {
         .render()
     }
 
-    /// The name of any saved step the library knows, what else it offers, and
-    /// a word only when this version cannot run it.
-    pub(super) fn step_heading(
-        &self,
-        draft: &Draft,
-        entry: &'static Entry,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        self.step_heading_with(draft, self.step_header(draft, entry, theme, cx), theme, cx)
+    /// The head of Properties: the chosen step, or the workflow without one.
+    pub(super) fn step_title(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        let locale = self.locale;
+        let Some(node) = draft.selected_node() else {
+            return self.flow_title(draft, theme).into_any_element();
+        };
+        let entry = match node {
+            _ if super::log_parts::editing_parts(draft).is_some() => Some(&crate::catalog::LOG),
+            Node::Action {
+                action: action @ Action::Catalog(_),
+                ..
+            } => crate::catalog::registered_entry(action.id(), action.version())
+                .or_else(|| binding_entry(action)),
+            _ => None,
+        };
+        let header = match entry {
+            Some(entry) => self.step_header(draft, entry, theme, cx).into_any_element(),
+            None => {
+                let tone = theme.tone(super::node_family(node));
+                let title = draft.localized_title(node, locale).to_owned();
+                div()
+                    .id("properties-step-header")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(title.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .size(px(28.))
+                            .rounded(px(metrics::CONTROL_RADIUS))
+                            .bg(rgb(tone.fill))
+                            .child(super::node_icon(node).glyph(tone.ink)),
+                    )
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            div()
+                                .line_clamp(2)
+                                .line_height(px(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        ),
+                    )
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex()
+            .items_start()
+            .gap_1()
+            .min_w_0()
+            .child(div().flex_1().min_w_0().child(header))
+            .children(self.step_menu_button(draft, theme, cx))
+            .into_any_element()
     }
 
-    pub(super) fn step_heading_with(
+    /// A word only when this version cannot run the step, and its details
+    /// while they are open. Its name is in the head of the panel.
+    pub(super) fn step_notes(
         &self,
         draft: &Draft,
-        header: impl IntoElement,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Vec<AnyElement> {
         let support = draft
             .selected_node()
             .map(|node| library::RunSupport::of_node(draft.document(), node))
             .filter(|support| !support.runs());
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .min_w_0()
-                    .child(div().flex_1().min_w_0().child(header))
-                    .children(self.step_menu_button(draft, theme, cx)),
-            )
-            .children(support.map(|support| support.line(theme, self.locale)))
-            .children(self.step_details(draft, theme, cx))
+        let support = support.map(|support| support.line(theme, self.locale).into_any_element());
+        let details = self.step_details(draft, theme, cx);
+        let details = details.map(|details| details.into_any_element());
+        support.into_iter().chain(details).collect()
     }
 
     /// Puts a variable in the place of the words of a message.
@@ -11295,8 +11332,9 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .child(self.step_heading(draft, entry, theme, cx));
+            .px_3()
+            .pb_3()
+            .children(self.step_notes(draft, theme, cx));
         #[cfg(all(test, target_os = "linux"))]
         if csv_step::eligible(draft) {
             panel = panel

@@ -83,7 +83,11 @@ fn opening_bottom_overview_keeps_a_previously_visible_step_in_view(cx: &mut Test
     let selected = Id::new("return-overview-18").unwrap();
     let card = format!("node-{}", selected.as_str());
 
-    for (camera, keyboard) in [(Camera::Actual, false), (Camera::Manual(0.85), true)] {
+    for (camera, keyboard) in [
+        (Camera::Actual, false),
+        (Camera::Manual(0.85), true),
+        (Camera::Fit, false),
+    ] {
         studio.update_in(test, |s, _w, c| {
             s.camera = camera;
             s.document.editable_mut().unwrap().selected = Some(selected.clone());
@@ -96,8 +100,7 @@ fn opening_bottom_overview_keeps_a_previously_visible_step_in_view(cx: &mut Test
             studio.update_in(test, |s, w, c| {
                 let shell = s.measure_shell(w, c.text_scale_factor());
                 let (width, height) = shell.graph_viewport();
-                assert!(shell.controls_stand());
-                assert!(width <= BESIDE_COLUMN_MAX && height > BOTTOM_STRIP_HEIGHT);
+                assert!(width <= BOTTOM_MAX_CANVAS && height > BOTTOM_STRIP_HEIGHT);
                 let viewport = s.flow_bounds().unwrap();
                 let bounds = s.canvas_controls.borrow()[&card].bounds.get();
                 let offset = s.scroll.offset();
@@ -183,6 +186,70 @@ fn opening_bottom_overview_keeps_a_previously_visible_step_in_view(cx: &mut Test
             );
             assert!(studio.read_with(test, |s, _| s.camera_pose()) == opened);
         }
+    }
+}
+
+/// The end of the workflow stands at the lower edge, as far as the canvas goes.
+#[gpui::test]
+fn a_docked_overview_stops_where_the_canvas_ends(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, test) = mount(cx, Locale::En, "alt-1");
+    test.simulate_resize(size(px(520.), px(720.)));
+    let last = Id::new(SELECTED).unwrap();
+    for camera in [Camera::Manual(0.8), Camera::Actual, Camera::Fit] {
+        studio.update_in(test, |s, _, c| {
+            s.camera = camera;
+            s.document.editable_mut().unwrap().selected = Some(last.clone());
+            c.notify();
+        });
+        draw(test);
+        draw(test);
+        studio.update_in(test, |s, w, _| {
+            s.scroll_to(point(s.scroll.offset().x, px(-1e6)), w);
+        });
+        draw(test);
+        let before = studio.read_with(test, |s, _| {
+            let card = s.canvas_controls.borrow()[CARD].bounds.get();
+            assert!(s.flow_bounds().unwrap().contains(&card.center()));
+            s.camera_pose()
+        });
+        open_overview(test);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            draw(test);
+            seen.push(
+                studio.read_with(test, |s, _| (s.scroll.offset().y, s.scroll.max_offset().y)),
+            );
+        }
+        assert!(
+            test.debug_bounds("flowchart-overview-bottom-strip")
+                .is_some()
+        );
+        studio.read_with(test, |s, _| {
+            let aperture = s.flow_bounds().unwrap();
+            let card = s.canvas_controls.borrow()[CARD].bounds.get();
+            assert!(
+                card.top() >= aperture.top() && card.bottom() <= aperture.bottom() + px(0.5),
+                "{seen:?}: {card:?} outside {aperture:?}"
+            );
+            assert!(
+                -s.scroll.offset().y <= s.scroll.max_offset().y + px(0.5),
+                "{seen:?}"
+            );
+        });
+        test.simulate_keystrokes("escape");
+        draw(test);
+        draw(test);
+        assert!(
+            studio.read_with(test, |s, _| kept_pose(s, before)),
+            "{seen:?} {:?} {:?}",
+            before.offset,
+            studio.read_with(test, |s, _| s.scroll.offset()),
+        );
     }
 }
 

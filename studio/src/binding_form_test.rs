@@ -1395,20 +1395,15 @@ fn the_menu_of_the_step_comes_into_view_and_cancel_goes_back_to_it(cx: &mut Test
         frame(cx);
         let aperture = cx.debug_bounds("properties-scroll").unwrap();
         let output_rect = cx.debug_bounds("file-edit-0").unwrap();
-        let bulk = cx
-            .debug_bounds("properties-menu")
-            .expect("the menu of the step");
         let offset = studio.read_with(cx, |s, _| s.binding_scroll.scroll.offset());
         assert!(
             fits(aperture, output_rect),
             "setup: preceding focus is actually visible"
         );
-        if compact {
-            assert!(!fits(aperture, bulk), "setup: next real control is clipped");
-        }
-        cx.simulate_keystrokes("shift-tab");
+        // The menu of the step stands in the head, which does not scroll.
+        back_to(cx, &menu);
         frame(cx);
-        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        let aperture = cx.debug_bounds("properties-head").unwrap();
         let bulk = cx.debug_bounds("properties-menu").unwrap();
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -1437,7 +1432,7 @@ fn the_menu_of_the_step_comes_into_view_and_cancel_goes_back_to_it(cx: &mut Test
         });
         cx.simulate_keystrokes("escape");
         frame(cx);
-        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        let aperture = cx.debug_bounds("properties-head").unwrap();
         let bulk = cx.debug_bounds("properties-menu").unwrap();
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -1850,26 +1845,9 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
         });
         cx.run_until_parked();
         // What the action does is behind the menu of the step.
-        let scroll = cx.debug_bounds("properties-scroll").unwrap();
+        let head = cx.debug_bounds("properties-head").unwrap();
         let toggle = cx.debug_bounds("properties-menu").unwrap();
-        let travel = if toggle.bottom() > scroll.bottom() {
-            scroll.bottom() - toggle.bottom() - px(2.)
-        } else if toggle.top() < scroll.top() {
-            scroll.top() - toggle.top() + px(2.)
-        } else {
-            px(0.)
-        };
-        cx.simulate_event(gpui::ScrollEvent {
-            position: scroll.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), travel)),
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        let toggle = cx.debug_bounds("properties-menu").unwrap();
-        assert!(
-            scroll.contains(&toggle.center()),
-            "{toggle:?} outside {scroll:?}"
-        );
+        assert!(head.contains(&toggle.center()), "{toggle:?} {head:?}");
         crate::studio::step_menu::test_presses::choose(cx, "step.about");
         for selector in [
             "ea-support-action",
@@ -2032,6 +2010,18 @@ fn dv21_check_focus(
             "keyboard focus stays on the expected control"
         );
     });
+}
+
+/// A few steps back with the regular Tab order, the head is that near.
+fn back_to(cx: &mut VisualTestContext, wanted: &FocusHandle) {
+    for _ in 0..4 {
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        if cx.update(|w, _| wanted.is_focused(w)) {
+            return;
+        }
+    }
+    panic!("Shift+Tab does not come back to it");
 }
 
 fn dv21_form(s: &Studio) -> &BindingForm {
@@ -2985,6 +2975,7 @@ fn r6_sanitize_does_not_extend_other_modes_or_apply_stale_source(cx: &mut TestAp
         cx.simulate_keystrokes("escape");
         assert_eq!(snapshot(&studio, cx), before);
     }
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
     cx.simulate_keystrokes("a");
     cx.simulate_input("text.sanitize_filename");
     cx.simulate_keystrokes("enter");
@@ -4091,7 +4082,7 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
                 w.focus(&field, c);
             });
             frame(cx);
-            cx.simulate_keystrokes("shift-tab");
+            back_to(cx, &edit_all);
             frame(cx);
             cx.update(|w, _| assert!(edit_all.is_rendered(w) && edit_all.is_focused(w)));
             // The menu, then its first entry.
@@ -4159,7 +4150,7 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
                 }
             });
             if !retired {
-                let aperture = cx.debug_bounds("properties-scroll").unwrap();
+                let aperture = cx.debug_bounds("properties-head").unwrap();
                 let bounds = cx.debug_bounds("properties-menu").unwrap();
                 assert!(
                     bounds.size.height > px(0.)
@@ -4231,7 +4222,8 @@ fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying
             assert!(field.is_rendered(w));
             w.focus(&field, c);
         });
-        cx.simulate_keystrokes("shift-tab");
+        let menu = studio.read_with(cx, |s, _| s.properties_menu.clone());
+        back_to(cx, &menu);
         frame(cx);
         dv21_check_focus(&studio, cx, |s, _| s.properties_menu.clone());
         // The menu, then its first entry.
@@ -4384,7 +4376,9 @@ fn edit_all_marks_each_changed_field_and_resets_only_that_field(app: &mut TestAp
         // The menu of the step stands before the first field. Its first entry
         // is every field at once.
         cx.update(|w, c| w.focus(&studio.read(c).file_focus[0].clone(), c));
-        cx.simulate_keystrokes("shift-tab enter");
+        let menu = studio.read_with(cx, |s, _| s.properties_menu.clone());
+        back_to(cx, &menu);
+        cx.simulate_keystrokes("enter");
         frame(cx);
         cx.simulate_keystrokes("enter");
         frame(cx);
@@ -4526,7 +4520,8 @@ fn saved_edit_all_sections_keep_typed_inputs_and_outputs_reachable_without_apply
             assert!(output.is_rendered(w));
             w.focus(&output, c);
         });
-        cx.simulate_keystrokes("shift-tab");
+        let menu = studio.read_with(cx, |s, _| s.properties_menu.clone());
+        back_to(cx, &menu);
         frame(cx);
         dv21_check_focus(&studio, cx, |s, _| s.properties_menu.clone());
         // The menu, then its first entry.
@@ -4797,10 +4792,9 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
         };
         studio.update_in(cx, |s, w, app| {
             w.focus(&s.properties_menu, app);
-            s.reveal_step_menu_button(w, app);
         });
         frame(cx);
-        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        let aperture = cx.debug_bounds("properties-head").unwrap();
         assert!(aperture.contains(&cx.debug_bounds("properties-menu").unwrap().center()));
         crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         frame(cx);

@@ -1,29 +1,39 @@
 //! Run sheet state and the reserved height used by the run progress view.
 use super::*;
 
-/// The run outcome and page switcher.
-pub(super) const HEAD: f32 = metrics::BAR;
-const VIEWER_BAR: f32 = 48.;
-const LEAST: f32 = 168.;
-/// What the workflow above keeps, and what it keeps in a low window.
-const ABOVE: [f32; 2] = [220., 160.];
+/// The line with the answer.
+pub(super) const HEAD: f32 = crate::workbench::m::RESULTS_BAR as f32;
+pub(super) const LEAST: f32 = 168.;
 pub(super) struct Sheet {
-    /// The tab Results is open. Data knows by itself.
+    /// Results are open below the workflow. Closed, their line stays.
     pub(super) results: bool,
-    pub(super) last: lower_panel::Tab,
-    /// A newly delivered run has not yet been inspected.
-    pub(super) unread: bool,
-    /// The user gave it the room of the workflow too.
-    pub(super) full: bool,
-    /// The window is too low for both.
-    pub(super) low: bool,
+    /// While a run goes on, the list of its steps is open there.
+    pub(super) run_steps: bool,
     /// Escape already closed the full table on this key press.
     pub(super) table_escape_down: bool,
+    /// Counts what that key sent since, so that a late end is not taken for one.
+    table_escape_sent: u32,
+    /// It was let go a moment ago.
+    table_escape_was_up: bool,
     /// Picking a value by hand pauses following on that tab only.
     pub(super) follow: [bool; 2],
+    /// The last height on the screen, for the way down.
+    pub(super) height: Cell<i32>,
+    /// While they go down, what was in them is still drawn.
+    pub(super) leaving: Option<gpui::Task<()>>,
+    pub(super) glides: bool,
     pub(super) panel: FocusHandle,
-    pub(super) tabs: [FocusHandle; 2],
-    pub(super) chip: FocusHandle,
+    pub(super) data_tab: FocusHandle,
+    /// The button that opens and closes Results.
+    pub(super) bar: FocusHandle,
+    pub(super) pins: [FocusHandle; 2],
+    /// Which of the two menus in the head is open.
+    pub(super) menu: Option<results::results_menu::SheetMenu>,
+    /// The press that closed one, where it fell. On its own button the click
+    /// that follows would open it again.
+    pub(super) menu_let_go: Option<(results::results_menu::SheetMenu, Point<Pixels>)>,
+    pub(super) menus: [FocusHandle; 2],
+    pub(super) entries: [FocusHandle; results::results_menu::ENTRIES],
 }
 
 impl Sheet {
@@ -31,58 +41,82 @@ impl Sheet {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             results: false,
-            last: lower_panel::Tab::Data,
-            unread: false,
-            full: false,
-            low: false,
+            run_steps: false,
             table_escape_down: false,
+            table_escape_sent: 0,
+            table_escape_was_up: false,
             follow: [true; 2],
+            height: Cell::new(0),
+            leaving: None,
+            // Tests ask for it, the others see the end of it at once.
+            glides: cfg!(not(test)),
             panel: cx.focus_handle(),
-            tabs: std::array::from_fn(|_| stop()),
-            chip: stop(),
+            data_tab: stop(),
+            bar: stop(),
+            pins: std::array::from_fn(|_| stop()),
+            menu: None,
+            menu_let_go: None,
+            menus: std::array::from_fn(|_| stop()),
+            entries: std::array::from_fn(|_| cx.focus_handle()),
         }
     }
-}
 
-/// `rows` and `items` are the most that the results can show at once, so the
-/// height stays while the user looks from one table to the next.
-fn natural(rows: usize, items: usize, screen: f32) -> f32 {
-    let most = (screen * 0.42).clamp(260., 440.);
-    // The names of the columns, and room for the bar that scrolls sideways.
-    let table = VIEWER_BAR + (rows + 1) as f32 * metrics::ROW_COMPACT + 14.;
-    let list = 40. + items as f32 * (results::ITEM + 2.);
-    (HEAD + table.max(list)).clamp(208., most).floor()
-}
-
-fn most(screen: f32) -> f32 {
-    let above = ABOVE[usize::from(screen < 800.)];
-    (screen - above).min(screen * 0.72).max(LEAST).floor()
+    /// Whether this press of Escape is still the one that closed the table. X11
+    /// sends a held key as many short ones, without a mark. A press whose
+    /// release got lost is a new one.
+    pub(super) fn table_escape_goes_on(&mut self, is_held: bool) -> bool {
+        self.table_escape_sent = self.table_escape_sent.wrapping_add(1);
+        std::mem::take(&mut self.table_escape_was_up) || is_held
+    }
 }
 
 impl Studio {
-    /// Results has one line of words to show.
-    fn lower_is_line(&self) -> bool {
-        self.lower_tab() == Some(lower_panel::Tab::Results)
-            && match &self.results {
-                Some(results) => results.is_empty() && !results.shows_pages(),
-                None => !self.has_run_list(),
+    /// Where a held key comes as many short ones, the next press follows its
+    /// release at once. So the key is up only when a frame went by without one.
+    pub(super) fn table_escape_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sheet.table_escape_down {
+            return;
+        }
+        self.sheet.table_escape_was_up = true;
+        let sent = self.sheet.table_escape_sent;
+        cx.on_next_frame(window, move |s, _, cx| {
+            if s.sheet.table_escape_sent == sent {
+                s.sheet.table_escape_down = false;
+                s.sheet.table_escape_was_up = false;
+                cx.notify();
             }
+        });
+        cx.notify();
     }
+}
 
-    pub(super) fn lower_height(&self, window: &Window) -> f32 {
-        let screen = f32::from(window_frame::screen_size(window).height);
-        let results = self.results.as_ref().filter(|_| !self.data_open());
-        if self.lower_is_line() {
-            // It needs no room of a table.
-            108.
-        } else if let Some(chosen) = self.choices.sheet {
-            f32::from(chosen).clamp(LEAST, most(screen))
+/// `content` and `items` are the most that the results can show at once, so the
+/// height stays while the user looks from one table to the next.
+fn natural(content: f32, items: usize, screen: f32) -> f32 {
+    let most = (screen * 0.42).clamp(260., 440.);
+    let list = 40. + items as f32 * (results::ITEM + 2.);
+    let list = if items == 0 { 0. } else { list };
+    (HEAD + content.max(list)).clamp(148., most).floor()
+}
+
+impl Studio {
+    /// What the open Results take, with their line. The canvas keeps its own
+    /// least height, whatever this says.
+    pub(super) fn results_height(&self) -> i32 {
+        let screen = self.last_height as f32;
+        let results = self.results.as_ref();
+        let height = if let Some(chosen) = self.choices.sheet {
+            f32::from(chosen).max(LEAST)
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
-            let (rows, items) = results.extent();
-            natural(rows, items, screen)
+            let (content, items) = results.extent();
+            natural(content, items, screen)
+        } else if self.sheet.height.get() as f32 >= LEAST {
+            // Another page of the same run keeps the height.
+            self.sheet.height.get() as f32
         } else {
             (screen * 0.42).clamp(260., 440.).floor()
-        }
+        };
+        height as i32
     }
 }
 
@@ -100,7 +134,24 @@ impl Studio {
         let results = self.results.as_ref()?;
         let table = results.table_view.as_ref()?;
         let locale = self.locale;
-        let dimensions = table.view.read(cx).dimensions();
+        // Compare tables keeps its two ways to read the result here too, on
+        // the same grid: the kind of row and the place are not lost.
+        let compared = results.differences();
+        let pairs = compared.filter(|_| !self.plain_comparison);
+        let dimensions = match pairs {
+            Some(pairs) => pairs.caption(locale, cx),
+            None => table.view.read(cx).dimensions().to_string(),
+        };
+        let compares = compared.is_some();
+        let shows_pairs = pairs.is_some();
+        let answer = pairs.and_then(|pairs| self.differences_answer(pairs, theme, cx));
+        let notice = pairs.and_then(|pairs| self.differences_notice(pairs, theme, cx));
+        let band = pairs.and_then(|pairs| pairs.band(false, theme, cx));
+        let other = compared.map(|_| self.other_view(theme, cx));
+        let body = match pairs {
+            Some(pairs) => pairs.view(&table.title, theme, cx),
+            None => table.view.clone().into_any_element(),
+        };
         let part = ui::parts::Parts::new(theme, ui::parts::Density::Compact);
         let close = table_view::toolbar_button(
             part,
@@ -111,8 +162,7 @@ impl Studio {
             theme,
         )
         .track_focus(&table.close);
-        let view = table.view.clone();
-        let focus_view = view.clone();
+        let focus_view = table.view.clone();
         let save = results
             .open_table()
             .map(|_| self.result_csv_button(results, theme, cx));
@@ -132,12 +182,17 @@ impl Studio {
                 .font(crate::style::interface_font())
                 .text_size(px(metrics::BODY))
                 .line_height(px(metrics::BODY_LINE))
+                .capture_key_up(cx.listener(|s, event: &gpui::KeyUpEvent, w, cx| {
+                    if event.keystroke.key == "escape" {
+                        s.table_escape_up(w, cx);
+                    }
+                }))
                 .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                     let key = &event.keystroke;
                     if key.modifiers == gpui::Modifiers::default() && key.key == "escape" {
                         if !event.is_held {
-                            let closed_find =
-                                focus_view.update(cx, |view, cx| view.close_find(w, cx));
+                            let closed_find = !shows_pairs
+                                && focus_view.update(cx, |view, cx| view.close_find(w, cx));
                             if !closed_find {
                                 s.sheet.table_escape_down = true;
                                 s.close_results_table(w, cx);
@@ -149,7 +204,22 @@ impl Studio {
                         && !key.modifiers.platform
                         && key.key == "f"
                     {
-                        focus_view.update(cx, |view, cx| view.open_find(w, cx));
+                        // The differences have no search of their own.
+                        if !shows_pairs {
+                            focus_view.update(cx, |view, cx| view.open_find(w, cx));
+                        }
+                    } else if key.key == "tab"
+                        && !key.modifiers.control
+                        && !key.modifiers.alt
+                        && !key.modifiers.platform
+                        && compares
+                    {
+                        // Only this screen is drawn, so its own order is a loop.
+                        if key.modifiers.shift {
+                            w.focus_prev(cx);
+                        } else {
+                            w.focus_next(cx);
+                        }
                     } else if key.key == "tab"
                         && !key.modifiers.control
                         && !key.modifiers.alt
@@ -209,32 +279,35 @@ impl Studio {
                                 .flex_none()
                                 .items_center()
                                 .gap_3()
-                                .px_3()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(rgb(theme.border))
+                                .px(px(results::INSET))
+                                .min_h(px(52.))
+                                .child(
+                                    div()
+                                        .id("result-full-table-title")
+                                        .role(Role::Heading)
+                                        .aria_label(table.title.clone())
+                                        .flex_initial()
+                                        .min_w(px(80.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(metrics::TITLE))
+                                        .line_height(px(metrics::TITLE_LINE))
+                                        .truncate()
+                                        .child(table.title.clone()),
+                                )
                                 .child(
                                     div()
                                         .min_w_0()
                                         .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .id("result-full-table-title")
-                                                .role(Role::Heading)
-                                                .aria_label(table.title.clone())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_size(px(metrics::TITLE))
-                                                .line_height(px(metrics::TITLE_LINE))
-                                                .truncate()
-                                                .child(table.title.clone()),
-                                        )
-                                        .child(part.caption(dimensions))
+                                        // The answer has the numbers, else the size does.
+                                        .map(|line| match answer {
+                                            Some(answer) => line.child(answer),
+                                            None => line.child(part.caption(dimensions).truncate()),
+                                        })
                                         .children(
                                             table.detail.clone().map(|detail| part.note(detail)),
                                         ),
                                 )
+                                .children(other)
                                 .children(save)
                                 .child(in_memory_run::pressed(
                                     close,
@@ -253,7 +326,21 @@ impl Studio {
                                 .text_color(rgb(if error { theme.danger } else { theme.muted }))
                                 .child(words)
                         }))
-                        .child(div().flex_1().min_h_0().child(view)),
+                        .children(notice.map(|notice| notice.px(px(results::INSET))))
+                        .children(band.map(|band| {
+                            div()
+                                .flex_none()
+                                .px(px(results::INSET))
+                                .pb(px(6.))
+                                .child(band)
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .when(shows_pairs, |body| body.px(px(results::INSET)))
+                                .child(body),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -262,7 +349,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{most, natural};
+    use super::natural;
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     fn table_result(
@@ -470,7 +557,7 @@ mod tests {
             w.refresh();
             w.draw(c).clear(c);
         });
-        test.update(|w, _| assert!(w.debug_a11y_tree_json().unwrap().contains("1 hàng")));
+        test.update(|w, _| assert!(crate::ui::spoken(w.debug_a11y_tree_json()).contains("1 hàng")));
         let keystroke = gpui::Keystroke::parse("escape").unwrap();
         for is_held in [false, true] {
             test.simulate_event(KeyDownEvent {
@@ -507,13 +594,8 @@ mod tests {
     ) {
         use super::*;
         let (studio, test) = table_result(app);
-        for full in [false, true] {
-            studio.update_in(test, |s, w, c| {
-                if full {
-                    s.open_results_over(w, c);
-                }
-                assert_eq!(s.lower_is_full(), full);
-            });
+        for lost in [false, true] {
+            studio.update_in(test, |s, w, c| s.open_results(w, c));
             let opener = test.update(|w, c| w.focused(c).expect("result reader focus"));
             test.simulate_keystrokes("ctrl-enter");
             test.run_until_parked();
@@ -531,31 +613,40 @@ mod tests {
                 test.run_until_parked();
                 studio.read_with(test, |s, _| {
                     assert!(s.results.as_ref().unwrap().table_view.is_none());
-                    assert_eq!(s.lower_tab(), Some(lower_panel::Tab::Results));
-                    assert_eq!(s.lower_is_full(), full);
+                    assert!(s.sheet.results);
                 });
                 assert!(test.update(|w, _| opener.is_focused(w)));
             }
             // The next physical press must also work if the first key-up was lost.
-            if full {
+            if !lost {
+                // Held on X11: up and down again at once, without a mark.
+                for _ in 0..3 {
+                    test.simulate_event(gpui::KeyUpEvent {
+                        keystroke: keystroke.clone(),
+                    });
+                    test.simulate_event(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    });
+                    studio.read_with(test, |s, _| assert!(s.sheet.results));
+                }
                 test.simulate_event(gpui::KeyUpEvent { keystroke });
+                test.run_until_parked();
+                test.update(|w, c| w.simulate_next_frame(c));
+                test.run_until_parked();
             }
             test.simulate_keystrokes("escape");
             test.run_until_parked();
-            studio.read_with(test, |s, _| {
-                assert_eq!(s.lower_tab(), full.then_some(lower_panel::Tab::Results));
-                assert!(!s.lower_is_full());
-            });
+            studio.read_with(test, |s, _| assert!(!s.sheet.results));
         }
     }
 
     #[test]
     fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
-        assert_eq!(natural(1, 0, 1000.), 208.);
-        assert!(natural(6, 0, 1000.) > natural(4, 0, 1000.));
-        assert_eq!(natural(10_000, 2, 1000.), 420.);
-        assert_eq!(natural(2, 40, 700.), 294.);
-        assert_eq!(most(1040.), 748.);
-        assert_eq!(most(640.), 460.);
+        assert_eq!(natural(40., 0, 1000.), 148.);
+        assert!(natural(300., 0, 1000.) > natural(200., 0, 1000.));
+        assert_eq!(natural(400_000., 2, 1000.), 420.);
+        assert_eq!(natural(90., 40, 700.), 294.);
     }
 }

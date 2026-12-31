@@ -1,6 +1,5 @@
 //! The Actions panel: one search field, one filter menu and one list.
 use super::*;
-use crate::ui::parts::{Density, Parts};
 
 /// One row of the list. A pinned family name lies over the first of them.
 const ROW: f32 = metrics::ROW_COMFORTABLE;
@@ -244,6 +243,12 @@ impl Studio {
                 add(this, w, cx);
             }));
         let pressed = cx.entity().downgrade();
+        // How to add it is told where the action is, not in a line of its own.
+        let tip = format!(
+            "{}\n{}",
+            meaning.unwrap_or(title),
+            locale.label(Msg::ChooseActionShortcut)
+        );
         button(theme, id)
             .debug_selector(move || row_selector("library", entry))
             .group(hover)
@@ -276,7 +281,7 @@ impl Studio {
                 row_text(theme, title, detail.map(|msg| locale.label(msg)))
                     // A narrow panel cuts long names.
                     .id(("library-name", entry.version as usize))
-                    .tooltip(super::super::commands::tip(theme, meaning.unwrap_or(title))),
+                    .tooltip(super::super::commands::tip(theme, &tip)),
             )
             .when(!outside, |row| row.child(plus))
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| add(this, w, cx)))
@@ -409,19 +414,13 @@ impl Studio {
     ) -> Stateful<Div> {
         let heading = self.locale.label(group.labels());
         let folded = self.library_folded(group, cx);
-        // A closed group shows what is in it.
-        let inside = rows
-            .iter()
-            .filter(|_| folded)
-            .take(4)
-            .map(|entry| library_icon(entry).glyph(theme.muted).size(px(14.)));
-        let inside: Vec<_> = inside.collect();
         div()
             .id(("library-family", group as usize))
             .role(Role::Heading)
             .aria_level(3)
             .aria_label(heading)
             .aria_description(self.locale.quantity(rows.len()))
+            .aria_keyshortcuts("Control+PageDown Control+PageUp")
             .flex()
             .items_center()
             .h(px(HEADING))
@@ -466,7 +465,6 @@ impl Studio {
                             .size(px(12.)),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(heading))
-                        .children(inside)
                         .child(
                             div()
                                 .flex_none()
@@ -732,7 +730,6 @@ impl Studio {
             );
         }
         let pinned = headings.len() > 1;
-        let hint = insertable && !single && entries.iter().any(|entry| entry.can_insert());
         div()
             // No key of the canvas works in here: Delete would take a step away.
             .key_context("PanelHeader")
@@ -800,28 +797,6 @@ impl Studio {
                         view.child(self.library_pinned_family(headings, theme))
                     }),
             )
-            .when(!blocked, |panel| {
-                let all = Parts::new(theme, Density::Compact)
-                    .check(
-                        "library-show-all",
-                        locale.label(SHOW_ALL),
-                        self.library_show_all,
-                    )
-                    .debug_selector(|| "library-show-all".into())
-                    .justify_start()
-                    .key_context("ActivateChoice")
-                    .on_click(cx.listener(|s, _, _, c| s.turn_every_action(c)))
-                    .on_action(cx.listener(|s, _: &ActivateChoice, _, c| s.turn_every_action(c)));
-                panel.child(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(rgb(theme.border))
-                        .child(all),
-                )
-            })
             .when(self.in_memory.is_some() && !single, |panel| {
                 let reason = locale.label(Msg::Source(
                     "Edit when the run ends.",
@@ -836,26 +811,6 @@ impl Studio {
                         .py_2()
                         .text_size(px(metrics::CAPTION))
                         .child(reason),
-                )
-            })
-            .when(hint, |panel| {
-                panel.child(
-                    div()
-                        .id("library-hint")
-                        .debug_selector(|| "library-hint".into())
-                        .role(Role::Label)
-                        .aria_label(locale.label(Msg::ChooseActionShortcut))
-                        .aria_description(locale.label(Msg::Source(
-                            "Ctrl+PageDown / Ctrl+PageUp: move between action families",
-                            "Ctrl+PageDown / Ctrl+PageUp: chuyển giữa các nhóm hành động",
-                        )))
-                        .flex_none()
-                        .px_3()
-                        .py_2()
-                        .truncate()
-                        .text_color(rgb(theme.muted))
-                        .text_size(px(metrics::CAPTION))
-                        .child(locale.label(Msg::ChooseActionShortcut)),
                 )
             })
     }

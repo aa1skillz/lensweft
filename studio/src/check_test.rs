@@ -127,7 +127,7 @@ fn work(s: &Studio, _: &App) -> (Vec<u8>, lensweft_editor::HistoryStateId) {
 }
 
 fn sees(cx: &mut VisualTestContext, words: &str) -> bool {
-    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(words))
+    cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(words))
 }
 
 #[test]
@@ -278,32 +278,25 @@ fn every_kind_of_step_opens_where_it_has_to_change(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn opening_a_set_value_finding_replaces_data_or_results_with_properties(app: &mut TestAppContext) {
-    for (tab, extent) in [
-        ("lower-data", (1440., 900.)),
-        ("lower-results", (640., 480.)),
-    ] {
+fn opening_a_set_value_finding_leaves_data_beside_properties(app: &mut TestAppContext) {
+    for extent in [(1440., 900.), (1280., 720.)] {
         let set = json!({"id":"set","kind":"action","action":"var.set","version":1,
             "inputs":{"value":text(&"a".repeat(MAX_TEXT_BYTES + 1))},"outputs":{"value":"held"}});
         let (studio, cx) = mount(app, json!([set]));
         cx.simulate_resize(size(px(extent.0), px(extent.1)));
         settle(cx);
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            click(cx, "toggle-properties");
-        }
-        click(cx, tab);
-        assert!(studio.read_with(cx, |s, _| s.lower_tab().is_some()));
+        click(cx, "data-tab");
         let before = studio.read_with(cx, work);
         keys(cx, "f5");
-        assert!(studio.read_with(cx, |s, _| s.check_open()));
+        assert!(studio.read_with(cx, |s, _| s.check_open() && s.data_open()));
         click(cx, "check-open-0");
         assert_eq!(studio.read_with(cx, selected).as_deref(), Some("set"));
         assert_eq!(studio.read_with(cx, work), before);
-        assert!(cx.debug_bounds("designer-scroll").is_some());
+        assert!(cx.debug_bounds("data-page").is_some());
         cx.update(|w, c| {
             let s = studio.read(c);
             let field = &s.file_focus[1];
-            assert!(s.lower_tab().is_none() && !s.check_open());
+            assert!(!s.check_open());
             assert!(field.is_rendered(w) && field.is_focused(w));
         });
     }
@@ -382,44 +375,24 @@ fn the_list_leads_to_the_input_and_follows_the_repair(app: &mut TestAppContext) 
     assert_eq!(studio.read_with(cx, |s, _| s.check.stops()), 2);
 }
 
-/// The list stands in for Properties only: Data and Results stay one press away.
+/// The list stands in for Properties only: everything else stays where it is.
 #[gpui::test]
-fn the_tabs_stay_above_the_list(app: &mut TestAppContext) {
+fn the_list_takes_the_place_of_properties_and_moves_nothing(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, json!([replace("one", ""), log("two")]));
-    let tabs = ["right-properties-tab", "lower-data", "lower-results"];
+    let parts = ["left-panel-tabs", "designer-scroll"];
     for (width, height) in [(1440., 900.), (1280., 720.)] {
         cx.simulate_resize(size(px(width), px(height)));
         settle(cx);
-        let before = tabs.map(|tab| cx.debug_bounds(tab).expect(tab));
-        assert!(cx.debug_bounds("open-tab-line").is_some());
+        let before = parts.map(|part| cx.debug_bounds(part).expect(part));
+        let head = cx.debug_bounds("properties-head").unwrap();
         keys(cx, "f5");
-        assert!(cx.debug_bounds("check-panel").is_some(), "{width}");
-        let after = tabs.map(|tab| cx.debug_bounds(tab).expect(tab));
-        assert_eq!(before[2].right(), after[2].right(), "{width}");
-        // None of the three is open now.
-        assert!(cx.debug_bounds("open-tab-line").is_none(), "{width}");
-        let close = cx.debug_bounds("check-close").unwrap();
-        assert!(after.iter().all(|tab| tab.bottom() <= close.top()));
-        for (tab, open) in [
-            ("lower-data", Some(lower_panel::Tab::Data)),
-            ("lower-results", Some(lower_panel::Tab::Results)),
-            ("right-properties-tab", None),
-        ] {
-            click(cx, tab);
-            studio.read_with(cx, |s, _| {
-                assert!(!s.check_open() && s.lower_tab() == open, "{tab} at {width}");
-            });
-            let line = cx.debug_bounds("open-tab-line").unwrap();
-            let tab = cx.debug_bounds(tab).unwrap();
-            // The same sign in the same place of each.
-            assert_eq!(line.left() - tab.left(), px(8.), "{tab:?} {line:?}");
-            assert_eq!(tab.right() - line.right(), px(8.));
-            assert_eq!(tab.bottom() - line.bottom(), px(3.));
-            keys(cx, "f5");
-            assert!(studio.read_with(cx, |s, _| s.check_open()), "{width}");
-        }
+        let panel = cx.debug_bounds("check-panel").expect("the list");
+        assert!(panel.left() >= head.left() && panel.right() <= head.right());
+        let now = parts.map(|part| cx.debug_bounds(part).expect(part));
+        assert_eq!((now[0], now[1].origin), (before[0], before[1].origin));
         click(cx, "check-close");
-        assert!(cx.debug_bounds("open-tab-line").is_some());
+        assert!(studio.read_with(cx, |s, _| !s.check_open()));
+        assert_eq!(cx.debug_bounds("properties-head"), Some(head));
     }
 }
 
@@ -471,7 +444,7 @@ fn another_step_brings_its_properties_and_delete_changes_nothing(app: &mut TestA
     cx.simulate_click(two, Modifiers::default());
     settle(cx);
     studio.read_with(cx, |s, _| assert!(!s.check_open()));
-    assert!(cx.debug_bounds("properties-title").is_some());
+    assert!(cx.debug_bounds("properties-head").is_some());
 }
 
 #[gpui::test]

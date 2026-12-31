@@ -699,7 +699,8 @@ fn choose_whole_workflow_fit(studio: &Entity<Studio>, test: &mut VisualTestConte
     draw(test);
     test.update(|w, c| {
         let s = studio.read(c);
-        assert!(s.menu.is_none() && s.navigation.zoom_reset.get().unwrap().is_focused(w));
+        // On the button of Fit, or on the percentage where the menu has it.
+        assert!(s.menu.is_none() && s.camera_focus.contains_focused(w, c));
         assert!(matches!(s.camera, Camera::Fit));
         assert_eq!(s.scroll.offset(), Point::default());
     });
@@ -766,7 +767,8 @@ fn whole_workflow_fit_can_return_to_the_exact_pre_fit_panned_view(cx: &mut TestA
             let d = s.document.editable().unwrap();
             assert!(s.camera_pose() == before);
             assert!(s.menu.is_none() && s.palette.is_none());
-            assert!(s.navigation.zoom_reset.get().unwrap().is_focused(w));
+            // A press on Return moves no focus: it stays where Fit was chosen.
+            assert!(s.camera_focus.contains_focused(w, c));
             assert!(s.navigation.fit_return.borrow().is_none());
             assert_eq!(d.selected.as_ref().unwrap().as_str(), TARGET);
             assert_eq!(d.portable_test_wire().unwrap(), wire);
@@ -1311,7 +1313,9 @@ fn insert_keeps_the_actual_flowchart_gap_and_new_card_in_view(cx: &mut TestAppCo
         assert!(viewport.contains(&current_gap.bounds.get().center()));
         assert!(
             inserted.bounds.get().bottom() <= viewport.bottom() + px(1.),
-            "INSERT_FLOWCHART_EDIT_POINT_CLIPPED"
+            "INSERT_FLOWCHART_EDIT_POINT_CLIPPED: {:?} {viewport:?} {:?}",
+            inserted.bounds.get(),
+            s.scroll.offset()
         );
     });
 }

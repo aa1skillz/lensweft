@@ -473,7 +473,7 @@ fn python_studio_logs_one_localized_launch_refusal(app: &mut TestAppContext) {
             assert_eq!(report.terminal, Terminal::Failed(Failure::NoScripts));
             assert_eq!(report.log.entries.len(), 1);
             assert_eq!(report.log.entries[0].text, expected);
-            assert!(w.debug_a11y_tree_json().unwrap().contains(expected));
+            assert!(crate::ui::spoken(w.debug_a11y_tree_json()).contains(expected));
         });
         assert_eq!(host.started.lock().unwrap().len(), 1);
         test.simulate_keystrokes("escape");

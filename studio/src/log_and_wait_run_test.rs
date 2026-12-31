@@ -2,7 +2,6 @@
 // in_memory_run tests.
 mod log_and_wait {
     use super::*;
-    use crate::studio::Panel as DockPanel;
     use serde_json::{Value as Wire, json};
 
     fn text(value: &str) -> Wire {
@@ -42,10 +41,7 @@ mod log_and_wait {
         let mut observed = Vec::new();
         for key in ["enter", "space"] {
             let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
-            if cx.debug_bounds("right-panel-tabs").is_none() {
-                click_on(cx, "toggle-properties");
-            }
-            click_on(cx, "lower-data");
+            click_on(cx, "data-tab");
             click_on(cx, "data-add-input");
             cx.simulate_input("Order count");
             cx.simulate_keystrokes("tab");
@@ -111,10 +107,7 @@ mod log_and_wait {
     fn data_type_combobox_exposes_expand_and_collapse(app: &mut TestAppContext) {
         let (_, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
         cx.simulate_accessibility_activation();
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            click_on(cx, "toggle-properties");
-        }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order count");
         cx.simulate_keystrokes("tab");
@@ -150,10 +143,7 @@ mod log_and_wait {
     #[gpui::test]
     fn mouse_picking_a_data_input_type_keeps_the_default_unset(app: &mut TestAppContext) {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            click_on(cx, "toggle-properties");
-        }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order");
         loop_draw(cx);
@@ -213,10 +203,7 @@ mod log_and_wait {
     #[gpui::test]
     fn dismissed_data_type_rows_cannot_change_the_input_or_set_a_default(app: &mut TestAppContext) {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            click_on(cx, "toggle-properties");
-        }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order count");
         cx.simulate_keystrokes("tab down");
@@ -228,6 +215,8 @@ mod log_and_wait {
         let state =
             |cx: &VisualTestContext| studio.read_with(cx, |s, _| s.add_port_type_test_state());
         assert_eq!(state(cx), (Scalar::Integer, false, false));
+        // The list has a way out, and still catches a press while it goes.
+        cx.update(|_, c| c.set_reduce_motion(false));
         click_on(cx, "data-port-type-select");
         cx.executor().advance_clock(Duration::from_millis(400));
         loop_draw(cx);
@@ -249,6 +238,7 @@ mod log_and_wait {
         cx.simulate_click(overlap.center(), Default::default());
         loop_draw(cx);
         let after_click = state(cx);
+        assert_eq!(after_click, (Scalar::Integer, false, false));
 
         cx.executor().advance_clock(Duration::from_millis(400));
         loop_draw(cx);
@@ -259,12 +249,8 @@ mod log_and_wait {
                 panic!("the dismissed picker must leave a committable input: {after_click:?}");
             };
             assert_eq!(
-                (
-                    after_click,
-                    input.ty,
-                    draft.document().saved_value(&input.id)
-                ),
-                ((Scalar::Integer, false, false), Scalar::Integer, None)
+                (input.ty, draft.document().saved_value(&input.id)),
+                (Scalar::Integer, None)
             );
             assert_eq!((&*input.name, input.scope), ("Order count", Scope::Input));
             assert_eq!(draft.editor().undo_depth(), 1);
@@ -299,10 +285,7 @@ mod log_and_wait {
                     locale,
                     extent,
                 );
-                if cx.debug_bounds("right-panel-tabs").is_none() {
-                    click_on(cx, "toggle-properties");
-                }
-                click_on(cx, "lower-data");
+                click_on(cx, "data-tab");
                 click_on(cx, "data-add-input");
                 cx.simulate_input(match locale {
                     Locale::Vi => "Mã giao hàng",
@@ -358,10 +341,7 @@ mod log_and_wait {
                 (352., 480.),
             );
             cx.simulate_accessibility_activation();
-            if cx.debug_bounds("right-panel-tabs").is_none() {
-                click_on(cx, "toggle-properties");
-            }
-            click_on(cx, "lower-data");
+            click_on(cx, "data-tab");
             click_on(cx, "data-add-input");
             cx.simulate_input(name);
             loop_draw(cx);
@@ -455,10 +435,7 @@ mod log_and_wait {
             Locale::Vi,
             (640., 480.),
         );
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            click_on(cx, "toggle-properties");
-        }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Mã giao hàng");
         cx.simulate_keystrokes("tab down");
@@ -476,7 +453,7 @@ mod log_and_wait {
         cx.simulate_keystrokes("end");
         loop_draw(cx);
         assert!(popup.contains(&cx.debug_bounds("data-port-kind-6").unwrap().center()));
-        cx.simulate_resize(size(px(640.), px(380.)));
+        cx.simulate_resize(size(px(640.), px(340.)));
         loop_draw(cx);
         let form = cx.debug_bounds("data-port-form").unwrap();
         let popup = cx.debug_bounds("dropdown-menu").unwrap();
@@ -526,10 +503,7 @@ mod log_and_wait {
         let (studio, cx) = mount(app, json!([]), Locale::En, (1440., 900.));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("order-log.lwflow");
-        if cx.debug_bounds("right-panel-tabs").is_none() {
-            click_on(cx, "toggle-properties");
-        }
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, "data-add-input");
         cx.simulate_input("Order");
         loop_draw(cx);
@@ -564,7 +538,6 @@ mod log_and_wait {
             input.id.clone()
         });
 
-        click_on(cx, "right-properties-tab");
         click_on(cx, "designer-scroll");
         cx.simulate_keystrokes("a l o g enter");
         loop_draw(cx);
@@ -685,7 +658,7 @@ mod log_and_wait {
             s.in_memory_generation
         });
 
-        click_on(cx, "lower-data");
+        click_on(cx, "data-tab");
         click_on(cx, format!("data-item-{}", input.as_str()).leak());
         click_on(cx, "data-saved-ask");
         studio.read_with(cx, |s, _| {
@@ -698,7 +671,6 @@ mod log_and_wait {
                 None
             );
         });
-        click_on(cx, "lower-results");
         assert!(cx.debug_bounds("run-results-old").is_some());
         assert!(loop_tree(cx).contains("From before your last change"));
 
@@ -726,7 +698,6 @@ mod log_and_wait {
         });
         cx.simulate_keystrokes("escape");
         loop_draw(cx);
-        click_on(cx, "lower-results");
         assert!(cx.debug_bounds("run-results-old").is_some());
     }
 
@@ -818,7 +789,7 @@ mod log_and_wait {
             }
             cx.executor().advance_clock(Duration::from_millis(300));
             loop_draw(cx);
-            assert!(cx.debug_bounds("run-progress-step-hold").is_some());
+            assert!(cx.debug_bounds("run-progress").is_some());
             let shown = studio.read_with(cx, |s, _| {
                 s.in_memory.as_ref().unwrap().time_left(s).unwrap()
             });
@@ -844,6 +815,20 @@ mod log_and_wait {
                 assert!(cx.debug_bounds("lower-bar").is_none());
             }
             stop_stays_beside_our_own_window_buttons(&studio, cx, extent);
+            // The step that waits has its row in the list, with the time left.
+            click_on(cx, "run-progress-toggle");
+            loop_draw(cx);
+            assert!(cx.debug_bounds("run-progress-step-hold").is_some());
+            let shown = studio.read_with(cx, |s, _| {
+                s.in_memory.as_ref().unwrap().time_left(s).unwrap()
+            });
+            let title = studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let node = draft.node(&Id::new("hold").unwrap()).unwrap();
+                draft.localized_title(node, locale).to_owned()
+            });
+            let row = format!(". {title}. {}. {shown}", progress::Stage::Now.label(locale));
+            assert!(loop_tree(cx).contains(&row), "{row}");
 
             studio.update_in(cx, |s, w, c| s.stop_in_memory(w, c));
             assert_eq!(status(&studio, cx), ExecutionStatus::Stopping);
@@ -857,33 +842,17 @@ mod log_and_wait {
             assert!(cx.debug_bounds("result-viewer").is_some());
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(cx.debug_bounds("run-log-entry-2").is_none());
-            let dock = cx.debug_bounds("right-panel-content").unwrap();
+            let dock = cx.debug_bounds("results-dock").unwrap();
             let canvas = cx.debug_bounds("designer-scroll").unwrap();
-            assert!(canvas.right() <= dock.left());
+            assert!(canvas.bottom() <= dock.top());
             if locale == Locale::En {
                 assert!(studio.read_with(cx, |s, _| s.workbench.focus));
                 assert!(cx.debug_bounds("toggle-actions").is_none());
                 let selected =
                     studio.read_with(cx, |s, _| s.document.editable().unwrap().selected.clone());
-                click_on(cx, "right-properties-tab");
+                cx.simulate_keystrokes("escape");
+                loop_draw(cx);
                 assert!(cx.debug_bounds("result-viewer").is_none());
-                let properties = cx.debug_bounds("properties-scroll").unwrap();
-                let canvas = cx.debug_bounds("designer-scroll").unwrap();
-                assert!(canvas.size.width > px(0.) && canvas.right() <= properties.left());
-                studio.update_in(cx, |s, w, c| {
-                    assert!(s.workbench.focus);
-                    assert!(w.focused(c).unwrap().is_rendered(w));
-                    assert!(
-                        s.panel_focus[DockPanel::Properties as usize].contains_focused(w, c)
-                    );
-                });
-                click_on(cx, "lower-results");
-                assert!(cx.debug_bounds("run-log-entry-1").is_some());
-                assert!(cx.debug_bounds("run-log-entry-2").is_none());
-                click_on(cx, "right-properties-tab");
-                click_on(cx, "toggle-properties");
-                assert!(cx.debug_bounds("properties-scroll").is_none());
-                assert!(cx.debug_bounds("right-panel-tabs").is_none());
                 studio.update_in(cx, |s, w, _| {
                     assert!(s.focus.is_focused(w));
                     assert!(s.workbench.focus);
@@ -939,10 +908,10 @@ mod log_and_wait {
             };
             assert!(tree.contains(ended) && tree.contains(reason));
             let canvas = cx.debug_bounds("designer-scroll").unwrap();
-            let dock = cx.debug_bounds("right-panel-content").unwrap();
-            assert!(canvas.right() <= dock.left());
+            let dock = cx.debug_bounds("results-dock").unwrap();
+            assert!(canvas.bottom() <= dock.top());
             assert!(log.flush(Duration::from_secs(10)));
-            click_on(cx, "results-tab-earlier");
+            crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
             cx.executor().advance_clock(Duration::from_secs(1));
             loop_draw(cx);
             assert!(cx.debug_bounds("run-list-row-0").is_some());
@@ -1044,9 +1013,9 @@ mod log_and_wait {
             let (studio, cx) = loop_mount(app, draft, locale, (1440., 900.));
             cx.simulate_keystrokes("ctrl-f5");
             loop_finish(cx);
-            studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+            studio.update_in(cx, |s, w, c| s.open_results(w, c));
             loop_draw(cx);
-            click_on(cx, "results-tab-steps");
+            crate::studio::results::tests::choose_entry(cx, "results-tab-steps");
             loop_draw(cx);
             click_on(cx, "run-summary-step-say");
             loop_draw(cx);
@@ -1059,7 +1028,8 @@ mod log_and_wait {
             assert!(!tree.contains(&format!("{item} 1. unrelated")));
             assert!(cx.debug_bounds("run-log-entry-2").is_none());
             assert!(cx.debug_bounds("run-log-entry-4").is_none());
-            click_on(cx, "run-summary-step-other");
+            // The next step of the list, also where the list is low.
+            cx.simulate_keystrokes("down");
             loop_draw(cx);
             assert!(loop_tree(cx).contains(&format!("{item} 1. unrelated")));
             assert!(cx.debug_bounds("run-log-entry-1").is_none());
@@ -1096,9 +1066,9 @@ mod log_and_wait {
                 let log = &s.last_report().unwrap().log;
                 assert_eq!((log.entries.len(), log.omitted), (128, 1));
             });
-            studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+            studio.update_in(cx, |s, w, c| s.open_results(w, c));
             loop_draw(cx);
-            click_on(cx, "results-tab-steps");
+            crate::studio::results::tests::choose_entry(cx, "results-tab-steps");
             loop_draw(cx);
             click_on(cx, "run-summary-step-last");
             loop_draw(cx);
@@ -1127,8 +1097,8 @@ mod log_and_wait {
         let (studio, cx) = mount(app, body, Locale::En, (640., 430.));
         cx.simulate_keystrokes("ctrl-f5");
         loop_finish(cx);
-        // The reason of the end comes first, the log is one key further.
-        cx.simulate_keystrokes("down");
+        // The reason of the end comes first, the log is one press further.
+        click_on(cx, "results-open-log");
         loop_draw(cx);
         assert!(cx.debug_bounds("run-log-entry-1").is_some());
         let tree = loop_tree(cx);
@@ -1136,14 +1106,22 @@ mod log_and_wait {
         let reading = cx.debug_bounds("result-reading").unwrap();
         let entry = |cx: &mut VisualTestContext| cx.debug_bounds("run-log-entry-2").unwrap();
         assert!(entry(cx).bottom() > reading.bottom(), "control: it is long");
-        // Tab reaches the text, End shows its end, Shift+Tab gives the list back.
-        let list = cx.update(|w, c| w.focused(c)).unwrap();
-        cx.simulate_keystrokes("tab end");
+        // Tab reaches the text, and End shows its end.
+        let text = crate::studio::results::tests::tab_to_the_text(&studio, cx);
+        cx.simulate_keystrokes("end");
         loop_draw(cx);
         assert!(entry(cx).bottom() <= reading.bottom());
+        // The text holds nobody: Shift+Tab leaves it for the line above, which
+        // has the way back to the list, and Tab comes to it again.
         cx.simulate_keystrokes("shift-tab");
         loop_draw(cx);
-        assert!(cx.update(|w, _| list.is_focused(w)));
-        studio.read_with(cx, |s, _| assert!(s.results_full()));
+        cx.update(|w, c| {
+            assert!(!text.is_focused(w));
+            assert!(studio.read(c).sheet.panel.contains_focused(w, c));
+        });
+        cx.simulate_keystrokes("tab");
+        loop_draw(cx);
+        assert!(cx.update(|w, _| text.is_focused(w)));
+        studio.read_with(cx, |s, _| assert!(s.sheet.results));
     }
 }

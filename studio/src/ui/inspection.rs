@@ -10,6 +10,7 @@ use gpui::{
     Role, SharedString, Stateful, Subscription, Window, canvas, div, prelude::*, px, rgb,
 };
 use gpui_component::{
+    ActiveTheme as _,
     Sizable, Theme as KitTheme, ThemeMode,
     table::{Column, DataTable, TableDelegate, TableState},
     tooltip::Tooltip,
@@ -334,8 +335,14 @@ impl TableDelegate for Grid {
             })
     }
 
-    fn render_tr(&mut self, row: usize, _: &mut Window, _: &mut Context<State>) -> Stateful<Div> {
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<State>,
+    ) -> Stateful<Div> {
         div()
+            .border_color(cx.theme().table_hover)
             .debug_selector(|| format!("inspection-{}", self.sample.rows[row].id))
             .id(("inspection-row", self.sample.rows[row].id))
     }

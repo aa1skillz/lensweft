@@ -41,13 +41,17 @@ impl SavedField {
         (text == self.input.read(cx).value()).then_some(*words)
     }
 
+    pub(super) fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
     #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(super) fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_owned()
     }
 
     /// What brings the keyboard to it.
-    fn first(&self, cx: &App) -> FocusHandle {
+    pub(super) fn first(&self, cx: &App) -> FocusHandle {
         match self.ty {
             Scalar::Boolean => self.choice[0].clone(),
             _ => self.input.focus_handle(cx),
@@ -368,16 +372,8 @@ impl Studio {
         let (input, id) = (field.input.clone(), field.id.clone());
         input.update(cx, |input, cx| input.restore_value(&text, window, cx));
         self.open_saved_field(window, cx);
-        self.back_to_the_item(&id, window, cx);
+        self.focus_data_item(&id, window, cx);
         cx.notify();
-    }
-
-    fn back_to_the_item(&self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.data.0 {
-            // There the list is not to be seen.
-            Some(page) if page.detail => window.focus(&page.back, cx),
-            _ => self.focus_data_item(id, window, cx),
-        }
     }
 
     pub(super) fn saved_value_view(
@@ -422,12 +418,12 @@ impl Studio {
                     if s.keep_saved_value(w, c)
                         && let Some(id) = s.data.0.as_ref().and_then(|page| page.chosen.clone())
                     {
-                        s.back_to_the_item(&id, w, c);
+                        s.focus_data_item(&id, w, c);
                     }
                 }))
                 .on_action(cx.listener(|s, _: &Dismiss, w, c| s.leave_saved_value(w, c)))
                 .flex_1()
-                .min_w_0()
+                .min_w(px(160.))
                 .max_w(px(420.))
                 .child(field.input.clone())
                 .into_any_element(),
@@ -479,6 +475,8 @@ impl Studio {
                 .child(
                     div()
                         .flex()
+                        // In a narrow panel the button goes below the field.
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(editor)

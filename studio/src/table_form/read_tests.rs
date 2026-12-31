@@ -583,7 +583,7 @@ fn a_long_look_can_be_stopped_and_started_again(app: &mut TestAppContext) {
         });
     };
     let says = |cx: &mut VisualTestContext, text: &str| {
-        cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+        cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text))
     };
     assert!(cx.debug_bounds("table-form-waits").is_none());
     hold(cx, Duration::from_secs(20));

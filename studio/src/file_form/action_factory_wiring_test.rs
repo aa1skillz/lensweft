@@ -29278,7 +29278,7 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
         for (output, text) in [("trimmed", "Đơn/2026/08"), ("result", "Đơn-2026-08")] {
             studio.update_in(cx, |s, w, c| s.open_result_named(output, w, c));
             frame(cx);
-            assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text)));
+            assert!(cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(text)));
         }
         assert_eq!(snapshot(&studio, cx), authored);
         cx.simulate_keystrokes("escape");
@@ -29765,7 +29765,7 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         assert_eq!(studio.read_with(cx, state), before_run);
         cx.simulate_keystrokes("escape");
         frame(cx);
-        assert!(cx.debug_bounds("run-results-status").is_none());
+        assert!(cx.debug_bounds("results-sheet").is_none());
         assert!(
             cx.debug_bounds("run-results-output-provided_replace")
                 .is_none()
@@ -31007,7 +31007,6 @@ fn file_write_text_saved_edit_all_is_one_atomic_inert_journey(app: &mut TestAppC
         let open_all = |cx: &mut VisualTestContext| {
             studio.update_in(cx, |s, w, c| {
                 w.focus(&s.properties_menu, c);
-                s.reveal_step_menu_button(w, c);
             });
             cx.run_until_parked();
             crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");

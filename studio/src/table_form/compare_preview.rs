@@ -155,6 +155,8 @@ impl TableDelegate for CompareGrid {
             .children(source.as_ref().map(|source| {
                 div()
                     .truncate()
+                    // The names of the two tables often begin alike.
+                    .text_ellipsis_middle()
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(metrics::CAPTION))
                     .text_color(cx.theme().muted_foreground)
@@ -210,7 +212,15 @@ impl TableDelegate for CompareGrid {
                 cell.px(px(CHANGED_PADDING))
                     .child(div().flex_none().child("≠"))
             })
-            .child(cell_text(&shown, number, warning));
+            .child(match column + 1 == self.headers.len() {
+                // "Only in" and the name of a table, which counts at its end.
+                true => div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(shown.trim().to_owned()),
+                false => cell_text(&shown, number, warning),
+            });
         let reflows = !number || column + 1 == self.headers.len();
         let ellipsis = self.ellipsis;
         let minimum = if empty { px(0.) } else { ellipsis }

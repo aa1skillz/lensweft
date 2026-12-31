@@ -339,10 +339,9 @@ mod tests {
             let before = studio.read_with(test, snapshot);
             studio.update_in(test, |s, w, app| {
                 w.focus(&s.properties_menu, app);
-                s.reveal_step_menu_button(w, app);
             });
             settle(test);
-            let aperture = test.debug_bounds("properties-scroll").unwrap();
+            let aperture = test.debug_bounds("properties-head").unwrap();
             let bulk = test.debug_bounds("properties-menu").unwrap();
             assert!(aperture.contains(&bulk.center()));
             crate::studio::step_menu::test_presses::choose(test, "step.all-fields");
@@ -492,12 +491,11 @@ mod tests {
             );
             studio.update_in(test, |s, w, app| {
                 w.focus(&s.properties_menu, app);
-                s.reveal_step_menu_button(w, app);
             });
             settle(test);
             let bulk = test.debug_bounds("properties-menu").unwrap();
             assert!(
-                test.debug_bounds("properties-scroll")
+                test.debug_bounds("properties-head")
                     .unwrap()
                     .contains(&bulk.center())
             );
