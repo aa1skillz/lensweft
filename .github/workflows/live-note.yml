@@ -15,15 +15,99 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build -p lensweft-browser --bin live-note --features live-note --release --locked
-      - name: Trusted HTTPS fixture
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: ./crates/lensweft-browser/src/trusted-edge.ps1 -LiveNote
-      - name: Write SHA-256
+      - name: Record SHA-256
         run: |
           $exe = 'target/release/live-note.exe'
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           Set-Content -Encoding ascii 'target/release/live-note.exe.sha256' "$hash *live-note.exe"
+          Add-Content -Encoding ascii $env:GITHUB_ENV "LIVE_NOTE_SHA256=$hash"
+      - name: Check release binary refusals
+        run: |
+          $exe = (Resolve-Path 'target/release/live-note.exe').Path
+          $scratch = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          $store = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Lensweft\live-note'
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $stdin = Join-Path $scratch 'stdin'
+          $stdout = Join-Path $scratch 'stdout'
+          $stderr = Join-Path $scratch 'stderr'
+          New-Item -ItemType File -Path $stdin | Out-Null
+          Set-Content (Join-Path $scratch 'bad.json') '{'
+          $plan = @'
+          {
+            "origin": "https://pinned.test:8443",
+            "pinned_address": "192.168.0.1",
+            "user": "reader",
+            "order_id": "7",
+            "pages": ["/login", "/list", "/note?id=7", "/editor"],
+            "posts": {"sign_in": "/login", "save": "/note"},
+            "save_fields": {"id": "7"},
+            "save_submit": "modify",
+            "read_rules": [],
+            "selectors": {
+              "user": "#user", "secret_input": "#password", "sign_in": "#sign-in",
+              "signed_in": "#signed-in", "refused": "#refused", "list": "#records",
+              "open_note": "#open", "order": "#order", "note": "#note", "edit": "#edit",
+              "editor": "textarea", "save": "[name=modify]"
+            },
+            "signed_in_text": "Signed in",
+            "refused_text": "Refused"
+          }
+          '@
+          Set-Content (Join-Path $scratch 'good.json') $plan
+          Set-Content (Join-Path $scratch 'duplicate.json') ($plan.Replace('"order_id": "7"', '"order_id": "7", "order_id": "7"'))
+          function Assert-NoIntent {
+            if ((Test-Path -LiteralPath $store) -and
+                (Get-ChildItem -LiteralPath $store -File -Filter '*.intent' -Force)) {
+              throw 'Unexpected intent file'
+            }
+          }
+          function Assert-Refusal($planFile, $reason) {
+            $argsForExe = @{
+              FilePath = $exe
+              WorkingDirectory = $scratch
+              RedirectStandardInput = $stdin
+              RedirectStandardOutput = $stdout
+              RedirectStandardError = $stderr
+              NoNewWindow = $true
+              PassThru = $true
+            }
+            if ($planFile) { $argsForExe.ArgumentList = $planFile }
+            $process = Start-Process @argsForExe
+            if (!$process.WaitForExit(30000)) {
+              $process.Kill()
+              throw 'Release refusal timed out'
+            }
+            $actual = [IO.File]::ReadAllText($stderr).TrimEnd([char]13, [char]10)
+            if ($process.ExitCode -ne 1 -or $actual -cne $reason -or (Get-Item $stdout).Length -ne 0) {
+              throw "Unexpected release refusal for '$planFile'"
+            }
+            Assert-NoIntent
+          }
+          try {
+            Assert-NoIntent
+            Assert-Refusal $null 'Navigation("invalid plan")'
+            Assert-Refusal 'bad.json' 'Navigation("invalid plan")'
+            Assert-Refusal 'duplicate.json' 'Navigation("invalid plan")'
+            Assert-Refusal 'good.json' 'Navigation("console input unavailable")'
+          } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+          }
+      - name: Edge fixtures (serial)
+        run: cargo test -p lensweft-browser --features live-note --locked -- --test-threads=1
+      - name: Edge fixtures (default)
+        run: cargo test -p lensweft-browser --features live-note --locked
+      - name: Trusted HTTPS fixture
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./crates/lensweft-browser/src/trusted-edge.ps1 -LiveNote
+      - name: Verify release SHA-256
+        run: |
+          $exe = 'target/release/live-note.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          if ($hash -cne $env:LIVE_NOTE_SHA256) { throw 'Release binary changed after build' }
+          if ((Get-Content 'target/release/live-note.exe.sha256') -cne "$hash *live-note.exe") {
+            throw 'Release checksum changed after build'
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: live-note

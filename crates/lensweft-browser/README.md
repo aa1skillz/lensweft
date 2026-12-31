@@ -2,7 +2,9 @@
 
 **Draft browser harness.** The default build exposes no adapter. The
 opt-in Windows `live-note` binary remains outside Studio and workflow actions.
-Hosted verification uses synthetic loopback fixtures. Browser TLS stays enabled
+Hosted verification runs the whole flow against synthetic loopback fixtures
+in the test build, not in the uploaded executable. The workflow runs the
+uploaded executable through four startup refusal checks. Browser TLS stays enabled
 and the HTTPS profile is removed by the Job supervisor.
 
 ## First-try program
