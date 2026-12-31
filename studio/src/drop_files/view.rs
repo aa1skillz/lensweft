@@ -133,6 +133,27 @@ impl Page {
         )
     }
 
+    pub(super) fn checking_values(
+        sources: &[Source],
+        line: String,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let names = sources.iter().map(|source| source.name.clone()).collect();
+        let mut page = Self::new(
+            locale.label(Msg::Source(
+                "Checking comparison columns…",
+                "Đang kiểm tra các cột so sánh…",
+            )),
+            Body::Notice(names, line.clone()),
+            [],
+            locale,
+            cx,
+        );
+        page.detail = line;
+        page
+    }
+
     pub(super) fn question(
         question: Question,
         sources: &[Source],

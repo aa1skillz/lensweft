@@ -64,7 +64,8 @@ use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use reads::InCall;
 pub use reads::{
     chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
-    FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey, TableHeader,
+    FileInfo, FileNeed, FileRead, FileVersion, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey,
+    TableHeader,
 };
 pub use registry::{
     is_supported, is_supported_control, needs_host, needs_person, needs_python, needs_script,
@@ -171,6 +172,7 @@ impl Value {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub workflow: &'a [u8],
     /// Captured by the host alongside the wire, never supplied by the document.
@@ -1408,6 +1410,8 @@ struct Trace<'a> {
     first_rows: &'a mut FirstRows,
     // Outputs whose most recent write no longer has a step in tables.
     expired_writers: HashSet<Id>,
+    // Only writes inside calls are needed to order the return mappings.
+    call_writes: Vec<Id>,
     log: &'a mut RunLog,
     business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
@@ -1434,6 +1438,7 @@ struct Mark {
     tables: usize,
     first_rows: usize,
     expired_writers: HashSet<Id>,
+    call_writes: usize,
 }
 
 impl Trace<'_> {
@@ -1464,6 +1469,7 @@ impl Trace<'_> {
             tables: self.tables.len(),
             first_rows: self.first_rows.len(),
             expired_writers: self.expired_writers.clone(),
+            call_writes: self.call_writes.len(),
         }
     }
 
@@ -1475,6 +1481,7 @@ impl Trace<'_> {
         self.first_rows.truncate(before.first_rows);
         self.refused_column_table = None;
         self.expired_writers.clone_from(&before.expired_writers);
+        self.call_writes.truncate(before.call_writes);
         let last = self.events.iter().rev();
         let step = last.clone().find(|event| event.phase == Phase::Started);
         let step = step.map_or(node, |event| &event.node).clone();
@@ -1716,6 +1723,9 @@ fn execute(
                         trace.table(id, destination, table, &source_rows, notes.right_alone);
                     }
                     values.insert(destination.clone(), value);
+                    if !budget.calls.is_empty() {
+                        trace.call_writes.push(destination.clone());
+                    }
                 }
                 trace.emit(id, Phase::Completed);
             }
@@ -1861,8 +1871,12 @@ fn execute(
                 for (input, from) in *inputs {
                     let value = given_value(from, host, values)
                         .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
+                    let bytes = match &value {
+                        Value::Json(json) => json.as_value().to_string().len(),
+                        value => value.host_bytes().unwrap_or_default(),
+                    };
                     budget
-                        .charge(value.host_bytes().unwrap_or_default())
+                        .charge(bytes)
                         .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
                     given.insert(input.clone(), value);
                 }
@@ -1872,6 +1886,7 @@ fn execute(
                 // Steps look for an answer of the user in the one place and for
                 // a table in the other.
                 values.extend(given.iter().map(|(id, value)| (id.clone(), value.copy())));
+                let before = trace.call_writes.len();
                 budget.calls.push((*id).clone());
                 let calls = budget.calls.clone();
                 let files = InCall {
@@ -1880,6 +1895,7 @@ fn execute(
                 };
                 let result = execute(body, &given, &files, values, trace, budget, iteration);
                 budget.calls.pop();
+                let writes = trace.call_writes.split_off(before);
                 if !matches!(result, Ok(Flow::Next)) {
                     for variable in own {
                         values.remove(&variable.id);
@@ -1890,13 +1906,20 @@ fn execute(
                     };
                 }
                 budget.check()?;
-                for (output, destination) in *outputs {
+                let last: HashMap<_, _> =
+                    writes.iter().enumerate().map(|(at, id)| (id, at)).collect();
+                let mut ordered: Vec<_> = outputs.iter().collect();
+                ordered.sort_by_key(|(output, _)| last.get(output));
+                for (output, destination) in ordered {
                     match values.remove(output) {
                         Some(value) => {
                             if let Value::Table(table) = &value {
                                 trace.table(id, destination, table, &[], None);
                             }
                             values.insert(destination.clone(), value);
+                            if !budget.calls.is_empty() {
+                                trace.call_writes.push(destination.clone());
+                            }
                         }
                         None => {
                             if matches!(values.remove(destination), Some(Value::Table(_))) {
@@ -2468,8 +2491,9 @@ pub fn run_up_to(
 ///
 /// `selection` stands for the files and folders the user confirmed: the host gives
 /// another number after every new choice, because the same path in a step can then
-/// mean another file. Every call checks that all files on the way are granted, but
-/// kept tables are not read again.
+/// mean another file. Every call checks that all files on the way are granted.
+/// Kept values are reused only while the host can verify each contributing file
+/// is still the same version.
 ///
 /// Waits are skipped. `RunReport::outputs` has only what the step gave, and the
 /// rest of the report only what was run by this call. An If or a loop has no
@@ -2482,19 +2506,49 @@ pub fn preview_step(
     kept: &mut StepPreview,
     deliver: &dyn Fn(StepUpdate),
 ) -> PartialRun {
-    kept.reused.clear();
+    let deadline = work_deadline(request.deadline);
     let mut around = Vec::new();
-    let report = run_inner(
-        request,
-        host,
-        Some(deliver),
-        &mut Extent::Preview {
-            step,
-            selection,
-            kept: &mut *kept,
-            around: &mut around,
-        },
-    );
+    let mut attempt = |kept: &mut StepPreview| {
+        host.files.begin_preview_attempt();
+        kept.begin_attempt();
+        around.clear();
+        run_inner(
+            request,
+            host,
+            Some(deliver),
+            &mut Extent::Preview {
+                step,
+                deadline,
+                selection,
+                kept,
+                around: &mut around,
+            },
+        )
+    };
+    let mut report = attempt(kept);
+    if matches!(
+        report.terminal,
+        Terminal::Failed(Failure::File(ReadError::Changed))
+    ) {
+        kept.clear();
+        drop(report);
+        report = attempt(kept);
+        if matches!(
+            report.terminal,
+            Terminal::Failed(Failure::File(ReadError::Changed))
+        ) {
+            kept.clear();
+            report.first_rows = FirstRows::default();
+            report.tables.clear();
+            report.outputs.clear();
+            kept.reused.clear();
+        }
+    }
+    // Admission may have rejected this preview before checking the prefix's
+    // files. Never expose those tables after that rejection.
+    if matches!(report.terminal, Terminal::Rejected(_)) {
+        kept.clear();
+    }
     let mut run = PartialRun::new(report, step, &around);
     run.rounds.append(&mut kept.reused);
     run
@@ -2509,6 +2563,7 @@ enum Extent<'a> {
     UpTo(&'a Id, &'a mut Vec<Id>),
     Preview {
         step: &'a Id,
+        deadline: Result<Deadline, Failure>,
         selection: u64,
         kept: &'a mut StepPreview,
         around: &'a mut Vec<Id>,
@@ -2642,6 +2697,11 @@ fn run_inner(
     run_session(request, host, sink, extent, None)
 }
 
+fn work_deadline(requested: Deadline) -> Result<Deadline, Failure> {
+    let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
+    Ok(requested.extended(Duration::ZERO, cap.expires_at()))
+}
+
 fn run_session(
     request: Request<'_>,
     host: Host<'_>,
@@ -2685,12 +2745,10 @@ fn run_session(
         outputs: Vec::new(),
     };
     let result = (|| {
-        let cap = Deadline::after(Duration::from_secs(30)).map_err(|_| Failure::Limit)?;
-        let deadline = if request.deadline.expires_at() < cap.expires_at() {
-            request.deadline
-        } else {
-            cap
-        };
+        let deadline = match extent {
+            Extent::Preview { deadline, .. } => *deadline,
+            _ => work_deadline(request.deadline),
+        }?;
         let mut budget = Budget {
             control: request.control,
             deadline,
@@ -2768,6 +2826,7 @@ fn run_session(
             events: &mut report.events,
             cells: &mut report.cells,
             expired_writers: HashSet::new(),
+            call_writes: Vec::new(),
             tables: &mut report.tables,
             first_rows: &mut report.first_rows,
             log: &mut report.log,
@@ -3019,6 +3078,7 @@ mod tests {
             events: &mut events,
             cells: &mut Vec::new(),
             expired_writers: HashSet::new(),
+            call_writes: Vec::new(),
             tables: &mut Vec::new(),
             first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),

@@ -23,7 +23,7 @@ mod workbook {
     include!("../../../crates/lensweft-runtime/tests/support/workbook.rs");
 }
 
-use inspect::{Kind, Match, Source};
+use inspect::{Kind, Source};
 use lensweft_editor::workflow::typed_join::saved_compare;
 use lensweft_runtime::{csv::Delimiter, runtime_v1::Terminal, table_intake::Format};
 
@@ -48,7 +48,7 @@ fn excel(folder: &tempfile::TempDir, sheets: &[(&str, &str)]) -> Source {
 }
 
 fn prepared(sources: &mut [Source]) -> (Vec<Table>, Option<Advice>) {
-    let outcome = inspect::inspect(sources, Locale::En, &Cancel::default(), Match)
+    let outcome = inspect::inspect(sources, Locale::En, &Cancel::default(), |_| {})
         .ok()
         .unwrap();
     let Outcome::Ready(ready) = outcome else {
@@ -295,19 +295,19 @@ fn folder_vanished_file_and_cancel_are_refused() {
     let path = place(&folder, "folder.csv");
     std::fs::create_dir(&path).unwrap();
     let dir = Source::new(path, Kind::Csv).unwrap();
-    assert!(inspect::inspect(&mut [dir], Locale::En, &Cancel::default(), Match).is_err());
+    assert!(inspect::inspect(&mut [dir], Locale::En, &Cancel::default(), |_| {}).is_err());
     let mut input = [csv(&folder, "gone.csv")];
     prepared(&mut input);
     std::fs::remove_file(&input[0].path).unwrap();
     assert_eq!(inspect::verify(&input, &Cancel::default()), Err(CHANGED));
     assert!(matches!(
-        inspect::inspect(&mut input, Locale::En, &Cancel::default(), Match),
+        inspect::inspect(&mut input, Locale::En, &Cancel::default(), |_| {}),
         Err(CHANGED)
     ));
     let cancel = Cancel::default();
     cancel.stop();
     assert!(matches!(
-        inspect::inspect(&mut input, Locale::En, &cancel, Match),
+        inspect::inspect(&mut input, Locale::En, &cancel, |_| {}),
         Err(CANCELLED)
     ));
 }
@@ -319,7 +319,7 @@ fn damaged_workbook_is_refused() {
     std::fs::write(&path, b"invalid workbook").unwrap();
     let source = Source::new(path, Kind::Excel).unwrap();
     assert!(matches!(
-        inspect::inspect(&mut [source], Locale::En, &Cancel::default(), Match),
+        inspect::inspect(&mut [source], Locale::En, &Cancel::default(), |_| {}),
         Err(UNREADABLE)
     ));
 }
@@ -333,7 +333,7 @@ fn sheet_and_separator_questions_are_explicit() {
         &[("First", &rows), ("Empty", ""), ("Dữ liệu", &rows)],
     )];
     let look = |source: &mut [Source]| {
-        inspect::inspect(source, Locale::En, &Cancel::default(), Match)
+        inspect::inspect(source, Locale::En, &Cancel::default(), |_| {})
             .ok()
             .unwrap()
     };
@@ -1874,4 +1874,88 @@ fn wait_for_dropped_run(studio: &gpui::Entity<Studio>, cx: &mut gpui::VisualTest
             studio.in_memory.is_none() && studio.last_report().is_some()
         })
     });
+}
+
+#[test]
+fn drop_suggestion_40k_reports_exact_key_before_typed_values() {
+    use std::{fmt::Write as _, time::Instant};
+
+    let folder = tempfile::tempdir().unwrap();
+    let sources = [csv(&folder, "first.csv"), csv(&folder, "second.csv")];
+    for (side, source) in sources.iter().enumerate() {
+        let mut text =
+            String::from("ID,Amount,Date,Site,Team,Shift,State,Category,Tax,Total,Code,Note\n");
+        for row in 1..=40_000 {
+            let id = if side == 0 { row } else { 40_001 - row };
+            writeln!(
+                text,
+                "I{id:06},{}.{:02},2026-12-{:02},North,Sales,Morning,Open,Local,1.20,3.45,R,Checked",
+                id % 53,
+                id % 100,
+                id % 28 + 1,
+            )
+            .unwrap();
+        }
+        std::fs::write(&source.path, text).unwrap();
+    }
+
+    for _ in 0..3 {
+        let mut sources = sources.clone();
+        let start = Instant::now();
+        let mut first = None;
+        let outcome = inspect::inspect(&mut sources, Locale::En, &Cancel::default(), |line| {
+            first = Some((start.elapsed(), line.to_owned()));
+        })
+        .ok()
+        .unwrap();
+        let elapsed = start.elapsed();
+        let Outcome::Ready(ready) = outcome else {
+            panic!("expected the complete comparison proposal");
+        };
+        let advice = ready.advice.expect("a comparison is proposed");
+        let (exact, line) = first.expect("the exact proposal arrives before checking values");
+        assert!(exact < elapsed);
+        assert_eq!(line, advice.line);
+        assert_eq!(advice.line, "Match by ID: 40,000 of 40,000 rows match");
+        assert_eq!(advice.keys, [(["ID".into(), "ID".into()], inspect::EXACT)]);
+        assert_eq!(advice.values.len(), 11);
+        assert!(advice.values.iter().any(|(columns, rule)| {
+            columns == &["Amount", "Amount"] && matches!(rule, JoinCompare::Number { .. })
+        }));
+        assert!(advice.values.iter().any(|(columns, rule)| {
+            columns == &["Date", "Date"] && matches!(rule, JoinCompare::Date { .. })
+        }));
+        println!(
+            "SPEED-1 exact_ms={} final_ms={} keys={:?} values={:?}",
+            exact.as_millis(),
+            elapsed.as_millis(),
+            advice.keys,
+            advice.values,
+        );
+    }
+}
+
+#[test]
+fn drop_files_reader_failure_cancels_its_peer_and_keeps_the_error() {
+    use lensweft_wait::{Deadline, StopSignal};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let stop = StopSignal::default();
+    let control = stop.control();
+    let cancelled = AtomicBool::new(false);
+    let result = inspect::read_pair(&control, |at, pair| -> Result<(), Msg> {
+        if at == 1 {
+            return Err(CHANGED);
+        }
+        let deadline = Deadline::after(Duration::from_secs(2)).unwrap();
+        cancelled.store(
+            pair.delay(Duration::from_millis(100), deadline).is_err(),
+            Ordering::Relaxed,
+        );
+        Err(CANCELLED)
+    });
+    assert!(cancelled.load(Ordering::Relaxed));
+    assert_eq!(result, Err(CHANGED));
+    assert!(stop.control().check().is_ok());
 }

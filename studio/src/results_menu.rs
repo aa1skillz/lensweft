@@ -182,23 +182,34 @@ impl Studio {
             ];
         }
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
-        let mut entries = Vec::new();
         let table = results.open_table().is_some();
+        // How its values are set apart belongs to the CSV file alone.
+        let mut csv = Vec::new();
         if table {
             let save = Entry::new(
                 "run-export-save",
                 say("Save as CSV…", "Lưu thành CSV…"),
                 |s, w, c| s.save_open_result(w, c),
             );
-            entries.push(save.icon(Icon::Save));
+            csv.push(save.icon(Icon::Table));
+            for one in Separator::ALL {
+                let (_, name) = one.words();
+                let id = format!("run-export-{}", one.code());
+                let entry = Entry::new(id, self.locale.label(name), move |s, _, c| {
+                    s.choose(|choices| choices.separator = one);
+                    c.notify();
+                });
+                csv.push(entry.on(self.choices.separator == one));
+            }
         }
+        let mut whole = Vec::new();
         if results.export_source().is_some() {
             let workbook = Entry::new(
                 "run-export-workbook",
-                say("Excel workbook (.xlsx)", "Sổ làm việc Excel (.xlsx)"),
+                say("Save as Excel…", "Lưu thành Excel…"),
                 |s, w, c| s.save_open_workbook(w, c),
             );
-            entries.push(workbook.icon(Icon::Save));
+            whole.push(workbook.icon(Icon::Spreadsheet));
         }
         let few = matches!(results.item, Some(Item::Rows(_) | Item::Previous(_)));
         if !few {
@@ -214,25 +225,21 @@ impl Studio {
                 )
                 .into()
             });
-            entries.push(copy.icon(Icon::ClipboardWrite));
+            whole.push(copy.icon(Icon::ClipboardWrite));
         }
-        if table {
-            for (at, one) in Separator::ALL.into_iter().enumerate() {
-                let (_, name) = one.words();
-                let id = format!("run-export-{}", one.code());
-                let entry = Entry::new(id, self.locale.label(name), move |s, _, c| {
-                    s.choose(|choices| choices.separator = one);
-                    c.notify();
-                });
-                let entry = entry.on(self.choices.separator == one);
-                entries.push(match at {
-                    0 => entry
-                        .parts()
-                        .more(say("between values in CSV", "giữa các giá trị trong CSV")),
-                    _ => entry,
-                });
-            }
-        }
+        // A comparison is more than one table, and only a workbook has it all.
+        let (mut entries, after) = match results.differences().is_some() {
+            true => (whole, csv),
+            false => (csv, whole),
+        };
+        let parted = !entries.is_empty();
+        let mut after = after.into_iter();
+        entries.extend(
+            after
+                .next()
+                .map(|one| if parted { one.parts() } else { one }),
+        );
+        entries.extend(after);
         entries
     }
 

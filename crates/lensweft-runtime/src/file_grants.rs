@@ -2,7 +2,7 @@
 //! step, called in one way, and to the exact file or folder that was open when the user chose it.
 use crate::folder::SelectedFolder;
 use crate::runtime_v1::{
-    Access, FileClaim, FileHost, FileInfo, FileRead, ReadCheck, ReadPlace, RunKey,
+    Access, FileClaim, FileHost, FileInfo, FileRead, FileVersion, ReadCheck, ReadPlace, RunKey,
 };
 use crate::{
     limits::{Excess, Quantity},
@@ -154,6 +154,14 @@ fn info(file: &SelectedFile, check: &ReadCheck<'_>) -> Result<FileInfo, ReadErro
 }
 
 impl FileHost for FileGrants {
+    fn begin_preview_attempt(&self) {
+        for grant in self.files.borrow_mut().values_mut() {
+            if let Held::Inside(_, seen) = &mut grant.held {
+                seen.clear();
+            }
+        }
+    }
+
     fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool {
         run == &self.run
             && self
@@ -195,6 +203,31 @@ impl FileHost for FileGrants {
             }
             Held::Name(..) | Held::Listing(_) => Err(ReadError::Denied),
         })
+    }
+
+    fn version(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Option<FileVersion> {
+        let selected = |file: &SelectedFile| {
+            file.verify(check)?;
+            Ok(FileVersion {
+                stamp: file.stamp.clone(),
+                size: file.len,
+                path: file.scope.clone(),
+            })
+        };
+        self.with(read, |held| match held {
+            Held::File(State::Selected(file)) => selected(file),
+            Held::File(State::Read(file)) => {
+                file.verify(check)?;
+                Ok(FileVersion {
+                    stamp: file.stamp.clone(),
+                    size: file.source_len,
+                    path: file.scope.clone(),
+                })
+            }
+            Held::Inside(folder, _) => selected(&folder.file(read.path, u64::MAX, check)?),
+            _ => Err(ReadError::Denied),
+        })
+        .ok()
     }
 
     fn info(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<FileInfo, ReadError> {

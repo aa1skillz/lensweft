@@ -1,12 +1,17 @@
 //! The result of one step while its form is open. What the steps before it gave
 //! is kept, so a changed form runs only that step again.
 use super::{
-    execute, rounds, Branch, Budget, Date, Failure, FileHost, Flow, Host, Id, Node, Operation,
-    Scalar, Step, Trace, Value, WorkflowDocument,
+    execute, rounds, Branch, Budget, Date, Failure, FileClaim, FileHost, FileInfo, FileRead,
+    FileVersion, Flow, Host, Id, Node, Operation, Scalar, Step, Trace, Value, WorkflowDocument,
 };
-use crate::csv::DataTable;
+use super::{ReadCheck, ReadPlace, RunKey};
+use crate::{csv::DataTable, ReadError};
 use lensweft_editor::{workflow::column_identity::ColumnRef, Retry, Subflow};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    time::Duration,
+};
 
 /// Everything the steps before one step gave, in memory only: whole tables of the
 /// user, intentionally without Debug. The host drops it when the form or the
@@ -14,6 +19,7 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Default)]
 pub struct StepPreview {
     kept: Option<Kept>,
+    prefix_verified: bool,
     /// The loops around the step, when the last call ran on kept tables and so
     /// has no event of them.
     pub(super) reused: Vec<(Id, usize)>,
@@ -34,9 +40,22 @@ impl StepPreview {
         }
     }
 
+    /// A prefix table whose contributing versions were verified during this
+    /// attempt, even if the target step was interrupted.
+    #[must_use]
+    pub fn verified_table(&self, id: &Id) -> Option<&DataTable> {
+        self.prefix_verified.then(|| self.table(id)).flatten()
+    }
+
+    pub(super) fn begin_attempt(&mut self) {
+        self.prefix_verified = false;
+        self.reused.clear();
+    }
+
     /// Forget everything, to read the files again.
     pub fn clear(&mut self) {
         self.kept = None;
+        self.prefix_verified = false;
     }
 
     /// Run the last step of `plan`, which was cut after it, on what the steps
@@ -58,11 +77,15 @@ impl StepPreview {
         let place = way.map(|(id, branch)| (id.clone(), branch));
         // Taken out, so that nothing half done stays after a panic. The old
         // tables are freed before new ones are made: both could be too much.
-        let kept = self
-            .kept
-            .take()
-            .filter(|kept| kept.place == place && kept.made_from.still_holds(&made_from));
+        let check = || budget.poll().map_err(ReadError::Wait);
+        let kept = self.kept.take().filter(|kept| {
+            kept.place == place
+                && kept.made_from.still_holds(&made_from)
+                && kept.cacheable
+                && verify_versions(files, &check, kept.files.iter())
+        });
         let mut kept = if let Some(kept) = kept {
+            self.prefix_verified = true;
             self.reused.clone_from(&kept.rounds);
             let spent = budget
                 .charge(kept.bytes)
@@ -76,15 +99,25 @@ impl StepPreview {
             skip_waits(&mut plan);
             let (bytes, data) = (budget.bytes, budget.data);
             let mut values = HashMap::new();
-            let flow = execute(&plan, inputs, files, &mut values, trace, budget, None)?;
+            let observed = ReadVersions::new(files);
+            let flow = execute(&plan, inputs, &observed, &mut values, trace, budget, None)?;
             if flow != Flow::Next {
                 return Ok((flow, HashMap::new()));
             }
             if !way.is_none_or(|(id, branch)| trace.took(id, branch)) {
                 return Ok((Flow::Next, HashMap::new()));
             }
+            let versions = observed.versions.into_inner();
+            let check = || budget.poll().map_err(ReadError::Wait);
+            if observed.changed.get() || !verify_versions(files, &check, versions.iter()) {
+                budget.check()?;
+                return Err(Failure::File(ReadError::Changed));
+            }
+            self.prefix_verified = !observed.unknown.get();
             Kept {
                 made_from,
+                cacheable: self.prefix_verified && versions.len() <= 256,
+                files: versions,
                 place,
                 values,
                 bytes: budget.bytes - bytes,
@@ -104,12 +137,27 @@ impl StepPreview {
         let mut last = [last];
         skip_waits(&mut last);
         let values = &mut kept.values;
-        let result = execute(&last, inputs, files, values, trace, budget, None);
+        let observed = ReadVersions::new(files);
+        let result = execute(&last, inputs, &observed, values, trace, budget, None);
+        let target = observed.versions.into_inner();
         let given = outputs
             .iter()
             .filter_map(|id| kept.values.remove_entry(*id))
             .collect();
         kept.values.extend(covered);
+        if let Err(error) = budget.check() {
+            // The prefix was complete before the interruption. The next visit
+            // still checks its versions before reusing it.
+            self.kept = Some(kept);
+            return Err(error);
+        }
+        let check = || budget.poll().map_err(ReadError::Wait);
+        if observed.changed.get()
+            || !verify_versions(files, &check, kept.files.iter().chain(&target))
+        {
+            budget.check()?;
+            return Err(Failure::File(ReadError::Changed));
+        }
         self.kept = Some(kept);
         result.map(|flow| (flow, given))
     }
@@ -192,6 +240,8 @@ fn skip_waits(steps: &mut [Step<'_>]) {
 
 struct Kept {
     made_from: MadeFrom,
+    files: Versions,
+    cacheable: bool,
     /// The innermost If or loop around the step, and the arm with the step. The
     /// steps before it alone do not tell where it stands.
     place: Option<(Id, Branch)>,
@@ -200,6 +250,117 @@ struct Kept {
     bytes: usize,
     data: usize,
     rounds: Vec<(Id, usize)>,
+}
+
+type Versions = HashMap<(ReadPlace, String), FileVersion>;
+
+/// Record the actual reads of the prefix, including resolved paths in loops
+/// and call identities in subflows. Unknown versions prevent reuse.
+struct ReadVersions<'a> {
+    host: &'a dyn FileHost,
+    versions: RefCell<Versions>,
+    unknown: Cell<bool>,
+    changed: Cell<bool>,
+}
+
+impl<'a> ReadVersions<'a> {
+    fn new(host: &'a dyn FileHost) -> Self {
+        Self {
+            host,
+            versions: RefCell::default(),
+            unknown: Cell::default(),
+            changed: Cell::default(),
+        }
+    }
+
+    fn observe<T>(
+        &self,
+        read: FileRead<'_>,
+        check: &ReadCheck<'_>,
+        perform: impl FnOnce() -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
+        let before = self.host.version(read, check);
+        let result = perform();
+        if result.is_ok() {
+            match before {
+                Some(version) if self.host.version(read, check).as_ref() == Some(&version) => {
+                    let place = ReadPlace {
+                        calls: read.calls.to_vec(),
+                        node: read.node.clone(),
+                    };
+                    let mut versions = self.versions.borrow_mut();
+                    let first = versions
+                        .entry((place, read.path.to_owned()))
+                        .or_insert_with(|| version.clone());
+                    self.changed.set(self.changed.get() || *first != version);
+                }
+                Some(_) => self.changed.set(true),
+                None => self.unknown.set(true),
+            }
+        } else if matches!(result, Err(ReadError::Changed)) {
+            self.changed.set(true);
+        } else {
+            self.unknown.set(true);
+        }
+
+        result
+    }
+}
+
+impl FileHost for ReadVersions<'_> {
+    fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool {
+        self.host.grants(run, claim)
+    }
+
+    fn content(
+        &self,
+        read: FileRead<'_>,
+        limit: usize,
+        check: &ReadCheck<'_>,
+    ) -> Result<Vec<u8>, ReadError> {
+        self.observe(read, check, || self.host.content(read, limit, check))
+    }
+
+    fn info(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<FileInfo, ReadError> {
+        self.observe(read, check, || self.host.info(read, check))
+    }
+
+    fn exists(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<bool, ReadError> {
+        self.unknown.set(true);
+        self.host.exists(read, check)
+    }
+
+    fn list(
+        &self,
+        read: FileRead<'_>,
+        keep: &dyn Fn(&str) -> bool,
+        check: &ReadCheck<'_>,
+    ) -> Result<Vec<String>, ReadError> {
+        self.unknown.set(true);
+        self.host.list(read, keep, check)
+    }
+}
+
+fn verify_versions<'a>(
+    host: &dyn FileHost,
+    check: &ReadCheck<'_>,
+    versions: impl Iterator<Item = (&'a (ReadPlace, String), &'a FileVersion)>,
+) -> bool {
+    let mut by_path = HashMap::new();
+    for ((place, path), version) in versions {
+        if *by_path.entry(&version.path).or_insert(version) != version {
+            return false;
+        }
+        let read = FileRead {
+            calls: &place.calls,
+            node: &place.node,
+            path,
+        };
+        if host.version(read, check).as_ref() != Some(version) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Values made from the same are the same, but for files whose content changed

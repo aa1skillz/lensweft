@@ -114,8 +114,35 @@ pub struct FileInfo {
 
 pub type ReadCheck<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
 
+/// A version of a file under a particular grant, for reusing preview values.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileVersion {
+    pub(crate) stamp: crate::local::Stamp,
+    pub(crate) size: usize,
+    pub(crate) path: String,
+}
+
+impl FileVersion {
+    /// For hosts supplying their own stable file identity and modification time.
+    #[must_use]
+    pub fn new(identity: [u8; 24], size: usize, modified: SystemTime, path: String) -> Self {
+        Self {
+            stamp: crate::local::Stamp {
+                identity,
+                modified,
+                change: (0, 0),
+            },
+            size,
+            path,
+        }
+    }
+}
+
 /// The host's side of every read. Nothing else in a run opens a file.
 pub trait FileHost {
+    /// Start a preview attempt with fresh observations under the same grants.
+    fn begin_preview_attempt(&self) {}
+
     /// Asked for every read step of the plan, in untaken branches too, before
     /// any step runs. `false` refuses the run.
     fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool;
@@ -127,6 +154,12 @@ pub trait FileHost {
         limit: usize,
         check: &ReadCheck<'_>,
     ) -> Result<Vec<u8>, ReadError>;
+
+    /// Check the currently granted file without reading its content. Return
+    /// None if this host cannot verify its identity and version.
+    fn version(&self, _: FileRead<'_>, _: &ReadCheck<'_>) -> Option<FileVersion> {
+        None
+    }
 
     fn info(&self, _: FileRead<'_>, _: &ReadCheck<'_>) -> Result<FileInfo, ReadError> {
         Err(ReadError::Denied)
