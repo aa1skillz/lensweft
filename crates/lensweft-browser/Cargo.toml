@@ -13,6 +13,7 @@ live-note = ["dep:serde_json", "dep:tempfile", "dep:windows-sys"]
 name = "live-note"
 path = "src/bin/live-note.rs"
 required-features = ["live-note"]
+test = false
 
 [dependencies]
 serde_json = { version = "=1.0.157", optional = true }
