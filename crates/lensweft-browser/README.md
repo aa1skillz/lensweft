@@ -80,3 +80,18 @@ no evidence of server TLS, revocation freshness or server certificate policy.
 * Windows tests are producer probes. No Windows execution or protection
   removal is implied by this list. Record actual runs against their revision.
 
+## Portable mutation procedure
+
+Change one production occurrence at a time, run the named test and restore
+the source before the next change. Require a failed assertion or failed
+replay, not a compiler failure.
+
+| Mutation | Expected failing test |
+| --- | --- |
+| Remove loopback subtraction, replace the catch-all resolver target with loopback, enable QUIC or restore default WebRTC handling, individually | canonical_origin_and_pinned_switches |
+| Drop the redirected request check | exact_document_once |
+| Continue instead of failing a rejected request, or re-enable scripts | synthetic_pipe_transcript |
+| Ignore the socket event or the browser download event | pipe_rejects_download_socket_and_each_worker_kind |
+
+Switch string mutations establish construction only. They cannot measure
+actual network behavior or certify a particular Edge build.
