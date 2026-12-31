@@ -281,7 +281,7 @@ impl BindingForm {
             lensweft_editor::web_table::Projection::from_input(bindings.inputs.get("projection"))
             && let Some(pages) = projection.pages
             && let Some(Input::Text(path)) = bindings.inputs.get("path")
-            && pages.path(path, pages.max_pages - 1).is_none()
+            && pages.widest_path(path).is_none()
         {
             let index = self
                 .rows
