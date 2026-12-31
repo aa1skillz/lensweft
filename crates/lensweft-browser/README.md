@@ -54,16 +54,33 @@ of the run mark on the order. The repeated pass read the mark first.
 Timeout, Stop and 307 each produced Unknown without another submission.
 Linux replay passed 20 tests.
 
-**Open reliability issue.** A [serial failure on the same sources](https://github.com/aa1skillz/lensweft/actions/runs/52966417402)
+**Cleanup evidence.** A [serial failure on the same sources](https://github.com/aa1skillz/lensweft/actions/runs/52966417402)
 reported Cleanup when closing the last uncertain session after a 307.
-The cause remains unresolved. Passing runs do not clear this failure.
+That run did not record the failing stage. In the [serial cleanup probe](https://github.com/aa1skillz/lensweft/actions/runs/52967577190)
+at `f186e04f`, uncertain and hard owner exit passed 25 times each.
+The 100 supervised stops (75 uncertain sessions and 25 recovery sessions)
+reached zero Job processes in 0–2 ms. Data deletion took 45–661 ms
+(median 98.5 ms). In 75 cases the first attempt reported Windows sharing
+violation 32 and deletion succeeded after 1–18 retries. Directory lock and
+final profile deletion each took under 1 ms without retries. The original
+Cleanup failure did not recur. These measurements cannot identify the
+holder or establish the cause of the historical failure.
+
+Job termination retains its five-second limit. After zero processes, data
+deletion, directory locking and final profile removal share 15 seconds.
+Stop returns when the supervisor reports its result, with a 21-second
+outer limit. Failed deletion remains Cleanup and retains a recovery marker.
+The probe also passed five profile tests including transient data locking
+and recovery after blocked root deletion.
+
+
 Earlier probes also found [verification uncertainty](https://github.com/aa1skillz/lensweft/actions/runs/52965937970),
 [TLS fixture startup delay](https://github.com/aa1skillz/lensweft/actions/runs/52965474716)
 and [process snapshot churn](https://github.com/aa1skillz/lensweft/actions/runs/52965481629).
 The harness now waits for frame loading to stop before verification,
 uses an inline icon, and allows 30 seconds for negative TLS startup and
-six seconds to re-enumerate exited processes. Stop and the 90-second
-outer watchdog are unchanged. No live or independent qualification.
+six seconds to re-enumerate exited processes. The 90-second outer watchdog
+is unchanged. No live or independent qualification.
 
 ## Before the first browser thread runs
 
