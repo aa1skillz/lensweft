@@ -26,12 +26,31 @@ pub(in crate::studio) fn choose_entry(cx: &mut VisualTestContext, entry: &'stati
     click(cx, entry);
 }
 
+/// There is nothing here to save as a table. The menu is opened to see it: a
+/// closed one has no entry of any kind.
+pub(in crate::studio) fn saves_no_table(cx: &mut VisualTestContext, copies: bool) {
+    let menu = cx.debug_bounds("results-export-menu");
+    assert_eq!(menu.is_some(), copies, "the menu is there for what it has");
+    if copies {
+        click(cx, "results-export-menu");
+        assert!(cx.debug_bounds("run-export-copy").is_some(), "it is open");
+    }
+    assert!(cx.debug_bounds("run-export-save").is_none());
+    if copies {
+        click(cx, "results-export-menu");
+        assert!(cx.debug_bounds("run-export-copy").is_none(), "it is closed");
+    }
+}
+
 /// Tab comes to the text that is longer than its place.
-pub(in crate::studio) fn tab_to_the_text(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+pub(in crate::studio) fn tab_to_the_text(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+) -> FocusHandle {
     let text = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.reading.clone());
     for _ in 0..12 {
         if cx.update(|w, _| text.is_focused(w)) {
-            return;
+            return text;
         }
         cx.simulate_keystrokes("tab");
         settle(cx);
@@ -461,6 +480,44 @@ fn the_focused_result_stays_visible_when_only_the_window_height_shrinks(app: &mu
     );
 }
 
+/// The splitter may be pulled further than the panel can go. It stops there,
+/// lets go, and still has the keyboard.
+#[gpui::test]
+fn the_splitter_keeps_the_keyboard_past_its_limit(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(200, 3))]);
+    let before = studio.read_with(cx, |s, _| (s.workbench.prefs, s.workbench.persisted));
+    let height = |cx: &mut VisualTestContext| cx.debug_bounds("results-dock").unwrap().size.height;
+    let mut seen = Vec::new();
+    for far in [-2000., -90., 2000.] {
+        let from = cx.debug_bounds("results-splitter").unwrap().center();
+        let to = point(from.x, (from.y + px(far)).clamp(px(2.), px(898.)));
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        for part in [0.3, 0.7, 1.] {
+            let at = point(from.x, from.y + (to.y - from.y) * part);
+            cx.simulate_mouse_move(at, MouseButton::Left, Default::default());
+            settle(cx);
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.separators[Side::Bottom as usize].is_focused(w), "{far}");
+            assert!(s.workbench.drag.is_none(), "{far}");
+            assert_eq!((s.workbench.prefs, s.workbench.persisted), before);
+        });
+        let canvas = cx.debug_bounds("designer-scroll").unwrap();
+        assert!(canvas.size.height > px(0.), "{far}");
+        seen.push(height(cx));
+    }
+    assert_eq!(seen[0], seen[1], "it was at its most already");
+    assert!(seen[2] < seen[0], "{seen:?}");
+    // The keys go on from where the pointer left it.
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert!(height(cx) > seen[2]);
+}
+
 #[gpui::test]
 fn results_without_a_final_table_stack_in_a_narrow_window(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1080., 800.));
@@ -630,7 +687,7 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     click(cx, "result-previous-first");
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
-    assert!(cx.debug_bounds("run-export-save").is_none());
+    saves_no_table(cx, false);
 }
 
 /// Results of a part never look like those of all, not even after the next run.
@@ -797,12 +854,18 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     });
     let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
     let before = studio.read_with(cx, bytes);
-    for control in 0..3 {
+    for control in 0..4 {
         give(&studio, cx, vec![("first", table(3, 2))]);
+        if control == 3 {
+            // An entry of the open menu: how the values in a CSV are parted.
+            click(cx, "results-export-menu");
+            assert!(cx.debug_bounds("run-export-semicolon").is_some());
+        }
         let handle = studio.read_with(cx, |s, _| match control {
             0 => s.separators[Side::Bottom as usize].clone(),
             1 => s.sheet.bar.clone(),
-            _ => s.sheet.menus[1].clone(),
+            2 => s.sheet.menus[1].clone(),
+            _ => s.sheet.entries[3].clone(),
         });
         cx.update(|w, c| {
             assert!(handle.is_rendered(w), "{control}");
@@ -817,6 +880,11 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
                 assert!(s.picker.is_none() && s.placing.is_none(), "{control} {key}");
                 assert!(bytes(s, c) == before, "{control} {key}");
             });
+        }
+        if control == 3 {
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(cx.debug_bounds("run-export-semicolon").is_none());
         }
         cx.simulate_keystrokes("escape");
         settle(cx);
@@ -1682,4 +1750,71 @@ fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppC
     );
     click(cx, "table-view-sort-0");
     assert!(says(cx, "Sort this view"));
+}
+
+#[gpui::test]
+fn the_step_log_from_the_menu_leaves_the_keyboard_where_one_sees_it(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    settle(cx);
+    studio.update_in(cx, |s, w, c| {
+        w.focus(&s.sheet.menus[results_menu::SheetMenu::View as usize], c);
+    });
+    cx.simulate_keystrokes("enter down enter");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.results.as_ref().unwrap().page, Page::Steps)
+    });
+    cx.update(|w, c| {
+        assert!(
+            w.focused(c).is_some_and(|focus| focus.is_rendered(w)),
+            "choosing Step log sent focus to an unrendered control"
+        );
+    });
+}
+
+/// A list of texts has no name of its own for its column, so the head is a word
+/// of the interface and changes with the language.
+#[gpui::test]
+fn the_head_of_a_list_of_texts_is_in_the_language_of_the_window(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+        let texts = ["North", "South"].map(Into::into);
+        report
+            .outputs
+            .push((id("texts"), Value::ListText(texts.into())));
+        report.tables.clear();
+        s.replace_report(report, w, c);
+        s.open_result_named("texts", w, c);
+    });
+    for (locale, head) in [
+        (Locale::En, "Text"),
+        (Locale::Vi, "Văn bản"),
+        (Locale::En, "Text"),
+    ] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.results_change_language(w, c);
+        });
+        settle(cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let mut heads = Vec::new();
+        named(&tree, "ColumnHeader", &mut heads);
+        assert_eq!(heads.last().map(String::as_str), Some(head));
+    }
+}
+
+fn named(tree: &serde_json::Value, role: &str, found: &mut Vec<String>) {
+    match tree {
+        serde_json::Value::Object(map) => {
+            let is = |key: &str| map.get(key).and_then(|value| value.as_str());
+            if is("role") == Some(role) {
+                found.extend(is("label").or(is("name")).map(str::to_owned));
+            }
+            map.values().for_each(|value| named(value, role, found));
+        }
+        serde_json::Value::Array(all) => all.iter().for_each(|value| named(value, role, found)),
+        _ => {}
+    }
 }

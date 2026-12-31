@@ -485,3 +485,108 @@ fn repeat_for_each_row_reads_the_status() {
     let messages: Vec<_> = report.log.entries.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(messages, ["only_unpaid", "same", "only_ledger"]);
 }
+
+#[test]
+fn opt_in_text_key_rules_compare_without_changing_stored_cells() {
+    let left = "id\nNguyễn\n0042\n000\n0042A\n-042\n1.0\n００４２\n";
+    let right = "id\nNguye\u{302}\u{303}n\n42\n0\n42A\n-42\n1\n００４2\n";
+    let matched = |key| {
+        let report = run(left, right, vec![compare(&[key], &[], "all")]);
+        let counts = report.cells[0].compare.as_ref().unwrap();
+        let counts = [counts.same, counts.only_left, counts.only_right];
+        (report, counts)
+    };
+    let mut key = pair("id", exact());
+    assert_eq!(matched(key.clone()).1, [0, 7, 7]);
+    key["compare"]["normalize_nfc"] = json!(true);
+    assert_eq!(matched(key.clone()).1, [1, 6, 6]);
+    key["compare"]["ignore_leading_zeros"] = json!(true);
+    let (report, counts) = matched(key);
+    assert_eq!(counts, [3, 4, 4]);
+    assert_eq!(
+        &output(&report, "out")[1..4],
+        ["Nguyễn|same", "0042|same", "000|same"]
+    );
+}
+
+#[test]
+fn new_rules_refuse_collisions_and_report_both_spellings() {
+    for (field, first, second) in [
+        ("normalize_nfc", "Nguyễn", "Nguye\u{302}\u{303}n"),
+        ("ignore_leading_zeros", "000", "0"),
+    ] {
+        let mut key = pair("id", exact());
+        key["compare"][field] = json!(true);
+        let duplicate = format!("id\n{first}\n{second}\n");
+        for right in [false, true] {
+            let inputs = if right {
+                ["id\nunused\n", &duplicate]
+            } else {
+                [&duplicate, "id\nunused\n"]
+            };
+            let report = run(
+                inputs[0],
+                inputs[1],
+                vec![compare(&[key.clone()], &[], "all")],
+            );
+            assert_eq!(report.terminal, Terminal::Failed(Failure::DuplicateKey));
+            let (side, [a, b]) = report.first_rows.duplicate_keys(&id("compare")).unwrap();
+            assert_eq!(side, right);
+            assert_eq!(a, [first]);
+            assert_eq!(b, [second]);
+        }
+    }
+}
+
+#[test]
+fn duplicate_key_excerpt_identifies_both_source_lines_after_a_long_prefix() {
+    let mut key = pair("id", exact());
+    key["compare"]["ignore_leading_zeros"] = json!(true);
+    let digits = "3".repeat(200);
+    let data = format!("id\n0{digits}\n{digits}\n");
+    let report = run(&data, "id\nunused\n", vec![compare(&[key], &[], "all")]);
+    assert_eq!(report.terminal, Terminal::Failed(Failure::DuplicateKey));
+    let rows = report
+        .first_rows
+        .duplicate_key_rows(&id("compare"))
+        .unwrap();
+    assert_eq!(rows.lines, [2, 3]);
+    assert_ne!(rows.keys[0], rows.keys[1]);
+
+    let mut key = pair("id", exact());
+    key["compare"]["normalize_nfc"] = json!(true);
+    let data = format!("id\n{digits}ế\n{digits}e\u{302}\u{301}\n");
+    let report = run(&data, "id\nunused\n", vec![compare(&[key], &[], "all")]);
+    assert_eq!(report.terminal, Terminal::Failed(Failure::DuplicateKey));
+    let rows = report
+        .first_rows
+        .duplicate_key_rows(&id("compare"))
+        .unwrap();
+    assert_eq!(rows.lines, [2, 3]);
+    assert!(rows.keys[0][0].ends_with('ế'));
+    assert!(rows.keys[1][0].ends_with("e\u{302}\u{301}"));
+}
+
+#[test]
+fn legacy_join_refuses_compare_key_fields() {
+    let join = typed::typed_join(
+        "join",
+        ["orders", "customers"],
+        &[(["id", "id"], exact(), false)],
+        ["keep", "refuse"],
+        None,
+        ["out", "kept"],
+    );
+    let original = run("id\n0042\n", "id\n42\n", vec![join.clone()]);
+    assert_eq!(original.terminal, Terminal::Succeeded);
+    for field in ["normalize_nfc", "ignore_leading_zeros"] {
+        let mut with_rule = join.clone();
+        with_rule["inputs"]["options"]["value"]["value"]["pairs"][0]["compare"][field] =
+            json!(true);
+        let report = run("id\n0042\n", "id\n42\n", vec![with_rule]);
+        assert_eq!(
+            report.terminal,
+            Terminal::Rejected(Failure::InvalidWorkflow)
+        );
+    }
+}

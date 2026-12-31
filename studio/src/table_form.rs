@@ -41,6 +41,8 @@ mod in_words;
 mod join;
 #[path = "table_form/leaving.rs"]
 mod leaving;
+#[path = "table_form/matching.rs"]
+pub(super) mod matching;
 #[path = "table_form/one_table.rs"]
 mod one_table;
 #[path = "table_form/pairs.rs"]

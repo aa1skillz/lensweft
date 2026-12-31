@@ -100,6 +100,39 @@ fn is_named_after(name: &str, file: &str) -> bool {
         .is_some_and(|(stem, _)| stem.trim().to_lowercase() == name.trim().to_lowercase())
 }
 
+/// The same as [`named`], worked out once for a draft that has not changed: a
+/// canvas asks for every step in every frame.
+pub(super) fn known(draft: &Draft, node: &Node, locale: Locale) -> Option<Rc<Named>> {
+    struct Known {
+        draft: Rc<()>,
+        revision: u64,
+        locale: Locale,
+        steps: HashMap<Id, Option<Rc<Named>>>,
+    }
+    thread_local! {
+        static LAST: RefCell<Option<Known>> = const { RefCell::new(None) };
+    }
+    let revision = draft.document().revision();
+    LAST.with_borrow_mut(|last| {
+        let same = last.take().filter(|known| {
+            Rc::ptr_eq(&known.draft, &draft.debugger_draft)
+                && (known.revision, known.locale) == (revision, locale)
+        });
+        let known = last.insert(same.unwrap_or_else(|| Known {
+            draft: draft.debugger_draft.clone(),
+            revision,
+            locale,
+            steps: HashMap::new(),
+        }));
+        if let Some(step) = known.steps.get(node.id()) {
+            return step.clone();
+        }
+        let step = named(draft, node, locale).map(Rc::new);
+        known.steps.insert(node.id().clone(), step.clone());
+        step
+    })
+}
+
 pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named> {
     let Node::Action {
         action: action @ Action::Catalog(step),

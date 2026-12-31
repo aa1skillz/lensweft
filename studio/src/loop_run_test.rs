@@ -240,6 +240,15 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         let shown = loop_tree(test);
         assert!(shown.contains(second), "the line names item 2");
         assert!(!shown.contains(first));
+        // The list of the steps, one press away, says the same at the loop.
+        click_on(test, "run-progress-toggle");
+        loop_draw(test);
+        let title = locale.label(crate::catalog::LOOP_TITLE);
+        let running = ExecutionStatus::Running.label(locale);
+        let row = |round: &str| format!(". {title}. {running}. {round}");
+        let shown = loop_tree(test);
+        assert!(shown.contains(&row(second)), "the list names item 2");
+        assert!(!shown.contains(&row(first)));
 
         test.simulate_keystrokes("shift-f5");
         test.run_until_parked();

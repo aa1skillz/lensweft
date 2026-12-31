@@ -22,7 +22,7 @@ use lensweft_runtime::{
     csv::DataTable,
     runtime_v1::{RunReport, Value},
 };
-use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Two lines of text.
@@ -62,14 +62,173 @@ fn only_in(locale: Locale, table: &str) -> String {
     format!("{} {table}", locale.label(ONLY_IN))
 }
 
-/// One line, with no sign that could turn it around.
+/// The beginning of a very long text, in whole characters as people see them.
+fn looked_at(text: &str) -> &str {
+    let Some((end, _)) = text.char_indices().nth(LOOKED_AT) else {
+        return text;
+    };
+    let ends = { text.grapheme_indices(true) }.map(|(at, one)| at + one.len());
+    match ends.take_while(|to| *to <= end).last() {
+        Some(end) => &text[..end],
+        // One character of thousands of signs is no character that is read.
+        None => &text[..end],
+    }
+}
+
+/// One line, with no sign that could turn it around. A text that goes on says so.
 fn clean(text: &str) -> String {
-    let shown = text.chars().take(LOOKED_AT).map(|c| match c {
+    let looked = looked_at(text);
+    let shown = looked.chars().map(|c| match c {
         '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
         c if c.is_control() => ' ',
         c => c,
     });
-    shown.collect()
+    let more = (looked.len() < text.len()).then_some('…');
+    shown.chain(more).collect()
+}
+
+/// What stands for a character that leaves no ink: a sign, or its short name.
+fn sign_of(hidden: char) -> Option<Cow<'static, str>> {
+    let sign = match hidden {
+        ' ' => "·",
+        '\t' => "→",
+        '\n' => "↵",
+        '\r' => "CR",
+        '\u{a0}' => "NBSP",
+        '\u{ad}' => "SHY",
+        '\u{200b}' => "ZWSP",
+        '\u{200c}' => "ZWNJ",
+        '\u{200d}' => "ZWJ",
+        '\u{200e}' => "LRM",
+        '\u{200f}' => "RLM",
+        '\u{202a}' => "LRE",
+        '\u{202b}' => "RLE",
+        '\u{202c}' => "PDF",
+        '\u{202d}' => "LRO",
+        '\u{202e}' => "RLO",
+        '\u{202f}' => "NNBSP",
+        '\u{2060}' => "WJ",
+        '\u{2066}' => "LRI",
+        '\u{2067}' => "RLI",
+        '\u{2068}' => "FSI",
+        '\u{2069}' => "PDI",
+        '\u{feff}' => "BOM",
+        c if c.is_whitespace() || c.is_control() => {
+            return Some(format!("U+{:04X}", c as u32).into());
+        }
+        _ => return None,
+    };
+    Some(sign.into())
+}
+
+/// The same for a screen reader.
+fn spoken_sign(hidden: char, locale: Locale) -> Cow<'static, str> {
+    let words = match hidden {
+        ' ' => Msg::Source("space", "dấu cách"),
+        '\t' => Msg::Source("tab", "tab"),
+        '\n' => Msg::Source("line break", "xuống dòng"),
+        '\u{a0}' => Msg::Source("no-break space", "dấu cách không ngắt"),
+        '\u{200e}' => Msg::Source("left-to-right mark", "dấu trái sang phải"),
+        '\u{200f}' => Msg::Source("right-to-left mark", "dấu phải sang trái"),
+        _ => return sign_of(hidden).unwrap_or_default(),
+    };
+    locale.label(words).into()
+}
+
+/// The characters without ink with which each of the two begins to differ. A
+/// side whose first one can be seen has none, and neither has the pair when
+/// both can be.
+fn hidden(first: &str, second: &str) -> Option<[Range<usize>; 2]> {
+    let same = { first.chars().zip(second.chars()) }
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    let rest = [&first[same..], &second[same..]];
+    let back = { rest[0].chars().rev().zip(rest[1].chars().rev()) }
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    let signs = rest.map(|text| {
+        // Whole characters as people see them: a blank with an accent has ink.
+        let differs = text[..text.len() - back].graphemes(true);
+        let signs = differs.take_while(|one| one.chars().all(|c| sign_of(c).is_some()));
+        same..same + signs.map(str::len).sum::<usize>()
+    });
+    signs.iter().any(|signs| !signs.is_empty()).then_some(signs)
+}
+
+/// A text as it is shown, and in it the signs for characters without ink.
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    text: String,
+    signs: Range<usize>,
+    /// Those characters.
+    hidden: String,
+}
+
+impl Shown {
+    fn new(text: &str, hidden: Option<Range<usize>>) -> Self {
+        let Some(hidden) = hidden else {
+            return Self {
+                text: clean(text),
+                signs: 0..0,
+                hidden: String::new(),
+            };
+        };
+        let mut shown = clean(&text[..hidden.start]);
+        let start = shown.len();
+        shown.extend(text[hidden.clone()].chars().filter_map(sign_of));
+        let signs = start..shown.len();
+        shown.push_str(&clean(&text[hidden.end..]));
+        Self {
+            text: shown,
+            signs,
+            hidden: text[hidden].to_owned(),
+        }
+    }
+}
+
+/// Two values that are compared, from shortly before the place where they part
+/// when that is far inside a long text. `differ`: the engine says that they do,
+/// so what cannot be seen gets a sign.
+fn shown_pair(first: &str, second: &str, differ: bool) -> [Shown; 2] {
+    let show = |both: [&str; 2]| {
+        let [a, b] = both.map(looked_at);
+        let signs = if differ { hidden(a, b) } else { None };
+        let [one, two] = match signs {
+            Some([one, two]) => [Some(one), Some(two)],
+            None => [None, None],
+        };
+        [Shown::new(both[0], one), Shown::new(both[1], two)]
+    };
+    let both = [first, second];
+    if both.iter().all(|text| looked_at(text).len() == text.len()) {
+        return show(both);
+    }
+    // Whole blocks first: a cell can hold megabytes.
+    let blocks = first
+        .as_bytes()
+        .chunks(4096)
+        .zip(second.as_bytes().chunks(4096));
+    let same = 4096 * blocks.take_while(|(a, b)| a == b).count();
+    let rest = { first.bytes().skip(same) }.zip(second.bytes().skip(same));
+    let same = first.len().min(same) + rest.take_while(|(a, b)| a == b).count();
+    if same < LOOKED_AT / 2 {
+        return show(both);
+    }
+    // Back to a whole sign, and then over whole characters.
+    let same = (0..=same).rev().find(|at| first.is_char_boundary(*at));
+    let before = &first[..same.unwrap_or(0)];
+    let start = before.grapheme_indices(true).rev().nth(2 * BEFORE);
+    match start.map_or(0, |(at, _)| at) {
+        0 => show(both),
+        start => show(both.map(|text| &text[start..])).map(|mut shown| {
+            shown.text.insert(0, '…');
+            let more = '…'.len_utf8();
+            shown.signs = shown.signs.start + more..shown.signs.end + more;
+            shown
+        }),
+    }
 }
 
 /// The part of each text that makes the two differ, in whole characters as
@@ -157,6 +316,8 @@ struct Facts {
     keys: Vec<(usize, SharedString)>,
     pairs: Vec<Pair>,
     rows: Vec<CompareRow>,
+    /// Which one of its kind each row is, from 1.
+    nth: Vec<u32>,
     /// Different, only first, only second, same.
     counts: [usize; 4],
     /// Equal rows are a number only: the step left them out.
@@ -211,14 +372,23 @@ impl Facts {
         // everywhere follow, both in their own order.
         let mut pairs: Vec<_> = pairs.collect();
         pairs.sort_by_key(|pair| pair.differ == 0);
+        let rows: Vec<_> = (0..table.rows().len())
+            .map_while(|row| compare.row(row))
+            .collect();
+        // Every frame asks this of the chosen row, which can be the last one.
+        let mut seen = [0; STATES.len()];
+        let nth = rows.iter().map(|row| {
+            let kind = &mut seen[results_weave::kind(row.state)];
+            *kind += 1;
+            *kind
+        });
         Self {
             step: compare.step.clone(),
             tables: compare.tables.each_ref().map(|name| clean(name).into()),
             keys: compare.keys.iter().map(|&at| (at, name(at))).collect(),
             pairs,
-            rows: (0..table.rows().len())
-                .map_while(|row| compare.row(row))
-                .collect(),
+            nth: nth.collect(),
+            rows,
             counts: [
                 compare.different,
                 compare.only_first,
@@ -256,6 +426,10 @@ struct Line {
     text: String,
     /// The letters that make the difference.
     mark: Option<Range<usize>>,
+    /// Signs among them that stand for characters without ink.
+    signs: Range<usize>,
+    /// Those characters.
+    hidden: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -322,13 +496,22 @@ impl Grid {
         }
     }
 
-    fn value(&self, place: usize, column: usize, apart: Apart) -> String {
-        let text = clean(self.cell(place, column));
+    fn written(&self, text: String, apart: Apart) -> String {
         match apart {
             Apart::Written => self.locale.grouped(&text),
             Apart::Gap => gaps(text),
             Apart::No => text,
         }
+    }
+
+    fn value(&self, place: usize, column: usize, apart: Apart) -> String {
+        self.written(clean(self.cell(place, column)), apart)
+    }
+
+    /// Only a part of the text is shown, which a screen reader says in words.
+    fn is_cut(&self, place: usize, column: usize) -> bool {
+        let text = self.cell(place, column);
+        looked_at(text).len() < text.len()
     }
 
     /// `room` is how many letters the column holds. None: the values as the
@@ -339,32 +522,50 @@ impl Grid {
             return Drawn::One(String::new());
         };
         let apart = room.map_or(Apart::No, |_| pair.apart);
-        let first = || self.value(place, pair.first, apart);
-        let second = || self.value(place, pair.second, apart);
         match fact.state {
-            RowState::OnlyFirst => return Drawn::One(first()),
-            RowState::OnlySecond => return Drawn::One(second()),
+            RowState::OnlyFirst => return Drawn::One(self.value(place, pair.first, apart)),
+            RowState::OnlySecond => return Drawn::One(self.value(place, pair.second, apart)),
             _ => {}
         }
-        let (first, second) = (first(), second());
-        if fact.changed & (1 << pair.at) == 0 {
+        let both = [pair.first, pair.second].map(|column| self.cell(place, column));
+        let differ = fact.changed & (1 << pair.at) != 0;
+        let both = shown_pair(both[0], both[1], differ);
+        let plain = both.iter().all(|one| one.hidden.is_empty());
+        let both = both.map(|one| Shown {
+            text: self.written(one.text, if plain { apart } else { Apart::No }),
+            ..one
+        });
+        let line = |one: Shown, mark| Line {
+            text: one.text,
+            mark,
+            signs: one.signs,
+            hidden: one.hidden,
+        };
+        if !differ {
             // Equal for the engine, also where the letters are not: 1.0 and 1.
-            return if first == second {
-                Drawn::One(first)
+            return if both[0].text == both[1].text {
+                let [first, _] = both;
+                Drawn::One(first.text)
             } else {
-                Drawn::Two([first, second].map(|text| Line { text, mark: None }))
+                Drawn::Two(both.map(|one| line(one, None)))
             };
         }
-        let [one, two] = marks(&first, &second);
-        Drawn::Two([(first, one), (second, two)].map(|(text, mark)| {
-            let (text, mark) = match room {
-                Some(room) => reveal(&text, mark, room),
-                None => (text, mark),
-            };
-            Line {
-                text,
-                mark: Some(mark),
+        let [one, two] = marks(&both[0].text, &both[1].text);
+        let [first, second] = both;
+        Drawn::Two([(first, one), (second, two)].map(|(mut one, mut mark)| {
+            if !plain {
+                // The name of a sign is marked as one thing.
+                mark = mark.start.min(one.signs.start)..mark.end.max(one.signs.end);
             }
+            if let Some(room) = room {
+                let start = mark.start;
+                (one.text, mark) = reveal(&one.text, mark, room);
+                if !plain {
+                    let signs = one.signs.start - start..one.signs.end - start;
+                    one.signs = mark.start + signs.start..mark.start + signs.end;
+                }
+            }
+            line(one, Some(mark))
         }))
     }
 
@@ -388,7 +589,14 @@ impl Grid {
                 let Some(pair) = self.facts.pairs.get(at) else {
                     return String::new();
                 };
-                let name = &pair.name;
+                let cut = [pair.first, pair.second]
+                    .iter()
+                    .any(|at| self.is_cut(place, *at));
+                let name = match (cut, self.locale) {
+                    (false, _) => pair.name.to_string(),
+                    (true, Locale::En) => format!("{}, a part of a long text", pair.name),
+                    (true, Locale::Vi) => format!("{}, một phần của văn bản dài", pair.name),
+                };
                 let differs = fact.changed & (1 << pair.at) != 0;
                 match self.drawn(place, at, None) {
                     Drawn::One(text) if fact.state == RowState::Different => {
@@ -397,15 +605,39 @@ impl Grid {
                     Drawn::One(text) => format!("{name}: {}", words(text)),
                     Drawn::Two([first, second]) => {
                         let [one, two] = &self.facts.tables;
-                        let (first, second) = (words(first.text), words(second.text));
+                        let hidden = [&first, &second].map(|line| line.hidden.as_str());
                         let end = match differs {
-                            true => say("different", "khác nhau"),
-                            false => say("counts as the same", "được coi là giống nhau"),
+                            true if hidden != [""; 2] => self.hidden_words(hidden),
+                            true => say("different", "khác nhau").into(),
+                            false => say("counts as the same", "được coi là giống nhau").into(),
                         };
+                        // The words at the end name the sign, and the value has none.
+                        let [first, second] = [first, second].map(|line| {
+                            let mut text = line.text;
+                            let blank = if line.signs.is_empty() { "" } else { " " };
+                            text.replace_range(line.signs, blank);
+                            words(text)
+                        });
                         format!("{name}: {one} {first}, {two} {second}, {end}")
                     }
                 }
             }
+        }
+    }
+
+    /// Which characters without ink make the difference.
+    fn hidden_words(&self, both: [&str; 2]) -> String {
+        let locale = self.locale;
+        let [first, second] = both.map(|hidden| {
+            let names: Vec<_> = hidden.chars().map(|c| spoken_sign(c, locale)).collect();
+            match names.is_empty() {
+                true => locale.label(Msg::Source("nothing", "không có gì")).into(),
+                false => names.join(" "),
+            }
+        });
+        match locale {
+            Locale::En => format!("different: {first} against {second}"),
+            Locale::Vi => format!("khác nhau: {first} so với {second}"),
         }
     }
 
@@ -466,7 +698,7 @@ impl Grid {
 
 /// The letters that make the difference stand on a ground and are heavier, so
 /// they are seen without colour too.
-fn marked(line: Line, warning: Hsla) -> StyledText {
+fn marked(line: Line, warning: Hsla, quiet: Hsla) -> StyledText {
     // Dark on light it needs a ground of its own: a thin brown looks like dirt.
     let light = warning.l < 0.5;
     let ground = if light {
@@ -480,7 +712,18 @@ fn marked(line: Line, warning: Hsla) -> StyledText {
         ..HighlightStyle::default()
     };
     let mark = line.mark.filter(|mark| !mark.is_empty());
-    StyledText::new(line.text).with_highlights(mark.into_iter().map(|mark| (mark, style)))
+    let mark = mark.into_iter().map(|mark| (mark, style));
+    // A name such as RLM is not a part of the text.
+    let name = HighlightStyle {
+        color: Some(quiet),
+        font_weight: Some(FontWeight::NORMAL),
+        ..HighlightStyle::default()
+    };
+    let named = |signs: &Range<usize>| line.text[signs.clone()].contains(char::is_alphanumeric);
+    let signs = Some(line.signs.clone()).filter(named);
+    let signs = signs.into_iter().map(|signs| (signs, name));
+    let styles: Vec<_> = gpui::combine_highlights(mark, signs).collect();
+    StyledText::new(line.text).with_highlights(styles)
 }
 
 impl TableDelegate for Grid {
@@ -665,7 +908,12 @@ impl TableDelegate for Grid {
                                 .flex()
                                 .when(number, |line| line.justify_end())
                                 .when(!mark, |line| line.text_color(quiet))
-                                .child(div().min_w_0().truncate().child(marked(one, warning)))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(marked(one, warning, quiet)),
+                                )
                         }
                     })),
                 }
@@ -782,6 +1030,27 @@ impl Differences {
         }
     }
 
+    /// Which kind is chosen, and which row.
+    #[cfg(test)]
+    pub(super) fn looked(&self, cx: &App) -> (Option<RowState>, Option<usize>) {
+        let table = self.table.read(cx);
+        let only = { table.delegate().only.as_ref() }.map(|(state, _)| *state);
+        let row = { table.selected_cell().map(|(row, _)| row) }.or_else(|| table.selected_row());
+        (only, row)
+    }
+
+    /// Another language writes numbers and words in its own way. The kind of
+    /// row, the chosen one, the scroll and the keyboard stay.
+    pub(super) fn set_locale(&self, compare: &ResultsCompare, locale: Locale, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            let grid = table.delegate_mut();
+            let facts = grid.table().map(|rows| Facts::new(compare, rows, locale));
+            grid.facts = facts.expect("the table it was made from");
+            grid.locale = locale;
+            table.refresh(cx);
+        });
+    }
+
     fn choose(&self, only: Option<RowState>, cx: &mut App) {
         self.table.update(cx, |table, cx| {
             let grid = table.delegate_mut();
@@ -866,11 +1135,10 @@ impl Differences {
             }
         });
         let keys = keys.collect::<Vec<_>>().join(", ");
-        let rows = facts.rows.get(..=place)?;
-        let nth = rows.iter().filter(|row| row.state == strand.state).count();
+        let nth = *facts.nth.get(place)? as usize;
         let all = facts.counts[STATES.iter().position(|state| *state == strand.state)?];
         let [nth, all] = [nth, all].map(|n| locale.quantity(n));
-        let columns = rows.last()?.changed.count_ones() as usize;
+        let columns = facts.rows.get(place)?.changed.count_ones() as usize;
         Some(match (strand.state, locale) {
             (RowState::Different, Locale::En) => {
                 let columns = match columns {
@@ -952,9 +1220,11 @@ impl Differences {
         };
         let place = {
             let (weave, wide) = (Rc::clone(&self.weave), Rc::clone(&wide));
-            move |x: Pixels| {
+            move |at: gpui::Point<Pixels>| {
                 let bounds = wide.get();
-                weave.at(f32::from(x - bounds.left()), f32::from(bounds.size.width))
+                let at = at - bounds.origin;
+                let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                weave.at((f32::from(at.x), f32::from(at.y)), size)
             }
         };
         let hovered = self.weave.hovered.get().filter(|_| !whole);
@@ -1059,7 +1329,7 @@ impl Differences {
                     .cursor_pointer()
                     .child(cloth)
                     .on_mouse_move(cx.listener(move |_, e: &gpui::MouseMoveEvent, _, cx| {
-                        let at = move_at(e.position.x);
+                        let at = move_at(e.position);
                         moved.told.set(false);
                         if moved.hovered.replace(at) != at {
                             cx.notify();
@@ -1071,7 +1341,7 @@ impl Differences {
                         }
                     }))
                     .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
-                        let at = press_at(e.position().x);
+                        let at = press_at(e.position());
                         if let Some(shown) = s.results.as_ref().and_then(|r| r.differences())
                             && let Some(at) = at
                         {

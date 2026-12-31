@@ -122,6 +122,8 @@ impl Form {
         let compare = JoinCompare::Text {
             ignore_case: false,
             ignore_spaces: false,
+            normalize_nfc: false,
+            ignore_leading_zeros: false,
         };
         let config = CompareTables {
             pairs: vec![JoinPair {

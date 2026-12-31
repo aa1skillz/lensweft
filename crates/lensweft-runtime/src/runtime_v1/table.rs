@@ -25,6 +25,7 @@ mod filter;
 mod group;
 mod join;
 mod sort;
+pub mod suggest;
 mod summary;
 mod typed;
 mod typed_group;

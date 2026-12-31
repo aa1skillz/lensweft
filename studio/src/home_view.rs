@@ -481,6 +481,7 @@ impl Studio {
                     .flex()
                     .flex_none()
                     .gap_2()
+                    .child(self.compare_files_button(theme, cx))
                     .child(
                         ui::dialog::secondary(theme, button(theme, "home-open"))
                             .debug_selector(|| "home-open".into())

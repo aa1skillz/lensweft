@@ -85,8 +85,15 @@ impl StepRows {
 #[derive(Default)]
 pub struct FirstRows {
     rows: Vec<StepRows>,
-    duplicate: Option<(Id, bool, Vec<String>)>,
+    duplicate: Option<(Id, DuplicateKeyRows)>,
     compare_column_problem: Option<(Variable, bool, CompareColumnProblem)>,
+}
+
+/// The two source records that produced the same Compare key.
+pub struct DuplicateKeyRows {
+    pub right: bool,
+    pub lines: [usize; 2],
+    pub keys: [Vec<String>; 2],
 }
 
 /// Why Compare tables could not use a column. For display only.
@@ -130,16 +137,27 @@ impl FirstRows {
     /// A duplicate key for display only, with each cell shortened to 100
     /// characters. True for the second table. Never included in events or logs.
     pub fn duplicate_key(&self, node: &Id) -> Option<(bool, &[String])> {
-        let (step, right, cells) = self.duplicate.as_ref()?;
-        (node == step).then_some((*right, cells))
+        self.duplicate_keys(node)
+            .map(|(right, [_, second])| (right, second))
+    }
+
+    /// The original spellings of both conflicting keys, in source order.
+    pub fn duplicate_keys(&self, node: &Id) -> Option<(bool, [&[String]; 2])> {
+        let rows = self.duplicate_key_rows(node)?;
+        Some((rows.right, rows.keys.each_ref().map(Vec::as_slice)))
+    }
+
+    pub fn duplicate_key_rows(&self, node: &Id) -> Option<&DuplicateKeyRows> {
+        let (step, rows) = self.duplicate.as_ref()?;
+        (node == step).then_some(rows)
     }
 
     pub(super) fn clear_duplicate(&mut self) {
         self.duplicate = None;
     }
 
-    pub(super) fn set_duplicate(&mut self, node: &Id, right: bool, key: Vec<String>) {
-        self.duplicate = Some((node.clone(), right, key));
+    pub(super) fn set_duplicate(&mut self, node: &Id, rows: DuplicateKeyRows) {
+        self.duplicate = Some((node.clone(), rows));
     }
 
     pub fn get(&self, node: &Id, output: &Id) -> Option<&StepRows> {

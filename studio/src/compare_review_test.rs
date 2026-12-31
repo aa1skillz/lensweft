@@ -519,7 +519,7 @@ fn review_commas_inside_a_key_of_two_columns(app: &mut TestAppContext) {
         "{:#?}",
         heard(cx)
     );
-    assert!(cx.debug_bounds("run-export-save").is_none());
+    crate::studio::results::tests::saves_no_table(cx, true);
 }
 
 /// A cell that one side cannot read as a number is a difference. Two cells that
@@ -595,8 +595,9 @@ fn review_forty_shared_columns(app: &mut TestAppContext) {
         texts.each_ref().map(String::as_str),
     );
     counted(cx, [1, 0, 0, 0], ["One", "Two"]);
-    let left_out = "Cột số 17, Cột số 18, Cột số 19, Cột số 20, Cột số 21, Cột số 22 and 17 more";
-    assert!(hears(cx, &format!("Not compared: {left_out}")));
+    let left_out = (17..40).map(|at| format!("Cột số {at}")).collect::<Vec<_>>().join(", ");
+    assert!(hears(cx, &format!("Left out of the first table (23) · {left_out}")));
+    assert!(hears(cx, &format!("Left out of the second table (23) · {left_out}")));
     let before = bytes(&studio, cx);
     click(cx, "table-form-apply");
     assert_eq!(bytes(&studio, cx), before, "Apply waits");
@@ -616,10 +617,9 @@ fn review_forty_shared_columns(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("table-form").is_none());
     click(cx, "saved-table-edit");
     assert!(cx.debug_bounds("compare-too-many").is_none());
-    assert!(hears(
-        cx,
-        "In both tables but not compared: Cột số 1, Cột số 17"
-    ));
+    wait_until(cx, "reopened comparison shows omitted columns", |cx| {
+        hears(cx, "Left out of the first table (23) · Cột số 1, Cột số 17")
+    });
     keys(cx, "escape");
     assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);
     let out = exported(&studio, cx, &dir.path().join("out.csv"));
@@ -689,7 +689,7 @@ fn review_a_column_renamed_after_saving(app: &mut TestAppContext) {
         Terminal::Failed(runtime_v1::Failure::MissingColumn)
     );
     assert!(hears(cx, "amount_minor"));
-    assert!(cx.debug_bounds("run-export-save").is_none());
+    crate::studio::results::tests::saves_no_table(cx, true);
 
     select_step(cx, "#1");
     // The results have the right side after a run.
@@ -727,7 +727,7 @@ fn review_files_without_rows(app: &mut TestAppContext) {
     let other = dir.path().join("two.csv");
     let ended = run_with(&studio, cx, Some([&empty, &other]));
     assert!(matches!(ended, Terminal::Failed(_)), "{ended:?}");
-    assert!(cx.debug_bounds("run-export-save").is_none());
+    crate::studio::results::tests::saves_no_table(cx, true);
 }
 
 /// What the closed lists of the window say.

@@ -627,7 +627,17 @@ pub(super) fn quoted_key(parts: &[String]) -> String {
     quoted.join(" + ")
 }
 
-/// Why a comparison stopped, with the row to look for.
+pub(super) fn duplicate_keys(
+    rows: &lensweft_runtime::runtime_v1::DuplicateKeyRows,
+    locale: Locale,
+) -> String {
+    let row = locale.label(Msg::Source("row", "hàng"));
+    let line = rows.lines.map(|line| locale.quantity(line));
+    let [first, second] = rows.keys.each_ref().map(|key| quoted_key(key));
+    format!("{first} ({row} {}) / {second} ({row} {})", line[0], line[1])
+}
+
+/// Why a comparison stopped, with the rows to look for.
 pub(super) fn repeated_key_words(table: &str, key: &str, locale: Locale) -> String {
     match locale {
         Locale::En => format!(

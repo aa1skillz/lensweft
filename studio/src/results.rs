@@ -509,7 +509,7 @@ impl Results {
             pin,
             identity,
             until,
-            repeated_key: repeated_key(draft, &report, summary.failed_step()),
+            repeated_key: repeated_key(draft, &report, summary.failed_step(), locale),
             names: names(draft),
             summary,
             rounds: rounds(draft, &report),
@@ -759,9 +759,45 @@ impl Results {
     fn open_differences(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
         self.differences = self.open_table().and_then(|at| {
             let report = Arc::clone(&self.report);
-            let compare = self.comparison()?;
+            let compare = self.compared()?;
             results_differences::Differences::new(report, at, compare, locale, window, cx)
         });
+    }
+
+    /// The output that is shown, with the run that has it.
+    fn held(&self) -> Option<(Arc<RunReport>, usize)> {
+        match self.item {
+            Some(Item::Output(at)) => Some((Arc::clone(&self.report), at)),
+            Some(Item::Previous(at)) => {
+                { self.previous.as_ref() }.map(|old| (Arc::clone(&old.report), at))
+            }
+            _ => None,
+        }
+    }
+
+    /// What was said in the language before is said again. The tables stay, so
+    /// the chosen row, the scroll and the keyboard stay with them.
+    fn set_locale(&mut self, locale: Locale, cx: &mut App) {
+        if let Some((shown, compare)) = self.differences.as_ref().zip(self.compared()) {
+            shown.set_locale(compare, locale, cx);
+        }
+        let held = self.held();
+        let held = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
+        self.text = held.map_or_else(String::new, |value| whole_text(value, locale));
+        if let Some(rows) = &mut self.rows {
+            rows.set_locale(locale, cx);
+            if matches!(held, Some(Value::ListText(_))) {
+                rows.rename(locale.label(LIST_HEAD), cx);
+            }
+        }
+        if let Some(mut peek) = self.peek.take() {
+            let tables = self.peeked(&peek.step, locale);
+            for ((name, rows), (words, _)) in peek.tables.iter_mut().zip(tables) {
+                *name = words;
+                rows.set_locale(locale, cx);
+            }
+            self.peek = Some(peek);
+        }
     }
 
     fn open_rows(&mut self, locale: Locale, window: &mut Window, cx: &mut App) {
@@ -773,20 +809,10 @@ impl Results {
             Some(Value::Table(table)) => result_export::too_large_to_copy(table),
             _ => false,
         };
-        let held = match self.item {
-            Some(Item::Output(at)) => Some((Arc::clone(&self.report), at)),
-            Some(Item::Previous(at)) => {
-                { self.previous.as_ref() }.map(|old| (Arc::clone(&old.report), at))
-            }
-            _ => None,
-        };
-        self.text = match &held {
-            Some((report, at)) => match &report.outputs[*at].1 {
-                Value::Table(_) | Value::ListText(_) => String::new(),
-                value => view::shown_text(value, locale),
-            },
-            None => String::new(),
-        };
+        let held = self.held();
+        self.text = held.as_ref().map_or_else(String::new, |(report, at)| {
+            whole_text(&report.outputs[*at].1, locale)
+        });
         self.rows = match (self.item, held) {
             (Some(Item::Rows(at)), _) => {
                 few_cells(&self.report, &self.report.tables[at]).and_then(|few| of(few, window, cx))
@@ -794,7 +820,7 @@ impl Results {
             (_, Some((report, at))) => match &report.outputs[at].1 {
                 Value::Table(_) => of(Cells::Result(Arc::clone(&report), at), window, cx),
                 Value::ListText(texts) => {
-                    let name = locale.label(Msg::Source("Text", "Văn bản")).to_owned();
+                    let name = locale.label(LIST_HEAD).to_owned();
                     let rows = texts.iter().map(|text| vec![text.to_string()]);
                     let cells = Cells::Few {
                         names: vec![name],
@@ -875,22 +901,43 @@ impl Results {
         true
     }
 
-    fn open_peek(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) {
-        let tables = self
-            .report
-            .tables
-            .iter()
-            .filter(|table| table.node == *step);
+    /// The first rows of each table that this step gave, with their words.
+    fn peeked(&self, step: &Id, locale: Locale) -> Vec<(String, Cells)> {
+        let tables = self.report.tables.iter();
+        let tables = tables.filter(|table| table.node == *step);
         let tables = tables.filter_map(|table| {
             let cells = few_cells(&self.report, table)?;
             let words = view::first_rows_words(cells.count(), table.rows, locale);
-            let name = format!("{}. {words}", self.name(&table.output));
-            Some((name, RowsView::of(cells, None, locale, window, cx)))
+            Some((format!("{}. {words}", self.name(&table.output)), cells))
         });
+        tables.collect()
+    }
+
+    /// The table of the result, and those under a step.
+    #[cfg(test)]
+    pub(super) fn tables(&self) -> impl Iterator<Item = &RowsView> {
+        let peek = self.peek.iter().flat_map(|peek| &peek.tables);
+        self.rows.iter().chain(peek.map(|(_, rows)| rows))
+    }
+
+    fn open_peek(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) {
+        let tables = self.peeked(step, locale).into_iter();
+        let tables =
+            tables.map(|(name, cells)| (name, RowsView::of(cells, None, locale, window, cx)));
         self.peek = Some(Peek {
             step: step.clone(),
             tables: tables.collect(),
         });
+    }
+}
+
+const LIST_HEAD: Msg = Msg::Source("Text", "Văn bản");
+
+/// What is no table is shown as one text.
+fn whole_text(value: &Value, locale: Locale) -> String {
+    match value {
+        Value::Table(_) | Value::ListText(_) => String::new(),
+        value => view::shown_text(value, locale),
     }
 }
 
@@ -947,9 +994,14 @@ pub(super) fn names(draft: &Draft) -> HashMap<Id, String> {
 }
 
 /// Only for the step that failed. Its tables are named as on the canvas.
-fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<(String, String)> {
+fn repeated_key(
+    draft: &Draft,
+    report: &RunReport,
+    step: Option<&Id>,
+    locale: Locale,
+) -> Option<(String, String)> {
     let step = step?;
-    let (second, key) = report.first_rows.duplicate_key(step)?;
+    let rows = report.first_rows.duplicate_key_rows(step)?;
     let Node::Action {
         action: Action::Catalog(node),
         ..
@@ -957,11 +1009,14 @@ fn repeated_key(draft: &Draft, report: &RunReport, step: Option<&Id>) -> Option<
     else {
         return None;
     };
-    let side = if second { "right" } else { "left" };
+    let side = if rows.right { "right" } else { "left" };
     let lensweft_editor::Input::Variable(table) = node.bindings().inputs.get(side)? else {
         return None;
     };
-    Some((names(draft).remove(table)?, run_results::quoted_key(key)))
+    Some((
+        names(draft).remove(table)?,
+        run_results::duplicate_keys(rows, locale),
+    ))
 }
 
 fn preview_limits(
@@ -1145,26 +1200,18 @@ impl Studio {
     pub(super) fn results_change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         if let Some(results) = &mut self.results {
-            if results.table_view.is_some() {
-                if let Some(rows) = &mut results.rows {
-                    rows.set_locale(locale, cx);
+            results.set_locale(locale, cx);
+            if results.table_view.is_some()
+                && let Some(item) = results.item
+            {
+                let (title, detail) = results.reader_words(item, locale);
+                if let Some(table) = &mut results.table_view {
+                    table.title = title;
+                    table.detail = detail;
+                    table
+                        .view
+                        .update(cx, |view, cx| view.change_locale(locale, window, cx));
                 }
-                results.open_differences(locale, window, cx);
-                if let Some(item) = results.item {
-                    let (title, detail) = results.reader_words(item, locale);
-                    if let Some(table) = &mut results.table_view {
-                        table.title = title;
-                        table.detail = detail;
-                        table
-                            .view
-                            .update(cx, |view, cx| view.change_locale(locale, window, cx));
-                    }
-                }
-            } else {
-                results.open_rows(locale, window, cx);
-            }
-            if let Some(peek) = results.peek.take() {
-                results.open_peek(&peek.step, locale, window, cx);
             }
         }
     }
@@ -1551,7 +1598,7 @@ impl Studio {
         rows.map(|rows| rows.all(cx)).unwrap_or_default()
     }
 
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(super) fn last_report(&self) -> Option<&RunReport> {
         Some(&self.results.as_ref()?.report)
     }

@@ -664,15 +664,16 @@ fn progress_fits_three_rows_and_scrolls_thirty_by_keyboard(app: &mut TestAppCont
         // One line while it goes, and the list of the steps when it has to be read.
         assert!(test.debug_bounds("run-progress").is_some());
         assert!(test.debug_bounds("run-progress-steps").is_none());
-        test.simulate_keystrokes("shift-f5");
+        click_on(test, "run-progress-toggle");
         loop_draw(test);
         let list = test.debug_bounds("run-progress-steps").unwrap();
         let panel = test.debug_bounds("run-progress").unwrap();
         assert!(test.debug_bounds("toolbar-run-time").is_some());
         assert!(test.debug_bounds("run-progress-time").is_none());
-        assert!(test.debug_bounds("runtime-v1-toolbar-stopping").is_some());
+        // The run goes on while its list is read, and can be stopped.
+        assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_some());
         if count == 3 {
-            assert!(panel.size.height <= px(380.), "{panel:?}");
+            assert!(panel.size.height <= px(210.), "{panel:?}");
             assert!(list.contains(&test.debug_bounds("run-progress-step-trim_2").unwrap().center()));
         } else {
             assert!(list.size.height < px(30. * metrics::ROW_COMPACT));

@@ -317,6 +317,16 @@ impl Studio {
                 button.tooltip(commands::tip(theme, words))
             })
             .child(icon.glyph(theme.muted));
+        let button = button.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, e: &gpui::MouseDownEvent, _, c| {
+                // The same press just closed it. The click has it to close.
+                if s.sheet.menu_let_go.take() == Some((menu, e.position)) {
+                    s.sheet.menu = Some(menu);
+                    c.notify();
+                }
+            }),
+        );
         let button = match parts.state.available() {
             true => in_memory_run::pressed(button, cx, move |s, w, c| {
                 if s.sheet.menu == Some(menu) {
@@ -412,8 +422,9 @@ impl Studio {
                 .text_size(px(metrics::BODY))
                 .shadow(theme.lifted())
                 .occlude()
-                .on_mouse_down_out(cx.listener(|s, _, w, c| {
+                .on_mouse_down_out(cx.listener(move |s, e: &gpui::MouseDownEvent, w, c| {
                     s.close_sheet_menu(w, c);
+                    s.sheet.menu_let_go = Some((menu, e.position));
                 }))
                 .on_action(cx.listener(|s, _: &Dismiss, w, c| {
                     s.close_sheet_menu(w, c);

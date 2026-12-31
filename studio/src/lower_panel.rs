@@ -207,7 +207,9 @@ impl Studio {
     pub(super) fn results_room(&self) -> Option<i32> {
         self.document.editable()?;
         if self.run_needs_a_list() {
-            return Some(self.results_height().max(240));
+            let height = self.results_height().max(240);
+            // A short list takes no more of the workflow than it needs.
+            return Some(self.run_list_height().map_or(height, |all| all.min(height)));
         }
         if self.sheet.results {
             return Some(self.results_height());

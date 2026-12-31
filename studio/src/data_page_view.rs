@@ -481,12 +481,26 @@ impl Studio {
         let stop = on || (hidden && at == 0);
         let caption = self.data_caption(variable);
         let shown = self.data_saved(variable);
+        // The rows are of a run from before a change.
+        let before = shown.is_none()
+            && variable.ty == Scalar::DataTable
+            && self.last_run_is_old()
+            && self.data_rows(&variable.id).is_some();
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
             Some(_) => format!(
                 "{}, {caption}, {}",
                 variable.name,
                 say(self.locale, "saved in the workflow", "lưu trong quy trình")
+            ),
+            None if before => format!(
+                "{}, {caption}, {}",
+                variable.name,
+                say(
+                    self.locale,
+                    "from the last run, before your last change",
+                    "từ lượt chạy vừa rồi, trước lần sửa vừa rồi"
+                )
             ),
             None => format!("{}, {caption}", variable.name),
         };
@@ -541,11 +555,22 @@ impl Studio {
                     )
                     .child(
                         div()
-                            .truncate()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .text_size(px(metrics::CAPTION))
                             .line_height(px(metrics::CAPTION_LINE))
                             .text_color(rgb(theme.muted))
-                            .child(shown),
+                            .when(before, |line| {
+                                let mark = Icon::Clock.glyph(theme.muted);
+                                line.child(
+                                    div()
+                                        .debug_selector(|| "data-from-before".into())
+                                        .flex_none()
+                                        .child(mark.size(px(12.))),
+                                )
+                            })
+                            .child(div().min_w_0().truncate().child(shown)),
                     ),
             )
             .children(role.map(|role| {
@@ -891,6 +916,20 @@ impl Studio {
             });
             div().flex().child(more)
         });
+        // The run keeps the first columns of a table that a later step used.
+        let width = { page.chosen.as_ref() }.map_or(all, |id| self.data_width(id, all));
+        let left_out = (width > all).then(|| match locale {
+            Locale::En => format!(
+                "The run kept the first {} of {} columns.",
+                locale.quantity(all),
+                locale.quantity(width)
+            ),
+            Locale::Vi => format!(
+                "Lượt chạy giữ lại {} cột đầu trong {} cột.",
+                locale.quantity(all),
+                locale.quantity(width)
+            ),
+        });
         let few = (shown == listed && listed < all).then(|| match locale {
             Locale::En => format!(
                 "The first {} of {} columns. The rows have all of them.",
@@ -915,7 +954,7 @@ impl Studio {
             .child(heading(say(locale, "Columns", "Cột"), theme).pt_2().pb_1())
             .children((0..shown).map(|at| self.data_column(page, at, shown, theme, cx)))
             .children(more)
-            .children(few.map(|words| {
+            .children(few.or(left_out).map(|words| {
                 Parts::new(theme, Density::Compact)
                     .caption(words.clone())
                     .id("data-few")

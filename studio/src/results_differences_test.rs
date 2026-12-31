@@ -57,6 +57,7 @@ fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
         keys: Vec::new(),
         pairs: Vec::new(),
         rows: Vec::new(),
+        nth: Vec::new(),
         counts: [3, 0, 2, 5],
         left_out: true,
     };
@@ -90,5 +91,81 @@ fn thousands_stand_apart_only_in_numbers() {
         ("-", "-"),
     ] {
         assert_eq!(gaps(text.to_owned()), shown, "{text}");
+    }
+}
+
+#[test]
+fn a_long_value_says_that_it_goes_on_and_shows_where_it_differs() {
+    // Every letter has a mark of its own, so it is two signs and one character.
+    let same = "e\u{301}".repeat(LOOKED_AT);
+    let clean_pair = |a: &str, b: &str| shown_pair(a, b, true).map(|one| one.text);
+    let [first, second] = clean_pair(&format!("{same}A tail"), &format!("{same}B tail"));
+    assert_ne!(first, second);
+    for (text, end) in [(&first, "A tail"), (&second, "B tail")] {
+        assert!(
+            text.starts_with("…e\u{301}") && text.ends_with(end),
+            "{text}"
+        );
+        assert!(text.chars().count() < 60);
+    }
+    let [mark, _] = marks(&first, &second);
+    assert_eq!(&first[mark], "A");
+    // Alone it is cut between two characters, and says so.
+    let alone = clean(&format!("a{same}"));
+    assert!(alone.ends_with("e\u{301}…") && alone.chars().count() == LOOKED_AT);
+    // What goes on after the difference says so too, and what fits is whole.
+    let [first, second] = clean_pair(&format!("A{same}"), &format!("B{same}"));
+    assert!(first.starts_with('A') && second.starts_with('B'));
+    assert!(first.ends_with('…') && second.ends_with('…'));
+    assert_eq!(clean_pair("1.0", "1"), ["1.0", "1"]);
+    // One text is the beginning of the other.
+    let [first, second] = clean_pair(&same, &format!("{same}!"));
+    assert_eq!(format!("{first}!"), second);
+}
+
+#[test]
+fn a_difference_without_ink_has_a_sign() {
+    let shown = |a: &str, b: &str| shown_pair(a, b, true).map(|one| (one.text, one.hidden));
+    for (first, second, one, two) in [
+        ("a\tb", "a b", "a→b", "a·b"),
+        ("K-01 ", "K-01", "K-01·", "K-01"),
+        ("K-01", "K-01\u{a0}", "K-01", "K-01NBSP"),
+        ("\u{200f}A", "\u{200e}A", "RLMA", "LRMA"),
+        ("\u{202e}A", "\u{2066}A", "RLOA", "LRIA"),
+        ("a\u{200b}b", "ab", "aZWSPb", "ab"),
+        ("a\u{7}b", "a b", "aU+0007b", "a·b"),
+        // The tab is the first difference, and there are more.
+        ("a\tb x", "a b y", "a→b x", "a·b y"),
+        // One more blank than the other has.
+        ("a  b", "a b", "a ·b", "a b"),
+        // Each side for itself, whatever the other one has there.
+        ("a\tX", "aY", "a→X", "aY"),
+        ("a b", "axb", "a·b", "axb"),
+        ("Food", "Food Hall", "Food", "Food·Hall"),
+        // After the whole letter, and not between it and its accent.
+        ("e\u{301}", "e\u{301} x", "e\u{301}", "e\u{301}·x"),
+    ] {
+        let [(a, _), (b, _)] = shown(first, second);
+        assert_eq!([a.as_str(), &b], [one, two], "{first:?} / {second:?}");
+    }
+    let [(_, tab), (_, none)] = shown("a\tX", "aY");
+    assert_eq!((tab.as_str(), none.as_str()), ("\t", ""));
+    // What can be seen explains itself.
+    for (first, second) in [("a b", "a c"), ("", "x"), ("e", "e\u{301} x")] {
+        let [(a, x), (b, y)] = shown(first, second);
+        assert_eq!([a.as_str(), &b, &x, &y], [first, second, "", ""]);
+    }
+    // The engine takes them for equal, so nothing is to be explained.
+    let [one, two] = shown_pair("a\tb", "a b", false);
+    assert_eq!((one.text, two.text), ("a b".into(), "a b".into()));
+}
+
+#[test]
+fn a_sign_far_inside_a_long_text_is_in_sight_and_keeps_its_place() {
+    let same = "word ".repeat(LOOKED_AT);
+    let both = [format!("{same}x\ty"), format!("{same}x y")];
+    for (one, sign) in shown_pair(&both[0], &both[1], true).iter().zip(["→", "·"]) {
+        assert!(one.text.starts_with('…') && one.text.chars().count() < 60);
+        assert_eq!(&one.text[one.signs.clone()], sign, "{}", one.text);
     }
 }

@@ -2136,7 +2136,16 @@ mod tests {
                 assert_eq!(s.scroll.offset(), start, "the flowchart does not follow");
             });
             // The marks are on the cards. The line below has the way there.
-            studio.update_in(test, |s, w, c| s.progress_key_for_test("enter", w, c));
+            let list = test.debug_bounds("run-progress-toggle").unwrap();
+            test.simulate_click(list.center(), Default::default());
+            draw(test);
+            if locale == Locale::En {
+                let row = test.debug_bounds("run-progress-step-trim_7").unwrap();
+                test.simulate_click(row.center(), Default::default());
+            } else {
+                // The button has the keyboard, and the list is one Tab further.
+                test.simulate_keystrokes("tab enter");
+            }
             draw(test);
             let moved = studio.read_with(test, |s, c| {
                 let (node, aperture) = target(s);

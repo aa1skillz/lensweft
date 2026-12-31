@@ -2,7 +2,7 @@
 //! names, times and counts only: no value, no path and no text of an error.
 use super::{Draft, Locale, files::Files};
 use crate::{
-    run_log::{End, Error, Files as FileNames, Keeper, Receipt, Run, Step},
+    run_log::{End, Error, Files as FileNames, Keeper, Receipt, Run, Step, place_of},
     studio::Document,
 };
 use lensweft_editor::{Action, Id, Input, Node, Scalar};
@@ -69,6 +69,8 @@ pub(super) struct Entry {
     log: Option<Rc<Keeper>>,
     receipt: Option<Receipt>,
     workflow: String,
+    flow: Option<Id>,
+    place: Option<u64>,
     files: FileNames,
     export_names: HashMap<Id, String>,
     started: SystemTime,
@@ -225,10 +227,16 @@ impl Entry {
             let zone = jiff::tz::TimeZone::try_system().ok()?;
             Some(zone.to_offset(stamp).seconds())
         });
+        let flow = { document.editable() }.map(|draft| draft.document().id().clone());
         Self {
             log: None,
             receipt: None,
             workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
+            place: flow
+                .as_ref()
+                .zip(document.path())
+                .map(|(flow, path)| place_of(flow, path)),
+            flow,
             files: FileNames::of(files.names(), files.any_folder()),
             export_names: files.export_names(),
             started,
@@ -264,6 +272,8 @@ impl Entry {
         let run = Run {
             pending: None,
             workflow: self.workflow.clone(),
+            flow: self.flow.clone(),
+            place: self.place,
             started: self.started,
             duration: Default::default(),
             end: End::Failed,
@@ -337,6 +347,8 @@ impl Entry {
         let run = Run {
             pending: None,
             workflow: std::mem::take(&mut self.workflow),
+            flow: self.flow.take(),
+            place: self.place,
             started: self.started,
             duration: self.clock.elapsed(),
             end,

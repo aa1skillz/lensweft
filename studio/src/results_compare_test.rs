@@ -80,6 +80,17 @@ fn fixture(a: &str, b: &str, steps: Vec<Json>) -> (Draft, RunReport) {
     (Draft::new(editor), report)
 }
 
+/// The threads of a comparison of these keys, all with other values.
+pub(in crate::studio) fn strands(a: &[usize], b: &[usize]) -> Strands {
+    let table = |keys: &[usize], value: &str| {
+        let rows = keys.iter().map(|key| format!("{key},{value}\n"));
+        format!("key,value\n{}", rows.collect::<String>())
+    };
+    let (draft, report) = fixture(&table(a, "x"), &table(b, "y"), vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    capture(&draft, &report)[&0].strands.clone()
+}
+
 #[test]
 fn states_counts_and_explicit_output_indices_with_equal_rows_included_or_omitted() {
     for mode in ["all", "different"] {
@@ -312,4 +323,164 @@ fn fifty_thousand_rows_keep_only_small_row_facts_and_constant_time_accessors() {
         frame_start.elapsed().as_nanos() / 1_000,
         std::mem::size_of::<CompareRow>(),
     );
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn comparison_window(
+    app: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<super::super::Studio>,
+    &mut gpui::VisualTestContext,
+) {
+    window_of(app, "key,value\n1,a\n2,b\n", "key,value\n2,B\n1,A\n")
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn window_of<'a>(
+    app: &'a mut gpui::TestAppContext,
+    a: &str,
+    b: &str,
+) -> (
+    gpui::Entity<super::super::Studio>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use super::super::{Document, DraftPin, Studio, results::Ended};
+    use gpui::{px, size};
+    use lensweft_runtime::run_control::RunIdentity;
+    use std::{num::NonZeroU64, time::Duration};
+
+    let (draft, report) = fixture(a, b, vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    app.update(crate::ui::init_studio_kit);
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        s.show_ended_run(
+            Ended {
+                pin: DraftPin::current(s).unwrap(),
+                identity: RunIdentity {
+                    run: NonZeroU64::MIN,
+                    attempt: NonZeroU64::MIN,
+                    revision: [0; 32],
+                },
+                report,
+                python: None,
+                unsaved: false,
+                stopped: false,
+                sent_inputs: Vec::new(),
+                took: Duration::ZERO,
+                until: None,
+            },
+            None,
+            w,
+            c,
+        );
+    });
+    (studio, cx)
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn draw(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn crossed_threads_open_the_row_at_the_pointer(app: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    let (_, cx) = comparison_window(app);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    let cloth = cx.debug_bounds("difference-cloth").unwrap();
+    assert!(cloth.size.width >= px(88.));
+    // At each edge of the band, and in the middle the one that is on top.
+    for (x, y, words) in [
+        (66., 9., "Difference 2 of 2, key 2"),
+        (22., 9., "Difference 1 of 2, key 1"),
+        (66., 49., "Difference 1 of 2, key 1"),
+        (22., 49., "Difference 2 of 2, key 2"),
+        (44., 29., "Difference 2 of 2, key 2"),
+    ] {
+        let at = point(cloth.left() + px(x), cloth.top() + px(y));
+        cx.simulate_click(at, Default::default());
+        draw(cx);
+        let ax = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let said = ax.lines().find(|line| line.contains(" of 2, key"));
+        assert!(ax.contains(words), "{x} {y}: {said:?}");
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
+    use super::super::{Locale, Studio, results::Page};
+
+    let rows = |sign: &str| {
+        let rows = (1..60).map(|row| format!("{row},{sign}{}\n", 1000 * row));
+        format!("key,value\n0,0\n{}", rows.collect::<String>())
+    };
+    let (studio, cx) = window_of(app, &rows(""), &rows("-"));
+    draw(cx);
+    assert!(cx.debug_bounds("difference-cloth").is_some());
+    let press = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        cx.simulate_click(at.center(), Default::default());
+        draw(cx);
+    };
+    press(cx, "difference-kind-0");
+    press(cx, "difference-row-2");
+    let peeked = Id::new("read_a").unwrap();
+    studio.update_in(cx, |s, w, c| {
+        s.choose_run_step(&peeked, w, c);
+        s.choose_results_page(Page::Results, w, c);
+    });
+    draw(cx);
+    let looked = |s: &Studio, c: &gpui::App| {
+        let results = s.results.as_ref().unwrap();
+        let tables = results.tables().map(|rows| rows.looked(c));
+        let tables: Vec<_> = tables.collect();
+        (results.differences().unwrap().looked(c), tables)
+    };
+    for (plain, locale) in [
+        (false, Locale::Vi),
+        (false, Locale::En),
+        (true, Locale::Vi),
+        (true, Locale::En),
+    ] {
+        studio.update_in(cx, |s, _, c| {
+            s.plain_comparison = plain;
+            for rows in s.results.as_ref().unwrap().tables() {
+                rows.look_at(4, 56., c);
+            }
+            c.notify();
+        });
+        draw(cx);
+        let before = studio.read_with(cx, looked);
+        assert_eq!(before.0, (Some(RowState::Different), Some(2)));
+        assert_eq!(before.1, [(Some(4), 56.); 2], "all rows and the first ones");
+        studio.update_in(cx, |s, w, c| {
+            s.choose_results_page(Page::Steps, w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.results_change_language(w, c);
+        });
+        draw(cx);
+        assert_eq!(studio.read_with(cx, looked), before);
+        studio.update_in(cx, |s, w, c| s.choose_results_page(Page::Results, w, c));
+        draw(cx);
+        assert_eq!(studio.read_with(cx, looked), before);
+        assert_eq!(cx.debug_bounds("difference-cloth").is_some(), !plain);
+        let says = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert_eq!(says.contains("khác nhau"), locale == Locale::Vi);
+    }
 }

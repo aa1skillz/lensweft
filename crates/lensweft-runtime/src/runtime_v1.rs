@@ -27,7 +27,9 @@ mod set_scalar;
 mod set_text;
 mod stepwise;
 mod structured;
-pub use first_rows::{CompareColumnProblem, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
+pub use first_rows::{
+    CompareColumnProblem, DuplicateKeyRows, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES,
+};
 pub use formula::evaluate_formula;
 pub use preview::StepPreview;
 pub use regex_sample::{
@@ -74,6 +76,7 @@ use std::sync::{mpsc::SyncSender, Arc};
 use std::time::{Duration, Instant};
 pub use stepwise::{Halt, Held, Stepper};
 use structured::{MemoryStructured, StructuredOutput};
+pub use table::suggest;
 pub use table::{
     column_summary, view_order, ColumnSummary, Columns, ViewOrder, ViewOrderError, SUMMARY_BARS,
     SUMMARY_EXAMPLES,
@@ -540,7 +543,7 @@ pub struct UnreadCells {
 #[derive(Default)]
 struct StepNotes {
     compare: Option<CompareSummary>,
-    duplicate: Option<(bool, Vec<String>)>,
+    duplicate: Option<DuplicateKeyRows>,
     /// One for each key or rule that compares typed values.
     cells: Vec<KeyCells>,
     /// `StepTable::right_alone`.
@@ -1645,8 +1648,8 @@ fn execute(
                             .and_then(|read| read.path(host, values).ok())
                             .map(str::to_owned);
                     }
-                    if let Some((right, key)) = notes.duplicate.take() {
-                        trace.first_rows.set_duplicate(id, right, key);
+                    if let Some(rows) = notes.duplicate.take() {
+                        trace.first_rows.set_duplicate(id, rows);
                     }
                     if *error == Failure::MissingColumn {
                         let missing = operation.missing_column(values);
