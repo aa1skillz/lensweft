@@ -358,19 +358,27 @@ pub const HTTP_REQUEST_ID: &str = "http.request";
 /// Only reads (GET). The server and the connection are written in the step, so
 /// that no data of a run can choose where it is sent.
 pub const HTTP_GET_VERSION: u32 = 2;
+pub const HTTP_TABLE_VERSION: u32 = 3;
+pub const fn is_http_get_version(version: u32) -> bool {
+    matches!(version, HTTP_GET_VERSION | HTTP_TABLE_VERSION)
+}
+const WEB_HOST: Field = typed_field("host", Role::Input, FieldType::Text);
+const WEB_PATH: Field = typed_field("path", Role::Input, FieldType::Text);
+// The ID of a connection. Its secret is never in a workflow.
+const WEB_CONNECTION: Field = Field {
+    required: false,
+    ..typed_field("connection", Role::Input, FieldType::Text)
+};
+// Whole seconds.
+const WEB_TIMEOUT: Field = Field {
+    required: false,
+    ..typed_field("timeout", Role::Input, FieldType::Integer)
+};
 static HTTP_GET_FIELDS: [Field; 5] = [
-    typed_field("host", Role::Input, FieldType::Text),
-    typed_field("path", Role::Input, FieldType::Text),
-    // The ID of a connection. Its secret is never in a workflow.
-    Field {
-        required: false,
-        ..typed_field("connection", Role::Input, FieldType::Text)
-    },
-    // Whole seconds.
-    Field {
-        required: false,
-        ..typed_field("timeout", Role::Input, FieldType::Integer)
-    },
+    WEB_HOST,
+    WEB_PATH,
+    WEB_CONNECTION,
+    WEB_TIMEOUT,
     typed_field("text", Role::Output, FieldType::Text),
 ];
 static HTTP_GET: LazyLock<Entry> = LazyLock::new(|| Entry {
@@ -394,6 +402,28 @@ static HTTP_GET: LazyLock<Entry> = LazyLock::new(|| Entry {
         fields: &HTTP_GET_FIELDS,
     }),
     ..*lookup(HTTP_REQUEST_ID).expect("http.request v1 catalog row")
+});
+
+static HTTP_TABLE_FIELDS: [Field; 6] = [
+    WEB_HOST,
+    WEB_PATH,
+    WEB_CONNECTION,
+    WEB_TIMEOUT,
+    typed_field("projection", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+];
+static HTTP_TABLE: LazyLock<Entry> = LazyLock::new(|| Entry {
+    title: Titles {
+        en: "Read web results into a table",
+        vi: "Đọc kết quả web thành bảng",
+    },
+    kind: Kind::Action(Action {
+        version: HTTP_TABLE_VERSION,
+        effect: Effect::Read,
+        capabilities: &["network.request"],
+        fields: &HTTP_TABLE_FIELDS,
+    }),
+    ..*HTTP_GET
 });
 
 pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
@@ -904,6 +934,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);
+    }
+    if id == HTTP_REQUEST_ID && version == Some(HTTP_TABLE_VERSION) {
+        return Ok(&HTTP_TABLE);
     }
     if id == HTTP_REQUEST_ID && version == Some(HTTP_GET_VERSION) {
         return Ok(&HTTP_GET);

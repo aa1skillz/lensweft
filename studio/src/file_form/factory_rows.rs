@@ -608,6 +608,10 @@ mod tests {
                 lensweft_catalog::HTTP_REQUEST_ID,
                 lensweft_catalog::HTTP_GET_VERSION,
             ),
+            (
+                lensweft_catalog::HTTP_REQUEST_ID,
+                lensweft_catalog::HTTP_TABLE_VERSION,
+            ),
             ("data.map_columns", 1),
             ("data.lookup", 1),
             ("data.parse_json", 1),

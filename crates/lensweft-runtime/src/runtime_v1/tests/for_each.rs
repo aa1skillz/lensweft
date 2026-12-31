@@ -262,6 +262,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             data: 0,
             last: false,
             person: None,
+            web_limits: Default::default(),
             web: None,
             script: None,
             python: None,

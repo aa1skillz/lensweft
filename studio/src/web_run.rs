@@ -243,7 +243,20 @@ fn details<'a>(
             let _ = write!(detail, "\n{target}");
         }
         let _ = write!(detail, "\n{connection} · {name}");
-        if repeat.each {
+        if need.table || !repeat.each {
+            let max = locale.quantity(if need.table {
+                need.max_requests()
+            } else {
+                repeat.max
+            });
+            let _ = match locale {
+                Locale::En => write!(detail, "\nUp to {max} requests to this server in this run."),
+                Locale::Vi => write!(
+                    detail,
+                    "\nTối đa {max} yêu cầu tới máy chủ này trong lượt chạy."
+                ),
+            };
+        } else {
             let max = locale.quantity(repeat.max);
             let _ = match locale {
                 Locale::En => write!(
@@ -342,6 +355,30 @@ pub(super) fn problem(problem: WebProblem, locale: Locale) -> String {
         WebProblem::NotText => (
             "Ask the server for text or JSON with a valid character encoding.",
             "Hãy yêu cầu máy chủ trả về văn bản hoặc JSON với bảng mã hợp lệ.",
+        ),
+        WebProblem::JsonList => (
+            "The response is invalid JSON or the list path does not select an array.",
+            "Phản hồi là JSON không hợp lệ hoặc đường dẫn danh sách không chọn một mảng.",
+        ),
+        WebProblem::IncompletePage(status) => {
+            return match locale {
+                Locale::En => {
+                    format!("HTTP {status} does not establish a complete page. Expected HTTP 200.")
+                }
+                Locale::Vi => format!("HTTP {status} không xác nhận trang đầy đủ. Cần HTTP 200."),
+            };
+        }
+        WebProblem::RepeatedPage => (
+            "The server returned the same page twice. Check whether it uses the configured paging parameter.",
+            "Máy chủ trả cùng một trang hai lần. Kiểm tra máy chủ có dùng tham số phân trang đã cấu hình không.",
+        ),
+        WebProblem::PageLimit => (
+            "Reached the request limit before the end of the list. No table was produced.",
+            "Đã đến giới hạn yêu cầu trước khi hết danh sách. Chưa tạo bảng.",
+        ),
+        WebProblem::RowLimit => (
+            "The response exceeds the row limit. No table was produced.",
+            "Phản hồi vượt giới hạn số dòng. Chưa tạo bảng.",
         ),
         WebProblem::Status(status) => {
             return match locale {

@@ -68,7 +68,9 @@ impl Entry {
 
 /// Preserve the original selector when only one profile has a row.
 pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
-    if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
+    if entry.version == lensweft_catalog::HTTP_TABLE_VERSION && entry.http_get()
+        || entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some()
+    {
         format!("{prefix}-{}@{}", entry.id, entry.version)
     } else {
         format!("{prefix}-{}", entry.id)
@@ -1185,7 +1187,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 106); // 102 insertable and 4 view-only.
+        assert_eq!(checked, 107); // 103 insertable and 4 view-only.
     }
 
     #[test]
@@ -1309,7 +1311,7 @@ mod tests {
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 25),
-                    (Group::Data, 31),
+                    (Group::Data, 32),
                     (Group::Flow, 6),
                     (Group::Clipboard, 2),
                 ]
@@ -1322,7 +1324,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                106
+                107
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1417,6 +1419,10 @@ mod tests {
                         lensweft_catalog::HTTP_REQUEST_ID,
                         lensweft_catalog::HTTP_GET_VERSION,
                     ),
+                    (
+                        lensweft_catalog::HTTP_REQUEST_ID,
+                        lensweft_catalog::HTTP_TABLE_VERSION,
+                    ),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
@@ -1436,7 +1442,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 102);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 103);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

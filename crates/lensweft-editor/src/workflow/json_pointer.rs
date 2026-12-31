@@ -72,7 +72,12 @@ impl JsonPointer {
         self.select_projected(source.as_value())
     }
 
-    fn select_projected(&self, mut value: &Value) -> Result<JsonValue, PointerError> {
+    fn select_projected(&self, value: &Value) -> Result<JsonValue, PointerError> {
+        Ok(JsonValue(self.resolve(value)?.clone()))
+    }
+
+    /// Borrow from a parsed JSON tree without copying the selected subtree.
+    pub fn resolve<'a>(&self, mut value: &'a Value) -> Result<&'a Value, PointerError> {
         for segment in &self.0 {
             value = match value {
                 Value::Object(map) => map.get(segment).ok_or(PointerError::Missing)?,
@@ -93,9 +98,7 @@ impl JsonPointer {
                 _ => return Err(PointerError::TypeMismatch),
             };
         }
-        // Part of an already checked source, so never larger or deeper than it.
-        // Writing it out again could be: `1e5` is written as `1e+5`.
-        Ok(JsonValue(value.clone()))
+        Ok(value)
     }
 }
 
