@@ -725,13 +725,13 @@ impl Session {
 #[cfg(not(windows))]
 #[test]
 fn synthetic_pipe_transcript() {
-    replay(false);
+    replay(false, false);
 }
 
 #[cfg(not(windows))]
 #[test]
 fn background_after_open_revokes_the_job() {
-    replay(true);
+    replay(true, false);
 }
 
 #[cfg(not(windows))]
@@ -741,7 +741,13 @@ fn component(index: usize, waiting: bool) -> Value {
 }
 
 #[cfg(not(windows))]
-fn replay(late: bool) {
+#[test]
+fn primary_lost_during_configure() {
+    replay(false, true);
+}
+
+#[cfg(not(windows))]
+fn replay(late: bool, detach: bool) {
     let (tx, commands) = mpsc::sync_channel::<Packet>(16);
     let (reply, rx) = mpsc::sync_channel(32);
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -774,6 +780,10 @@ fn replay(late: bool) {
                         session,
                         primary
                     ));
+                    if detach {
+                        event("Target.detachedFromTarget", json!({"sessionId":"s"}));
+                        break;
+                    }
                     json!({})
                 }
                 "Target.setAutoAttach" if cmd["sessionId"].is_null() => {
@@ -895,7 +905,14 @@ fn replay(late: bool) {
         }
         done.send(blocked).unwrap();
     });
-    let mut s = Session::configure(tx, rx, test_origin(), cancelled.clone(), identity).unwrap();
+    let configured = Session::configure(tx, rx, test_origin(), cancelled.clone(), identity);
+    if detach {
+        assert!(matches!(configured, Err(Error::Navigation("primary lost"))));
+        assert!(cancelled.load(Ordering::Acquire));
+        completed.recv_timeout(Duration::from_secs(3)).unwrap();
+        return;
+    }
+    let mut s = configured.unwrap();
     assert_eq!(s.built_in_count, 2);
     if late {
         assert!(matches!(

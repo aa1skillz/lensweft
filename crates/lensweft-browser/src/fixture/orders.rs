@@ -37,7 +37,8 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
     let quit = site.quit.clone();
     thread::spawn(move || {
         let mut signed = false;
-        let mut token = false;
+        let mut token = None;
+        let mut generation = 0_u64;
         let mut saved = false;
         while !quit.load(Ordering::Acquire) {
             let Ok((mut stream, _)) = server.accept() else {
@@ -77,18 +78,22 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
             }
             let mut status = "200 OK";
             let mut headers = "";
-            let login = format!(
-                r#"<div>{CANARY}</div><form method=post action="/login"><input name=u><input name=p type=password><input type=hidden name=t value=23><button id=login>Sign in</button></form>"#
-            );
+            let login = |nonce: u64| {
+                format!(
+                    r#"<div>{CANARY}</div><form method=post action="/login"><input name=u><input name=p type=password><input type=hidden name=t value={nonce}><button id=login>Sign in</button></form>"#
+                )
+            };
             let html = match line.trim_end() {
                 "GET /orders HTTP/1.1" => {
-                    token = true;
-                    login
+                    generation += 1;
+                    token = Some(generation);
+                    login(generation)
                 }
                 "POST /login HTTP/1.1" => {
                     n.login.fetch_add(1, Ordering::SeqCst);
-                    signed = std::mem::take(&mut token)
-                        && bytes == format!("u=reader&p={PASSWORD}&t=23").as_bytes();
+                    signed = token.take().is_some_and(|nonce| {
+                        bytes == format!("u=reader&p={PASSWORD}&t={nonce}").as_bytes()
+                    });
                     if signed {
                         headers = "Set-Cookie: session=ok; HttpOnly; SameSite=Strict\r\n";
                     }
@@ -97,13 +102,13 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                 "GET /next HTTP/1.1" if signed && cookie => {
                     let rows = (1..=20)
                         .map(|i| {
-                            format!(r#"<tr><td><a id="row{i}" href="/order">{i}</a></td></tr>"#)
+                            format!(r#"<tr><td><form method=get action="/order?id={i}"><button id="row{i}" name=id value="{i}">{i}</button></form></td></tr>"#)
                         })
                         .collect::<String>();
                     format!("<table><tr><th>Order</th></tr>{rows}</table>")
                 }
-                "GET /next HTTP/1.1" => format!("<p id=refused>Refused</p>{login}"),
-                "GET /order HTTP/1.1" if signed && cookie => {
+                "GET /next HTTP/1.1" => format!("<p id=refused>Refused</p>{}", login(0)),
+                "GET /order?id=7 HTTP/1.1" if signed && cookie => {
                     n.order.fetch_add(1, Ordering::SeqCst);
                     format!(
                         r#"<p id=note>{}</p><a id=edit href="/edit?t=42">Note</a>"#,
@@ -114,7 +119,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     n.edit.fetch_add(1, Ordering::SeqCst);
                     if mode == Mode::Expired {
                         signed = false;
-                        login
+                        login(0)
                     } else {
                         let path = if mode == Mode::Foreign {
                             "https://elsewhere.test/write"
@@ -141,7 +146,7 @@ fn shop(mode: Mode) -> (Site, Arc<Counts>) {
                     } else {
                         "303 See Other"
                     };
-                    headers = "Location: /order\r\n";
+                    headers = "Location: /order?id=7\r\n";
                     String::new()
                 }
                 _ => {
@@ -234,6 +239,9 @@ fn flow(site: &Site, n: &Counts) {
         }
     }
     assert!(s.read_text(Css("#note")).unwrap() == MARK);
+    edit(&mut s, false);
+    fill(&mut s);
+    assert_eq!(save(&mut s, 5), Effect::NotDone(Error::Changed));
     assert_eq!(n.modify.load(Ordering::SeqCst), 1);
     assert_eq!(n.cancel.load(Ordering::SeqCst), 0);
     assert_eq!(n.other.load(Ordering::SeqCst), 0);
