@@ -511,10 +511,14 @@ impl<'a> Graph<'a> {
         });
     }
 
+    fn card_height(&self) -> f32 {
+        if self.folds.values { 104. } else { 60. }
+    }
+
     fn node_size(&self) -> Coordinate {
         match self.orientation {
-            Orientation::Vertical => (60., 272.),
-            Orientation::Horizontal => (216., 60.),
+            Orientation::Vertical => (self.card_height(), 272.),
+            Orientation::Horizontal => (216., self.card_height()),
         }
     }
 

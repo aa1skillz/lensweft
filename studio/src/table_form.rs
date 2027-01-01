@@ -78,7 +78,7 @@ use filter::Filter;
 use formula::Calculation;
 pub(super) use formula::holds_formula;
 use group::Group;
-pub(super) use in_words::in_words;
+pub(super) use in_words::{in_words, value_words};
 use join::Join;
 pub(super) use join::{
     PairPart,

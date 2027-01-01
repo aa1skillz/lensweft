@@ -152,6 +152,8 @@ mod flowchart_paint_test;
 mod flowchart_tables;
 #[path = "flowchart_threads.rs"]
 mod flowchart_threads;
+#[path = "flowchart_values.rs"]
+mod flowchart_values;
 #[path = "tabular_authoring/grouping.rs"]
 mod grouping_picker;
 #[cfg(test)]
@@ -890,6 +892,7 @@ enum NodePresentation {
         digits: usize,
     },
     Flow {
+        values: bool,
         width: f32,
         scale: f32,
         ordinal: usize,
@@ -4417,6 +4420,11 @@ impl Studio {
                 .into_any_element()
         };
         let writes = naming.is_some();
+        let instrument = matches!(presentation, NodePresentation::Flow { values: true, .. })
+            && detailed_flow
+            && !narrow_card
+            && !writes
+            && top.is_none();
         let visual_title = naming.unwrap_or(visual_title);
         element
             .aria_label(accessible_label)
@@ -4483,7 +4491,7 @@ impl Studio {
                         .child(index.to_string()),
                 )
             })
-            .child({
+            .map(|element| {
                 let icon = node_icon(node);
                 let size = px(16. * zoom.max(0.75));
                 let selector = format!("designer-glyph-{}-{}", id.as_str(), icon.asset());
@@ -4495,10 +4503,11 @@ impl Studio {
                     .flex_none()
                     .size(size)
                     .child(icon.glyph(tint).size(size));
-                {
+                let tile = {
                     // The tile gives each step a face that is found at a glance.
                     let (side, radius) = match row {
                         Some(_) => (26., metrics::CONTROL_RADIUS),
+                        None if instrument => (22. * zoom, 6. * zoom),
                         None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
                     };
                     div()
@@ -4506,71 +4515,102 @@ impl Studio {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(narrow_card || holds, |tile| tile.hidden())
+                        .when(narrow_card || (holds && !instrument), |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
                         .when(quiet, |tile| tile.opacity(if passed { 0.4 } else { 0.6 }))
                         .bg(rgb(tone.fill))
                         .child(glyph)
-                        .into_any_element()
-                }
-            })
-            .child(
-                div()
-                    .flex()
-                    .when(row.is_none(), |label| label.flex_col())
-                    .when(row.is_some(), |label| {
-                        label.items_center().gap_3().h(px(step_height))
-                    })
-                    .min_w_0()
-                    .flex_1()
-                    .when(pale, |label| label.opacity(0.7))
-                    .child(visual_title)
-                    .when(row.is_some() && !writes, |label| {
-                        let selector = format!("steps-detail-{}", id.as_str());
-                        label.child(
-                            div()
-                                .id(selector.clone())
-                                .debug_selector(move || selector)
-                                .min_w_0()
-                                .flex_1()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .truncate()
-                                .child(row_detail),
-                        )
-                    })
-                    .children(inside.map(|inside| {
+                };
+                if instrument {
+                    let header = div()
+                        .w_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(7. * zoom))
+                        .child(tile)
+                        .child(visual_title);
+                    let card = element
+                        .flex_col()
+                        .items_start()
+                        .justify_start()
+                        .pt(px(9. * zoom))
+                        .gap(px(5. * zoom))
+                        .child(header);
+                    if let Some(inside) = inside {
                         let room = (room - 20.) * whole - 24. * zoom;
-                        inside
-                            .view(id.as_str(), room, zoom, theme)
-                            .mt(px(3. * zoom))
-                    }))
-                    .when(detailed_flow && !writes && !holds, |label| {
-                        let prefix = if output.is_some() {
-                            "flowchart-node-output"
-                        } else {
-                            "flowchart-detail"
-                        };
-                        let selector = format!("{prefix}-{}", id.as_str());
-                        label.child(
-                            div()
-                                .id(selector.clone())
-                                .debug_selector(move || selector)
-                                .text_size(px(flowchart_paint::caption_size(
-                                    metrics::CAPTION,
-                                    zoom,
-                                )))
-                                .line_height(px(16. * zoom.max(0.85)))
-                                .text_color(rgb(theme.muted))
-                                .when(long, |detail| detail.whitespace_normal().line_clamp(3))
-                                .when(!long, |detail| {
-                                    detail.truncate().when(middle, Styled::text_ellipsis_middle)
-                                })
-                                .child(card_detail),
-                        )
-                    }),
-            )
+                        return card.child(inside.view(id.as_str(), room, zoom, theme));
+                    }
+                    let face = flowchart_values::Face::new(
+                        draft,
+                        node,
+                        named.as_deref(),
+                        detail,
+                        self.locale,
+                    );
+                    return card.child(
+                        face.view(id.as_str(), zoom, theme)
+                            .when(pale, |v| v.opacity(0.7)),
+                    );
+                }
+                element.child(tile).child(
+                    div()
+                        .flex()
+                        .when(row.is_none(), |label| label.flex_col())
+                        .when(row.is_some(), |label| {
+                            label.items_center().gap_3().h(px(step_height))
+                        })
+                        .min_w_0()
+                        .flex_1()
+                        .when(pale, |label| label.opacity(0.7))
+                        .child(visual_title)
+                        .when(row.is_some() && !writes, |label| {
+                            let selector = format!("steps-detail-{}", id.as_str());
+                            label.child(
+                                div()
+                                    .id(selector.clone())
+                                    .debug_selector(move || selector)
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .truncate()
+                                    .child(row_detail),
+                            )
+                        })
+                        .children(inside.map(|inside| {
+                            let room = (room - 20.) * whole - 24. * zoom;
+                            inside
+                                .view(id.as_str(), room, zoom, theme)
+                                .mt(px(3. * zoom))
+                        }))
+                        .when(detailed_flow && !writes && !holds, |label| {
+                            let prefix = if output.is_some() {
+                                "flowchart-node-output"
+                            } else {
+                                "flowchart-detail"
+                            };
+                            let selector = format!("{prefix}-{}", id.as_str());
+                            label.child(
+                                div()
+                                    .id(selector.clone())
+                                    .debug_selector(move || selector)
+                                    .text_size(px(flowchart_paint::caption_size(
+                                        metrics::CAPTION,
+                                        zoom,
+                                    )))
+                                    .line_height(px(16. * zoom.max(0.85)))
+                                    .text_color(rgb(theme.muted))
+                                    .when(long, |detail| detail.whitespace_normal().line_clamp(3))
+                                    .when(!long, |detail| {
+                                        detail.truncate().when(middle, Styled::text_ellipsis_middle)
+                                    })
+                                    .child(card_detail),
+                            )
+                        }),
+                )
+            })
             .children(results)
             .children(rows)
             .when_some(
@@ -4588,7 +4628,7 @@ impl Studio {
                             .px(px(5. * zoom))
                             .rounded(px(metrics::CHIP_RADIUS * zoom))
                             .bg(rgb(theme.hover))
-                            .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                            .text_size(px(flowchart_paint::caption_size(12., zoom)))
                             .line_height(px(14. * zoom.max(0.85)))
                             .text_color(rgb(theme.muted))
                             .child(ordinal.to_string()),
@@ -5006,6 +5046,7 @@ impl Studio {
                         node,
                         self.locale.label(scope),
                         NodePresentation::Flow {
+                            values: folds.values,
                             width: item.size.0,
                             scale: z,
                             ordinal,

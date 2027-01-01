@@ -147,12 +147,22 @@ impl Studio {
     pub(in super::super) fn row_width(&self, draft: &Draft, shell: &Shell) -> Option<f32> {
         let rows = draft.direction() == Orientation::Horizontal && !self.choices.one_line;
         // A little less than the canvas, so a full row never asks for a bar.
-        rows.then(|| self.graph_viewport_with_overview(shell).0 - 1.)
+        rows.then(|| {
+            let width = self.graph_viewport_with_overview(shell).0 - 1.;
+            if draft.canvas_direction.is_some() && draft.root().nodes.len() <= 12 {
+                width / 0.8
+            } else {
+                width
+            }
+        })
     }
 
     /// The flowchart as it is painted.
     pub(in super::super) fn flow_graph<'a>(&self, draft: &'a Draft) -> Graph<'a> {
         let mut folds = draft.folds();
+        // Do not count an entire long flow on every pan.
+        let nodes = draft.root().nodes;
+        folds.values = nodes.len() <= 12 && step_blocks::all_steps(nodes) <= 12;
         folds.rooms.clone_from(&self.navigation.rooms.borrow());
         folds.ghost = self.ghost_place().cloned();
         let folds = Rc::new(folds);
