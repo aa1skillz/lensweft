@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_files",
+      "name": "files of step",
+      "type": "List",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "file.unzip",
+      "version": 1,
+      "inputs": {
+        "collision": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "fail"
+          }
+        },
+        "destination": {
+          "kind": "literal",
+          "value": {
+            "type": "FolderPath",
+            "value": "C:\\data"
+          }
+        },
+        "source": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\source.csv"
+          }
+        }
+      },
+      "outputs": {
+        "files": "step_files"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

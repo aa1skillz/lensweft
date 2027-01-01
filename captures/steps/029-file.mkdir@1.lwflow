@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_folder",
+      "name": "folder of step",
+      "type": "FolderPath",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "file.mkdir",
+      "version": 1,
+      "inputs": {
+        "folder": {
+          "kind": "literal",
+          "value": {
+            "type": "FolderPath",
+            "value": "C:\\data"
+          }
+        }
+      },
+      "outputs": {
+        "folder": "step_folder"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

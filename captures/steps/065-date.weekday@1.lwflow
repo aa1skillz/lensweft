@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_day",
+      "name": "day of step",
+      "type": "Integer",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "date.weekday",
+      "version": 1,
+      "inputs": {
+        "value": {
+          "kind": "literal",
+          "value": {
+            "type": "Date",
+            "value": "2026-01-31"
+          }
+        }
+      },
+      "outputs": {
+        "day": "step_day"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

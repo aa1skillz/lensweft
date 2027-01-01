@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_sha256",
+      "name": "sha256 of step",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "file.checksum",
+      "version": 1,
+      "inputs": {
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        }
+      },
+      "outputs": {
+        "sha256": "step_sha256"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

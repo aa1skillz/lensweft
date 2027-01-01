@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_exists",
+      "name": "exists of step",
+      "type": "Boolean",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "file.exists",
+      "version": 1,
+      "inputs": {
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        }
+      },
+      "outputs": {
+        "exists": "step_exists"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

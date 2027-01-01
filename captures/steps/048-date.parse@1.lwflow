@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_date",
+      "name": "date of step",
+      "type": "Date",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "date.parse",
+      "version": 1,
+      "inputs": {
+        "format": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "yyyy-MM-dd"
+          }
+        },
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "date": "step_date"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

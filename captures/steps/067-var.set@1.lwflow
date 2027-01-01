@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_value",
+      "name": "value of step",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "var.set",
+      "version": 1,
+      "inputs": {
+        "value": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "a"
+          }
+        }
+      },
+      "outputs": {
+        "value": "step_value"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

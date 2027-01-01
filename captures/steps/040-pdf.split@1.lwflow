@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_files",
+      "name": "files of step",
+      "type": "List",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "pdf.split",
+      "version": 1,
+      "inputs": {
+        "collision": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "fail"
+          }
+        },
+        "folder": {
+          "kind": "literal",
+          "value": {
+            "type": "FolderPath",
+            "value": "C:\\data"
+          }
+        },
+        "pages": {
+          "kind": "literal",
+          "value": {
+            "type": "List",
+            "value": [
+              {
+                "type": "Integer",
+                "value": "1"
+              },
+              {
+                "type": "Integer",
+                "value": "2"
+              }
+            ]
+          }
+        },
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        }
+      },
+      "outputs": {
+        "files": "step_files"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

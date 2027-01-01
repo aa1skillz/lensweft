@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_index",
+      "name": "index of step",
+      "type": "Integer",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "text.index_of",
+      "version": 1,
+      "inputs": {
+        "needle": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "index": "step_index"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

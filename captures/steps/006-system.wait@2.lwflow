@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "system.wait",
+      "version": 2,
+      "inputs": {
+        "duration": {
+          "kind": "literal",
+          "value": {
+            "type": "Duration",
+            "value": 5000
+          }
+        }
+      },
+      "outputs": {}
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

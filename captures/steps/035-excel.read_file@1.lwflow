@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_table",
+      "name": "table of step",
+      "type": "DataTable",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "excel.read_file",
+      "version": 1,
+      "inputs": {
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        },
+        "sheet": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "table": "step_table"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

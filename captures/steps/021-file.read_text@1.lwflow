@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_text",
+      "name": "text of step",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "file.read_text",
+      "version": 1,
+      "inputs": {
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        }
+      },
+      "outputs": {
+        "text": "step_text"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

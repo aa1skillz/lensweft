@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_file",
+      "name": "file of step",
+      "type": "FilePath",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "pdf.merge",
+      "version": 1,
+      "inputs": {
+        "collision": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "fail"
+          }
+        },
+        "files": {
+          "kind": "literal",
+          "value": {
+            "type": "List",
+            "value": [
+              {
+                "type": "FilePath",
+                "value": "C:\\data\\a.pdf"
+              },
+              {
+                "type": "FilePath",
+                "value": "C:\\data\\b.pdf"
+              }
+            ]
+          }
+        },
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        }
+      },
+      "outputs": {
+        "file": "step_file"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

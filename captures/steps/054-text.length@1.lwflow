@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_length",
+      "name": "length of step",
+      "type": "Integer",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "text.length",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "unit": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "unicode_scalar"
+          }
+        }
+      },
+      "outputs": {
+        "length": "step_length"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

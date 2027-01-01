@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_matches",
+      "name": "matches of step",
+      "type": "List",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "text.regex",
+      "version": 1,
+      "inputs": {
+        "pattern": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "matches": "step_matches"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

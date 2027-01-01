@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "clipboard.write",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {}
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

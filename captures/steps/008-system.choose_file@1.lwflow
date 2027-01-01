@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_file",
+      "name": "file of step",
+      "type": "FilePath",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "system.choose_file",
+      "version": 1,
+      "inputs": {},
+      "outputs": {
+        "file": "step_file"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

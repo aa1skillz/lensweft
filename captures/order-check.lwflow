@@ -1,0 +1,161 @@
+{
+ "schema_version": 1,
+ "workflow_id": "order",
+ "name": "Order check",
+ "revision": 1,
+ "resources": [],
+ "subflows": [],
+ "layout": {
+  "positions": {}
+ },
+ "variables": [
+  {
+   "id": "n",
+   "name": "Shop",
+   "type": "Text",
+   "scope": "local"
+  },
+  {
+   "id": "k",
+   "name": "API token",
+   "type": "Text",
+   "scope": "local"
+  },
+  {
+   "id": "u",
+   "name": "Late",
+   "type": "Boolean",
+   "scope": "input"
+  },
+  {
+   "id": "m",
+   "name": "Message",
+   "type": "Text",
+   "scope": "output"
+  },
+  {
+   "id": "c",
+   "name": "Answer",
+   "type": "Text",
+   "scope": "output"
+  }
+ ],
+ "body": [
+  {
+   "id": "a",
+   "kind": "action",
+   "action": "text.trim",
+   "version": 1,
+   "label": "Tidy the shop",
+   "inputs": {
+    "text": {
+     "kind": "literal",
+     "value": {
+      "type": "Text",
+      "value": " North "
+     }
+    }
+   },
+   "outputs": {
+    "text": "n"
+   }
+  },
+  {
+   "id": "b",
+   "kind": "action",
+   "action": "text.trim",
+   "version": 1,
+   "label": "Read the token",
+   "inputs": {
+    "text": {
+     "kind": "literal",
+     "value": {
+      "type": "Text",
+      "value": " synthetic "
+     }
+    }
+   },
+   "outputs": {
+    "text": "k"
+   }
+  },
+  {
+   "id": "g",
+   "kind": "if",
+   "version": 2,
+   "label": "Is it North?",
+   "condition": {
+    "kind": "rules",
+    "match": "all",
+    "rules": [
+     {
+      "source": "n",
+      "compare": {
+       "kind": "text",
+       "ignore_case": false
+      },
+      "op": "eq",
+      "values": [
+       {
+        "kind": "literal",
+        "value": "North"
+       }
+      ]
+     }
+    ]
+   },
+   "then": [
+    {
+     "id": "y",
+     "kind": "action",
+     "action": "text.trim",
+     "version": 1,
+     "label": "Write a reminder",
+     "inputs": {
+      "text": {
+       "kind": "variable",
+       "id": "n"
+      }
+     },
+     "outputs": {
+      "text": "m"
+     }
+    }
+   ],
+   "else": [
+    {
+     "id": "z",
+     "kind": "action",
+     "action": "text.trim",
+     "version": 1,
+     "label": "Write a thank you",
+     "inputs": {
+      "text": {
+       "kind": "variable",
+       "id": "n"
+      }
+     },
+     "outputs": {
+      "text": "m"
+     }
+    }
+   ]
+  },
+  {
+   "id": "e",
+   "kind": "action",
+   "action": "text.trim",
+   "version": 1,
+   "label": "Use the token",
+   "inputs": {
+    "text": {
+     "kind": "variable",
+     "id": "k"
+    }
+   },
+   "outputs": {
+    "text": "c"
+   }
+  }
+ ]
+}

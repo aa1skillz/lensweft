@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_approved",
+      "name": "approved of step",
+      "type": "Boolean",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "system.confirm",
+      "version": 2,
+      "inputs": {
+        "message": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "timeout": {
+          "kind": "literal",
+          "value": {
+            "type": "Duration",
+            "value": 5000
+          }
+        }
+      },
+      "outputs": {
+        "approved": "step_approved"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

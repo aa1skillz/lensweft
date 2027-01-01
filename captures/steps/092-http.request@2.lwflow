@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_text",
+      "name": "text of step",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "http.request",
+      "version": 2,
+      "inputs": {
+        "host": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "api.example.com"
+          }
+        },
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "/orders"
+          }
+        }
+      },
+      "outputs": {
+        "text": "step_text"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

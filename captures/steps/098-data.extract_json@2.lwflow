@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_value",
+      "name": "value of step",
+      "type": "JSON",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "data.extract_json",
+      "version": 2,
+      "inputs": {
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "/a"
+          }
+        },
+        "value": {
+          "kind": "literal",
+          "value": {
+            "type": "JSON",
+            "value": {
+              "a": 1
+            }
+          }
+        }
+      },
+      "outputs": {
+        "value": "step_value"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

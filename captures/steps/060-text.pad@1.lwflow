@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_text",
+      "name": "text of step",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "text.pad",
+      "version": 1,
+      "inputs": {
+        "pad": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "0"
+          }
+        },
+        "side": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "left"
+          }
+        },
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "width": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 1
+          }
+        }
+      },
+      "outputs": {
+        "text": "step_text"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

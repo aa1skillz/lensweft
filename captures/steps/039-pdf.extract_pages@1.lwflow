@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_file",
+      "name": "file of step",
+      "type": "FilePath",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "pdf.extract_pages",
+      "version": 1,
+      "inputs": {
+        "collision": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "fail"
+          }
+        },
+        "destination": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\destination.csv"
+          }
+        },
+        "pages": {
+          "kind": "literal",
+          "value": {
+            "type": "List",
+            "value": [
+              {
+                "type": "Integer",
+                "value": "1"
+              },
+              {
+                "type": "Integer",
+                "value": "2"
+              }
+            ]
+          }
+        },
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        }
+      },
+      "outputs": {
+        "file": "step_file"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

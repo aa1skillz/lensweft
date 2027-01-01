@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_date",
+      "name": "date of step",
+      "type": "Date",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "date.now",
+      "version": 2,
+      "inputs": {},
+      "outputs": {
+        "date": "step_date"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

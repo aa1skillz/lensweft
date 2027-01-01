@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_session",
+      "name": "session of step",
+      "type": "BrowserSession",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "browser.launch",
+      "version": 1,
+      "inputs": {
+        "headless": {
+          "kind": "literal",
+          "value": {
+            "type": "Boolean",
+            "value": true
+          }
+        },
+        "profile": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "session": "step_session"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

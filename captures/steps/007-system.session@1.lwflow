@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_state",
+      "name": "state of step",
+      "type": "Record",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "system.session",
+      "version": 1,
+      "inputs": {},
+      "outputs": {
+        "state": "step_state"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

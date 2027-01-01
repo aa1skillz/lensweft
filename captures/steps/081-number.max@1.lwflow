@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_result",
+      "name": "result of step",
+      "type": "Integer",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "number.max",
+      "version": 1,
+      "inputs": {
+        "left": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 1
+          }
+        },
+        "right": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 1
+          }
+        }
+      },
+      "outputs": {
+        "result": "step_result"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

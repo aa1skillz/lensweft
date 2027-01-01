@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 2,
+  "variables": [
+    {
+      "id": "step_values",
+      "name": "values of step",
+      "type": "Record",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "system.request_input",
+      "version": 2,
+      "inputs": {
+        "schema": {
+          "kind": "literal",
+          "value": {
+            "type": "JSON",
+            "value": {
+              "schema_version": 1,
+              "fields": [
+                {
+                  "key": "note",
+                  "label": "Note",
+                  "type": "Text",
+                  "required": true
+                }
+              ]
+            }
+          }
+        },
+        "timeout": {
+          "kind": "literal",
+          "value": {
+            "type": "Duration",
+            "value": 5000
+          }
+        }
+      },
+      "outputs": {
+        "values": "step_values"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}

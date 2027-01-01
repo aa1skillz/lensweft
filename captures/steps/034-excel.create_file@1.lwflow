@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "workflow_id": "flow",
+  "name": "Every result",
+  "revision": 5,
+  "variables": [
+    {
+      "id": "given_table",
+      "name": "given_table",
+      "type": "DataTable",
+      "scope": "input"
+    },
+    {
+      "id": "given_record",
+      "name": "given_record",
+      "type": "Record",
+      "scope": "input"
+    },
+    {
+      "id": "made_list_parts",
+      "name": "parts of made_list",
+      "type": "List",
+      "scope": "local"
+    },
+    {
+      "id": "open_workbook_session",
+      "name": "session of open_workbook",
+      "type": "ExcelSession",
+      "scope": "local"
+    },
+    {
+      "id": "open_browser_session",
+      "name": "session of open_browser",
+      "type": "BrowserSession",
+      "scope": "local"
+    },
+    {
+      "id": "step_file",
+      "name": "file of step",
+      "type": "FilePath",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "body": [
+    {
+      "id": "made_list",
+      "kind": "action",
+      "action": "text.split",
+      "version": 1,
+      "inputs": {
+        "delimiter": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "parts": "made_list_parts"
+      }
+    },
+    {
+      "id": "open_workbook",
+      "kind": "action",
+      "action": "excel.create",
+      "version": 1,
+      "inputs": {},
+      "outputs": {
+        "session": "open_workbook_session"
+      }
+    },
+    {
+      "id": "open_browser",
+      "kind": "action",
+      "action": "browser.launch",
+      "version": 1,
+      "inputs": {
+        "headless": {
+          "kind": "literal",
+          "value": {
+            "type": "Boolean",
+            "value": true
+          }
+        },
+        "profile": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        }
+      },
+      "outputs": {
+        "session": "open_browser_session"
+      }
+    },
+    {
+      "id": "step",
+      "kind": "action",
+      "action": "excel.create_file",
+      "version": 1,
+      "inputs": {
+        "collision": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "fail"
+          }
+        },
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "FilePath",
+            "value": "C:\\data\\path.csv"
+          }
+        },
+        "sheet": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "some text"
+          }
+        },
+        "table": {
+          "kind": "variable",
+          "id": "given_table"
+        }
+      },
+      "outputs": {
+        "file": "step_file"
+      }
+    }
+  ],
+  "layout": {
+    "positions": {}
+  }
+}
