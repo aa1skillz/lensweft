@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -96,7 +97,48 @@ struct DuplicateUndoFocus {
     scope: Vec<BranchStep>,
 }
 
+// A revision owns the ordering, not the nodes. Resolve through the live
+// document so this index cannot extend a node's lifetime past an edit.
+struct NodeIndex {
+    revision: u64,
+    locations: HashMap<Id, NodeLocation>,
+}
+
+struct NodeLocation {
+    parent: Rc<[(usize, Branch)]>,
+    offset: usize,
+}
+
+impl NodeIndex {
+    fn build(document: &WorkflowDocument) -> Self {
+        fn visit(nodes: &[Node], path: &mut Vec<(usize, Branch)>, index: &mut NodeIndex) {
+            let parent: Rc<[_]> = path.as_slice().into();
+            for (offset, node) in nodes.iter().enumerate() {
+                index.locations.insert(
+                    node.id().clone(),
+                    NodeLocation {
+                        parent: parent.clone(),
+                        offset,
+                    },
+                );
+                for (arm, body) in node.arms() {
+                    path.push((offset, arm));
+                    visit(body, path, index);
+                    path.pop();
+                }
+            }
+        }
+        let mut index = Self {
+            revision: document.revision(),
+            locations: HashMap::with_capacity(document.body().len()),
+        };
+        visit(document.body(), &mut Vec::new(), &mut index);
+        index
+    }
+}
+
 pub struct Draft {
+    node_index: RefCell<Option<NodeIndex>>,
     workflow: WorkflowDraft,
     duplicate_undo_focus: Vec<DuplicateUndoFocus>,
     // None after uncertain publication.
@@ -289,6 +331,7 @@ impl Draft {
         let folded_blocks = workflow.blocks().into_iter().map(|block| block.id);
         let folded_blocks = folded_blocks.collect();
         Self {
+            node_index: RefCell::default(),
             saved: Some(SavedPoint::capture(workflow.editor())),
             workflow,
             duplicate_undo_focus: Vec::new(),
@@ -2724,7 +2767,7 @@ impl Draft {
     }
 
     pub fn selected_node(&self) -> Option<&Node> {
-        find_node(self.document().body(), self.selected.as_ref()?)
+        self.node(self.selected.as_ref()?)
     }
 
     /// The type of a new value that this result of the selected step can go to.
@@ -2740,7 +2783,20 @@ impl Draft {
     }
 
     pub fn node(&self, id: &Id) -> Option<&Node> {
-        find_node(self.document().body(), id)
+        let document = self.document();
+        let mut index = self.node_index.borrow_mut();
+        if index
+            .as_ref()
+            .is_none_or(|i| i.revision != document.revision())
+        {
+            *index = Some(NodeIndex::build(document));
+        }
+        let location = index.as_ref()?.locations.get(id)?;
+        let mut body = document.body();
+        for &(at, branch) in location.parent.iter() {
+            body = body.get(at)?.branch(branch)?;
+        }
+        body.get(location.offset).filter(|node| node.id() == id)
     }
 
     /// The first or last gap in the node's own sequence, before any removal.
@@ -3000,8 +3056,7 @@ impl<'a> Sequence<'a> {
             .scope
             .last()
             .filter(|step| step.branch == Branch::Body)?;
-        let Node::ForEach { item, .. } = find_node(self.draft.document().body(), &step.parent)?
-        else {
+        let Node::ForEach { item, .. } = self.draft.node(&step.parent)? else {
             return None;
         };
         self.draft.variable_name(item).map(str::to_owned)
@@ -3019,6 +3074,33 @@ mod tests {
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/advanced-v1.lwflow");
     const FUTURE: &[u8] =
         include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+
+    #[test]
+    fn canvas_node_index_follows_both_arms_across_insert_and_undo() {
+        let mut draft = Draft::sample();
+        let check = |draft: &Draft| {
+            for key in ["intake", "intake_valid", "accepted", "review", "missing"] {
+                let wanted = id(key);
+                assert_eq!(
+                    draft.node(&wanted),
+                    find_node(draft.document().body(), &wanted)
+                );
+            }
+        };
+        check(&draft);
+        let first = draft.root().target(0);
+        draft
+            .insert_action(
+                &first,
+                Action::Log {
+                    message: "First".into(),
+                },
+            )
+            .unwrap();
+        check(&draft);
+        draft.undo().unwrap();
+        check(&draft);
+    }
 
     #[test]
     fn authored_id_allocation_reuses_workflow_declaration_and_nested_node_reservations() {
