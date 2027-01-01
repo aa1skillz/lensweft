@@ -159,7 +159,7 @@ impl Studio {
         if let Some(form) = self.data_new_line(page, width < COMPACT_NAME_FORM, theme, cx) {
             return Some(root().child(form));
         }
-        let all = found(draft, &page.find, cx);
+        let all = found(draft, page, cx);
         Some(
             root()
                 .child(self.data_head(page, theme))
@@ -347,6 +347,8 @@ impl Studio {
             for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
                 let row = (at + offset, role(&variable.id));
                 let item = self.data_item(page, variable, row, &order, theme, cx);
+                let loop_row = page.structure.loops.get(&variable.id);
+                let loop_field = page.structure.parents.contains_key(&variable.id);
                 let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
                 let detail =
                     on.then(|| self.data_detail(page, draft, &all_uses, variable, theme, cx));
@@ -360,6 +362,18 @@ impl Studio {
                         .flex_none()
                         .flex_col()
                         .min_w_0()
+                        .when(loop_field, |group| {
+                            group.ml_5().border_l_1().border_color(rgb(theme.border))
+                        })
+                        .when_some(loop_row, |group, row| {
+                            let label = say(locale, "For each", "Với mỗi");
+                            group.child(
+                                heading(format!("{label} · {}", row.source), theme)
+                                    .pt_2()
+                                    .pl_2()
+                                    .pb_1(),
+                            )
+                        })
                         .when(on, |group| {
                             group
                                 .group("chosen-data")
@@ -611,11 +625,32 @@ impl Studio {
         let stop = on || (hidden && at == 0);
         let caption = self.data_caption(variable);
         let shown = self.data_saved(variable);
+        let sample = page
+            .structure
+            .parents
+            .get(&id)
+            .and_then(|p| page.structure.loops.get(p))
+            .and_then(|row| row.samples.get(&id));
+        let report = self.last_run();
+        let last = match report
+            .as_ref()
+            .map(|(r, _)| r)
+            .and_then(|r| r.outputs.iter().find(|(key, _)| key == &id))
+        {
+            Some((_, Value::ListText(texts))) => {
+                let n = self.locale.quantity(texts.len());
+                Some(match (self.locale, texts.len()) {
+                    (Locale::En, 1) => "1 item".to_owned(),
+                    (Locale::En, _) => format!("{n} items"),
+                    (Locale::Vi, _) => format!("{n} mục"),
+                })
+            }
+            Some((_, Value::Record(_) | Value::Table(_))) => None,
+            _ => self.data_last_value(&id),
+        };
         // The rows are of a run from before a change.
-        let before = shown.is_none()
-            && variable.ty == Scalar::DataTable
-            && self.last_run_is_old()
-            && self.data_rows(&variable.id).is_some();
+        let before = self.last_run_is_old()
+            && (last.is_some() || sample.is_some() || self.data_rows(&variable.id).is_some());
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
             Some(_) => format!(
@@ -637,7 +672,7 @@ impl Studio {
         let shown = if variable.ty == Scalar::DataTable {
             self.data_rows(&id).filter(|_| !opened).map(|_| caption)
         } else {
-            self.data_last_value(&id).or(shown)
+            last.or_else(|| sample.cloned()).or(shown)
         };
         let (icon, family) = type_tile(variable.ty);
         let lit = id.clone();
@@ -646,8 +681,14 @@ impl Studio {
         let focus = focus.map(|(_, focus)| focus.clone().tab_stop(stop));
         let (order, click) = (order.clone(), id.clone());
         let table = variable.ty == Scalar::DataTable;
-        let expanded =
-            opened || (table && role == Some(StepRole::Input) && self.kept_table(&id).is_some());
+        let loop_row = page.structure.loops.contains_key(&id);
+        let expanded = if loop_row {
+            self.document
+                .editable()
+                .is_some_and(|draft| page.loop_open(&id, draft))
+        } else {
+            opened || (table && role == Some(StepRole::Input) && self.kept_table(&id).is_some())
+        };
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
@@ -663,14 +704,17 @@ impl Studio {
             .flex_none()
             .px_2()
             .gap_2()
-            .when(table, |row| {
-                let arrow = if expanded {
-                    Icon::Expanded
-                } else {
-                    Icon::Collapsed
-                };
-                row.child(arrow.glyph(theme.muted).size(px(12.)).flex_none())
-            })
+            .when(
+                table || loop_row || matches!(variable.ty, Scalar::Record | Scalar::List),
+                |row| {
+                    let arrow = if expanded {
+                        Icon::Expanded
+                    } else {
+                        Icon::Collapsed
+                    };
+                    row.child(arrow.glyph(theme.muted).size(px(12.)).flex_none())
+                },
+            )
             .when(role == Some(StepRole::Output) && !opened, |row| {
                 row.opacity(0.68)
             })
@@ -733,6 +777,19 @@ impl Studio {
                     "down" => Some(at + 1),
                     "home" => Some(0),
                     "end" => order.len().checked_sub(1),
+                    "right" | "left" if loop_row || table => {
+                        if let Some(id) = order.get(at) {
+                            let open = event.keystroke.key == "right";
+                            s.choose_data(id, w, c);
+                            if loop_row {
+                                s.fold_data_row(id, open, c);
+                            } else {
+                                s.show_detail(open, w, c);
+                            }
+                        }
+                        c.stop_propagation();
+                        return;
+                    }
                     "f2" => {
                         s.start_data_name(order.get(at).cloned(), w, c);
                         c.stop_propagation();
@@ -747,8 +804,21 @@ impl Studio {
             }));
         in_memory_run::pressed(item, cx, move |s, w, c| {
             s.choose_data(&click, w, c);
-            s.show_detail(!opened, w, c);
+            if loop_row {
+                s.fold_data_row(&click, !expanded, c);
+                s.show_detail(false, w, c);
+            } else {
+                s.show_detail(!opened, w, c);
+            }
         })
+    }
+
+    fn fold_data_row(&mut self, id: &Id, open: bool, cx: &mut Context<Self>) {
+        if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            page.folds
+                .insert(id.clone(), (draft.selected.clone(), open));
+            cx.notify();
+        }
     }
 
     /// Below the chosen name: what the last run put in it, its columns, the
@@ -972,6 +1042,33 @@ impl Studio {
                     .into_any_element(),
             )
         };
+        if let Some((report, _)) = self.last_run()
+            && let Some((_, Value::Record(fields))) =
+                report.outputs.iter().find(|(id, _)| id == &variable.id)
+        {
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(fields.iter().map(|(name, value)| {
+                        let text = results::shown_text(value, locale);
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_between()
+                            .child(div().flex_1().min_w_0().truncate().child(*name))
+                            .child(
+                                div()
+                                    .max_w(relative(0.55))
+                                    .truncate()
+                                    .text_color(rgb(theme.muted))
+                                    .child(text),
+                            )
+                    }))
+                    .into_any_element(),
+            );
+        }
         if let Some(value) = self.data_last_value(&variable.id) {
             let from = say(locale, "In the last run", "Ở lượt chạy vừa rồi");
             let from = format!("{from}{}", self.about_the_last_run(&variable.id));

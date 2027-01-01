@@ -100,7 +100,7 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     cx.simulate_input("500");
     settle(cx);
     click(cx, "run-file-browse-0");
-    cx.simulate_path_prompt_response(|_| Some(csv));
+    cx.simulate_path_prompt_response(|_| Some(vec![csv]));
     settle(cx);
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
@@ -123,6 +123,7 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     }
     assert!(cx.debug_bounds("data-item-orders").is_some());
     assert!(cx.debug_bounds("data-detail").is_none());
+    assert!(cx.debug_bounds("data-item-customer").is_none());
     capture("panel", cx);
     look_at(cx, "data-item-orders");
     capture("chosen", cx);
@@ -143,6 +144,7 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     keys(cx, "escape");
     studio.update_in(cx, |s, w, c| s.show_run_step(&id("write"), w, c));
     settle(cx);
+    assert!(cx.debug_bounds("data-item-customer").is_some());
     capture("inside-loop", cx);
     look_at(cx, "data-item-orders");
     keys(cx, "f2");

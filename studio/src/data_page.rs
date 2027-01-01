@@ -24,6 +24,9 @@ mod name;
 mod ports;
 #[path = "data_saved.rs"]
 pub(super) mod saved;
+#[path = "data_page_structure.rs"]
+mod structure;
+use structure::Structure;
 #[path = "data_page_view.rs"]
 mod view;
 pub(super) use view::type_words;
@@ -286,6 +289,8 @@ impl Drop for Look {
 }
 
 struct Page {
+    structure: Structure,
+    folds: HashMap<Id, (Option<Id>, bool)>,
     pin: DraftPin,
     run: Option<RunIdentity>,
     locale: Locale,
@@ -432,11 +437,25 @@ fn listed(draft: &Draft) -> Vec<Row<'_>> {
 }
 
 /// The ones whose name has what is typed in the search field.
-fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<Row<'a>> {
-    let asked = find.read(cx).value().trim().to_lowercase();
-    let mut all = listed(draft);
-    all.retain(|(_, one)| asked.is_empty() || one.name.to_lowercase().contains(&asked));
-    all
+fn found<'a>(draft: &'a Draft, page: &Page, cx: &App) -> Vec<Row<'a>> {
+    let asked = page.find.read(cx).value().trim().to_lowercase();
+    let vars = draft.document().variables();
+    page.structure
+        .order
+        .iter()
+        .filter_map(|&(part, i)| {
+            let one = vars.get(i)?;
+            let visible = if asked.is_empty() {
+                page.structure
+                    .parents
+                    .get(&one.id)
+                    .is_none_or(|parent| page.loop_open(parent, draft))
+            } else {
+                one.name.to_lowercase().contains(&asked)
+            };
+            visible.then_some((part, one))
+        })
+        .collect()
 }
 
 impl Page {
@@ -447,7 +466,7 @@ impl Page {
 
     /// The rows that stand in the list now.
     fn rows_in_sight<'a>(&self, draft: &'a Draft, cx: &App) -> Vec<Row<'a>> {
-        let mut rows = found(draft, &self.find, cx);
+        let mut rows = found(draft, self, cx);
         if !self.shows_unused(cx) {
             rows.retain(|(part, _)| *part != Part::Unused);
         }
@@ -575,6 +594,8 @@ impl Studio {
             run: None,
             locale: self.locale,
             items: Vec::new(),
+            structure: Structure::default(),
+            folds: HashMap::new(),
             chosen: bookmark.as_ref().and_then(|b| b.chosen.clone()),
             _find: watch,
             find,
@@ -689,13 +710,16 @@ impl Studio {
     fn fill_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let run = self.last_run().map(|(_, identity)| identity);
         let pin = DraftPin::current(self);
+        let report = self.last_run().map(|(r, _)| r);
         let (Some(draft), Some(pin), Some(page)) =
             (self.document.editable(), pin, self.data.0.as_mut())
         else {
             return;
         };
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
-        let items = listed(draft).into_iter().map(|(_, variable)| {
+        page.structure = Structure::new(draft, report.as_deref());
+        let items = page.structure.order.iter().map(|&(_, i)| {
+            let variable = &draft.document().variables()[i];
             let focus = old.remove(&variable.id);
             let focus = focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
             (variable.id.clone(), focus)
@@ -709,7 +733,7 @@ impl Studio {
         }
         // The last table of a run is what most people come for.
         if page.chosen.is_none() {
-            let visible = found(draft, &page.find, cx);
+            let visible = found(draft, page, cx);
             page.chosen = self
                 .results
                 .as_ref()
@@ -840,6 +864,10 @@ impl Studio {
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         // What was asked for is never behind a closed heading.
         if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            if let Some(parent) = page.structure.parents.get(id) {
+                page.folds
+                    .insert(parent.clone(), (draft.selected.clone(), true));
+            }
             page.unused |= { listed(draft).into_iter() }
                 .any(|(part, one)| part == Part::Unused && one.id == *id);
         }
@@ -916,7 +944,7 @@ impl Studio {
             && let (Some(page), Some(draft)) = (&self.data.0, self.document.editable())
             && let Some(chosen) = &page.chosen
             && !page.find.read(cx).value().is_empty()
-            && !found(draft, &page.find, cx)
+            && !found(draft, page, cx)
                 .iter()
                 .any(|(_, row)| row.id == *chosen)
         {
